@@ -147,17 +147,19 @@ owner's device; every `POST` also needs the CSRF token and passes the origin che
 | `GET /api/session` | no | yes | `signedIn`, `via` (`paired`/`tailscale`), the name, the CSRF token; without auth only the version and whether a game runs |
 | `POST /api/pair` `{"code"}` | no (origin check) | yes | A right code: the cookie. Wrong, or no code showing: the same `403` (`api::NOT_PAIRED`); one try a second, others at once `429` |
 | `POST /api/logout` | yes | no | Forgets this paired browser and clears the cookie |
-| `GET /api/accounts` | yes | no | Sign-in status and usernames, RetroAchievements display name and Hardcore, and whether ScreenScraper is available and enabled. No passwords or tokens |
+| `GET /api/accounts` | yes | no | Sign-in status and usernames, RetroAchievements display name and Hardcore, and whether ScreenScraper is available and enabled. RomM shows the server, user, save permission and any pending approval link and short code. No passwords or tokens |
+| `POST /api/accounts/romm` | yes | no | Start pairing with `{server}` (HTTP or HTTPS). For RomM 4.8 and 4.9 use `{server, code}` with the eight-character code from your profile. The request fits in 4 KiB. Poll `GET /api/accounts` for progress |
+| `POST /api/accounts/romm/cancel`, `POST /api/accounts/romm/logout` | yes | no | Cancel a pending browser request or confirm sign-out with `{confirm: true, pending: N}`. If the upload count has changed, the response shows the current status and the login stays in place |
 | `POST /api/accounts/retroachievements`, `POST /api/accounts/screenscraper` | yes | no | A worker verifies `{username, password}` (4 KiB maximum). ScreenScraper must be on both when the request goes out and when the App saves the login. Turning it off cancels pending sign-ins. The App saves the RetroAchievements token or ScreenScraper login only after claiming the edit. Returns the same status as GET |
 | `POST /api/accounts/retroachievements/logout`, `POST /api/accounts/screenscraper/logout` | yes | no | Remove the selected login and refresh the open pages, even with ScreenScraper off |
-| `GET /api/status` | yes | yes | Now playing (name, system, since), whether a game is running and whether ScreenScraper is enabled |
+| `GET /api/status` | yes | yes | Now playing (name, system, since), whether a game is running, whether ScreenScraper is enabled, and `lens`: `{gen, state, waiting, shelvesRev}` (`state`: `ready`, `indexing`, `playing`, `restoring`) |
 | `GET /api/screenshot` | yes | yes | The screen at half size as PNG (`grim`, 3 s limit); a new capture at most every 10 s (`X-Shot-Age`). While the Pocket shows any Settings page or a first-start step (`Shared::screen_private`, published by the App every loop turn and set before a pairing code exists), a grey placeholder with `X-Screen-Hidden: 1`, and the screen is not read |
 | `GET /api/table[?id=]` | yes | yes | Active (or last played) game's table: game info, personal note, manual page count and bookmark, and local guide names (no paths) |
 | `GET /api/table/manual?page=<n>[&id=]` | yes | yes | One scanned manual page as JPEG (16 MB max, JPEG header checked). While a game runs only pages already cached are served; a game that starts while an uncached PDF is being cut into pages stops that with `503 {"playing": true}` |
 | `GET /api/table/guide?name=<file>[&id=]` | yes | yes | A discovered `.txt` or `.md` guide for the active game as UTF-8 text (matched by filename only, 1 MB max) |
 | `POST /api/table/note` `{note?, manualPage?, guideLine?, activeGuide?, id?}` | yes (CSRF) | yes | Saves personal note and reading bookmarks atomically to `<data>/game-table/<system>/<stem>-<hash>.json`, through the same per-game serialized read-modify-write as the in-game reader (`game_table::update_state`), so a bookmark saved on the handheld at the same moment never brings back an older note |
 | `POST /api/table/upload?name=<file>[&id=][&overwrite=1]` | yes (CSRF) | `.txt`/`.md` yes; `.pdf` no (`503`) | Streams a `.txt`, `.md` (1 MB max) or scanned `.pdf` (16 MB max, only when no game runs) guide into `<data>/guides/<system>/`; `409` if already present without `overwrite=1`. A game that starts while a PDF still streams or is being checked ends the upload with `503 {"playing": true}`, and the guide already there stays |
-| `GET /api/library` | yes | no | Systems with counts and colours, favourites count, the number of games (`games`) and of games per play status (`statuses`), stickers (with counts), smart shelves, limits |
+| `GET /api/library` | yes | no | Systems with counts and colours, favourites count, the number of games (`games`) and of games per play status (`statuses`), stickers (with counts), smart shelves (each with its `ref` for the Lens builder), limits |
 | `GET /api/games?system=` \| `favorites=1` \| `sticker=<id>` \| `shelf=<index>` \| `q=<text>` \| `all=1` [`&st=<status>`][`&fav=1`][`&find=<words>`][`&offset=`] | yes | no | A list (600 per answer; search: 80 characters, 200 hits). `st` (a play status key; an unknown one is `400`), `fav=1` (favourites only) and `find` (every word in the name, any case, 80 characters) narrow any list and combine; alone they narrow all games. `total` is the narrowed count |
 | `GET /api/game?id=` | yes | no | One game: the list row, note, file name, gamedb facts, `shots` (the times of its screenshots), Curator's versions |
 | `GET /api/shot?id=&at=[&download=1]` | yes | no | One of the game's screenshots (HOME + A in a game, `src/screenshot.rs`) as PNG, or `&shelf=1` for a shelf picture, or `&poster=story|square` for a poster of the year (`year_shelf`): `at` is the time part of the file name (`YYYY-MM-DD HH-MM-SS`, optional ` (n)`); anything else is `404`. `download=1` adds `Content-Disposition: attachment`. 16 MB at most, PNG only |
@@ -193,6 +195,11 @@ owner's device; every `POST` also needs the CSRF token and passes the origin che
 | `POST /api/game/favorite` `{id,on}`, `/api/game/status` `{id,status}`, `/api/game/note` `{id,note}`, `/api/game/rating` `{id,rating}` (0–5, 0 takes it away), `/api/game/sticker` `{id,sticker,on}`, `/api/game/preferred` `{id}` | yes | no | An edit, applied by the App |
 | `POST /api/stickers/new` `{name[,id]}`, `/api/stickers/rename` `{sticker,name}`, `/api/stickers/delete` `{sticker}` | yes | no | Stickers, as Settings → Games → Curator's sticker pages do them |
 | `POST /api/shelves/rename` `{index,was,name}`, `/api/shelves/delete` `{index,was}` | yes | no | Smart shelves, by place and old name (a shelf changed on the Pocket meanwhile is refused) |
+| `GET /api/lens[?shelf=<ref>]` | yes | no | The Lens builder's filters in the Pocket's language, with limits, orders and `gen`; with `shelf` also that shelf's filters (`marks`) and those no game here has (`missing`) |
+| `POST /api/lens/query` `{gen,ref?,facet,set}` | yes | no | How many games the filters leave, a suggested name, and for the group `facet` how many each value would leave (`counts`) or gives back (`taken`). `set` lists changes to the shelf `ref`, or to no filters: `{facet,key,mark}` with `include`, `exclude` or `off` |
+| `POST /api/lens/games` `{gen,ref?,facet,set,order,offset}` | yes | no | Those games, 60 at a time |
+| `POST /api/lens/shelf` `{gen,once,new \| ref,set?,name?,order?,pinned?,turnOnLens?}` | yes | no | Makes a smart shelf or changes one; only the filters in `set` change, all others stay as saved |
+| `POST /api/lens/saved` `{gen,once}` | yes | no | What became of a save whose answer got lost: `saved`, `refused`, `not_saved`, `spent` or `restarted`. Never writes |
 
 Errors are `{"error": "<a sentence for the page>"}` with the status: `400` bad request, `401` not signed in, `403`
 refused (CSRF, origin, place, file type), `404`, `409` exists or changed, `411`, `413` too large, `421` wrong host,
@@ -254,7 +261,37 @@ the target are removed. Limits: 9 GB per game or port file, 128 MB per BIOS file
 each upload reserves its size under a lock before a byte is read (`files::reserve`), so uploads at the same time
 can't all count the same free space; a card whose free space can't be read takes nothing.
 
+## Setting up RomM
+
+Open **More → Accounts** and enter your server address. Choose **Pair with RomM**,
+then **Open RomM to approve**. Check the address and the short code before you approve
+the Pocket in RomM. The Pocket polls your server and finishes pairing even if you
+close the tab. Return to Accounts to check the result or cancel a pending request.
+You never enter your RomM password in the companion.
+
+On RomM 4.8 and 4.9, open your profile in RomM, choose **Client API Tokens → Pair**
+and enter the one-time code in the companion. This gives read access only.
+To sync saves, choose **Pair again** after upgrading to RomM 5.0 or later.
+Pairing again with the same server and username keeps pending saves and the sync
+setting. Signing out or changing accounts clears that sync history. The card shows the
+number of pending save and Continue uploads before you switch or confirm sign-out.
+Downloaded games and local saves stay on the Pocket.
+
 ## Threat model
+
+The Pocket builds the approval link from the chosen server and the short code.
+It ignores the server's proposed link. Any authorised browser can choose a server
+reachable from the Pocket and see a pending browser code. Use a server you trust.
+Prefer HTTPS. With HTTP, traffic between the Pocket and RomM can expose credentials
+to anyone monitoring that connection. The private device code and access token
+never go to the companion browser. The Pocket sends them to RomM through the same
+transport used by the handheld pairing screen. Linux passes the request to curl
+through standard input. Protect the SD card, which holds the saved token.
+
+Only one RomM pairing can run at a time across the browser and the handheld.
+Starting a game or stopping the companion cancels a pending browser pairing.
+The app checks for game launches again before committing the change. On systems
+where RomM is disabled, the card is hidden and the endpoints reject changes.
 
 The companion clears its request buffer, the sign-in body and the password strings it owns when it drops them.
 That does not cover copies held by a browser, a network library or the operating system. RetroAchievements
@@ -272,9 +309,9 @@ Out of scope: someone with SSH or the card in hand.
 | Another user's device on the tailnet (shared node) or a tagged node | Yes, if the tailnet's ACLs allow | `whois` names another user or a tag: a code is needed, which only the Pocket's screen shows. Guessing: one try a second, five per code, 1 in 200 000 per code |
 | The owner's own device, with a malicious website open | Yes (the browser can send requests to 100.x) | No CORS; the origin check refuses requests marked cross-site; writes need the CSRF token, which the other site can't read; `SameSite=Strict` cookies; the Host check stops DNS rebinding; `X-Frame-Options`/`frame-ancestors` stop framing |
 | A paired browser that is lost | Yes | Revoke it in Settings → Connections → Web companion → Paired browsers; the token is useless from then on (only its hash was kept) |
-| A malicious authorised user (the owner or a paired friend) | Yes | An authorised browser can see account names, replace logins and sign out of either service, even in Kids mode. The account API never returns saved passwords or tokens. The browser can read library data and covers and can see the screen outside Settings and first start. Uploads are limited to the destinations above. Overwrites need confirmation. In `ports/`, only installed ports waiting for data can receive files. A port may interpret its own data as code, including Lua or game bytecode. Trust anyone who can upload files as you would someone with access to the file share. |
+| A malicious authorised user (the owner or a paired friend) | Yes | An authorised browser can see account names, replace logins and sign out of any service, even in Kids mode. The account API never returns saved passwords or tokens. The browser can read library data and covers and can see the screen outside Settings and first start. Uploads are limited to the destinations above. Overwrites need confirmation. In `ports/`, only installed ports waiting for data can receive files. A port may interpret its own data as code, including Lua or game bytecode. Trust anyone who can upload files as you would someone with access to the file share. |
 | Someone using the owner's Tailscale account on another device (family, a server added with the owner's key) | Yes | With "Your Tailscale devices" Open, nothing: the trust unit is the account (the manual says so). Code makes every browser pair, and revoking then locks a device out |
-| A slow or flooding client | Yes, on either network | Three workers share a queue of 24. The server allows 15 seconds for request headers and returns `503` when the queue is full. Only one worker at a time may check a sign-in. Other sign-ins get `429` immediately. Sign-out needs no service request. Workers run at low priority to keep games and menus responsive. |
+| A slow or flooding client | Yes, on either network | Three workers share a queue of 24. The server allows 15 seconds for request headers and returns `503` when the queue is full. RetroAchievements and ScreenScraper share one sign-in worker. RomM has its own pairing worker. Other sign-ins get `429` immediately. Sign-out needs no service request. Workers run at low priority to keep games and menus responsive. |
 
 ### Security self-review (2026-10-23)
 
@@ -322,6 +359,10 @@ Done endpoint by endpoint against the code above, with a test for each property 
 - **Edits** (`/api/game/*`, `/api/stickers/*`, `/api/shelves/*`): CSRF; values typed and bounded by `library_meta`
   (note and sticker lengths) and `curator::prefs` (shelf names); applied on the UI thread through the App's own
   functions, so the files are never written by two threads.
+- **`/api/lens*`** (`lens.rs`): counting reads a snapshot the UI thread publishes (`CuratorShare`), one count at a time; a
+  second gets `429`. A save is written on the UI thread after it has checked `gen` and the shelf's `ref` again, so a library
+  or shelf that changed meanwhile answers `409` with a `code` and nothing is written. `once` is the page's random mark for one
+  press: the same mark never saves twice, also when the answer was lost. Filters are bounded in number and length.
 
 Changed in this review: the "Also on Wi-Fi" option was removed (the companion listens only on Tailscale); the origin
 check covers every `/api/` request; the upload check became a `POST`; pairing tries are serialized across

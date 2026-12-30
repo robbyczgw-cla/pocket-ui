@@ -112,6 +112,7 @@ fn read_if(data_dir: &Path, key: &Key, fits: impl Fn(&Key) -> bool) -> Result<(V
         return Err(stale_reason(&found, key));
     }
     let mut systems: Vec<System> = serde_json::from_reader(r).map_err(|e| format!("damaged ({e})"))?;
+    library::drop_media(&mut systems);
     library::learn_names(&systems);
     // The names chosen since the list was written (Settings → Look → Cozy extras).
     library::name_region_pairs(&mut systems);
@@ -592,6 +593,23 @@ pub fn forget_dir_scans(data_dir: &Path) {
     }
 }
 
+/// The scans of `dir` in memory, taken now. Called later, they are back as if made at that moment, with what they found
+/// then: a folder whose time didn't move. What other tests did to the shared memory in between doesn't matter.
+#[cfg(test)]
+pub(crate) fn remember_as_unchanged(dir: &Path) -> impl FnOnce() {
+    let store = dir_store().lock().unwrap_or_else(|e| e.into_inner());
+    let kept: Vec<(DirCacheKey, DirCacheEntry)> = store.entries.iter().filter(|(k, _)| k.dir == dir).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let dir = dir.to_path_buf();
+    move || {
+        let mut store = dir_store().lock().unwrap_or_else(|e| e.into_inner());
+        for (key, mut entry) in kept {
+            entry.stamp.root = EntryStamp::of(&dir).unwrap();
+            (entry.stamp.scanned_at_secs, entry.stamp.scanned_at_ns) = DirTreeStamp::now_unix();
+            store.entries.insert(key, entry);
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn clear_dir_scan_memory() {
     let mut store = dir_store().lock().unwrap_or_else(|e| e.into_inner());
@@ -716,6 +734,31 @@ mod tests {
         let text = std::fs::read_to_string(path(&f.data())).unwrap();
         let first: Key = serde_json::from_str(text.lines().next().unwrap()).unwrap();
         assert_eq!(first, key);
+    }
+
+    /// A list kept before films and music were Pocket Media's has them as games: the first frame must not show them, from
+    /// this version's cache or an earlier one's, and reading the folders again finds nothing to change on the shelf.
+    #[test]
+    fn a_list_kept_with_films_as_games_comes_back_without_them() {
+        let f = Fixture::new("films");
+        let key = Key::now(&f.es()).unwrap();
+        let clean = library::load(&f.es()).unwrap();
+        let mut old = clean.clone();
+        let film = |rel: &str| Game { path: f.dir.join("roms").join(rel), name: "A film".into(), ..clean[0].games[0].clone() };
+        old[0].games.push(film("Videos/gba/x.gba"));
+        for (name, rel) in [("mplayer", "elsewhere/x.mkv"), ("psx", "Videos/psx/Disc.cue"), ("snes", "music/y.sfc")] {
+            old.push(System { name: name.into(), games: vec![film(rel)], ..clean[0].clone() });
+        }
+        // A console's own folder called Music is no music.
+        let mut kept = clean.clone();
+        for list in [&mut old, &mut kept] {
+            list[0].games.push(film("gba/Music/Song Maker.gba"));
+        }
+        for app in [key.app.clone(), "0.0.1".to_string()] {
+            write(&f.data(), &Key { app: app.clone(), ..key.clone() }, &old).unwrap();
+            let Ok(Start::Cached { systems, .. }) = start(&f.data(), &f.es()) else { panic!("{app}: the kept list is good for the first frame") };
+            assert_eq!(systems, kept, "{app}");
+        }
     }
 
     #[test]

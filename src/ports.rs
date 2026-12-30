@@ -1044,6 +1044,17 @@ mod tests {
     use super::*;
     use crate::testutil::TestDir;
 
+    /// PortMaster is offered only where a game from it could start.
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn offered_per_host() {
+        crate::hosts::check_hosts(|h| {
+            assert!(offered(), "{h}");
+            assert_eq!(baseos_standalone(), h == "baseos");
+            assert_eq!(card_standalone(), matches!(h, "baseos" | "brick-card"));
+        });
+    }
+
     #[test]
     fn trimui_catalog_does_not_offer_games_without_their_controls_or_graphics() {
         let entries = [

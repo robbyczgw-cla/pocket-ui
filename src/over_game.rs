@@ -140,13 +140,16 @@ pub fn from_curator(pixel_path: bool, pixel_live: bool) -> Option<Level> {
 
 /// pocket-ui's start: moves Settings → Curator → "Pixel Path over every game" into Settings → Over the game, once
 /// (a level chosen there already stays). Writes settings.json first, then curator.json without the old switch, so a
-/// stop in between only does it again. True when it moved something.
+/// stop in between only does it again. While settings.json can't be saved the level holds for this run only, and the old
+/// switch stays for the next start. True when it moved something.
 pub fn adopt_curator(data_dir: &std::path::Path, settings: &mut crate::settings::Settings, prefs: &mut crate::curator::prefs::Prefs) -> bool {
     let Some(level) = from_curator(prefs.pixel_path, prefs.pixel_live) else { return false };
     if settings.over_game == Level::Off {
         settings.over_game = level;
     }
-    settings.save(data_dir);
+    if !settings.save(data_dir) {
+        return false;
+    }
     prefs.pixel_live = false;
     prefs.save(data_dir);
     true
@@ -257,5 +260,26 @@ mod tests {
         let (mut s, mut p) = (Settings { over_game: Level::Fps, ..Settings::load(&d) }, Prefs::load(&d));
         assert!(adopt_curator(&d, &mut s, &mut p));
         assert_eq!(crate::settings::over_game(&d), Level::Fps);
+    }
+
+    /// settings.json can't be saved: the old switch stays where it was, also through a shelf saved in the same run, and the
+    /// next start moves it.
+    #[test]
+    fn the_curator_switch_stays_until_settings_took_the_level_over() {
+        use crate::curator::prefs::Prefs;
+        use crate::settings::Settings;
+        let d = TestDir::new("over-game-refused");
+        std::fs::write(d.join("curator.json"), br#"{"pixel_path": true, "pixel_live": true}"#).unwrap();
+        std::fs::write(d.join("settings.json"), br#"{"onboarded": true}"#).unwrap();
+        crate::fsutil::card_refuses(&d.join("settings.json"), libc::ENOSPC);
+        let (mut s, mut p) = (Settings::load(&d), Prefs::load(&d));
+        assert!(!adopt_curator(&d, &mut s, &mut p));
+        assert_eq!(s.over_game, Level::PixelPath, "it holds for this run");
+        p.edit(&d, |p| p.add_shelf("Racing", Default::default())).unwrap();
+        crate::fsutil::card_works_again(&d.join("settings.json"));
+        let (mut s, mut p) = (Settings::load(&d), Prefs::load(&d));
+        assert_eq!((s.over_game, p.pixel_live, p.shelves.len()), (Level::Off, true, 1), "the choice is still there");
+        assert!(adopt_curator(&d, &mut s, &mut p));
+        assert_eq!((crate::settings::over_game(&d), Prefs::load(&d).pixel_live), (Level::PixelPath, false));
     }
 }

@@ -45,6 +45,28 @@ fn paint_heart(c: &mut Canvas, x: i32, y: i32, k: i32, fill: u8, full_col: u32, 
     }
 }
 
+/// How large a card's rows are: on a box's back a size under its headline and drawn close, alone on the screen in the
+/// headline's size, with the bars, marks and gaps grown to match.
+#[derive(Clone, Copy, PartialEq)]
+struct Rows {
+    px: u32,
+    alone: bool,
+}
+
+impl Rows {
+    const BACK: Rows = Rows { px: 24, alone: false };
+
+    /// A mark, bar or gap of `v` pixels on a box's back.
+    fn at(self, v: i32) -> i32 {
+        if self.alone { (v * type_scale::px(self.px) as i32 / 20).max(v) } else { v }
+    }
+
+    /// Rows of label and value pairs a card has at most.
+    fn stat_rows(self) -> usize {
+        if self.alone { 4 } else { 2 }
+    }
+}
+
 /// Computes the vertical height of each section so the card plate can be drawn at its exact size first.
 fn section_height(
     text: &mut Text,
@@ -52,10 +74,11 @@ fn section_height(
     art: Option<&Art>,
     inner_w: i32,
     k: i32,
+    rows: Rows,
     used_team_art: bool,
     used_badge_art: bool,
 ) -> i32 {
-    let body24 = type_scale::line(24, 6);
+    let body24 = type_scale::line(rows.px, 6);
     match sec {
         CardSection::Party(members) => {
             if members.is_empty() {
@@ -70,17 +93,17 @@ fn section_height(
                     }
                 }
             }
-            let two_col = inner_w >= type_scale::wide(340, 24) && members.len() > 1;
+            let two_col = inner_w >= type_scale::wide(340, rows.px) && members.len() > 1;
             let shown = if two_col { members.len().min(6) } else { members.len().min(4) };
-            let rows = if two_col { shown.div_ceil(2) } else { shown } as i32;
-            h + rows * body24
+            let lines = if two_col { shown.div_ceil(2) } else { shown } as i32;
+            h + lines * body24
         }
         CardSection::Hearts { max_hearts, .. } => {
             let count = (*max_hearts).clamp(1, 20) as i32;
             let per_row = count.min(10);
-            let hk = heart_scale(inner_w, per_row, k);
-            let rows = if count > 10 { 2 } else { 1 };
-            rows * (8 * hk) + (rows - 1) * (3 * hk)
+            let hk = heart_scale(inner_w, per_row, k, rows);
+            let lines = if count > 10 { 2 } else { 1 };
+            lines * (8 * hk) + (lines - 1) * (3 * hk)
         }
         CardSection::Checklist { title, items, style } => {
             if !used_badge_art {
@@ -93,30 +116,29 @@ fn section_height(
             if items.is_empty() {
                 return 0;
             }
-            let chip_h = checklist_chip_size(inner_w, items.len(), *style, k).1;
+            let chip_h = checklist_chip_size(inner_w, items.len(), *style, k, rows).1;
             let title_h = title.map_or(0, |t| {
-                let tw = text.width(Face::Body, 24, t);
-                let pips_w = checklist_row_width(inner_w, items.len(), *style, k);
-                if tw + 12 + pips_w <= inner_w { 0 } else { body24 }
+                let tw = text.width(Face::Body, rows.px, t);
+                let pips_w = checklist_row_width(inner_w, items.len(), *style, k, rows);
+                if tw + rows.at(12) + pips_w <= inner_w { 0 } else { body24 }
             });
             title_h + chip_h
         }
         CardSection::ProgressBar { .. } => {
-            let bar_h = (5 * k).clamp(8, 16);
+            let bar_h = rows.at((5 * k).clamp(8, 16));
             body24.max(bar_h + 4)
         }
         CardSection::Stats(pairs) => {
             if pairs.is_empty() {
                 return 0;
             }
-            let rows = layout_stat_rows(text, pairs, inner_w).len() as i32;
-            rows * body24
+            layout_stat_rows(text, pairs, inner_w, rows).len() as i32 * body24
         }
     }
 }
 
-fn heart_scale(inner_w: i32, per_row: i32, k: i32) -> i32 {
-    let want = k.clamp(1, 3);
+fn heart_scale(inner_w: i32, per_row: i32, k: i32, rows: Rows) -> i32 {
+    let want = rows.at(k.clamp(1, 3));
     for cand in (1..=want).rev() {
         let cell = 9 * cand + 2 * cand;
         if per_row * cell - 2 * cand <= inner_w {
@@ -126,29 +148,30 @@ fn heart_scale(inner_w: i32, per_row: i32, k: i32) -> i32 {
     1
 }
 
-fn checklist_chip_size(inner_w: i32, count: usize, style: CheckStyle, k: i32) -> (i32, i32) {
+fn checklist_chip_size(inner_w: i32, count: usize, style: CheckStyle, k: i32, rows: Rows) -> (i32, i32) {
     let n = (count as i32).max(1);
     let base = match style {
         CheckStyle::Switches => (11 * k).clamp(14, 28),
         CheckStyle::Medallions => (10 * k).clamp(13, 24),
         CheckStyle::Badges | CheckStyle::Marks => (9 * k).clamp(11, 22),
     };
-    let gap = (3 * k).clamp(3, 8);
+    let base = rows.at(base);
+    let gap = rows.at((3 * k).clamp(3, 8));
     let max_chip = ((inner_w - (n - 1) * gap) / n).clamp(6, base);
     (max_chip, max_chip)
 }
 
-fn checklist_row_width(inner_w: i32, count: usize, style: CheckStyle, k: i32) -> i32 {
+fn checklist_row_width(inner_w: i32, count: usize, style: CheckStyle, k: i32, rows: Rows) -> i32 {
     let n = (count as i32).max(1);
-    let (cw, _) = checklist_chip_size(inner_w, count, style, k);
-    let gap = (3 * k).clamp(3, 8);
+    let (cw, _) = checklist_chip_size(inner_w, count, style, k, rows);
+    let gap = rows.at((3 * k).clamp(3, 8));
     n * cw + (n - 1) * gap
 }
 
-/// Groups `(label, value)` stat pairs into at most 2 non-overlapping rows within `inner_w`.
-fn layout_stat_rows(text: &mut Text, pairs: &[(&'static str, String)], inner_w: i32) -> Vec<Vec<(String, String, i32)>> {
-    let gap = 18;
-    let mut rows: Vec<Vec<(String, String, i32)>> = Vec::new();
+/// Groups `(label, value)` stat pairs into at most [`Rows::stat_rows`] non-overlapping rows within `inner_w`.
+fn layout_stat_rows(text: &mut Text, pairs: &[(&'static str, String)], inner_w: i32, rows: Rows) -> Vec<Vec<(String, String, i32)>> {
+    let gap = rows.at(18);
+    let mut out: Vec<Vec<(String, String, i32)>> = Vec::new();
     let mut cur: Vec<(String, String, i32)> = Vec::new();
     let mut cur_w = 0;
     for (k, v) in pairs {
@@ -161,13 +184,13 @@ fn layout_stat_rows(text: &mut Text, pairs: &[(&'static str, String)], inner_w: 
         } else {
             v.clone()
         };
-        let kw = text.width_plain(Face::Body, 24, &tr_k);
-        let vw = text.width_plain(Face::Body, 24, &tr_v);
-        let item_w = (kw + stat_gap() + vw).min(inner_w);
+        let kw = text.width_plain(Face::Body, rows.px, &tr_k);
+        let vw = text.width_plain(Face::Body, rows.px, &tr_v);
+        let item_w = (kw + stat_gap(rows) + vw).min(inner_w);
         let need = if cur.is_empty() { item_w } else { gap + item_w };
         if !cur.is_empty() && cur_w + need > inner_w {
-            rows.push(std::mem::take(&mut cur));
-            if rows.len() >= 2 {
+            out.push(std::mem::take(&mut cur));
+            if out.len() >= rows.stat_rows() {
                 break;
             }
             cur_w = 0;
@@ -175,10 +198,10 @@ fn layout_stat_rows(text: &mut Text, pairs: &[(&'static str, String)], inner_w: 
         cur_w += if cur.is_empty() { item_w } else { gap + item_w };
         cur.push((tr_k, tr_v, item_w));
     }
-    if !cur.is_empty() && rows.len() < 2 {
-        rows.push(cur);
+    if !cur.is_empty() && out.len() < rows.stat_rows() {
+        out.push(cur);
     }
-    rows
+    out
 }
 
 /// Paints `card` at `(x, top)` across `w` pixels on a box back; returns the Y coordinate where
@@ -192,11 +215,12 @@ pub fn paint_card(
     (x, top, w): (i32, i32, i32),
     (ink, soft, paper): (u32, u32, u32),
 ) -> i32 {
-    paint_at(c, text, card, art, (x, w), (ink, soft, paper), |_, _, _| top)
+    paint_at(c, text, card, art, (x, w), (ink, soft, paper), None, |_, _, _| top)
 }
 
 /// The loose save insert uses the same measured card as a generated back.
-/// Centre it above the hint bar and keep its title and values at native resolution.
+/// Centre it above the hint bar and keep its title and values at native resolution. It has the screen to itself, so its rows
+/// are as large as its headline and spread over a part of the free height.
 pub fn paint_insert(c: &mut Canvas, text: &mut Text, card: &ProgressCard, art: Option<&Art>, title: &str) {
     let p = crate::palette::pal();
     c.clear(p.void);
@@ -205,8 +229,9 @@ pub fn paint_insert(c: &mut Canvas, text: &mut Text, card: &ProgressCard, art: O
     let gap = type_scale::line(24, 8) / 2;
     let band = type_scale::line(36, 28);
     let soft = mix(p.chalk, p.spine, 60);
-    paint_at(c, text, card, art, (x, w), (p.chalk, soft, p.spine), |c, text, height| {
-        let y = ((crate::kit::content_bottom(c.h) - height - band - gap) / 2).max(0);
+    let room = crate::kit::content_bottom(c.h) - band - gap;
+    paint_at(c, text, card, art, (x, w), (p.chalk, soft, p.spine), Some(room), |c, text, height| {
+        let y = ((room - height) / 2).max(0);
         if crate::retro::on() {
             crate::retro::plain_bar(c, x, y, w, band, p.select);
         } else {
@@ -222,6 +247,72 @@ pub fn paint_insert(c: &mut Canvas, text: &mut Text, card: &ProgressCard, art: O
     });
 }
 
+/// A card's lines and sections measured in a width, before anything is painted.
+struct Measured {
+    pad: i32,
+    sec_gap: i32,
+    head_lines: Vec<String>,
+    slot_text: Option<String>,
+    show_slot: bool,
+    sec_heights: Vec<i32>,
+    extra_art_h: i32,
+    /// Everything but the paddings and the gaps over the sections.
+    content_h: i32,
+}
+
+impl Measured {
+    /// The sections with something to show, the game's own art under them counted as one.
+    fn sections(&self) -> i32 {
+        self.sec_heights.iter().filter(|&&h| h > 0).count() as i32 + (self.extra_art_h > 0) as i32
+    }
+
+    fn height(&self) -> i32 {
+        2 * self.pad + self.content_h + self.sections() * self.sec_gap
+    }
+
+    fn of(text: &mut Text, card: &ProgressCard, art: Option<&Art>, w: i32, rows: Rows) -> Measured {
+        let pad = rows.at((w / 32).clamp(8, 16));
+        let inner_w = (w - 2 * pad).max(40);
+        let k = case_knows_art::scale();
+        let line28 = type_scale::line(28, 6);
+        let sec_gap = if rows.alone { pad * 2 / 3 } else { (pad * 2 / 3).clamp(6, 12) };
+
+        // Prepare header lines (with optional quiet slot label on line 1 when room allows).
+        let headline = card.header_line();
+        let slot_text = card.slot_label.as_deref().map(crate::i18n::tr);
+        let slot_w = slot_text.as_deref().map_or(0, |s| text.width_plain(Face::Body, rows.px, s) + 12);
+        let show_slot = slot_w > 0 && inner_w - slot_w >= type_scale::wide(160, 28);
+        let head_w = if show_slot { inner_w - slot_w } else { inner_w };
+        let head_lines = crate::case_knows_read::lines(text, Face::Body, 28, &headline, head_w);
+
+        // Measure total card height before painting so the recessed plate and border frame it cleanly.
+        let mut content_h = (head_lines.len() as i32).max(1) * line28;
+        let mut used_team_art = false;
+        let mut used_badge_art = false;
+        let mut sec_heights = Vec::with_capacity(card.sections.len());
+        for sec in &card.sections {
+            let sh = section_height(text, sec, art, inner_w, k, rows, used_team_art, used_badge_art);
+            if matches!(sec, CardSection::Party(_)) && art.is_some_and(|a| !a.team.is_empty()) {
+                used_team_art = true;
+            }
+            if matches!(sec, CardSection::Checklist { .. }) && art.is_some_and(|a| !a.badges.is_empty()) {
+                used_badge_art = true;
+            }
+            content_h += sh;
+            sec_heights.push(sh);
+        }
+        // If ROM art was provided for a card without Party/Checklist sections, show it cleanly underneath.
+        let extra_art = art.filter(|a| (!used_team_art && !a.team.is_empty()) || (!used_badge_art && !a.badges.is_empty()));
+        let extra_art_h = extra_art.map_or(0, |a| {
+            let team_h = if !used_team_art { a.team.iter().map(|p| case_knows_art::bounds(p).3).max().unwrap_or(0) * k } else { 0 };
+            let badge_h = if !used_badge_art { a.badges.iter().map(|(p, _)| p.h as i32).max().unwrap_or(0) * k } else { 0 };
+            team_h.max(badge_h) + if a.plate && !used_badge_art { 6 * k } else { 0 }
+        });
+        content_h += extra_art_h;
+        Measured { pad, sec_gap, head_lines, slot_text, show_slot, sec_heights, extra_art_h, content_h }
+    }
+}
+
 fn paint_at(
     c: &mut Canvas,
     text: &mut Text,
@@ -229,57 +320,34 @@ fn paint_at(
     art: Option<&Art>,
     (x, w): (i32, i32),
     (ink, soft, paper): (u32, u32, u32),
+    alone: Option<i32>,
     place: impl FnOnce(&mut Canvas, &mut Text, i32) -> i32,
 ) -> i32 {
     if w < 80 {
         return place(c, text, 0);
     }
-    let pad = (w / 32).clamp(8, 16);
+    // Alone in `room` pixels of height: as large as the headline, a size smaller where that is too high.
+    let rows = match alone {
+        Some(room) => {
+            let large = Rows { px: 28, alone: true };
+            if Measured::of(text, card, art, w, large).height() <= room { large } else { Rows { px: 24, alone: true } }
+        }
+        None => Rows::BACK,
+    };
+    let mut m = Measured::of(text, card, art, w, rows);
+    if let Some(room) = alone {
+        // Half of the free height goes between the sections, up to one more line each; the rest stays round the card.
+        let gaps = m.sections() + 1;
+        m.sec_gap += ((room - m.height()) / 2 / gaps).clamp(0, type_scale::line(28, 6));
+    }
+    let card_h = m.height();
+    let Measured { pad, sec_gap, head_lines, slot_text, show_slot, sec_heights, extra_art_h, .. } = m;
     let inner_x = x + pad;
     let inner_w = (w - 2 * pad).max(40);
     let k = case_knows_art::scale();
     let line28 = type_scale::line(28, 6);
-    let body24 = type_scale::line(24, 6);
-    let sec_gap = (pad * 2 / 3).clamp(6, 12);
-
-    // Prepare header lines (with optional quiet slot label on line 1 when room allows).
-    let headline = card.header_line();
-    let slot_text = card.slot_label.as_deref().map(crate::i18n::tr);
-    let slot_w = slot_text.as_deref().map_or(0, |s| text.width_plain(Face::Body, 24, s) + 12);
-    let show_slot = slot_w > 0 && inner_w - slot_w >= type_scale::wide(160, 28);
-    let head_w = if show_slot { inner_w - slot_w } else { inner_w };
-    let head_lines = crate::case_knows_read::lines(text, Face::Body, 28, &headline, head_w);
-
-    // Measure total card height before painting so the recessed plate and border frame it cleanly.
-    let mut content_h = (head_lines.len() as i32).max(1) * line28;
-    let mut used_team_art = false;
-    let mut used_badge_art = false;
-    let mut sec_heights = Vec::with_capacity(card.sections.len());
-    for sec in &card.sections {
-        let sh = section_height(text, sec, art, inner_w, k, used_team_art, used_badge_art);
-        if matches!(sec, CardSection::Party(_)) && art.is_some_and(|a| !a.team.is_empty()) {
-            used_team_art = true;
-        }
-        if matches!(sec, CardSection::Checklist { .. }) && art.is_some_and(|a| !a.badges.is_empty()) {
-            used_badge_art = true;
-        }
-        if sh > 0 {
-            content_h += sec_gap + sh;
-        }
-        sec_heights.push(sh);
-    }
-    // If ROM art was provided for a card without Party/Checklist sections, show it cleanly underneath.
-    let extra_art = art.filter(|a| (!used_team_art && !a.team.is_empty()) || (!used_badge_art && !a.badges.is_empty()));
-    let extra_art_h = extra_art.map_or(0, |a| {
-        let team_h = if !used_team_art { a.team.iter().map(|p| case_knows_art::bounds(p).3).max().unwrap_or(0) * k } else { 0 };
-        let badge_h = if !used_badge_art { a.badges.iter().map(|(p, _)| p.h as i32).max().unwrap_or(0) * k } else { 0 };
-        team_h.max(badge_h) + if a.plate && !used_badge_art { 6 * k } else { 0 }
-    });
-    if extra_art_h > 0 {
-        content_h += sec_gap + extra_art_h;
-    }
-
-    let card_h = pad + content_h + pad;
+    let body24 = type_scale::line(rows.px, 6);
+    let extra_art = art.filter(|_| extra_art_h > 0);
     let top = place(c, text, card_h);
     let plate = mix(paper, 0x0000_0000, 48);
     let border = mix(paper, ink, 56);
@@ -295,14 +363,14 @@ fn paint_at(
     // Paint headline and optional slot tag.
     let mut y = top + pad;
     let base28 = (type_scale::px(28) as i32 * 4 / 5).max(12);
-    let base24 = (type_scale::px(24) as i32 * 4 / 5).max(10);
+    let base24 = (type_scale::px(rows.px) as i32 * 4 / 5).max(10);
     for (i, hl) in head_lines.iter().enumerate() {
         let ly = y + base28;
         text.draw_name(c, Face::Body, 28, inner_x, ly, ink, hl);
         if i == 0 && show_slot {
             if let Some(slot) = &slot_text {
-                let sw = text.width_plain(Face::Body, 24, slot);
-                text.draw_name(c, Face::Body, 24, inner_x + inner_w - sw, ly, soft, slot);
+                let sw = text.width_plain(Face::Body, rows.px, slot);
+                text.draw_name(c, Face::Body, rows.px, inner_x + inner_w - sw, ly, soft, slot);
             }
         }
         y += line28;
@@ -333,10 +401,10 @@ fn paint_at(
                         painted_team_art = true;
                     }
                 }
-                paint_party(c, text, members, (inner_x, py, inner_w), body24, base24, (ink, soft, plate));
+                paint_party(c, text, members, (inner_x, py, inner_w), rows, body24, base24, (ink, soft, plate));
             }
             CardSection::Hearts { current_quarters, max_hearts, .. } => {
-                paint_hearts_row(c, *current_quarters, *max_hearts, (inner_x, y, inner_w), k, plate, soft);
+                paint_hearts_row(c, *current_quarters, *max_hearts, (inner_x, y, inner_w), k, rows, plate, soft);
             }
             CardSection::Checklist { title, items, style } => {
                 if !painted_badge_art {
@@ -348,13 +416,13 @@ fn paint_at(
                         continue;
                     }
                 }
-                paint_checklist(c, text, *title, items, *style, (inner_x, y, inner_w), k, body24, base24, (ink, soft, plate));
+                paint_checklist(c, text, *title, items, *style, (inner_x, y, inner_w), k, rows, body24, base24, (ink, soft, plate));
             }
             CardSection::ProgressBar { label, done, of, detail } => {
-                paint_progress_bar(c, text, label, *done, *of, detail.as_deref(), (inner_x, y, inner_w), k, sh, base24, (ink, soft, plate));
+                paint_progress_bar(c, text, label, *done, *of, detail.as_deref(), (inner_x, y, inner_w), k, rows, sh, base24, (ink, soft, plate));
             }
             CardSection::Stats(pairs) => {
-                paint_stats(c, text, pairs, (inner_x, y, inner_w), body24, base24, (ink, soft));
+                paint_stats(c, text, pairs, (inner_x, y, inner_w), rows, body24, base24, (ink, soft));
             }
         }
         y += sh;
@@ -379,25 +447,26 @@ fn paint_party(
     text: &mut Text,
     members: &[PartyMember],
     (x, y, w): (i32, i32, i32),
+    rows: Rows,
     row_h: i32,
     base24: i32,
     (ink, soft, plate): (u32, u32, u32),
 ) {
-    let two_col = w >= type_scale::wide(340, 24) && members.len() > 1;
+    let two_col = w >= type_scale::wide(340, rows.px) && members.len() > 1;
     let col_gap = (w / 24).clamp(12, 26);
     let col_w = if two_col { (w - col_gap) / 2 } else { w };
     let limit = if two_col { 6 } else { 4 };
     let shown = members.len().min(limit);
-    let rows = if two_col { shown.div_ceil(2) } else { shown } as i32;
-    if two_col && rows > 0 {
+    let lines = if two_col { shown.div_ceil(2) } else { shown } as i32;
+    if two_col && lines > 0 {
         let div_x = x + col_w + col_gap / 2;
-        c.rect(div_x, y + 2, 1, (rows * row_h - 6).max(8), mix(plate, ink, 34));
+        c.rect(div_x, y + 2, 1, (lines * row_h - 6).max(8), mix(plate, ink, 34));
     }
     let show_hp = members.iter().take(limit).filter(|m| !m.is_egg).all(|m| {
         let Some((cur, max)) = m.hp else { return true };
         let lvl = crate::i18n::tr(&format!("Lv. {}", m.level));
         let suffix = format!("{lvl} · {cur}/{max}");
-        text.width_plain(Face::Body, 24, &m.name) + 10 + text.width_plain(Face::Body, 24, &suffix) <= col_w
+        text.width_plain(Face::Body, rows.px, &m.name) + 10 + text.width_plain(Face::Body, rows.px, &suffix) <= col_w
     });
     for (idx, m) in members.iter().take(limit).enumerate() {
         let col = if two_col { (idx % 2) as i32 } else { 0 };
@@ -405,8 +474,8 @@ fn paint_party(
         let cx = x + col * (col_w + col_gap);
         let cy = y + row * row_h + base24;
         if m.is_egg {
-            let egg = text.fit(Face::Body, 24, "Egg", col_w);
-            text.draw(c, Face::Body, 24, cx, cy, soft, &egg);
+            let egg = text.fit(Face::Body, rows.px, "Egg", col_w);
+            text.draw(c, Face::Body, rows.px, cx, cy, soft, &egg);
             continue;
         }
         let lvl = crate::i18n::tr(&format!("Lv. {}", m.level));
@@ -414,15 +483,15 @@ fn paint_party(
             (true, Some((cur, max))) => format!("{lvl} · {cur}/{max}"),
             _ => lvl,
         };
-        let sw = text.width_plain(Face::Body, 24, &suffix);
+        let sw = text.width_plain(Face::Body, rows.px, &suffix);
         if sw + 12 < col_w {
             let name_w = col_w - sw - 6;
-            let fitted = text.fit_name(Face::Body, 24, &m.name, name_w);
-            text.draw_name(c, Face::Body, 24, cx, cy, ink, &fitted);
-            text.draw_name(c, Face::Body, 24, cx + col_w - sw, cy, soft, &suffix);
+            let fitted = text.fit_name(Face::Body, rows.px, &m.name, name_w);
+            text.draw_name(c, Face::Body, rows.px, cx, cy, ink, &fitted);
+            text.draw_name(c, Face::Body, rows.px, cx + col_w - sw, cy, soft, &suffix);
         } else {
-            let combined = text.fit_name(Face::Body, 24, &format!("{} {suffix}", m.name), col_w);
-            text.draw_name(c, Face::Body, 24, cx, cy, ink, &combined);
+            let combined = text.fit_name(Face::Body, rows.px, &format!("{} {suffix}", m.name), col_w);
+            text.draw_name(c, Face::Body, rows.px, cx, cy, ink, &combined);
         }
     }
 }
@@ -433,12 +502,13 @@ fn paint_hearts_row(
     max_hearts: u8,
     (x, y, w): (i32, i32, i32),
     k: i32,
+    rows: Rows,
     plate: u32,
     soft: u32,
 ) {
     let count = max_hearts.clamp(1, 20) as i32;
     let per_row = count.min(10);
-    let hk = heart_scale(w, per_row, k);
+    let hk = heart_scale(w, per_row, k, rows);
     let step_x = 11 * hk;
     let step_y = 11 * hk;
     let full_col = 0xE048_58;
@@ -464,22 +534,23 @@ fn paint_checklist(
     style: CheckStyle,
     (x, y, w): (i32, i32, i32),
     k: i32,
+    rows: Rows,
     row_h: i32,
     base24: i32,
     (ink, soft, plate): (u32, u32, u32),
 ) {
-    let (cw, ch) = checklist_chip_size(w, items.len(), style, k);
-    let gap = (3 * k).clamp(3, 8);
-    let pips_w = checklist_row_width(w, items.len(), style, k);
+    let (cw, ch) = checklist_chip_size(w, items.len(), style, k, rows);
+    let gap = rows.at((3 * k).clamp(3, 8));
+    let pips_w = checklist_row_width(w, items.len(), style, k, rows);
     let (mut px, py) = match title {
         Some(t) => {
-            let tw = text.width(Face::Body, 24, t);
-            if tw + 12 + pips_w <= w {
-                text.draw(c, Face::Body, 24, x, y + (ch + base24) / 2 - base24 / 6, soft, t);
-                (x + tw + 12, y)
+            let tw = text.width(Face::Body, rows.px, t);
+            if tw + rows.at(12) + pips_w <= w {
+                text.draw(c, Face::Body, rows.px, x, y + (ch + base24) / 2 - base24 / 6, soft, t);
+                (x + tw + rows.at(12), y)
             } else {
-                let fitted = text.fit(Face::Body, 24, t, w);
-                text.draw(c, Face::Body, 24, x, y + base24, soft, &fitted);
+                let fitted = text.fit(Face::Body, rows.px, t, w);
+                text.draw(c, Face::Body, rows.px, x, y + base24, soft, &fitted);
                 (x, y + row_h)
             }
         }
@@ -527,6 +598,7 @@ fn paint_progress_bar(
     detail: Option<&str>,
     (x, y, w): (i32, i32, i32),
     k: i32,
+    rows: Rows,
     row_h: i32,
     base24: i32,
     (ink, soft, plate): (u32, u32, u32),
@@ -536,21 +608,21 @@ fn paint_progress_bar(
         None if of == 100 => format!("{done}%"),
         None => format!("{done}/{of}"),
     };
-    let value = text.fit_name(Face::Body, 24, &raw_value, w);
-    let vw = text.width_plain(Face::Body, 24, &value);
+    let value = text.fit_name(Face::Body, rows.px, &raw_value, w);
+    let vw = text.width_plain(Face::Body, rows.px, &value);
     let lbl = crate::i18n::tr(label);
-    let lw = text.width_plain(Face::Body, 24, &lbl);
+    let lw = text.width_plain(Face::Body, rows.px, &lbl);
     let show_label = lw + vw + 48 <= w;
     let text_y = y + (row_h + base24) / 2 - base24 / 6;
     let bar_x = if show_label {
-        text.draw_name(c, Face::Body, 24, x, text_y, soft, &lbl);
-        x + lw + 10
+        text.draw_name(c, Face::Body, rows.px, x, text_y, soft, &lbl);
+        x + lw + rows.at(10)
     } else {
         x
     };
-    let bar_w = (x + w - vw - 10 - bar_x).max(0);
+    let bar_w = (x + w - vw - rows.at(10) - bar_x).max(0);
     if bar_w >= 24 {
-        let bar_h = (5 * k).clamp(7, 14);
+        let bar_h = rows.at((5 * k).clamp(7, 14));
         let bar_y = y + (row_h - bar_h) / 2;
         let track = mix(plate, soft, 95);
         let r = if crate::retro::on() { 0 } else { bar_h / 2 };
@@ -569,11 +641,11 @@ fn paint_progress_bar(
             }
         }
     }
-    text.draw_name(c, Face::Body, 24, x + w - vw, text_y, ink, &value);
+    text.draw_name(c, Face::Body, rows.px, x + w - vw, text_y, ink, &value);
 }
 
-fn stat_gap() -> i32 {
-    (type_scale::px(24) as i32 / 2).max(8)
+fn stat_gap(rows: Rows) -> i32 {
+    (type_scale::px(rows.px) as i32 / 2).max(8)
 }
 
 fn paint_stats(
@@ -581,13 +653,13 @@ fn paint_stats(
     text: &mut Text,
     pairs: &[(&'static str, String)],
     (x, y, w): (i32, i32, i32),
+    rows: Rows,
     row_h: i32,
     base24: i32,
     (ink, soft): (u32, u32),
 ) {
-    let rows = layout_stat_rows(text, pairs, w);
-    let gap = 18;
-    for (r, row) in rows.iter().enumerate() {
+    let gap = rows.at(18);
+    for (r, row) in layout_stat_rows(text, pairs, w, rows).iter().enumerate() {
         let mut cx = x;
         let cy = y + r as i32 * row_h + base24;
         for (k_tr, v_tr, item_w) in row {
@@ -595,14 +667,14 @@ fn paint_stats(
             if avail < 24 {
                 break;
             }
-            let kw = text.width_plain(Face::Body, 24, k_tr);
-            if kw + stat_gap() + 4 < avail {
-                text.draw_name(c, Face::Body, 24, cx, cy, soft, k_tr);
-                let vf = text.fit_name(Face::Body, 24, v_tr, avail - kw - stat_gap());
-                text.draw_name(c, Face::Body, 24, cx + kw + stat_gap(), cy, ink, &vf);
+            let kw = text.width_plain(Face::Body, rows.px, k_tr);
+            if kw + stat_gap(rows) + 4 < avail {
+                text.draw_name(c, Face::Body, rows.px, cx, cy, soft, k_tr);
+                let vf = text.fit_name(Face::Body, rows.px, v_tr, avail - kw - stat_gap(rows));
+                text.draw_name(c, Face::Body, rows.px, cx + kw + stat_gap(rows), cy, ink, &vf);
             } else {
-                let both = text.fit_name(Face::Body, 24, &format!("{k_tr} {v_tr}"), avail);
-                text.draw_name(c, Face::Body, 24, cx, cy, ink, &both);
+                let both = text.fit_name(Face::Body, rows.px, &format!("{k_tr} {v_tr}"), avail);
+                text.draw_name(c, Face::Body, rows.px, cx, cy, ink, &both);
             }
             cx += *item_w + gap;
         }

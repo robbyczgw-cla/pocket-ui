@@ -2,18 +2,16 @@
 //! left options that only a new start applies: the game saves this moment, ends, and starts again on it. The same steps
 //! as for the big emulators' Options (`begin_reapply`, `emu_settings::Restart`); only the save is pocket-core's own.
 
-use std::time::{Duration, Instant};
-
 use pocket_ui::core_reload;
-use pocket_ui::exit_receipt;
-use pocket_ui::quit::{self, Escalation, How};
+use pocket_ui::exit_receipt::Again;
 
-use super::{control, emu_settings, App, QuickMenu, Reapply, SaveAction, UserEvent};
+use std::sync::atomic::{AtomicI32, Ordering};
 
-/// How often pocket-core's receipt is looked for.
-const LOOK: Duration = Duration::from_millis(20);
-/// After this the wait ends without an answer: the game was long told to end (`Escalation`), and its end is an event.
-const ANSWER_WITHIN: Duration = Duration::from_secs(120);
+use super::{control, emu_settings, App, QuickMenu, Reapply, SaveAction};
+
+/// The running game that said its core keeps cheats that were switched off (`App::cheats_stay`), by its process group; 0: none.
+/// Its file (`cheats::unclear_in`) says the same, unless there was no room to write it.
+static KEEPS_CHEATS: AtomicI32 = AtomicI32::new(0);
 
 impl App {
     /// The pause menu opened: what the running core started with, before anything is changed.
@@ -41,55 +39,61 @@ impl App {
             return false;
         }
         let (Some(menu), Some(run)) = (self.menu.as_ref(), self.running.as_ref()) else { return false };
-        if menu.quitting || !Self::core_reload_possible(run, menu) || !run.started_with.changed(&core_reload::values(menu.settings.as_ref(), menu.emu.as_ref())) {
+        // Cheats switched off that the core can't let go of (`cheats::STILL_ON`): the same way, on the moment of now. If that
+        // can't be saved, the game stays as it is.
+        let cheats_stay = || menu.cheats.as_ref().is_none_or(|c| c.enabled() == 0) && run.pgid.is_some_and(|g| KEEPS_CHEATS.load(Ordering::Relaxed) == g || pocket_ui::cheats::unclear_in(g));
+        if menu.quitting || !Self::core_reload_possible(run, menu) || !(run.started_with.changed(&core_reload::values(menu.settings.as_ref(), menu.emu.as_ref())) || cheats_stay()) {
             return false;
         }
-        let Some(pgid) = run.pgid else { return false };
         let game = (run.system.clone(), run.name.clone(), run.path.clone());
         if matches!(action, Some(SaveAction::Save)) {
             control::pocket_core(&format!("save {}", menu.slot + 1));
         }
-        let receipt = exit_receipt::file();
-        // This request's receipt only: one a refused power off left can't stand for it.
-        exit_receipt::clear(&receipt);
         if !self.quit_to_relaunch() {
             return false;
         }
         println!("options: a new start applies them, saving {}", game.2.display());
-        if let Some(menu) = self.menu.as_mut() {
-            menu.page = super::Page::Main;
-            menu.quitting = true;
-            menu.applying = true;
-        }
-        self.quit = Some(Escalation::new(Instant::now(), quit::grace(How::Window)));
         let (restart, _) = emu_settings::Restart::start();
-        self.reapply = Some(Reapply { restart, game, from_start: matches!(action, Some(SaveAction::Restart)) });
-        let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
-            let asked = Instant::now();
-            while asked.elapsed() < ANSWER_WITHIN {
-                if let Some(r) = exit_receipt::read_for(&receipt, pgid) {
-                    // A game that ended without its save is `game_exited`'s to tell: there is none to go back to.
-                    if r.saved() || r.alive {
-                        let _ = proxy.send_event(UserEvent::OptionsSaved(r.saved()));
-                    }
-                    return;
-                }
-                std::thread::sleep(LOOK);
-            }
-        });
+        let from_start = matches!(action, Some(SaveAction::Restart)).then_some(Again::Over);
+        self.reapply = Some(Reapply { restart, game, from_start });
         self.request_redraw();
         true
     }
 
-    /// The game ended (`game_exited`): the new start that was asked for, when its moment is on the card. The end can be here
-    /// before the receipt's own event. Not while the Pocket switches off: its next start goes on from the same moment.
+    /// Game `pgid` says that its core keeps cheats that were switched off. It may learn so only after the menu was closed: then
+    /// this moment is where the game starts again. With the menu open, going back to the game does it (`core_reload`).
+    pub(crate) fn cheats_stay(&mut self, pgid: i32) {
+        if self.running.as_ref().is_none_or(|r| r.pgid != Some(pgid)) {
+            return;
+        }
+        KEEPS_CHEATS.store(pgid, Ordering::Relaxed);
+        let playing = self.menu.is_none() && self.quit.is_none() && self.sleep.overlay().is_none();
+        println!("cheats: game {pgid} keeps cheats that are off{}", if playing { ", it starts again" } else { "" });
+        if playing {
+            self.open_menu();
+            if self.menu.is_some() {
+                self.resume_game(None);
+            }
+        }
+    }
+
+    /// The game ended (`game_exited`): the new start that was asked for, when its moment is proven to be on the card, or the
+    /// one pocket-core asked for because its core goes on only in a new process (`exit_receipt::Again`). One at most, and not
+    /// while the Pocket switches off: its next start goes on from the same moment.
     pub(crate) fn reapply_after_exit(&mut self) -> Option<Reapply> {
-        let mut r = self.reapply.take()?;
+        KEEPS_CHEATS.store(0, Ordering::Relaxed);
+        let (saved, again) = self.core_game_ended();
+        let asked = self.reapply.take();
         let run = self.running.as_ref()?;
+        let mut r = match again {
+            Some(how) => {
+                println!("game exit: {} asks for a new start ({how:?})", run.path.display());
+                Reapply { restart: emu_settings::Restart::start().0, game: (run.system.clone(), run.name.clone(), run.path.clone()), from_start: Some(how) }
+            }
+            None => asked?,
+        };
         if run.hosted() {
-            let saved = run.pgid.and_then(|g| exit_receipt::read_for(&exit_receipt::file(), g)).is_some_and(|r| r.saved());
-            if !saved || self.sleep.overlay().is_some() {
+            if !(saved || again.is_some()) || self.sleep.overlay().is_some() {
                 return None;
             }
             let _ = r.restart.on(emu_settings::Event::Saved(true));

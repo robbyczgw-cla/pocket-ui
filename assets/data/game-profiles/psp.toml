@@ -9,7 +9,7 @@ schema = 1
 [[tier_default]]
 core = "ppsspp"
 tiers = ["low"]
-options = { "ppsspp_internal_resolution" = "480x272", "ppsspp_spline_quality" = "Low", "ppsspp_lower_resolution_for_effects" = "Balanced", "ppsspp_fast_memory" = "enabled", "ppsspp_cpu_core" = "JIT", "ppsspp_auto_frameskip" = "disabled" }
+options = { "ppsspp_internal_resolution" = "480x272", "ppsspp_spline_quality" = "Low", "ppsspp_lower_resolution_for_effects" = "Balanced", "ppsspp_fast_memory" = "enabled", "ppsspp_cpu_core" = "JIT", "ppsspp_frameskip" = "disabled", "ppsspp_auto_frameskip" = "disabled" }
 
 [[tier_default]]
 core = "ppsspp"
@@ -19,7 +19,7 @@ options = { "ppsspp_spline_quality" = "Medium", "ppsspp_lower_resolution_for_eff
 [[tier_default]]
 core = "ppsspp"
 tiers = ["high", "ultra"]
-options = { "ppsspp_spline_quality" = "High", "ppsspp_lower_resolution_for_effects" = "Off", "ppsspp_fast_memory" = "enabled" }
+options = { "ppsspp_spline_quality" = "High", "ppsspp_lower_resolution_for_effects" = "disabled", "ppsspp_fast_memory" = "enabled" }
 
 # Layer 4: Curated per-game compatibility and low-tier performance profiles.
 

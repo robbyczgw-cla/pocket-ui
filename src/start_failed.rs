@@ -110,9 +110,7 @@ pub fn sentence(name: &str, notice: &str) -> String {
             let emulator = crate::consoles::core_name(&core);
             format!("{name} can't start: emulator ({emulator}) is missing. Your game is fine. Check Settings › System › Updates.")
         }
-        Why::Core { core: None } => {
-            format!("{name} can't start: emulator missing for this system. Your ROM is fine. Check Settings › System › Updates.")
-        }
+        Why::Core { core: None } => format!("{name} can't start: emulator missing for this system. Your ROM is fine. Check Settings › System › Updates."),
         Why::Crashed => format!("{name} can't start: the emulator crashed while loading. Try again, or recopy the ROM to your SD card."),
         Why::Damaged => format!("{name} can't start. The ROM file may be corrupt. Recopy it to your SD card."),
         Why::DamagedOrBios => {
@@ -264,6 +262,26 @@ mod tests {
         let unnamed = sentence("Metroid", &core_missing_notice("Metroid"));
         assert!(unnamed.contains("emulator missing") && unnamed.contains("ROM is fine") && !unnamed.contains("core"), "{unnamed}");
         plain(&unnamed);
+    }
+
+    /// A missing emulator leads to Updates on every host: the sentence, A and the manual's page.
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn a_missing_core_leads_to_updates_on_every_host() {
+        use crate::notice::{more, Go, Notice};
+        crate::hosts::check_hosts(|h| {
+            for notice in [core_missing_here("Metroid", "mgba"), core_missing_notice("Metroid")] {
+                let said = sentence("Metroid", &notice);
+                assert!(said.contains("Updates"), "{h}: {said}");
+                plain(&said);
+                let n = lead_on(Notice::new(notice), "Metroid", "gba", std::path::Path::new("/storage/roms/gba/Metroid.gba"));
+                assert_eq!((n.leads_to(), n.more_at()), (Some(&Go::Updates), Some(more::UPDATES)), "{h}: {}", n.text());
+                for lang in crate::i18n::Lang::ALL.into_iter().filter(|l| *l != crate::i18n::Lang::En) {
+                    let told = lang.table().and_then(|t| t.translate(&said)).unwrap_or_else(|| panic!("{lang:?}: no line for {said:?}"));
+                    assert!(told.contains("Metroid") && !told.contains("can't start"), "{lang:?}: {told}");
+                }
+            }
+        });
     }
 
     #[test]

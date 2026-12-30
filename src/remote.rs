@@ -53,6 +53,19 @@ pub fn own_card() -> bool {
     own_card_in(crate::device::brick() && crate::brick_profile::standalone(), crate::baseos::host())
 }
 
+/// ROCKNIX, dArkOS and the desktop: SSH is the system's own.
+#[cfg(not(feature = "brick"))]
+pub fn own_card() -> bool {
+    false
+}
+
+/// Whether the running SSH takes the password stored in [`PASSWORD_PATH`]. Our switch sets it. On a card with its own helpers
+/// ([`own_card`]) `brick-ssh` starts dropbear with that very file on a developer device too. Everywhere else root's password
+/// is the system's: the stored one may be from an earlier switch and is not the one that works.
+pub fn takes_our_password(mode: Mode, own_card: bool) -> bool {
+    mode == Mode::On || (mode == Mode::Dev && own_card)
+}
+
 pub fn mode(running: bool, owned: bool, dev: bool) -> Mode {
     match (dev, running, owned) {
         (true, true, _) => Mode::Dev,
@@ -225,6 +238,16 @@ mod tests {
         assert!(own_card_in(true, false), "the Brick's own card");
         assert!(own_card_in(false, true), "BaseOS");
         assert!(!own_card_in(false, false), "ROCKNIX, NextUI's Brick card");
+    }
+
+    #[test]
+    fn the_stored_password_belongs_to_our_switch_and_the_cards_own_ssh() {
+        for own_card in [false, true] {
+            assert!(takes_our_password(Mode::On, own_card));
+            assert!(!takes_our_password(Mode::External, own_card), "someone else's daemon");
+        }
+        assert!(takes_our_password(Mode::Dev, true), "brick-ssh reads the stored password");
+        assert!(!takes_our_password(Mode::Dev, false), "ROCKNIX's sshd asks for root's own");
     }
 
     #[test]

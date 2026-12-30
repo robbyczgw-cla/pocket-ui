@@ -20,13 +20,13 @@ const TREE: [(&str, &[&str]); 8] = [
     ("Controls", &["Buttons", "Controller setup", "Test buttons", "Haptics", "Game rumble", "LEDs"]),
     ("Playing", &["Emulators", "On start", "Continue where I quit", "Remind me where I was", "Screen frames", "Photos of big moments", "RetroAchievements"]),
     ("Games", &["Shelf space", "RomM", "Add games", "Box art & downloads", "Game check", "Move from another card", "Import saves", "Systems on the shelf", "Curator", "Screenshots"]),
-    ("System", &["Updates", "Language", "Sleep & power", "Battery", "Time", "Storage", "Pocket Sync", "Backup & reset", "Kids mode", "Advanced"]),
+    ("System", &["Updates", "Language", "Sleep & power", "Battery", "Storage", "Pocket Sync", "Backup & reset", "Kids mode", "Advanced"]),
     ("Help & tools", &["Shortcuts", "Manual", "Tour", "How you like to play", "First-start setup", "Report a problem", "About"]),
 ];
 
 /// Rows under Settings › System › Advanced on the mock desktop profile (Linux, no H700-only Cartridge mode, no Android-only rows).
-const ADVANCED: [&str; 8] = [
-    "Screen colour", "Console boot screen", "Over the game", "Zoom in the pause menu",
+const ADVANCED: [&str; 9] = [
+    "Time", "Screen colour", "Console boot screen", "Over the game", "Zoom in the pause menu",
     "Performance & fan", "Existing game lists", "Import existing library", "Tools",
 ];
 

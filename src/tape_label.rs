@@ -11,6 +11,7 @@
 //! written in the interface's title face on the same tape: never an empty label.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::cabinet_art::Pic;
@@ -36,14 +37,135 @@ static FONT_CACHE: Mutex<Option<Arc<fontdue::Font>>> = Mutex::new(None);
 static TAPE_CACHE: Mutex<Option<Option<Arc<crate::system_art::Sprite>>>> = Mutex::new(None);
 static GLYPH_CACHE: Mutex<Option<HashMap<(char, u32), Arc<Glyph>>>> = Mutex::new(None);
 
+/// A label took the font, or the tape, since it was read (`prewarm`): set and read under the cache's lock.
+static FONT_USED: AtomicBool = AtomicBool::new(false);
+static TAPE_USED: AtomicBool = AtomicBool::new(false);
+/// How often the font was parsed (about 110 ms on the H700), for the tests.
+static PARSED: AtomicUsize = AtomicUsize::new(0);
+
+/// The font, parsed under the lock: who needs it meanwhile waits for the rest instead of parsing it again.
 fn font() -> Arc<fontdue::Font> {
     let mut g = FONT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    g.get_or_insert_with(|| Arc::new(fontdue::Font::from_bytes(FONT, fontdue::FontSettings::default()).expect("Caveat Brush"))).clone()
+    FONT_USED.store(true, Ordering::Relaxed);
+    g.get_or_insert_with(parse).clone()
+}
+
+fn parse() -> Arc<fontdue::Font> {
+    PARSED.fetch_add(1, Ordering::Relaxed);
+    Arc::new(fontdue::Font::from_bytes(FONT, fontdue::FontSettings::default()).expect("Caveat Brush"))
 }
 
 fn tape() -> Option<Arc<crate::system_art::Sprite>> {
     let mut g = TAPE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    TAPE_USED.store(true, Ordering::Relaxed);
     g.get_or_insert_with(|| crate::system_art::decode(TAPE).map(Arc::new)).clone()
+}
+
+/// The font and the tape read ahead on a thread of its own (`tape-font`) while the start goes on to the first shelf,
+/// whose home-made labels then find them there. One thread in a process's life, and it ends before anything else the
+/// shelf makes way for: [`prewarm_stop`] before a game, a program or the sleep starts and when the view goes,
+/// [`prewarm_done`] after the first picture.
+struct Prewarm {
+    stop: Arc<AtomicBool>,
+    thread: std::thread::JoinHandle<Filled>,
+}
+
+/// What the thread put into the caches itself: only that may be let go again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Filled {
+    font: bool,
+    tape: bool,
+}
+
+static PREWARM: Mutex<Option<Prewarm>> = Mutex::new(None);
+static PREWARMED: AtomicBool = AtomicBool::new(false);
+
+/// Starts reading ahead; false when it was started before, whatever became of it.
+pub fn prewarm() -> bool {
+    prewarm_after(|_| {})
+}
+
+/// [`prewarm`], whose thread does `first` before it looks at the stop (which `first` gets) and reads anything: a test
+/// holds it there. No cache is locked meanwhile.
+#[doc(hidden)]
+pub fn prewarm_after(first: impl FnOnce(&AtomicBool) + Send + 'static) -> bool {
+    let mut held = PREWARM.lock().unwrap_or_else(|e| e.into_inner());
+    if PREWARMED.swap(true, Ordering::Relaxed) {
+        return false;
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread = std::thread::Builder::new().name("tape-font".into()).spawn({
+        let stop = stop.clone();
+        move || {
+            first(&stop);
+            fill(&stop)
+        }
+    });
+    // No thread to be had: the first label reads both itself, as ever.
+    *held = thread.ok().map(|thread| Prewarm { stop, thread });
+    held.is_some()
+}
+
+fn fill(stop: &AtomicBool) -> Filled {
+    let mut filled = Filled::default();
+    if !stop.load(Ordering::Relaxed) {
+        let mut g = FONT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_none() {
+            FONT_USED.store(false, Ordering::Relaxed);
+            *g = Some(parse());
+            filled.font = true;
+        }
+    }
+    if !stop.load(Ordering::Relaxed) {
+        let mut g = TAPE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_none() {
+            TAPE_USED.store(false, Ordering::Relaxed);
+            *g = Some(crate::system_art::decode(TAPE).map(Arc::new));
+            filled.tape = true;
+        }
+    }
+    filled
+}
+
+/// The first picture is there: the thread is waited for (it is done long since), and what no label took goes.
+pub fn prewarm_done() {
+    end_prewarm(false);
+}
+
+/// Something else begins now: the thread reads nothing further and is over when this returns; what no label took goes.
+/// Parsing the font can't be interrupted, so this may take what is left of it. Nothing to do costs one lock.
+pub fn prewarm_stop() {
+    end_prewarm(true);
+}
+
+fn end_prewarm(stop: bool) {
+    let Some(run) = PREWARM.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    if stop {
+        run.stop.store(true, Ordering::Relaxed);
+    }
+    if let Ok(filled) = run.thread.join() {
+        release_unused(filled);
+    }
+}
+
+fn release_unused(filled: Filled) {
+    let mut font = FONT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if filled.font && !FONT_USED.load(Ordering::Relaxed) {
+        *font = None;
+    }
+    drop(font);
+    let mut tape = TAPE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if filled.tape && !TAPE_USED.load(Ordering::Relaxed) {
+        *tape = None;
+    }
+}
+
+/// How often the font was parsed in this process, and whether the font and the tape are in memory now (the tests).
+#[doc(hidden)]
+pub fn held() -> (usize, bool, bool) {
+    let font = FONT_CACHE.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    let tape = TAPE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    (PARSED.load(Ordering::Relaxed), font, tape)
 }
 
 /// Whether the homemade-label font or tape texture is currently cached in memory.
@@ -646,6 +768,7 @@ pub fn on_label(text: &mut Text, p: &mut Pic, (x, y, w, h): (i32, i32, i32, i32)
             (lines, px) = (l2, p2);
         }
     }
+    crate::media::note_front(title, &lines, px);
     let (lh, _) = line_box(pen, px);
     let thick = (lines.len() as i32 * lh + lh * 2 / 3).max((h as f32 * 0.34) as i32).min((h as f32 * 0.86) as i32);
     let mut piece = strip(len, thick, &mut r);

@@ -15,10 +15,13 @@
 //!   marked "[Your file]", then the database's; what is on is remembered the same way. A file that can't be used
 //!   (over 256 KiB, unreadable, nothing in it) is said on the page, never a crash and never a silent gap.
 //! * `active_codes` is what pocket-core hands to the core with `retro_cheat_reset` / `retro_cheat_set`,
-//!   at the start of a game and after every change.
+//!   at the start of a game and after every change. PPSSPP writes them into a file, so it has rules of its own
+//!   (`libretro::Core::set_cheats`, `psp_core_listed`).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+
+use crate::libretro::CheatsSet;
 
 #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
 use crate::control;
@@ -666,11 +669,91 @@ pub fn active_codes_in(data_dir: &Path, system: &str, rom: &Path, roots: &[PathB
         .collect()
 }
 
-/// Gives the core the cheats this game has switched on (none: clears whatever it had). Returns how many.
-pub fn apply(core: &crate::libretro::Core, data_dir: &Path, system: &str, rom: &Path) -> usize {
+/// What giving a core the game's cheats came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Applied {
+    /// How many the game has switched on.
+    pub wanted: usize,
+    pub outcome: CheatsSet,
+}
+
+impl Applied {
+    /// How many count as on. Unclear ones do: they may be working, so nothing may call the game free of cheats.
+    pub fn on(&self) -> usize {
+        match self.outcome {
+            CheatsSet::On => self.wanted,
+            CheatsSet::Unclear => self.wanted.max(1),
+            // None wanted: they are on until the core can be told.
+            CheatsSet::Waits => usize::from(self.wanted == 0),
+            CheatsSet::Off | CheatsSet::Locked | CheatsSet::Incomplete => 0,
+        }
+    }
+
+    /// The line over the game after a change in the pause menu.
+    pub fn line(&self) -> String {
+        match (self.outcome, self.wanted) {
+            (CheatsSet::Unclear, 0) => STILL_ON.into(),
+            (CheatsSet::Unclear, _) => NOT_ALL.into(),
+            (_, 0) => "Cheats off".into(),
+            (CheatsSet::Locked, _) => LOCKED.into(),
+            (CheatsSet::Incomplete, _) => NONE_TAKEN.into(),
+            (CheatsSet::Waits, _) => crate::save_trouble::STILL_STARTING.into(),
+            (_, 1) => "1 cheat on".into(),
+            (_, n) => format!("{n} cheats on"),
+        }
+    }
+
+    /// The same at a game's start, only when its cheats aren't as chosen.
+    pub fn trouble(&self) -> Option<String> {
+        (self.wanted > 0 && matches!(self.outcome, CheatsSet::Locked | CheatsSet::Incomplete | CheatsSet::Unclear)).then(|| self.line())
+    }
+}
+
+/// The core isn't on the list of those that leave the player's cheat file alone (`psp_core_listed`).
+pub const LOCKED: &str = "Cheats aren't available with this PSP core";
+/// The core took only some of the codes, and all are off again.
+pub const NONE_TAKEN: &str = "The game didn't take these cheats, so they stay off";
+/// `CheatsSet::Unclear` with codes wanted.
+pub const NOT_ALL: &str = "Not every cheat could be applied";
+/// `CheatsSet::Unclear` with none wanted: only a new start of the game is free of them.
+pub const STILL_ON: &str = "Cheats go off when the game starts again";
+/// The player's own PSP cheat file isn't read while codes chosen here are on.
+pub const OWN_FILE_RESTS: &str = "Your own PSP cheat file rests until the next start";
+
+/// Gives the core the cheats this game has switched on (none: takes back what it was given).
+pub fn apply(core: &crate::libretro::Core, data_dir: &Path, system: &str, rom: &Path) -> Applied {
     let codes = active_codes(data_dir, system, rom);
-    core.set_cheats(&codes);
-    codes.len()
+    Applied { wanted: codes.len(), outcome: core.set_cheats(&codes) }
+}
+
+/// The PPSSPP libraries that may be given codes: SHA-256, version, origin, and the way they reach their cheat file. `vfs`: a
+/// recorded run showed that every access goes through our file interface (`vfs::guard_ppsspp`). A version number proves nothing.
+const PSP_CORES: &str = include_str!("../assets/data/psp-cheat-cores.tsv");
+
+pub fn psp_core_listed(sha256: &str) -> bool {
+    PSP_CORES.lines().filter(|l| !l.starts_with('#')).any(|line| matches!(line.split('\t').collect::<Vec<_>>()[..], [sha, _, _, "vfs"] if sha == sha256))
+}
+
+/// pocket-core's word to pocket-ui that its codes can't be taken back (`CheatsSet::Unclear`): its process group.
+fn unclear_file() -> PathBuf {
+    if std::env::var_os("POCKET_CORE_TEST").is_some() { std::env::temp_dir().join("pocket-core.cheats") } else { "/tmp/pocket-core.cheats".into() }
+}
+
+/// pocket-core: that this holds for the game in its process group `pgid`; `None`: for no game.
+pub fn say_unclear(pgid: Option<i32>) {
+    let file = unclear_file();
+    let Some(pgid) = pgid else {
+        let _ = std::fs::remove_file(file);
+        return;
+    };
+    if let Err(e) = crate::fsutil::replace_file(&file, format!("{pgid}\n").as_bytes()) {
+        eprintln!("cheats: {}: {e}", file.display());
+    }
+}
+
+/// pocket-ui: whether game `pgid` holds codes that only a new start is free of.
+pub fn unclear_in(pgid: i32) -> bool {
+    std::fs::read_to_string(unclear_file()).is_ok_and(|t| t.trim().parse() == Ok(pgid))
 }
 
 // ---- the pause menu's page -----------------------------------------------------------------------------

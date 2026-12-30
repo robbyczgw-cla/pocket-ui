@@ -31,7 +31,7 @@ pcsx_rearmed|or-later|da2cb8e|frontend/main.h: "either version 2 of the License,
 fbneo|non-commercial|f3b7749|src/license.txt: "You may not sell, lease, rent or otherwise seek to gain monetary profit"
 mupen64plus_next|mixed-v2|f275caf|GLideN64/LICENSE: "GLideN64 is licensed under the GNU General Public License version 2"
 flycast|or-later|c3763d8|core/cheats.cpp: "either version 2 of the License, or (at your option) any later version"
-ppsspp|mixed-v2|fa50bb1|Common/CPUDetect.cpp and Common/Arm64Emitter.cpp: GPL-2.0-only. Brick: scripts/ppsspp/powervr-copy-image.patch (33a9c97ff1), gles3-init-fallback.patch (2b9d556772), no-xbrz-linux-aarch64.patch (no xBRZ or cpu_features, Linux HWCAP detection).
+ppsspp|mixed-v2|facf1f4|Common/ArmCPUDetect.cpp, Common/CPUDetect.cpp, Common/Arm64Emitter.cpp: GPL-2.0-only; Core/System.cpp: GPL-2.0-or-later; ext/libkirk: GPL-3.0-or-later; ext/aemu_postoffice: GPL-3.0-only. Patches: scripts/ppsspp/no-xbrz-aarch64.patch, skip-buffer-effects-backbuffer.patch, no-case-probe-write.patch.
 nodosumi|v3|70c5be7|LICENSE.txt and COPYRIGHT.md: GPL-3.0-or-later (v1.4.0 with PRs 3 to 7).
 melondsds|v3|bc4e4b6|src/libretro/exceptions.cpp: "either version 3 of the License, or (at your option) any later version"
 yabasanshiro|or-later|39535a6|yabause/src/yabause.c: "either version 2 of the License, or (at your option) any later version"
@@ -44,7 +44,7 @@ gpsp|or-later|5819380|COPYING and source file headers: GPL-2.0-or-later; corresp
 
 dsperate|v3|27b9d76+286f721|src/libretro.cpp and DSperate/src/core/nds.cpp: SPDX-License-Identifier GPL-3.0-or-later; libretro API MIT, FreeBIOS BSD, fonts retain their notices
 
-armgba|or-later|a70182a|README.md "License": "GNU General Public License, version 2 or later", src/gb/*.c SPDX GPL-2.0-or-later; other src/ MPL-2.0 (mGBA-derived, LICENSES/MPL-2.0.txt), SameBoy-derived parts MIT (LICENSES/SameBoy.txt), libretro/megaduck Expat; zlib 1.3.1 linked in (zlib licence); corresponding source accompanies the bundled core
+armgba|or-later|06ce1ec|arqGBA 2.6.1, README.md "License": "GNU General Public License, version 2 or later"; mGBA-derived parts MPL-2.0 (LICENSES/MPL-2.0.txt), SameBoy-derived parts MIT (LICENSES/SameBoy.txt), libretro/megaduck Expat; Arqulators ff0bf482daabb1fe4439c324e0b5d67ee6b1a89b built in: GPL-2.0-or-later with BSD-3-Clause (MAME, SGSR, ymfm), ISC (ares), MIT (emu2413, SameBoy) and OFL-1.1 parts (arqulators/LICENSES), libretro-common files with their notices in the source (41); zlib 1.3.1 linked in on Linux (zlib licence); corresponding source accompanies the bundled core
 
 np2kai|permissive|1ea561c|LICENSE: "MIT License" (https://github.com/libretro/NP2kai)
 puae|v2-only|cf9ae8b|COPYING is GNU GPL v2; puae_libretro.info declares "GPL-2.0-only" (https://github.com/libretro/libretro-uae)

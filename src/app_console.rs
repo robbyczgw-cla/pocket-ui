@@ -41,6 +41,23 @@ pub(crate) fn pocket_core_installed() -> bool {
     ASSUME_POCKET_CORE.load(Ordering::Relaxed) || Path::new(host_bin()).exists()
 }
 
+/// A console's headline in the interface's language, `w` wide on one line or two: broken between its facts ("Sony · 1994" /
+/// "fifth generation"), as many of them on the first as fit, by words where a fact alone is too wide.
+pub(crate) fn headline_lines(text: &mut pocket_ui::text::Text, headline: &str, w: i32) -> Vec<String> {
+    let whole = text.translated(headline).to_string();
+    text.literal(|text| {
+        if text.width(Face::Body, 28, &whole) <= w {
+            return vec![whole];
+        }
+        let broken = whole.rmatch_indices(" · ").map(|(at, sep)| (&whole[..at], &whole[at + sep.len()..]));
+        let cut = broken.into_iter().find(|(first, last)| text.width(Face::Body, 28, first) <= w && text.width(Face::Body, 28, last) <= w);
+        match cut {
+            Some((first, last)) => vec![first.to_string(), last.to_string()],
+            None => text.wrap_prose_at_most(Face::Body, 28, &whole, w, 2),
+        }
+    })
+}
+
 impl App {
     /// Whether X on this item opens a console page: a system the fact sheets know.
     pub(crate) fn has_console_page(&self, item: Option<Item>) -> bool {
@@ -394,19 +411,38 @@ impl App {
         let Item::System(s) = item else { return false };
         let Some(sys) = self.systems.get(s) else { return false };
         let console = consoles::for_system(&sys.name);
-        if let Some(h) = console.and_then(|c| c.lines.headline.as_ref()) {
-            let h = self.text.fit(Face::Body, 28, h, w);
-            self.text.draw(c, Face::Body, 28, x, y, pal().split_dim, &h);
-        }
         let here = Here {
             games: sys.games.len(),
             last: self.system_last_played(s).map(|(name, _, _)| name),
             runs_on: self.system_runs_on(s),
         };
-        let (rows, top) = match console {
-            Some(console) => (consoles::shelf_rows(console, &here), y + 60),
-            None => (consoles::here_rows(&here), y + 20),
+        let rows = match console {
+            Some(console) => consoles::shelf_rows(console, &here),
+            None => consoles::here_rows(&here),
         };
+        // On two lines where a narrow column can't hold it on one ("Sony · 1994 · fifth generation" at Large lost its end over
+        // a third of the page left empty), unless the extra line would push the Ended fact off the Brick's tight column.
+        let mut y = y;
+        if let Some(h) = console.and_then(|c| c.lines.headline.as_ref()) {
+            let lines = headline_lines(&mut self.text, h, w);
+            let extra = if lines.len() > 1 { pocket_ui::type_scale::line(28, 8) } else { 0 };
+            let keeps_ended = |first: i32| console_page::facts_shown(c, &rows, first, bottom).iter().any(|r| r.label == "Ended");
+            if lines.len() > 1 && keeps_ended(y + 60) && !keeps_ended(y + extra + 60) {
+                let whole = self.text.translated(h).to_string();
+                self.text.literal(|text| {
+                    let (px, s) = text.fit_sizes(Face::Body, &[24, 21], &whole, w);
+                    text.draw(c, Face::Body, px, x, y, pal().split_dim, &s);
+                });
+            } else {
+                self.text.literal(|text| {
+                    for (i, l) in lines.iter().enumerate() {
+                        y += if i > 0 { extra } else { 0 };
+                        text.draw(c, Face::Body, 28, x, y, pal().split_dim, l);
+                    }
+                });
+            }
+        }
+        let top = if console.is_some() { y + 60 } else { y + 20 };
         console_page::paint_facts(c, &mut self.text, &rows, x, top, w, bottom, pal().dust, pal().chalk);
         true
     }

@@ -17,11 +17,14 @@ fn main() {
     println!("loaded {}: geometry {:?}", core.name, core.av.geometry);
     let phase = args.get(5).map(String::as_str);
     assert!(matches!(phase, None | Some("save" | "resume")), "phase must be save or resume");
-    let auto = dir.join("continue.pauto");
+    let base = dir.join("continue");
+    let auto = pocket_ui::slots::auto_path(&base);
     if phase == Some("resume") {
         // Match the player's timing/geometry bootstrap, then restore in a fresh process.
         core.run(0);
-        assert_eq!(core.resume(&auto), Resume::Resumed);
+        let mut session = pocket_ui::moments::open(&base, dir, pocket_ui::moments::Rotates::No).begin(std::time::Duration::ZERO);
+        let boot = pocket_ui::resume_gate::Loaded::new(session.epochs());
+        assert_eq!(core.resume(&mut session, &boot), Resume::Resumed);
         let (frame, ..) = core.run(0);
         let frame = frame.expect("the first post-load run must redraw the saved scene");
         assert!(visible(&frame), "the first frame after loading this visible scene is black");
@@ -43,7 +46,7 @@ fn main() {
     if phase == Some("save") {
         assert!(visible(last.as_ref().unwrap()), "choose a frame count that ends on a visible scene for this test");
         core.write_sram().unwrap();
-        pocket_ui::state_file::write(&auto, &core.save_state().expect("the core must supply a state")).unwrap();
+        pocket_ui::state_file::lay_out(&auto, &core.save_state().expect("the core must supply a state")).unwrap();
         println!("PASS: visible scene saved; run resume in a second process");
     } else {
         println!("PASS: {pictures} pictures");

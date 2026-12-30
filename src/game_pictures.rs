@@ -91,21 +91,32 @@ pub fn missing(data_dir: &Path, games: &[(String, PathBuf)], tried: &HashSet<Pat
 }
 
 fn missing_with_policy(data_dir: &Path, games: &[(String, PathBuf)], tried: &HashSet<PathBuf>, retry_missing: bool) -> Vec<(String, PathBuf)> {
-    let mut listed: HashMap<(Kind, &str), HashSet<String>> = HashMap::new();
+    let mut card = Lacking { retry_missing, ..Default::default() };
     games
         .iter()
-        .filter(|(sys, rom)| {
-            if covers::playlist(sys).is_none() || tried.contains(rom) || crate::fsutil::is_empty_file(rom) {
-                return false;
-            }
-            let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-            Kind::ALL.iter().any(|&kind| {
-                !crate::background_io::exists(path(data_dir, kind, sys, rom))
-                    && (retry_missing || !listed.entry((kind, sys.as_str())).or_insert_with(|| listed_missing(data_dir, kind, sys)).contains(stem))
-            })
-        })
+        .filter(|(sys, rom)| covers::playlist(sys).is_some() && !tried.contains(rom) && card.lacks(data_dir, sys, rom) && !crate::fsutil::is_empty_file(rom))
         .cloned()
         .collect()
+}
+
+/// Looks on the card, one game after the other, for a picture of some kind the collection may still have. Each system's
+/// `.missing` lists are read once.
+#[derive(Default)]
+pub struct Lacking<'a> {
+    listed: HashMap<(Kind, &'a str), HashSet<String>>,
+    /// Games on a `.missing` list count too (`run_manual`).
+    retry_missing: bool,
+}
+
+impl<'a> Lacking<'a> {
+    /// A picture is neither there nor on its `.missing` list. File system calls: threads only for a whole library.
+    pub fn lacks(&mut self, data_dir: &Path, system: &'a str, rom: &Path) -> bool {
+        let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        Kind::ALL.iter().any(|&kind| {
+            !crate::background_io::exists(path(data_dir, kind, system, rom))
+                && (self.retry_missing || !self.listed.entry((kind, system)).or_insert_with(|| listed_missing(data_dir, kind, system)).contains(stem))
+        })
+    }
 }
 
 /// What asking the collection for one picture came to.
@@ -217,6 +228,13 @@ pub struct Scraped {
     pub unreachable: bool,
 }
 
+/// Asked after a look-up that brought no picture: whether `stop` says so now. A card that was just taken out is noticed
+/// at once: the download failed because of it, and the last look at the card may be from before.
+pub(crate) fn stopped_without(data_dir: &Path, stop: &dyn Fn() -> bool) -> bool {
+    crate::media_place::recheck(data_dir);
+    stop()
+}
+
 fn note_missing(data_dir: &Path, kind: Kind, system: &str, stem: &str) {
     let file = missing_file(data_dir, kind, system);
     let now = crate::background_io::read_to_string(&file).unwrap_or_default();
@@ -267,7 +285,11 @@ fn scrape_with_policy(
                 break 'games;
             }
             let catalog = Catalog::for_playlist(index, remote, list, kind);
-            match catalog.lookup(remote, stem, names.get(rom).map(String::as_str), crate::arcade_names::is_arcade(sys), &dest) {
+            let answer = catalog.lookup(remote, stem, names.get(rom).map(String::as_str), crate::arcade_names::is_arcade(sys), &dest);
+            if !matches!(answer, Lookup::Got) && stopped_without(data_dir, &stop) {
+                break 'games;
+            }
+            match answer {
                 Lookup::Got => {
                     found += 1;
                     failures = 0;
@@ -299,6 +321,8 @@ pub struct Outcome {
     pub pictures_total: usize,
     /// The server didn't answer; the run gave up and the rest waits for the next start.
     pub unreachable: bool,
+    /// The artwork's card went out, or a move of the artwork began (`media_place`), and ended the run; `unreachable` too.
+    pub card_out: bool,
 }
 
 impl Outcome {
@@ -310,7 +334,8 @@ impl Outcome {
 
 /// The whole download: box art for `games` first (with Box art from RomM first on, RomM's covers before the collection,
 /// `romm::covers_first`; then `covers::scrape_until`), then, when `pictures` is given, those games' screenshots and title
-/// screens. `progress(done, total, found)` counts the games of both parts.
+/// screens. `progress(done, total, found)` counts the games of both parts. It ends when `stop` says so or the pictures
+/// can't be kept any more (`Outcome::card_out`).
 pub fn run_until(
     remote: &dyn Remote,
     data_dir: &Path,
@@ -358,8 +383,14 @@ fn run_with_policy(
 ) -> Outcome {
     // The artwork's card is out or a move is on its way (`media_place`): nothing is asked, as with no answer.
     if !crate::media_place::writable(data_dir) {
-        return Outcome { found: 0, covers_looked_up: Vec::new(), pictures_looked_up: Vec::new(), covers_total: covers_for.len(), pictures_total: pictures.map_or(0, <[_]>::len), unreachable: true };
+        return Outcome { found: 0, covers_looked_up: Vec::new(), pictures_looked_up: Vec::new(), covers_total: covers_for.len(), pictures_total: pictures.map_or(0, <[_]>::len), unreachable: true, card_out: true };
     }
+    // Out for a moment is out for this run: what it looked for meanwhile has to be looked for again.
+    let card_out = std::cell::Cell::new(false);
+    let stop = || {
+        card_out.set(card_out.get() || !crate::media_place::writable(data_dir));
+        card_out.get() || stop()
+    };
     // Settings → Games → RomM → Box art from RomM first: the paired RomM's covers come before the collection is asked,
     // and only what RomM couldn't give is looked up below (`romm::covers_first`; off, nothing is asked).
     let from_romm = romm_first(data_dir, covers_for, &stop);
@@ -368,14 +399,15 @@ fn run_with_policy(
     let pictures_total = pictures.len();
     let total = covers_total + pictures_total;
     let first = covers::scrape_from(remote, data_dir, covers_for, retry_missing, |done, _, found| progress(done, total, found), &stop);
-    let mut out = Outcome { found: from_romm + first.found, covers_looked_up: first.looked_up, pictures_looked_up: Vec::new(), covers_total, pictures_total, unreachable: first.unreachable };
+    let mut out = Outcome { found: from_romm + first.found, covers_looked_up: first.looked_up, pictures_looked_up: Vec::new(), covers_total, pictures_total, unreachable: first.unreachable || card_out.get(), card_out: card_out.get() };
     if out.unreachable || out.covers_looked_up.len() < covers_total {
         return out;
     }
-    let second = scrape_with_policy(remote, data_dir, pictures, retry_missing, |done, _, found| progress(covers_total + done, total, from_romm + first.found + found), stop);
+    let second = scrape_with_policy(remote, data_dir, pictures, retry_missing, |done, _, found| progress(covers_total + done, total, from_romm + first.found + found), &stop);
     out.found += second.found;
     out.pictures_looked_up = second.looked_up;
-    out.unreachable = second.unreachable;
+    out.unreachable = second.unreachable || card_out.get();
+    out.card_out = card_out.get();
     out
 }
 
@@ -555,7 +587,8 @@ mod tests {
             for kind in [Kind::Box, Kind::Snap, Kind::Title] {
                 note_missing(&d, kind, system, marker_stem);
             }
-            assert!(crate::auto_covers::AutoCovers::default().missing(&d, &games).is_empty());
+            let candidates = crate::auto_covers::AutoCovers::default().candidates(games.to_vec(), true);
+            assert_eq!(crate::auto_covers::missing_until(&d, &candidates, &|_, _| false, &|| false), Some(Default::default()));
             assert!(missing(&d, &games, &HashSet::new()).is_empty());
             assert_eq!(run_manual(&fake, &d, &games, true, |_, _, _| {}, || false).found, 3, "{system} .{extension}");
             for kind in [Kind::Box, Kind::Snap, Kind::Title] {

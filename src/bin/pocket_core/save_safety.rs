@@ -7,6 +7,7 @@ pub(super) fn app(root: &Path) -> App {
     let input = Arc::new(Inputs::new(Vec::new(), None));
     let touch = Arc::new(pocket_ui::touch::Shared::default());
     let (_, commands) = std::sync::mpsc::channel();
+    let session = pocket_ui::moments::open(&root.join("Game"), root, pocket_ui::moments::Rotates::Yes).begin(pocket_ui::moments::PREV_WAIT);
     let ex = Extras::new(&Default::default(), Power::with_root(root, root.join("restore.json")));
     App {
         status: pocket_ui::core_status::Publisher::new(root.join("pocket-core.status")),
@@ -67,12 +68,15 @@ pub(super) fn app(root: &Path) -> App {
         rotate_override: None,
         inject_release: Vec::new(),
         resume_in: None,
+        moment_due: false,
+        fresh: None,
+        stayed: None,
         cheevos: None,
         hardcore: false,
         pause_wait: false,
         chime: Default::default(),
         shots: None,
-        state_writer: pocket_ui::state_writer::StateWriter::start(),
+        state_writer: pocket_ui::state_writer::StateWriter::start_noting(session.captures()),
         slot_failed: Vec::new(),
         undo_mem: None,
         loaded_with_undo: false,
@@ -83,13 +87,27 @@ pub(super) fn app(root: &Path) -> App {
         timeline: Default::default(),
         paused_at: None,
         freeze: Default::default(),
-        prev_kept: false,
+        session,
         headphones_disconnected: Arc::new(AtomicBool::new(false)),
         _disconnect_watch: None,
         profile_summary: None,
         #[cfg(feature = "brick")]
         panel_refresh: None,
     }
+}
+
+/// An order as pocket-ui sends it, with a number of its own.
+pub(super) fn order(kind: Quit) -> Order {
+    Order { kind, token: Some(exit_receipt::new_token()) }
+}
+
+/// Sends the order through `end_session`: whether the game ends, and what its receipt says to this order.
+pub(super) fn ends(app: &mut App, kind: Quit) -> (bool, exit_receipt::Receipt) {
+    let order = order(kind);
+    let ends = app.end_session(order);
+    let receipt = exit_receipt::read_exit(&exit_receipt::file(), exit_receipt::own_pgid(), order.token.unwrap()).unwrap_or_else(|| panic!("{kind:?}: no receipt"));
+    assert_eq!(receipt.alive, !ends, "{kind:?}: {receipt:?}");
+    (ends, receipt)
 }
 
 pub(super) fn child(name: &str, test: impl FnOnce(&Path)) {
@@ -120,8 +138,43 @@ pub(super) fn child(name: &str, test: impl FnOnce(&Path)) {
     let qualified = if name.contains("::") { name.to_string() } else { format!("save_safety::{name}") };
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &qualified, "--nocapture"])
-        .env("POCKET_SAVE_SAFETY_CHILD", root.path()).env("POCKETUI_DATA", root.path()).output().unwrap();
+        .env("POCKET_SAVE_SAFETY_CHILD", root.path()).env("POCKETUI_DATA", root.path()).env("POCKET_CORE_TEST", "1").env("TMPDIR", root.path()).output().unwrap();
     assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+}
+
+/// The card says no only now, after the shelf's look at it was fine: the game doesn't go on without its moment by itself. The
+/// player's process ends and leaves the question for the shelf, and the moment lies there as before.
+#[test]
+fn save_safety_a_continue_that_cannot_be_protected_goes_back_to_the_shelf() {
+    const NAME: &str = "save_safety_a_continue_that_cannot_be_protected_goes_back_to_the_shelf";
+    child(NAME, |root| {
+        let auto = slots::auto_path(&root.join("Game"));
+        if std::env::var_os("POCKET_SAVE_SAFETY_STARTS").is_some() {
+            app(root).resume_moment();
+            println!("the game went on");
+            return;
+        }
+        pocket_ui::state_file::lay_out(&auto, &app(root).core.save_state().unwrap()).unwrap();
+        let moment = std::fs::read(&auto).unwrap();
+        let held = root.join("Game.pstate.auto.z.held");
+        std::fs::create_dir(&held).unwrap();
+        let start = |name: &str, value: &str| {
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("save_safety::{NAME}"), "--nocapture"])
+                .env("POCKET_SAVE_SAFETY_STARTS", "1").env(name, value).output().unwrap()
+        };
+        let out = start("LC_ALL", "C");
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.code() == Some(1) && !said.contains("the game went on"), "played on without asking: {said}\n{}", String::from_utf8_lossy(&out.stderr));
+        let notice = pocket_ui::notice::Notice::take_from(&root.join("pocket-core.error")).expect("the shelf hears of it");
+        assert_eq!(pocket_ui::frozen::asked(notice.text()), Some(pocket_ui::moments::Blocked::InTheWay("Game.pstate.auto.z.held".into())));
+        assert_eq!(std::fs::read(&auto).unwrap(), moment);
+        // The player's answer.
+        let out = start(pocket_ui::frozen::WITHOUT_CONTINUE_ENV, "1");
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("the game went on"));
+        assert!(!root.join("pocket-core.error").exists());
+        assert_eq!(std::fs::read(&auto).unwrap(), moment);
+    });
 }
 
 #[test]
@@ -133,49 +186,114 @@ fn save_safety_failed_exit_never_announces_saved() {
         let legacy = pocket_ui::state_file::legacy_path(&auto).unwrap();
         let previous = app.core.save_state().unwrap();
         std::fs::write(&legacy, &previous).unwrap();
-        app.save_for_handoff();
+        assert!(!ends(&mut app, Quit::ForSwitch).0 && app.paused, "the game stays");
         assert!(!pocket_ui::fast_switch::requested(), "a failed exit save cannot announce saved");
         assert_eq!(std::fs::read(&legacy).unwrap(), previous, "failed quit keeps the earlier Auto");
         let notice = std::fs::read_to_string(root.join("pocket-core.error")).unwrap();
         assert!(notice.contains("Couldn't save latest progress"), "the shelf must explain the failed save: {notice}");
         std::fs::remove_dir(&auto).unwrap();
-        app.save_for_handoff();
+        assert!(ends(&mut app, Quit::ForSwitch).0);
         assert!(pocket_ui::fast_switch::requested(), "a later successful exit still permits fast switching");
         assert!(!root.join("pocket-core.error").exists(), "successful retry clears its old failure");
     });
 }
 
-/// The power off's quit (`quit confirm`) with a card that refuses the moment: before, pocket-core exited anyway and
-/// pocket-ui took the ended process for a saved game and switched off (no test looked past the process ending). Now the
-/// game stays, paused, and its receipt says the save failed; pocket-ui's "anyway" (`quit`) ends it with a receipt that
-/// says so too; with the card working again `quit confirm` ends it with a confirmed save.
+/// A card that refuses the moment, and every wish there is: the game stays, paused, with its Before load, and its receipt says
+/// the save failed. One order is one try at the save, however often it is asked. With the card working again the next
+/// order ends it with the moment it was at. Only an emergency ends it anyway, and its receipt says what that cost.
 #[test]
-fn save_safety_quit_confirm_keeps_the_game_when_its_save_is_not_on_the_card() {
-    child("save_safety_quit_confirm_keeps_the_game_when_its_save_is_not_on_the_card", |root| {
-        std::env::set_var("POCKET_CORE_TEST", "1");
-        std::env::set_var("TMPDIR", root);
-        let receipt = || exit_receipt::read_for(&exit_receipt::file(), exit_receipt::own_pgid());
+fn save_safety_every_wish_keeps_the_game_when_its_save_is_not_on_the_card() {
+    child("save_safety_every_wish_keeps_the_game_when_its_save_is_not_on_the_card", |root| {
+        for kind in [Quit::Save, Quit::ForSwitch, Quit::Confirm, Quit::Relaunch, Quit::Forced] {
+            let _ = std::fs::remove_file(slots::auto_path(&root.join("Game")));
+            let mut app = app(root);
+            let auto = slots::auto_path(&app.states);
+            std::fs::create_dir(&auto).unwrap(); // Atomic replacement fails, even when tests run as root.
+            app.core.run(0);
+            let at = app.core.save_state().unwrap();
+            let one = slots::state_path(&app.states, 0);
+            pocket_ui::state_file::lay_out(&one, &at).unwrap();
+            app.load_slot(0);
+            app.state_writer.wait();
+            let undo = slots::undo_path(&app.states);
+            assert!(undo.is_file(), "there is a Before load");
+            app.pause_wait = true; // A Hardcore pause still waiting: Keep playing's `resume` must play on.
+            let first = order(kind);
+            let read = || exit_receipt::read_exit(&exit_receipt::file(), exit_receipt::own_pgid(), first.token.unwrap()).expect("a receipt");
+            let ended = app.end_session(first);
+            assert_eq!(ended, kind == Quit::Forced, "{kind:?}");
+            assert!(matches!(read().verdict, exit_receipt::Verdict::Failed(_)) && read().alive != ended, "{kind:?}: {:?}", read());
+            if ended {
+                assert!(!undo.exists());
+                continue;
+            }
+            assert!(app.paused && undo.is_file(), "{kind:?}: kept, paused, with everything it had");
+            // Asked again, and its receipt gone: the same answer, and no second try even though the card works again.
+            exit_receipt::clear(&exit_receipt::file());
+            std::fs::remove_dir(&auto).unwrap();
+            assert!(!app.end_session(first) && read().alive && !auto.exists(), "{kind:?}: one order is one try");
+            app.early = Some("resume".into());
+            app.handle_commands();
+            assert!(!app.paused, "Keep playing plays on");
+            app.early = Some("pause".into());
+            app.handle_commands();
+            let (ends, receipt) = ends(&mut app, kind);
+            assert!(ends && receipt.saved(), "{kind:?}: {receipt:?}");
+            assert_eq!(pocket_ui::state_file::read(&auto).unwrap(), at, "{kind:?}: the very moment is on the card");
+            assert!(!undo.exists(), "{kind:?}: the end is decided, Before load goes");
+        }
+    });
+}
+
+/// The player's own "Quit without saving": the game ends whatever the card does, no new Continue is written, and the one this
+/// session started from is the next start's again. Continue switched off is another thing: a wish whose battery save has to
+/// be there, or the game stays.
+#[test]
+fn save_safety_quit_without_saving_and_continue_switched_off_are_two_things() {
+    child("save_safety_quit_without_saving_and_continue_switched_off_are_two_things", |root| {
+        let auto = slots::auto_path(&root.join("Game"));
+        let good = vec![9; 16];
+        pocket_ui::state_file::lay_out(&auto, &good).unwrap();
         let mut app = app(root);
-        let auto = slots::auto_path(&app.states);
-        std::fs::create_dir(&auto).unwrap(); // Atomic replacement fails, even when tests run as root.
-        app.pause_wait = true; // A Hardcore pause still waiting: Keep playing's `resume` must play on.
-        assert!(!app.end_session(Quit::Confirm), "the game ended under a save that failed");
-        assert!(app.paused, "kept, paused");
-        app.early = Some("resume".into());
-        app.handle_commands();
-        assert!(!app.paused, "Keep playing plays on");
-        app.early = Some("pause".into());
-        app.handle_commands();
-        let r = receipt().expect("a receipt");
-        assert!(!r.saved() && r.alive, "{r:?}");
-        assert!(app.end_session(Quit::Save), "pocket-ui's answer: quit anyway");
-        let r = receipt().expect("a receipt");
-        assert!(!r.saved() && !r.alive, "{r:?}");
-        std::fs::remove_dir(&auto).unwrap();
-        assert!(app.end_session(Quit::Confirm));
-        let r = receipt().expect("a receipt");
-        assert!(r.saved() && !r.alive, "{r:?}");
-        assert!(auto.is_file(), "the moment is on the card");
+        app.resume();
+        assert!(!auto.exists(), "the session started from it");
+        app.core.run(0);
+        let (ended, receipt) = ends(&mut app, Quit::Discard);
+        assert!(ended && receipt.verdict == exit_receipt::Verdict::Discarded, "{receipt:?}");
+        assert_eq!(pocket_ui::state_file::read(&auto).unwrap(), good, "the Continue from before");
+        assert!(!pocket_ui::fast_switch::requested());
+        drop(app);
+
+        let mut app = self::app(root);
+        app.resume();
+        app.core.run(0);
+        let (ended, receipt) = ends(&mut app, Quit::SkipResume);
+        assert!(ended && receipt.saved(), "{receipt:?}");
+        assert!(!auto.exists(), "no start goes on from it");
+        assert_eq!(pocket_ui::state_file::read(&slots::retry_auto_path(&auto)).unwrap(), good, "Load still has it");
+    });
+}
+
+/// Quit before the game got its moment: nothing was played, so there is nothing to save and nothing to ask. The game ends, says
+/// so and not that it saved, and the moment lies there as it did. Core options that need a new start wait: there is no moment
+/// of this session to come back to.
+#[test]
+fn save_safety_a_quit_before_the_moment_is_in_is_no_save() {
+    child("save_safety_a_quit_before_the_moment_is_in_is_no_save", |root| {
+        let auto = slots::auto_path(&root.join("Game"));
+        pocket_ui::state_file::lay_out(&auto, &[9; 16]).unwrap();
+        let was = std::fs::read(&auto).unwrap();
+        for (kind, over) in [(Quit::Relaunch, false), (Quit::Save, true), (Quit::ForSwitch, true), (Quit::Confirm, true)] {
+            let mut app = app(root);
+            app.moment_due = true;
+            let (ended, receipt) = ends(&mut app, kind);
+            assert_eq!(ended, over, "{kind:?}: {receipt:?}");
+            assert!(!receipt.saved(), "{kind:?}: {receipt:?}");
+            assert_eq!(receipt.verdict == exit_receipt::Verdict::Unplayed, over, "{kind:?}: {receipt:?}");
+            assert!(!pocket_ui::fast_switch::requested(), "{kind:?}");
+            drop(app);
+            assert_eq!(std::fs::read(&auto).unwrap(), was, "{kind:?}: the next start's moment");
+        }
     });
 }
 
@@ -185,27 +303,23 @@ fn save_safety_quit_confirm_keeps_the_game_when_its_save_is_not_on_the_card() {
 #[test]
 fn save_safety_quit_relaunch_ends_only_with_a_moment_to_come_back_to() {
     child("save_safety_quit_relaunch_ends_only_with_a_moment_to_come_back_to", |root| {
-        std::env::set_var("POCKET_CORE_TEST", "1");
-        std::env::set_var("TMPDIR", root);
-        let receipt = || exit_receipt::read_for(&exit_receipt::file(), exit_receipt::own_pgid()).expect("a receipt");
         let mut app = app(root);
         let auto = slots::auto_path(&app.states);
         std::fs::create_dir(&auto).unwrap(); // Atomic replacement fails, even when tests run as root.
-        assert!(!app.end_session(Quit::Relaunch), "the game ended under a save that failed");
-        assert!(app.paused);
-        assert!(!receipt().saved() && receipt().alive, "{:?}", receipt());
+        let (ended, receipt) = ends(&mut app, Quit::Relaunch);
+        assert!(!ended && app.paused && !receipt.saved(), "the game ended under a save that failed: {receipt:?}");
         app.early = Some("resume".into());
         app.handle_commands();
         assert!(!app.paused, "the menu's Continue plays on in the same core");
         std::fs::remove_dir(&auto).unwrap();
         // Hardcore loads no moment at a start: ending here would throw away what was played since the last in-game save.
         app.hardcore = true;
-        assert!(!app.end_session(Quit::Relaunch));
-        assert!(!receipt().saved() && receipt().alive, "{:?}", receipt());
+        let (ended, receipt) = ends(&mut app, Quit::Relaunch);
+        assert!(!ended && !receipt.saved(), "{receipt:?}");
         assert!(!auto.exists(), "nothing written in Hardcore");
         app.hardcore = false;
-        assert!(app.end_session(Quit::Relaunch));
-        assert!(receipt().saved() && !receipt().alive, "{:?}", receipt());
+        let (ended, receipt) = ends(&mut app, Quit::Relaunch);
+        assert!(ended && receipt.saved(), "{receipt:?}");
         assert!(auto.is_file(), "the moment the new start goes on from");
     });
 }
@@ -214,13 +328,10 @@ fn save_safety_quit_relaunch_ends_only_with_a_moment_to_come_back_to() {
 #[test]
 fn save_safety_quit_relaunch_keeps_a_core_that_gives_no_state() {
     child("save_safety_quit_relaunch_keeps_a_core_that_gives_no_state", |root| {
-        std::env::set_var("POCKET_CORE_TEST", "1");
-        std::env::set_var("TMPDIR", root);
         std::env::set_var("POCKET_SAVE_REFUSE", "1");
         let mut app = app(root);
-        assert!(!app.end_session(Quit::Relaunch), "ended without a moment");
-        let r = exit_receipt::read_for(&exit_receipt::file(), exit_receipt::own_pgid()).expect("a receipt");
-        assert!(!r.saved() && r.alive, "{r:?}");
+        let (ended, receipt) = ends(&mut app, Quit::Relaunch);
+        assert!(!ended && !receipt.saved(), "ended without a moment: {receipt:?}");
         assert!(app.paused && !slots::auto_path(&app.states).exists());
     });
 }
@@ -231,35 +342,38 @@ fn save_safety_quit_relaunch_keeps_a_core_that_gives_no_state() {
 #[test]
 fn save_safety_battery_read_back_that_fails_is_written_again() {
     child("save_safety_battery_read_back_that_fails_is_written_again", |root| {
-        std::env::set_var("POCKET_CORE_TEST", "1");
-        std::env::set_var("TMPDIR", root);
-        let receipt = || exit_receipt::read_for(&exit_receipt::file(), exit_receipt::own_pgid());
+        let mut quit = |app: &mut App, kind| {
+            let (ended, receipt) = ends(app, kind);
+            assert_eq!(ended, receipt.saved(), "{receipt:?}");
+            ended
+        };
         let battery = root.join("Game.srm");
         let mut app = app(root);
         app.core.run(0);
-        assert!(app.end_session(Quit::SkipResume));
+        assert!(quit(&mut app, Quit::SkipResume));
         let whole = std::fs::read(&battery).expect("a battery save");
-        assert!(receipt().unwrap().saved());
         // The card gives it back cut short (a write it acknowledged and then lost).
         std::fs::write(&battery, &whole[..whole.len() / 2]).unwrap();
-        assert!(!app.end_session(Quit::Confirm), "not confirmed: kept");
-        assert!(!receipt().unwrap().saved());
-        assert!(app.end_session(Quit::Confirm), "written again on the next try, whole, and confirmed");
-        assert!(receipt().unwrap().saved());
+        assert!(!quit(&mut app, Quit::Confirm), "not confirmed: kept");
+        assert!(quit(&mut app, Quit::Confirm), "written again on the next try, whole, and confirmed");
         assert_eq!(std::fs::read(&battery).unwrap(), whole);
         // A save put there meanwhile (the file share), of its full size or shorter: not confirmed, and never written over
         // by the older memory, also not when the game ends.
         let shorter: Vec<u8> = whole[..whole.len() / 4].iter().map(|b| b ^ 0x5a).collect();
         std::fs::write(&battery, &shorter).unwrap();
-        assert!(!app.end_session(Quit::Confirm));
+        let (ended, receipt) = ends(&mut app, Quit::Confirm);
+        assert!(!ended && receipt.verdict == exit_receipt::Verdict::Failed(Some(pocket_ui::save_trouble::Trouble::Conflict)), "{receipt:?}");
+        let (ended, receipt) = ends(&mut app, Quit::SkipResume);
+        assert!(!ended && !receipt.saved() && app.paused, "with Continue switched off the battery save is all there is: {receipt:?}");
         assert_eq!(std::fs::read(&battery).unwrap(), shorter, "a shorter imported save stays");
         let imported: Vec<u8> = whole.iter().map(|b| b ^ 0x5a).collect();
         std::fs::write(&battery, &imported).unwrap();
-        assert!(!app.end_session(Quit::Confirm));
+        assert!(!quit(&mut app, Quit::Confirm));
         let auto = slots::auto_path(&app.states);
         assert!(!slots::take_battery_unsaved(&auto), "no note that would put the older memory over it at the next start");
         drop(app);
         assert_eq!(std::fs::read(&battery).unwrap(), imported, "the imported save stays");
+        assert_eq!(std::fs::read(root.join("Game.srm.conflict")).unwrap(), whole, "and this session's is beside it");
     });
 }
 
@@ -268,33 +382,37 @@ fn save_safety_battery_read_back_that_fails_is_written_again() {
 #[test]
 fn save_safety_sleep_save_leaves_its_receipt() {
     child("save_safety_sleep_save_leaves_its_receipt", |root| {
-        std::env::set_var("POCKET_CORE_TEST", "1");
-        std::env::set_var("TMPDIR", root);
-        let receipt = || exit_receipt::read_for(&exit_receipt::autosave_file(), exit_receipt::own_pgid());
+        let receipt = || exit_receipt::read_answer(&exit_receipt::autosave_file(), exit_receipt::own_pgid(), 5);
         let mut app = app(root);
-        app.autosave(None);
+        app.autosave(Some(5));
         assert!(receipt().is_some_and(|r| r.saved() && r.alive));
         let auto = slots::auto_path(&app.states);
         std::fs::remove_file(&auto).unwrap();
         std::fs::create_dir(&auto).unwrap(); // Atomic replacement fails, even when tests run as root.
-        app.autosave(None);
+        app.autosave(Some(5));
         assert!(receipt().is_some_and(|r| !r.saved()));
     });
 }
 
-/// `quit nosave` and an ordinary quit leave their receipt too: a battery save the card took is confirmed.
+/// Every quit leaves its receipt with its own number, and an order without one is only ever a wish to save.
 #[test]
 fn save_safety_every_quit_leaves_a_receipt() {
     child("save_safety_every_quit_leaves_a_receipt", |root| {
-        std::env::set_var("POCKET_CORE_TEST", "1");
-        std::env::set_var("TMPDIR", root);
-        let receipt = || exit_receipt::read_for(&exit_receipt::file(), exit_receipt::own_pgid());
-        for quit in [Quit::SkipResume, Quit::Save, Quit::ForSwitch] {
-            exit_receipt::clear(&exit_receipt::file());
+        for kind in [Quit::SkipResume, Quit::Save, Quit::ForSwitch, Quit::Confirm, Quit::Relaunch, Quit::Forced] {
             let mut app = app(root);
-            assert!(app.end_session(quit), "{quit:?}");
-            let r = receipt().unwrap_or_else(|| panic!("{quit:?}: no receipt"));
-            assert!(r.saved() && !r.alive, "{quit:?}: {r:?}");
+            app.core.run(0);
+            let (ended, receipt) = ends(&mut app, kind);
+            assert!(ended && receipt.saved(), "{kind:?}: {receipt:?}");
+        }
+        for (line, moment) in [("quit", true), ("quit handoff", true), ("quit confirm", true), ("quit relaunch", true), ("quit nosave", false)] {
+            let auto = slots::auto_path(&root.join("Game"));
+            let _ = std::fs::remove_file(&auto);
+            let mut app = app(root);
+            app.core.run(0);
+            app.early = Some(line.into());
+            let order = app.handle_commands().unwrap_or_else(|| panic!("{line}"));
+            assert!(app.end_session(order), "{line}");
+            assert_eq!(auto.is_file(), moment, "{line}");
         }
     });
 }
@@ -305,7 +423,7 @@ fn save_safety_failed_auto_never_enters_earlier() {
         let mut app = app(root);
         let auto = slots::auto_path(&app.states);
         let previous = app.core.save_state().unwrap();
-        pocket_ui::state_file::write(&auto, &previous).unwrap();
+        pocket_ui::state_file::lay_out(&auto, &previous).unwrap();
         let now = Instant::now();
         for n in 0..=2001 { app.timeline.play(now + Duration::from_millis(n * 150)); }
         assert!(app.timeline.due());
@@ -364,7 +482,7 @@ fn double_refusal(root: &Path, recover: bool) {
     let slot = slots::state_path(&app.states, 0);
     let good = vec![4; 16];
     for path in [&auto, &slot] {
-        pocket_ui::state_file::write(path, &good).unwrap();
+        pocket_ui::state_file::lay_out(path, &good).unwrap();
     }
 
     std::env::set_var("POCKET_TEST_REFUSE_LOAD", "1");
@@ -387,11 +505,11 @@ fn double_refusal(root: &Path, recover: bool) {
     app.load_slot(0);
     app.load_state_file(&root.join("missing.state"), "missing");
     assert!(app.paused);
-    assert!(!app.save_auto().complete());
+    assert!(!app.save_auto().saved());
     assert_eq!(pocket_ui::state_file::read(&undo).unwrap(), before);
 
     if !recover {
-        assert!(!app.save_exit().complete());
+        assert!(!app.save_exit_moment(exit_receipt::new_token()).saved());
         drop(app);
         assert_eq!(std::fs::read(&battery).unwrap(), original, "Quit and Drop must preserve the battery save");
         assert_eq!(std::fs::read(&rtc).unwrap(), [7; 8]);
@@ -453,7 +571,7 @@ fn save_safety_slot_save_runs_beside_the_game_and_reaches_load_and_quit() {
         app.save_slot(1);
         assert!(!two.exists());
         let r = release_soon(&hold);
-        app.save_exit();
+        assert!(app.end_session(order(Quit::Save)));
         r.join().unwrap();
         assert_eq!(pocket_ui::state_file::read(&two).unwrap(), vec![43; 16], "a quit never drops a slot save on its way");
     });
@@ -467,7 +585,7 @@ fn save_safety_before_load_is_written_beside_the_game_and_undo_works_before_it_l
     child("save_safety_before_load_is_written_beside_the_game_and_undo_works_before_it_lands", |root| {
         let mut app = app(root);
         let one = slots::state_path(&app.states, 0);
-        pocket_ui::state_file::write(&one, &[5; 16]).unwrap();
+        pocket_ui::state_file::lay_out(&one, &[5; 16]).unwrap();
         let hold = Arc::new(AtomicBool::new(true));
         let h = hold.clone();
         app.state_writer = pocket_ui::state_writer::StateWriter::start_with(move |job| {
@@ -490,7 +608,7 @@ fn save_safety_before_load_is_written_beside_the_game_and_undo_works_before_it_l
         hold.store(false, Ordering::SeqCst);
         app.state_writer.wait();
         assert_eq!(pocket_ui::state_file::read(&undo).unwrap(), vec![5; 16], "the newest Before load lands last (a swap)");
-        app.save_exit();
+        assert!(app.end_session(order(Quit::Save)));
         assert!(!undo.exists(), "Quit ends Before load");
     });
 }
@@ -502,7 +620,7 @@ fn save_safety_a_load_behind_a_failed_slot_save_keeps_the_game() {
     child("save_safety_a_load_behind_a_failed_slot_save_keeps_the_game", |root| {
         let mut app = app(root);
         let one = slots::state_path(&app.states, 0);
-        pocket_ui::state_file::write(&one, &[5; 16]).unwrap();
+        pocket_ui::state_file::lay_out(&one, &[5; 16]).unwrap();
         let hold = Arc::new(AtomicBool::new(true));
         let h = hold.clone();
         app.state_writer = pocket_ui::state_writer::StateWriter::start_with(move |_| {
@@ -581,14 +699,13 @@ fn save_safety_freeze_guard_stuck_game_keeps_the_continue() {
         let mut app = app(root);
         let auto = slots::auto_path(&app.states);
         let good = app.core.save_state().unwrap();
-        pocket_ui::state_file::write(&auto, &good).unwrap();
-        // The session started from it: a start takes it (`Core::resume`).
-        std::fs::rename(&auto, slots::taken_auto_path(&auto)).unwrap();
+        pocket_ui::state_file::lay_out(&auto, &good).unwrap();
+        app.resume();
+        assert!(!auto.exists(), "the session started from it");
         play_pressing(&mut app, 40);
         assert!(app.freeze.stuck(), "{}", app.freeze.line());
-        let outcome = app.save_exit();
-        assert_eq!(outcome.moment, MomentSaved::Kept);
-        assert!(outcome.complete(), "nothing failed: no save-trouble notice");
+        assert_eq!(ends(&mut app, Quit::Forced), (true, exit_receipt::Receipt { pgid: exit_receipt::own_pgid(), verdict: exit_receipt::Verdict::Frozen, alive: false }));
+        assert!(!root.join("pocket-core.save-trouble").exists(), "nothing failed: no save-trouble notice");
         assert_eq!(pocket_ui::state_file::read(&auto).unwrap(), good, "Continue is the moment the session started from");
         assert!(!slots::taken_auto_path(&auto).exists());
         assert!(!slots::prev_path(&auto).exists(), "nothing rotated");
@@ -602,19 +719,23 @@ fn save_safety_freeze_guard_stuck_game_keeps_the_continue() {
 #[test]
 fn save_safety_freeze_guard_stuck_quit_confirm_keeps_the_game() {
     child("save_safety_freeze_guard_stuck_quit_confirm_keeps_the_game", |root| {
-        std::env::set_var("POCKET_CORE_TEST", "1");
-        std::env::set_var("TMPDIR", root);
         let mut app = app(root);
         let auto = slots::auto_path(&app.states);
         let good = app.core.save_state().unwrap();
-        pocket_ui::state_file::write(&auto, &good).unwrap();
-        std::fs::rename(&auto, slots::taken_auto_path(&auto)).unwrap();
+        pocket_ui::state_file::lay_out(&auto, &good).unwrap();
+        app.resume();
         play_pressing(&mut app, 40);
         assert!(app.freeze.stuck(), "{}", app.freeze.line());
-        assert!(!app.end_session(Quit::Confirm), "kept for the question");
-        let r = exit_receipt::read_for(&exit_receipt::file(), exit_receipt::own_pgid()).expect("a receipt");
-        assert_eq!((r.verdict, r.alive), (exit_receipt::Verdict::Frozen, true));
+        for kind in [Quit::Confirm, Quit::Save, Quit::ForSwitch, Quit::Relaunch] {
+            let (ended, receipt) = ends(&mut app, kind);
+            assert!(!ended && receipt.verdict == exit_receipt::Verdict::Frozen, "{kind:?}: kept for the question: {receipt:?}");
+            // The game goes on, and so does its session: the moment it started from is still its own.
+            assert_eq!(pocket_ui::state_file::read(&slots::taken_auto_path(&auto)).unwrap(), good, "{kind:?}");
+        }
+        // The player's answer to that question: the Continue before it is the next start's again.
+        assert!(ends(&mut app, Quit::Discard).0);
         assert_eq!(pocket_ui::state_file::read(&auto).unwrap(), good, "the Continue before it stays");
+        assert!(!slots::taken_auto_path(&auto).exists());
     });
 }
 
@@ -626,15 +747,15 @@ fn save_safety_freeze_guard_running_game_keeps_the_previous_quit() {
         let mut app = app(root);
         let auto = slots::auto_path(&app.states);
         let good = app.core.save_state().unwrap();
-        pocket_ui::state_file::write(&auto, &good).unwrap();
-        std::fs::rename(&auto, slots::taken_auto_path(&auto)).unwrap();
+        pocket_ui::state_file::lay_out(&auto, &good).unwrap();
+        app.resume();
         play_pressing(&mut app, 40);
         assert!(!app.freeze.stuck(), "{}", app.freeze.line());
         assert_eq!(app.save_auto().moment, MomentSaved::Written);
         assert_eq!(pocket_ui::state_file::read(&slots::prev_path(&auto)).unwrap(), good);
         let first = pocket_ui::state_file::read(&auto).unwrap();
         play_pressing(&mut app, 2);
-        assert_eq!(app.save_exit().moment, MomentSaved::Written);
+        assert_eq!(app.save_exit_moment(exit_receipt::new_token()).moment, MomentSaved::Written);
         assert_eq!(pocket_ui::state_file::read(&slots::prev_path(&auto)).unwrap(), good, "still the Continue the session found");
         assert_ne!(pocket_ui::state_file::read(&auto).unwrap(), first);
         assert_eq!(pocket_ui::freeze_guard::take_kept(&root.join("pocket-core.stuck-kept")), None);

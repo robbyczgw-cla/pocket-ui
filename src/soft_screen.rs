@@ -132,6 +132,12 @@ impl SoftScreen {
         self.crt = CrtOverlay::Dark;
     }
 
+    /// The window the pictures go to: its size and its screen's refresh rate are asked here.
+    #[cfg(feature = "brick")]
+    pub fn window(&self) -> Rc<Window> {
+        self.window.clone()
+    }
+
     /// On: the next pictures go to the bridge at their own size (it draws them with shaders and frames). Off: scaled here.
     #[cfg(feature = "brick")]
     pub fn set_native(&mut self, on: bool) {
@@ -552,19 +558,15 @@ mod tests {
     }
 
     #[test]
-    fn a_gba_picture_fills_the_brick_four_times_over() {
-        assert_eq!(placement((240, 160), (1024, 768)), (32, 64, 960, 640));
-    }
-
-    #[test]
-    fn game_boy_and_snes_take_the_largest_whole_scale() {
-        assert_eq!(placement((160, 144), (1024, 768)), (112, 24, 800, 720));
-        assert_eq!(placement((256, 224), (1024, 768)), (128, 48, 768, 672));
-    }
-
-    #[test]
-    fn a_picture_larger_than_the_screen_is_fitted() {
-        assert_eq!(placement((2048, 768), (1024, 768)), (0, 192, 1024, 384));
+    fn a_picture_takes_the_largest_whole_scale_or_is_fitted() {
+        for (what, picture, want) in [
+            ("Game Boy Advance, four times over", (240, 160), (32, 64, 960, 640)),
+            ("Game Boy", (160, 144), (112, 24, 800, 720)),
+            ("Super Nintendo", (256, 224), (128, 48, 768, 672)),
+            ("larger than the screen", (2048, 768), (0, 192, 1024, 384)),
+        ] {
+            assert_eq!(placement(picture, (1024, 768)), want, "{what}");
+        }
     }
 
     fn two_pixels(format: u32, a: u16, b: u16) -> Frame {

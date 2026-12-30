@@ -6,10 +6,10 @@ pocket-ui/releases/*/cores/gpsp_libretro.so # GPL-2.0-or-later gpSP 5819380c2ffb
 # gpSP's corresponding source (published in pocket-ui-<version>-core-sources.tar) includes its own open BIOS replacement, not a console BIOS dump.
 # bios/README.md and bios/source/softwareinterrupts.c in that source archive identify GPL2 / GPL-2.0-or-later.
 sources/gpsp-5819380.tar.gz!bios/open_gba_bios.bin # GPL2 open GBA BIOS by Normmatt and VBA/VBA-M, source and terms in the pinned gpSP archive
-# armGBA (src/armgba.rs, scripts/armgba-files.sh) ships beside gpSP in the same packages: one list for both.
-cores/armgba_libretro.so # GPL-2.0-or-later armGBA a70182ade0ff4e8eef3f0c987627739e0aa12401 (v2.1.1); pinned by armgba-files.sh, licences/SOURCE-OFFER.txt/recipe alongside
-pocket-ui-*-rocknix-install/files/cores/armgba_libretro.so # GPL-2.0-or-later armGBA a70182a; verified install package with licences/SOURCE-OFFER.txt/recipe alongside
-pocket-ui/releases/*/cores/armgba_libretro.so # GPL-2.0-or-later armGBA a70182a; versioned image release with licences/SOURCE-OFFER.txt/recipe alongside
-pocket-ui/app/cores/armgba_libretro.so # GPL-2.0-or-later armGBA a70182a; TrimUI Brick card, licence in app/licences/cores/armgba, source in pocket-ui-trimui-sources
-pocket-ui/app/bin/cores/armgba_libretro.so # GPL-2.0-or-later armGBA a70182a; dArkOS port, licences/SOURCE-OFFER.txt/recipe alongside
-# armGBA's own GBA BIOS and Game Boy boot ROMs are built from its source (bios/*.s, gbboot/*.asm in armgba-a70182a.tar.gz), not dumps.
+# arqGBA (src/armgba.rs, scripts/armgba-files.sh) ships beside gpSP in the same packages: one list for both.
+cores/armgba_libretro.so # GPL-2.0-or-later arqGBA 06ce1ec11cfb9dccd05b7ca287f622b181f3310a (v2.6.1, with Arqulators ff0bf482daabb1fe4439c324e0b5d67ee6b1a89b); pinned by armgba-files.sh, licences/SOURCE-OFFER.txt/recipe alongside
+pocket-ui-*-rocknix-install/files/cores/armgba_libretro.so # GPL-2.0-or-later arqGBA 06ce1ec; verified install package with licences/SOURCE-OFFER.txt/recipe alongside
+pocket-ui/releases/*/cores/armgba_libretro.so # GPL-2.0-or-later arqGBA 06ce1ec; versioned image release with licences/SOURCE-OFFER.txt/recipe alongside
+pocket-ui/app/cores/armgba_libretro.so # GPL-2.0-or-later arqGBA 06ce1ec; TrimUI Brick card, licence in app/licences/cores/armgba, source in pocket-ui-trimui-sources
+pocket-ui/app/bin/cores/armgba_libretro.so # GPL-2.0-or-later arqGBA 06ce1ec; dArkOS port, licences/SOURCE-OFFER.txt/recipe alongside
+# arqGBA's own GBA BIOS and Game Boy boot ROMs are built from its source (bios/*.s, gbboot/*.asm in armgba-06ce1ec.tar.gz), not dumps.

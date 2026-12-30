@@ -390,8 +390,8 @@ the hints, text cut by an edge, strings cut short), and every page was looked at
   Settings › Look). The same column applies on a 1080p TV
   ([DISPLAY-OUT.md](DISPLAY-OUT.md)).
 - **1280x960 (Mini V1).** 120 lines fewer. Fixed: the Cabinet's shelves and the search keyboard are measured from the
-  bottom edge (they ran under the hints); Split's picture panel is 120 px shorter, so all six facts show beside the
-  shelf again (three did); Add games shows two rows of tiles instead of three; Performance & fan's
+  bottom edge (they ran under the hints); Split's picture panel is 120 px shorter for a system, so all six facts show beside the
+  shelf again (three did), and keeps 1080's share of the height for a game, whose cover it holds (`split_cover_h`); Add games shows two rows of tiles instead of three; Performance & fan's
   readout goes two by two when four lines would reach the hints; Pixel Path's seven rows share the height (with larger
   text only the selected stage keeps its second line); History's chart is shorter so the five most played games stay
   above the hints; "How do you like to play?" stops its summary above the hints (cut with "…" at larger text); the look

@@ -1,8 +1,8 @@
 #!/bin/sh
 # Package a standalone BaseOS H700 drop-in ZIP archive (single-card TF1 or portable TF2).
-# Installs PSP (PPSSPP) and ScummVM BIOS engine assets into BOTH Roms/bios/ (matching the SD card
-# image builder so they work immediately on extraction) and pocket-ui/app/bios-data/ (so upgrades
-# and start.sh's --brick-seed-data keep them synced).
+# Installs PSP (PPSSPP) and ScummVM BIOS engine assets into pocket-ui/app/bios-data/ ONLY
+# (never under Roms/bios/ in the ZIP, so extracting over an existing card never overwrites player files;
+# start.sh seeds Roms/bios on boot).
 set -eu
 
 usage() {
@@ -39,6 +39,7 @@ fi
 [ -d "$BIOS_SRC/scummvm" ] || { echo "pack-zip: missing scummvm assets under $BIOS_SRC" >&2; exit 1; }
 
 exec python3 -I - "$SCRIPT_DIR" "$APP_SRC" "$BIOS_SRC" "$OUT_ZIP" "$VER" <<'PY'
+import importlib.util
 import os
 import shutil
 import sys
@@ -47,23 +48,40 @@ import zipfile
 from pathlib import Path
 
 deploy_dir = Path(sys.argv[1]).resolve()
+repo_root = deploy_dir.parent.parent
 app_src = Path(sys.argv[2]).resolve()
 bios_src = Path(sys.argv[3]).resolve()
 out_zip = Path(sys.argv[4]).resolve()
 ver = sys.argv[5].strip()
 
 
-def copy_tree(src: Path, dst: Path, skip_top: tuple = ()) -> None:
+def load_ppsspp_hashes():
+    path = repo_root / "scripts" / "ppsspp" / "system-hashes.py"
+    spec = importlib.util.spec_from_file_location("ppsspp_system_hashes", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ppsspp_hashes = load_ppsspp_hashes()
+
+
+def copy_tree(src: Path, dst: Path, skip_top: tuple = (), allow=None) -> None:
     for root, dirs, files in os.walk(src):
         if Path(root) == src:
             dirs[:] = [d for d in dirs if d not in skip_top]
         dirs.sort()
         files.sort()
         rel = Path(root).relative_to(src)
-        (dst / rel).mkdir(parents=True, exist_ok=True)
         for name in files:
             s = Path(root) / name
+            if s.is_symlink():
+                raise SystemExit(f"pack-zip: symlink not allowed in staged tree: {s}")
+            rel_file = (rel / name).as_posix() if str(rel) != "." else name
+            if allow is not None and not allow(rel_file):
+                continue
             d = dst / rel / name
+            d.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(s, d)
 
 
@@ -71,12 +89,10 @@ with tempfile.TemporaryDirectory(prefix="baseos-zip-") as td:
     stage = Path(td) / "card"
     app_dst = stage / "pocket-ui" / "app"
     sys_dst = stage / "System"
-    roms_bios = stage / "Roms" / "bios"
     app_bios = app_dst / "bios-data"
 
     app_dst.mkdir(parents=True)
     sys_dst.mkdir(parents=True)
-    roms_bios.mkdir(parents=True)
     app_bios.mkdir(parents=True)
 
     # 1. Stage prebuilt app payload (binaries, libs, cores, es_systems.cfg, VERSION/RELEASE).
@@ -117,20 +133,10 @@ with tempfile.TemporaryDirectory(prefix="baseos-zip-") as td:
         (app_dst / "VERSION").write_text(ver + "\n", encoding="utf-8")
         (app_dst / "RELEASE").write_text(ver + "\n", encoding="utf-8")
 
-    # 3. Install PSP/ScummVM BIOS assets directly into Roms/bios AND pocket-ui/app/bios-data
-    for engine in ("PPSSPP", "scummvm"):
-        src_dir = bios_src / engine
-        copy_tree(src_dir, roms_bios / engine)
-        copy_tree(src_dir, app_bios / engine)
-
-    # Record the seed marker in Roms/bios so first boot skips redundant re-seeding
-    rel_tag = ver
-    if not rel_tag:
-        for f in (app_dst / "RELEASE", app_dst / "VERSION"):
-            if f.is_file():
-                rel_tag = f.read_text(encoding="utf-8").strip()
-                break
-    (roms_bios / ".pocket-ui-data").write_text((rel_tag or "baseos") + "\n", encoding="utf-8")
+    # 3. Install PSP/ScummVM BIOS assets ONLY into pocket-ui/app/bios-data (never under Roms/bios in the ZIP).
+    #    Filter PPSSPP assets through scripts/ppsspp/system-files.txt (125 curated files for 2.0.2, no debugger/).
+    copy_tree(bios_src / "PPSSPP", app_bios / "PPSSPP", allow=ppsspp_hashes.matches_allowlist)
+    copy_tree(bios_src / "scummvm", app_bios / "scummvm")
 
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:

@@ -39,7 +39,7 @@ pub fn start(data_dir: &Path, system: &str, rom: &Path, core: &Core, hardcore: b
 }
 
 /// The session's news on the HUD: an unlock card (with its badge once it arrives), a line when the set is ready,
-/// when the game is mastered, and when the account needs a new sign-in.
+/// when the game is mastered, when the account needs a new sign-in, and when an unlock couldn't be written to the card.
 pub fn show(notices: Vec<Notice>, hud: &mut Hud) {
     for n in notices {
         match n {
@@ -49,6 +49,7 @@ pub fn show(notices: Vec<Notice>, hud: &mut Hud) {
             Notice::Ready { .. } => {}
             Notice::Completed { .. } => hud.toast("Every achievement of this game unlocked"),
             Notice::SignInAgain => hud.toast("RetroAchievements: sign in again in Settings"),
+            Notice::Unsaved(why) => hud.note(why.line()),
         }
     }
 }

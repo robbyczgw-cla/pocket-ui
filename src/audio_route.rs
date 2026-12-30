@@ -2490,6 +2490,16 @@ pub(crate) fn repair_stuck_headphones_route_with_jack(
 #[cfg(test)]
 mod tests {
 
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn sound_ways_per_host() {
+        crate::hosts::check_hosts(|h| {
+            assert_eq!(crate::audio_route::native_alsa_host(), h != "linux");
+            assert_eq!(crate::audio_route::route_file_host(), matches!(h, "baseos" | "brick-card"));
+            assert_eq!(crate::audio_route::exclusive_pcm_host(), h == "baseos");
+        });
+    }
+
     /// BaseOS's TV output has no mixer: the volume and mute are the samples' own while the route note says HDMI, the
     /// speaker's chain keeps its own (1.0), and a Bluetooth headset keeps BlueALSA's control.
     #[cfg(feature = "brick")]

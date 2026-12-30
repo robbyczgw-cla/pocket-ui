@@ -275,6 +275,11 @@ pub enum DialogKind {
     /// Android: how to set up an emulator app once (`SetupApp`: Dolphin, NetherSX2, DuckStation, Azahar). `start`: before the
     /// first game in it (Cancel, Start the game); else from the game's card (OK).
     AppSetup { app: SetupApp, start: bool },
+    /// Before a start: files that a game and the patch beside it both wrote into up to 0.9 (`softpatch::Shared`). Cancel,
+    /// the original's, the patch's.
+    OldFiles(crate::softpatch::Group),
+    /// Before a start: the chosen patch isn't on the card any more. Cancel, the original.
+    PatchGone,
 }
 
 /// Android (idea 4, 02.12.2026): the emulator apps whose pad, touch buttons and picture can't be set from a start, so a card
@@ -410,10 +415,17 @@ pub enum Choice {
     FillRecent,
     /// Shelf space: the favourites go on the shelf first.
     FillFavourites,
+    /// Shelf space: favourites and recently played interleaved without duplicates.
+    FillBoth,
     /// Dolphin's card before the first GameCube or Wii game: the game starts.
     StartGame,
     /// Dolphin's card from the game's card: read, closed.
     Ok,
+    /// The old files are the unpatched game's.
+    OfOriginal,
+    /// The old files are the patch's: the row has its name (`Dialog::label`).
+    OfPatch,
+    PlayOriginal,
 }
 
 impl Choice {
@@ -428,8 +440,12 @@ impl Choice {
             Choice::Report => crate::report::ROW,
             Choice::FillRecent => "The games I played last",
             Choice::FillFavourites => "My favourites",
+            Choice::FillBoth => "Mix of favourites & recent",
             Choice::StartGame => "Start the game",
             Choice::Ok => "OK",
+            Choice::OfOriginal => "The original's",
+            Choice::OfPatch => "The patch's",
+            Choice::PlayOriginal => "Play the original",
         }
     }
 
@@ -444,8 +460,12 @@ impl Choice {
             Choice::Report => crate::report::ROW,
             Choice::FillRecent => "The games I played last",
             Choice::FillFavourites => "My favourites",
+            Choice::FillBoth => "Mix of favourites & recent",
             Choice::StartGame => "Start the game",
             Choice::Ok => "OK",
+            Choice::OfOriginal => "The original's",
+            Choice::OfPatch => "The patch's",
+            Choice::PlayOriginal => "Play the original",
         }
     }
 }
@@ -462,11 +482,11 @@ pub const ES_WARNING: [&str; 3] = [
 /// handheld view says the same (`DialogKind::AndroidLeave`).
 const BRICK_CARD_LEAVE: &str = "Restart pocket-ui?";
 
-/// pocket-ui is the card's own frontend, with no EmulationStation or other menu behind it: the Brick's own card and
+/// pocket-ui is the card's own frontend, with no EmulationStation or other menu behind it: the Brick's own card,
 /// BaseOS. Its way out is a restart, and Safe mode offers no ROCKNIX menu.
 #[cfg(feature = "brick")]
 fn card_restarts_itself() -> bool {
-    (crate::device::brick() && crate::brick_profile::standalone()) || crate::baseos::host()
+    crate::card_host::here_or_own_brick()
 }
 const BRICK_CARD_LEAVE_BODY: &str = "Restarts pocket-ui in seconds. Your games, saves and settings stay untouched.";
 
@@ -478,6 +498,8 @@ pub struct Dialog {
     pub sel: usize,
     /// Reset: where the settings will go, for the text.
     pub backup: Option<String>,
+    /// The patch it is about, by its name.
+    pub patch: Option<String>,
 }
 
 /// What a press in a dialog asks for.
@@ -492,15 +514,15 @@ pub enum DialogOut {
 impl DialogKind {
     /// The kind a device shows for this one: SELECT + START's `Leave` is `AndroidLeave` (Restart pocket-ui, Report a
     /// problem) in Android's handheld view (`device::android_profile`), whose ways out are no Linux handheld's, and on
-    /// BaseOS (`baseos::host`), which has no EmulationStation and no other frontend to go back to.
+    /// BaseOS (`card_host::here`), which has no EmulationStation and no other frontend to go back to.
     pub fn here(self, android: bool) -> DialogKind {
-        self.here_on(android, crate::device::baseos_host())
+        self.here_on(android, crate::card_host::here())
     }
 
     /// [`DialogKind::here`] for explicit hosts (tests).
-    pub fn here_on(self, android: bool, baseos: bool) -> DialogKind {
+    pub fn here_on(self, android: bool, card_host: bool) -> DialogKind {
         match self {
-            DialogKind::Leave if android || baseos => DialogKind::AndroidLeave,
+            DialogKind::Leave if android || card_host => DialogKind::AndroidLeave,
             k => k,
         }
     }
@@ -508,7 +530,7 @@ impl DialogKind {
 
 impl Dialog {
     pub fn new(kind: DialogKind) -> Dialog {
-        Dialog { kind, sel: 0, backup: None }
+        Dialog { kind, sel: 0, backup: None, patch: None }
     }
 
     pub fn title(&self) -> &'static str {
@@ -520,7 +542,24 @@ impl Dialog {
             DialogKind::Reset => "Reset pocket-ui settings?",
             DialogKind::ShelfSpace(_) => "Which games go on the shelf?",
             DialogKind::AppSetup { app, .. } => app.title(),
+            DialogKind::OldFiles(crate::softpatch::Group::Saves) => "Whose saves are these?",
+            DialogKind::OldFiles(crate::softpatch::Group::States) => "Whose save states are these?",
+            DialogKind::PatchGone => "The patch is gone",
         }
+    }
+
+    /// A choice's row: the patch goes by its own name (`is_literal_label`), every other choice by its English key for
+    /// `Text::draw` to translate once.
+    pub fn label(&self, choice: Choice) -> String {
+        match (choice, &self.patch) {
+            (Choice::OfPatch, Some(patch)) => patch.clone(),
+            _ => choice.label().to_string(),
+        }
+    }
+
+    /// True when [`Dialog::label`] returns a file name rather than a UI key, so the painter renders it literally.
+    pub fn is_literal_label(&self, choice: Choice) -> bool {
+        matches!((choice, &self.patch), (Choice::OfPatch, Some(_)))
     }
 
     /// The paragraphs under the title.
@@ -542,6 +581,17 @@ impl Dialog {
                 "Your shelf holds {n} games; the rest wait in the crate below. Open Crate on Home to swap games in or out."
             )],
             DialogKind::AppSetup { app, .. } => app.steps().iter().map(|s| s.to_string()).collect(),
+            DialogKind::OldFiles(group) => vec![
+                match group {
+                    crate::softpatch::Group::Saves => "Older versions kept one in-game save for the original and the patch. Which one did you play?",
+                    crate::softpatch::Group::States => "Older versions kept one set of save states for the original and the patch. Which one did you play?",
+                }
+                .to_string(),
+                "From now on each has its own. Nothing is deleted.".to_string(),
+            ],
+            DialogKind::PatchGone => {
+                vec![format!("{} isn't on the SD card any more. The original has saves of its own.", self.patch.as_deref().unwrap_or("The patch"))]
+            }
         }
     }
 
@@ -552,9 +602,11 @@ impl Dialog {
             DialogKind::AndroidLeave => &[Choice::Cancel, Choice::RestartUi, Choice::Report],
             DialogKind::OpenEs => &[Choice::Cancel, Choice::OpenEs],
             DialogKind::Reset => &[Choice::Cancel, Choice::Reset],
-            DialogKind::ShelfSpace(_) => &[Choice::Cancel, Choice::FillRecent, Choice::FillFavourites],
+            DialogKind::ShelfSpace(_) => &[Choice::Cancel, Choice::FillRecent, Choice::FillFavourites, Choice::FillBoth],
             DialogKind::AppSetup { start: true, .. } => &[Choice::Cancel, Choice::StartGame],
             DialogKind::AppSetup { start: false, .. } => &[Choice::Ok],
+            DialogKind::OldFiles(_) => &[Choice::Cancel, Choice::OfOriginal, Choice::OfPatch],
+            DialogKind::PatchGone => &[Choice::Cancel, Choice::PlayOriginal],
         }
     }
 
@@ -591,7 +643,7 @@ pub fn exit_code(c: Choice) -> Option<i32> {
     match c {
         Choice::RestartUi | Choice::BackToNextui => Some(RESTART_CODE),
         Choice::OpenEs => Some(OPEN_ES_CODE),
-        Choice::Cancel | Choice::Reset | Choice::Report | Choice::FillRecent | Choice::FillFavourites | Choice::StartGame | Choice::Ok => None,
+        Choice::Cancel | Choice::Reset | Choice::Report | Choice::FillRecent | Choice::FillFavourites | Choice::FillBoth | Choice::StartGame | Choice::Ok | Choice::OfOriginal | Choice::OfPatch | Choice::PlayOriginal => None,
     }
 }
 
@@ -777,6 +829,32 @@ impl RescuePage {
 
 #[cfg(test)]
 mod tests {
+
+    /// SELECT + START and Safe mode on every host: only ROCKNIX and dArkOS have a menu of their own to go back to.
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn leave_dialog_per_host() {
+        crate::hosts::check_hosts(|h| {
+            let words = |kind| Dialog::new(kind).choices().iter().map(|c| c.label()).collect::<Vec<_>>();
+            let restart = ["Cancel", "Restart pocket-ui"];
+            let menu = matches!(h, "darkos" | "linux");
+            assert_eq!(words(DialogKind::Leave.here(false)), match h {
+                "baseos" => vec!["Cancel", "Restart pocket-ui", crate::report::ROW],
+                "brick-card" => restart.to_vec(),
+                "darkos" => vec!["Cancel", "Back to EmulationStation"],
+                _ => vec!["Cancel", "Restart pocket-ui", crate::report::ROW, "Open EmulationStation"],
+            });
+            // Opened as the plain dialog, no card of our own offers another menu either.
+            if !menu { assert_eq!(words(DialogKind::Leave), restart); }
+            for kind in [DialogKind::Leave, DialogKind::Leave.here(false)] {
+                let text = Dialog::new(kind).body().join(" ");
+                assert_eq!(text.contains("EmulationStation"), menu, "{text}");
+            }
+            let page = RescuePage::new(WhatHappened::default(), None, String::new());
+            let labels: Vec<_> = page.rows().into_iter().map(|r| page.label(r)).collect();
+            assert_eq!(labels.iter().any(|l| l.contains("menu")), menu, "{labels:?}");
+        });
+    }
 
     /// BaseOS has no EmulationStation and no ROCKNIX menu: SELECT + START's dialog says "Restart pocket-ui", even where
     /// it is opened as the plain Leave, and Safe mode offers no ROCKNIX menu. Red before: the plain Leave offered
@@ -1139,5 +1217,40 @@ mod tests {
         let ordinary = RescuePage::new(WhatHappened::default(), None, String::new());
         assert_eq!((ordinary.title(), ordinary.what_to_do()), ("Safe mode", None));
         assert!(ordinary.rows().contains(&Row::RestartNormally));
+    }
+
+    #[test]
+    fn shelf_space_dialog_offers_recent_favourites_and_both() {
+        let mut d = Dialog { sel: 1, ..Dialog::new(DialogKind::ShelfSpace(20)) };
+        assert_eq!(d.choices(), [Choice::Cancel, Choice::FillRecent, Choice::FillFavourites, Choice::FillBoth]);
+        assert_eq!(Choice::FillBoth.label(), "Mix of favourites & recent");
+        assert_eq!(exit_code(Choice::FillBoth), None);
+        assert_eq!(d.press(A, A, B), DialogOut::Chose(Choice::FillRecent));
+        assert_eq!(d.press(Button::Down, A, B), DialogOut::Stay);
+        assert_eq!(d.press(A, A, B), DialogOut::Chose(Choice::FillFavourites));
+        assert_eq!(d.press(Button::Down, A, B), DialogOut::Stay);
+        assert_eq!(d.press(A, A, B), DialogOut::Chose(Choice::FillBoth));
+    }
+
+    #[test]
+    fn dialog_labels_stay_english_keys_and_mark_patch_names_literal() {
+        let _lang = crate::i18n::for_this_thread(crate::i18n::Lang::De);
+        assert_ne!(crate::i18n::tr("Cancel"), "Cancel");
+        let leave = Dialog::new(DialogKind::Leave);
+        for &choice in leave.choices() {
+            assert_eq!(leave.label(choice), choice.label(), "keep English key for Text::draw: {choice:?}");
+            assert!(!leave.is_literal_label(choice), "{choice:?}");
+        }
+        let unnamed = Dialog::new(DialogKind::OldFiles(crate::softpatch::Group::Saves));
+        assert_eq!(unnamed.label(Choice::OfPatch), "The patch's");
+        assert!(!unnamed.is_literal_label(Choice::OfPatch));
+
+        let named = Dialog { patch: Some("Cancel".into()), ..unnamed };
+        assert_eq!(named.label(Choice::Cancel), "Cancel");
+        assert!(!named.is_literal_label(Choice::Cancel));
+        assert_eq!(named.label(Choice::OfOriginal), "The original's");
+        assert!(!named.is_literal_label(Choice::OfOriginal));
+        assert_eq!(named.label(Choice::OfPatch), "Cancel");
+        assert!(named.is_literal_label(Choice::OfPatch));
     }
 }

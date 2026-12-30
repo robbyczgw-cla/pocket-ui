@@ -7,6 +7,7 @@
 Standard library only (tomllib, Python 3.11 or newer). All file I/O uses explicit UTF-8 so the script behaves
 identically under LC_ALL=C and PYTHONUTF8=0.
 """
+import functools
 import re
 import sys
 import tomllib
@@ -72,14 +73,17 @@ CORE_OPTION_SCHEMA = {
     "ppsspp": {
         "ppsspp_internal_resolution": {"480x272", "960x544", "1440x816", "1920x1088"},
         "ppsspp_skip_gpu_readbacks": {"disabled", "enabled"},
-        "ppsspp_spline_quality": {"Low", "Medium", "High"},
+        "ppsspp_spline_quality": {"Low", "Medium", "High"},  # 1.20.4 only
         "ppsspp_io_timing_method": {"Fast", "Host", "Simulate UMD delays"},
         "ppsspp_frameskip": {"disabled", "1", "2", "3", "4", "5", "6", "7", "8"},
         "ppsspp_auto_frameskip": {"disabled", "enabled"},
+        "ppsspp_frameskiptype": {"Number of frames", "Percent of FPS"},
+        "ppsspp_frameskip_type": {"Number of frames", "Percent of FPS"},
+        "ppsspp_frame_duplication": {"enabled", "disabled"},
         "ppsspp_fast_memory": {"enabled", "disabled"},
         "ppsspp_cpu_core": {"JIT", "IR JIT", "Interpreter"},
         "ppsspp_force_lag_sync": {"disabled", "enabled"},
-        "ppsspp_lower_resolution_for_effects": {"Off", "Safe", "Balanced", "Aggressive"},
+        "ppsspp_lower_resolution_for_effects": {"disabled", "Safe", "Balanced", "Aggressive"},
     },
     "flycast": {
         "flycast_internal_resolution": {"640x480", "1280x960", "1920x1440"},
@@ -110,10 +114,30 @@ CORE_OPTION_SCHEMA = {
     },
 }
 
-# PPSSPP options no rule may turn on. Skipping frames keeps the libretro core from reporting repeated pictures, so 30 fps
-# games run at 200% to 400% speed at 60 Hz; on the TrimUI Brick it also halved the visible frame rate. `core_options::
-# retroarch_ignored` drops the same keys from RetroArch's files, but a rule here would sit above that filter.
-PPSSPP_FRAMESKIP = ("ppsspp_frameskip", "ppsspp_auto_frameskip")
+# Options the player paces itself, with their neutral values: tier defaults may set them only to that, a game's profile not
+# at all. `core_options::retroarch_ignored` reads the same table and drops them from RetroArch's files, but a rule here
+# would sit above that filter.
+HOST_PACED_TABLE = ROOT / "assets/data/host-paced-options.tsv"
+
+
+@functools.cache
+def host_paced():
+    """{core: {key: neutral value}} for every core whose options the table names."""
+    where = HOST_PACED_TABLE.relative_to(ROOT)
+    if not HOST_PACED_TABLE.is_file():
+        fail(f"{where}: missing")
+    paced = {}
+    for lineno, line in enumerate(HOST_PACED_TABLE.read_text(encoding="utf-8").splitlines(), 1):
+        if not line or line.startswith("#"):
+            continue
+        key, tab, neutral = line.partition("\t")
+        core = next((c for c in CORE_OPTION_SCHEMA if key.startswith(f"{c}_")), None)
+        if not tab or core is None or neutral not in CORE_OPTION_SCHEMA[core].get(key, ()):
+            fail(f"{where}:{lineno}: expected a known option, a tab and one of its values")
+        paced.setdefault(core, {})[key] = neutral
+    if not paced:
+        fail(f"{where}: names no option")
+    return paced
 
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 CRC_RE = re.compile(r"^[0-9A-F]{8}-[0-9A-F]{8}$")
@@ -217,10 +241,9 @@ def low_tier_n64_picture(options):
 
 def check_effective(where, core, tier, options):
     """`options` is what the core gets on `tier`: the tier defaults with a profile's rule laid over them."""
-    if core == "ppsspp":
-        for key in PPSSPP_FRAMESKIP:
-            if options.get(key, "disabled") != "disabled":
-                fail(f"{where}: {key!r} must stay \"disabled\" on tier {tier!r} (frameskip breaks PPSSPP's pacing)")
+    for key, neutral in host_paced().get(core, {}).items():
+        if options.get(key, neutral) != neutral:
+            fail(f"{where}: {key!r} must stay {neutral!r} on tier {tier!r} (the player paces this core itself)")
     if core != "mupen64plus_next" or options.get("mupen64plus-rdp-plugin") == "parallel":
         return
     if tier in ("high", "ultra"):
@@ -419,7 +442,11 @@ def load():
                 r_where = f"{where} rule[{r_idx}]"
                 if not isinstance(r, dict):
                     fail(f"{r_where}: must be a table")
-                rules.append(validate_rule_common(r_where, r, RULE_KEYS))
+                norm_r = validate_rule_common(r_where, r, RULE_KEYS)
+                for k, _ in norm_r["options"]:
+                    if k in host_paced().get(norm_r["core"], {}):
+                        fail(f"{r_where}: a game's profile may not set {k!r} (the player paces this core itself)")
+                rules.append(norm_r)
 
             profiles.append(
                 {

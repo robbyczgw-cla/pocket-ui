@@ -66,7 +66,8 @@ fn systems(root: &Path) -> Vec<SysInfo> {
 const PLATFORMS: &str = r#"[{"id":1,"slug":"psx","fs_slug":"psx","name":"PlayStation"},
     {"id":2,"slug":"gba","fs_slug":"gba","name":"Game Boy Advance"},
     {"id":3,"slug":"ps5","fs_slug":"ps5","name":"PlayStation 5"},
-    {"id":4,"slug":"dc","fs_slug":"dreamcast","name":"Dreamcast"}]"#;
+    {"id":4,"slug":"dc","fs_slug":"dreamcast","name":"Dreamcast"},
+    {"id":5,"slug":"segacd","fs_slug":"segacd","name":"Sega CD"}]"#;
 
 fn fw(id: u64, platform: u64, name: &str, bytes: &[u8]) -> String {
     format!(r#"{{"id":{id},"platform_id":{platform},"file_name":{},"file_size_bytes":{},"md5_hash":"{}","missing_from_fs":false,"file_path":"bios/x","crc_hash":"0","sha1_hash":"0"}}"#, serde_json::to_string(name).unwrap(), bytes.len(), crate::md5::hex(bytes))
@@ -177,6 +178,37 @@ fn known_files_go_where_and_as_the_emulators_look_for_them() {
         ("Some Other Firmware (v2).rom", "Some Other Firmware (v2).rom"),
     ] {
         assert_eq!(place(romm), Some(PathBuf::from(here)), "{romm}");
+    }
+}
+
+/// RomM may have a Sega CD BIOS under its dump name and under the player's name: whichever it lists first, the one of the
+/// right size is the one on the card. A short file under the dump name used to take the place and keep the real one out.
+#[test]
+fn a_sega_cd_bios_of_a_wrong_size_never_takes_the_real_ones_place() {
+    let (dump, known) = ("us_scd1_9210.bin", "bios_CD_U.bin");
+    let (good, short) = (vec![7u8; 131_072], vec![1u8; 1000]);
+    // A right file of each name: the known name's is taken.
+    let other = vec![8u8; 131_072];
+    for (dump_bytes, known_bytes, wins) in [(&short, &good, &good), (&good, &short, &good), (&other, &good, &good)] {
+        for dump_first in [true, false] {
+            let d = TestDir::new("romm-bios-alias");
+            let bios = d.join("roms/bios");
+            let mut files = vec![(1, 5, dump, dump_bytes.clone()), (2, 5, known, known_bytes.clone())];
+            if !dump_first {
+                files.reverse();
+            }
+            run(&romm_with(&files), &d, None, &[bios.clone()]).unwrap();
+            assert!(std::fs::read(bios.join(known)).unwrap() == *wins, "{} and {} bytes, dump name first: {dump_first}", dump_bytes.len(), known_bytes.len());
+        }
+    }
+    // Only the short one there at first: the real one still comes with a later run, under either name.
+    for (name, bytes) in [(known, &good), (dump, &good)] {
+        let d = TestDir::new("romm-bios-alias-later");
+        let bios = d.join("roms/bios");
+        run(&romm_with(&[(1, 5, dump, short.clone())]), &d, None, &[bios.clone()]).unwrap();
+        assert!(!bios.join(known).exists(), "a short file is not the BIOS");
+        run(&romm_with(&[(2, 5, name, bytes.clone())]), &d, None, &[bios.clone()]).unwrap();
+        assert!(std::fs::read(bios.join(known)).unwrap() == good, "{name} comes later");
     }
 }
 

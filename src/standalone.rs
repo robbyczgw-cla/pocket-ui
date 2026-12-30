@@ -634,6 +634,18 @@ pub fn set_performance(level: &str) -> bool {
     // Read before the lock: the RG556 holds its GPU at the top clock at Performance (`rg556_tuning`, switchable).
     let floor = crate::rg556_tuning::gpu_floor();
     let Ok(mut p) = POWER.lock() else { return false };
+    let Ok(mut lease) = LEASE.lock() else { return false };
+    // The game ended during the wait: `restore_performance` has been and would not give this lease back.
+    if current().is_none() && guest::current().is_none() {
+        *lease = None;
+        return false;
+    }
+    // Without the lease the clocks are another game's (`power::Lease`): neither noted nor changed.
+    if lease.is_none() {
+        println!("standalone: performance {level} not applied: the CPU is still another game's");
+        return false;
+    }
+    drop(lease);
     let power = p.get_or_insert_with(|| Power::with_root("/", PERFORMANCE_RESTORE));
     power.set_gpu_floor(floor);
     let ok = power.set_standalone(mode);
@@ -644,7 +656,9 @@ pub fn set_performance(level: &str) -> bool {
 /// The game ended: what `set_performance` wrote and is still as it wrote it goes back (runemu.sh has put ROCKNIX's
 /// own governors back by then, and those stay).
 fn restore_performance() {
-    if let Some(mut p) = POWER.lock().ok().and_then(|mut p| p.take()) {
+    // `POWER` until the lease is gone too: `set_performance` never lets go of it in the middle of this.
+    let mut power = POWER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(mut p) = power.take() {
         p.restore();
     }
     if let Ok(mut l) = LEASE.lock() {
@@ -658,10 +672,16 @@ pub fn recover_performance() {
         return;
     }
     std::thread::spawn(|| {
-        while emulator_running() {
-            std::thread::sleep(Duration::from_secs(5));
-        }
-        let _lease = crate::power::Lease::for_game("standalone recovery");
+        // A port has the lease without an emulator running: the note waits for it too.
+        let _lease = loop {
+            while emulator_running() {
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            match crate::power::Lease::for_game("standalone recovery") {
+                Some(lease) => break lease,
+                None => std::thread::sleep(Duration::from_secs(5)),
+            }
+        };
         if crate::power::Power::with_root("/", PERFORMANCE_RESTORE).recover() {
             println!("standalone: performance profile of an earlier game undone");
         }

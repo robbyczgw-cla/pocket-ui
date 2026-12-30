@@ -1,30 +1,64 @@
 //! The existing line FIFO grammar, decoded once before dispatch. Unknown input remains a no-op.
 //! Keep its permissive numeric defaults and literal-space payloads: old and new processes overlap.
+use std::num::NonZeroU64;
+
+/// What a game is asked to end with. All but the last two are wishes: a game whose save isn't confirmed on the card stays,
+/// paused, and says so (`exit_receipt`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quit {
-    /// Battery save and auto-resume state (also window close, SIGTERM and SELECT + START).
+    /// Battery save and a new Continue (the pause menu, window close, SELECT + START).
     Save,
-    /// Battery save only: the existing `quit nosave` wire command.
+    /// Battery save only, Continue is off: the moment this game went on from is Load's, not the next start's.
     SkipResume,
-    /// Save, then announce the handoff result: the existing `quit handoff` command.
+    /// As `Save`, then the switcher's next game may start beside the teardown (`fast_switch`).
     ForSwitch,
-    /// The power off's quit (`quit confirm`): as `Save`, but a save that isn't confirmed on the card keeps the game, paused,
-    /// and says so in its receipt (`exit_receipt`); `quit` afterwards ends it anyway.
+    /// The power off's.
     Confirm,
-    /// Save here and end so that a new start of the same game goes on from here (`quit relaunch`, `core_reload`): as `Confirm`,
-    /// and refused, the game kept, wherever the next start couldn't come back to this moment (Hardcore, a core without save
-    /// states, a moment that wasn't written).
+    /// Save here and end so that a new start of the same game goes on from here (`core_reload`): refused as well wherever the
+    /// next start couldn't come back to this moment (Hardcore, a core without save states, a moment that wasn't written).
     Relaunch,
+    /// The player chose to lose what isn't saved. Only a numbered order says that.
+    Discard,
+    /// Nothing can wait any longer (an empty battery, heat, SIGTERM): one try at saving, then the end.
+    Forced,
 }
 
 impl Quit {
-    pub fn from_command(words: &[&str]) -> Option<Self> {
+    const WORDS: [(Quit, &'static str); 7] = [(Quit::Save, "save"), (Quit::SkipResume, "battery"), (Quit::ForSwitch, "handoff"), (Quit::Confirm, "confirm"),
+        (Quit::Relaunch, "relaunch"), (Quit::Discard, "nosave"), (Quit::Forced, "forced")];
+
+    pub fn word(self) -> &'static str {
+        Self::WORDS.iter().find(|(q, _)| *q == self).map_or("", |(_, w)| w)
+    }
+
+    /// Whether the game ends whatever became of its save.
+    pub fn ends_anyway(self) -> bool {
+        matches!(self, Quit::Discard | Quit::Forced)
+    }
+}
+
+/// One wish for a game's end, with the number its answer carries. The same number again asks for the same answer, never for
+/// another try.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Order {
+    pub kind: Quit,
+    /// None: from a sender that doesn't number (a script, a pocket-ui from before). Such an order may save and end, never
+    /// discard, hand over or be answered for.
+    pub token: Option<NonZeroU64>,
+}
+
+impl Order {
+    /// `quit <kind> <token>`.
+    pub fn line(kind: Quit, token: NonZeroU64) -> String {
+        ["quit", kind.word(), &token.to_string()].join(" ")
+    }
+
+    fn from_words(words: &[&str]) -> Option<Order> {
+        let kind = |word: &str| Quit::WORDS.iter().find(|(_, w)| *w == word).map(|(q, _)| *q);
         match words {
-            ["quit"] => Some(Self::Save),
-            ["quit", "nosave"] => Some(Self::SkipResume),
-            ["quit", "handoff"] => Some(Self::ForSwitch),
-            ["quit", "confirm"] => Some(Self::Confirm),
-            ["quit", "relaunch"] => Some(Self::Relaunch),
+            ["quit", word, token] => Some(Order { kind: kind(word)?, token: Some(token.parse().ok()?) }),
+            ["quit"] | ["quit", "handoff" | "confirm" | "relaunch"] => Some(Order { kind: Quit::Save, token: None }),
+            ["quit", "nosave"] => Some(Order { kind: Quit::SkipResume, token: None }),
             _ => None,
         }
     }
@@ -41,7 +75,7 @@ pub enum Command<'a> {
     PixelPath(u32), Shot(u32), Preview(u32, u32, u32), Save(Option<usize>), Load(Load<'a>),
     Restart, Slot(usize), Reload, Players, Cheats, Look(i8, i8, u16, u8), Note(&'a str), Osd(&'a str),
     Disc(&'a str), Press(u16, u64), AchievementDemo, Peek(usize), Axis(crate::pad::Axis, f32),
-    Option(&'a str, &'a str), Control(&'a str, &'a str), Set(&'a str, &'a str), Quit(Quit),
+    Option(&'a str, &'a str), Control(&'a str, &'a str), Set(&'a str, &'a str), Quit(Order),
     /// `hardcore on|off`: RetroAchievements' Hardcore switched during the game (`achievements::hardcore`).
     Hardcore(bool),
     /// `night-volume <step>`: sub-floor software attenuation step (`0..=volume_steps::NIGHT_STEPS`).
@@ -115,7 +149,7 @@ impl<'a> Command<'a> {
             ["opt", ..] => rest("opt ").map(|(k,v)| Self::Option(k,v)).unwrap_or(Self::Unknown),
             ["ctl", ..] => rest("ctl ").map(|(k,v)| Self::Control(k,v)).unwrap_or(Self::Unknown),
             ["set", key, value] => Self::Set(key,value),
-            ["quit", ..] => Quit::from_command(&words).map(Self::Quit).unwrap_or(Self::Unknown),
+            ["quit", ..] => Order::from_words(&words).map(Self::Quit).unwrap_or(Self::Unknown),
             _ => Self::Unknown,
         }
     }
@@ -169,9 +203,19 @@ mod tests {
     }
     #[test]
     fn core_command_quit_and_test_inputs_are_strict() {
-        for (line, quit) in [("quit", Quit::Save),("quit\tnosave",Quit::SkipResume),("quit handoff",Quit::ForSwitch),("quit confirm",Quit::Confirm)] {
-            assert_eq!(Command::parse(line,false), Command::Quit(quit));
-            assert!(Command::parse(line,false).urgent());
+        // Without a number: a script's or an older pocket-ui's. It may save and end, nothing else.
+        for (line, kind) in [("quit", Quit::Save), ("quit\tnosave", Quit::SkipResume), ("quit handoff", Quit::Save), ("quit confirm", Quit::Save), ("quit relaunch", Quit::Save)] {
+            assert_eq!(Command::parse(line, false), Command::Quit(Order { kind, token: None }), "{line}");
+            assert!(Command::parse(line, false).urgent());
+        }
+        for kind in [Quit::Save, Quit::SkipResume, Quit::ForSwitch, Quit::Confirm, Quit::Relaunch, Quit::Discard, Quit::Forced] {
+            for token in [1, 77, u64::MAX] {
+                let token = NonZeroU64::new(token).unwrap();
+                assert_eq!(Command::parse(&Order::line(kind, token), false), Command::Quit(Order { kind, token: Some(token) }));
+            }
+        }
+        for line in ["quit save 0", "quit save -1", "quit save 18446744073709551616", "quit save x", "quit save", "quit forced", "quit battery", "quit nosave 0", "quit save 1 2", "quit later 5", "quitnosave"] {
+            assert_eq!(Command::parse(line, false), Command::Unknown, "{line}");
         }
         for line in ["quit extra", "quit nosave extra", "quit confirm extra", "pause extra", "press A 25", "peek 0x10", "achievement-demo", "axis lx 1"] {
             assert_eq!(Command::parse(line,false),Command::Unknown, "{line}");

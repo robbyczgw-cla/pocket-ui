@@ -292,7 +292,7 @@ pub fn usage_request(
     now_unix: u64,
     built_unix: i64,
 ) -> Option<String> {
-    if mock || has_override || !release_build || channel_url != expected_channel || !usage_due(state, now_unix, built_unix) {
+    if expected_channel.is_empty() || mock || has_override || !release_build || channel_url != expected_channel || !usage_due(state, now_unix, built_unix) {
         return None;
     }
     usage_url(version, family)
@@ -644,6 +644,22 @@ mod tests {
     use super::*;
     use crate::testutil::TestDir;
     use crate::update::Release;
+
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn update_channel_per_host() {
+        use crate::update;
+        crate::hosts::check_hosts(|h| {
+            let expected = match h {
+                "baseos" => update::BASEOS_DEFAULT_URL,
+                "darkos" => update::DARKOS_DEFAULT_URL,
+                "brick-card" => update::BRICK_DEFAULT_URL,
+                _ => update::DEFAULT_URL,
+            };
+            assert_eq!(update::default_url(), expected);
+            assert_eq!(crate::update_hint::current_expected_public_channel(), expected);
+        });
+    }
 
     fn list(app: Option<&str>) -> Manifest {
         let release = |v: &str| Release { version: v.into(), url: format!("pocket-ui-{v}-aarch64.tar.gz"), preferred_sources: Vec::new(), mirrors: Vec::new(), sha256: String::new(), size: 1, notes: String::new() };

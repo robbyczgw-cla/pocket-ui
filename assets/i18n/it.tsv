@@ -221,7 +221,7 @@ Preferred	Preferita
 Off >	Spento >
 On >	Acceso >
 Lens & smart shelves	Lens e scaffali smart
-The Curator row on Home: combine filters, and keep a filter as a smart shelf that updates itself.	La riga Curator in Home: combina i filtri e tieni un filtro come scaffale smart che si aggiorna da solo.
+On Home: find a game by mood, time or how you like to play, and keep what you picked as a smart shelf that updates itself.	In Home: trova un gioco per umore, tempo o modo di giocare e tieni la tua scelta come scaffale smart che si aggiorna da solo.
 Just Play on Home	Gioca subito in Home
 A row on Home: A starts a game that suits you now, X shows it first, with a line why, and Right on that card brings another.	Una riga in Home: A avvia un gioco adatto a te ora, X lo mostra prima, con una riga sul perché, e Destra su quella scheda ne propone un altro.
 Similar games on the game card	Giochi simili nella scheda del gioco
@@ -261,7 +261,7 @@ Nothing in your library matches these filters right now.	Nella tua libreria ora 
 1 label	1 etichetta
 {n} labels	{n} etichette
 Lens, smart shelves and labels	Lens, scaffali smart ed etichette
-Combine filters; the count follows as you pick	Combina i filtri; il conteggio segue le tue scelte
+Pick by mood, time or how you like to play	Scegli per umore, tempo o modo di giocare
 Smart shelf, on Home. It updates itself	Scaffale smart, in Home. Si aggiorna da solo
 Smart shelf. It updates itself	Scaffale smart. Si aggiorna da solo
 Label, on Home	Etichetta, in Home
@@ -1001,6 +1001,7 @@ not known for grinding	senza grinding noto
 little reading	poca lettura
 some story	un po' di storia
 Fan translation	Traduzione dei fan
+Two or more	Due o più
 System	Sistema
 Sub-genre	Sottogenere
 Mechanics	Meccaniche
@@ -1045,9 +1046,12 @@ Normal	Normale
 
 # --- Runs on: emulators and RetroArch settings
 pocket-core · {s}	pocket-core · {s}
+pocket-core · {s} (not installed)	pocket-core · {s} (non installato)
+RetroArch · {s} (not installed)	RetroArch · {s} (non installato)
 RetroArch · {s}	RetroArch · {s}
 Standalone · {s} ({s2})	Standalone · {s} ({s2})
 Standalone · {s}	Standalone · {s}
+Standalone · {s} (not installed)	Standalone · {s} (non installato)
 pocket-ui's own host: continues at once where you left off, eight save slots, Options, run-ahead, fast switching and achievements.	L'host di pocket-ui: riprende subito da dove eri, otto slot di salvataggio, Opzioni, Run-ahead, cambio rapido e obiettivi.
 ROCKNIX's RetroArch: one save, Quit saves the moment. Starts slower; no pocket-ui slots, Options, run-ahead, fast switching or achievements.	Il RetroArch di ROCKNIX: un solo save, Esci salva il momento. Parte più lento; niente slot di pocket-ui, Opzioni, Run-ahead, cambio rapido né obiettivi.
 {s} on its own, with pocket-ui's Save, Load, Options and continuing where you left off.	{s} per conto suo, con Salva, Carica, Opzioni di pocket-ui e ripresa da dove eri.
@@ -1080,6 +1084,8 @@ Save changes	Salva modifiche
 Which emulator plays this game. Save states don't carry over to another one.	Quale emulatore fa girare questo gioco. I save state non passano a un altro.
 Which emulator plays this console's games. Save states don't carry over to another one.	Quale emulatore fa girare i giochi di questa console. I save state non passano a un altro.
 Not installed on this Pocket, so it can't start. {t}	Non installato su questo Pocket, quindi non può partire. {t}
+Not saved: {t} isn't installed on this Pocket, so games couldn't start with it.	Non salvato: {t} non è installato su questo Pocket, quindi i giochi non potrebbero partire.
+Saved, but {t} isn't installed on this Pocket, so games can't start with it.	Salvato, ma {t} non è installato su questo Pocket, quindi i giochi non possono partire.
 No presets found yet.	Ancora nessun preset trovato.
 RetroArch reads it the next time the game starts.	RetroArch lo legge al prossimo avvio del gioco.
 Keeps these choices for this console or this game.	Tiene queste scelte per questa console o questo gioco.
@@ -1090,6 +1096,7 @@ Using the defaults.	Uso i valori predefiniti.
 RetroArch's shortcuts: HOME + R1 save, HOME + L1 load, HOME + R2 fast-forward, hold HOME + L2 to rewind (with Rewind on).	Scorciatoie di RetroArch: HOME + R1 salva, HOME + L1 carica, HOME + R2 avanti veloce, tieni premuto HOME + L2 per riavvolgere (con Riavvolgi attivo).
 Saved for this console.	Salvato per questa console.
 Saved the emulator for this game. ROCKNIX can't read RetroArch settings for this file name; save them for the console instead.	Emulatore salvato per questo gioco. ROCKNIX non può leggere le impostazioni di RetroArch per questo nome di file; salvale invece per la console.
+Saved the emulator for this game. RetroArch settings can't be kept for this file name; save them for the console instead.	Emulatore salvato per questo gioco. Con questo nome di file non si possono salvare impostazioni di RetroArch; salvale invece per la console.
 Saved for this game.	Salvato per questo gioco.
 Nothing differs from the console's settings: the game uses those.	Niente è diverso dalle impostazioni della console: il gioco usa quelle.
 For this console	Per questa console
@@ -1319,7 +1326,7 @@ A on a controller makes it the selected player.	A su un controller lo rende il g
 This controller	Questo controller
 
 # --- Feature cards (first start, Settings → Tour, New in this version)
-Pick each feature with a preview: on, off, or later.	Una scheda per funzione, con anteprima: attiva, disattiva, o più tardi.
+Pick each feature with a preview: on, off, or later.	Ogni funzione con anteprima: attiva, disattiva o più tardi.
 Combine mood, genre and length filters, then pin any mix as an auto-updating shelf.	Una riga Curator in Home: combina i filtri e tienine uno come scaffale che si aggiorna da solo.
 On every game card: similar games you already own, with a short reason why.	Altri come questo, su ogni scheda del gioco: giochi tuoi che si giocano in modo simile, ognuno con un motivo.
 When you quit a game, one line on the shelf suggests a game of yours like it. X plays it; nothing starts by itself.	Quando esci da un gioco, una riga nello scaffale ti suggerisce un tuo gioco simile. X lo avvia; non parte niente da solo.
@@ -1371,7 +1378,7 @@ The shelf	Lo scaffale
 Enthusiast	Appassionato
 Choose for yourself	Scegli tu
 How do you like to play?	Come ti piace giocare?
-Pick a starting vibe. You can toggle every option in Settings.	Un punto di partenza per gli extra. Ogni interruttore resta nelle Impostazioni.
+Pick a starting point. You can change every option in Settings.	Scegli da dove partire. Puoi cambiare tutto nelle Impostazioni.
 {n} cards, each with a small picture of what it does.	{n} schede, ognuna con una piccola immagine di ciò che fa.
 Press START to skip the rest; what you haven't picked stays as it is.	START salta il resto; ciò che non hai scelto resta com'è.
 On: {t}.	Acceso: {t}.
@@ -1393,8 +1400,8 @@ soft clicks in the menus	clic morbidi nei menu
 a light tick as you move	un tic leggero mentre ti muovi
 lights around the sticks	luci attorno agli stick
 less input delay in older games	meno ritardo di input nei giochi più vecchi
-Clean shelf, ready out of the box.	I tuoi giochi su uno scaffale, così come sono.
-Curator picks, play stats, Pixel Path and frames, all on.	Suggerimenti, statistiche di gioco, dettagli dell'immagine e cornici, tutto attivo.
+Clean shelf, ready out of the box.	Uno scaffale ordinato, pronto per giocare.
+Curator picks, play stats, Pixel Path and frames.	Suggerimenti di Curator, statistiche, Pixel Path e cornici.
 Take this	Prendi questo
 Skip	Salta
 Note	Nota
@@ -2271,7 +2278,7 @@ Cards	Schede
 Cabinet	Vetrina
 Games lined up on a shelf, showing the selected game's box art.	Giochi sullo scaffale. Vedi la copertina del gioco selezionato.
 List on the left, details on the right.	Elenco a sinistra, dettagli a destra.
-Cases lined up on a wooden shelf. Pull any case out to see its box art.	I tuoi giochi nelle loro custodie su uno scaffale di legno. Estrai un gioco per vederne la copertina.
+Cases lined up on a wooden shelf. Up and Down switch consoles.	Custodie su uno scaffale di legno. Su e Giù cambiano console.
 Dark	Scuro
 Light	Chiaro
 Automatic	Automatico
@@ -3152,7 +3159,7 @@ No PC paired	Nessun PC
 {n} PCs	{n} PC
 Power…	Alimentazione…
 Asked again in Settings › Help & tools › Tour. Changed any time in	Richiesto di nuovo in Impostazioni › Aiuto e strumenti › Tour. Cambialo quando vuoi in
-More in Settings › System › Time.	Impostazioni › Sistema › Orario ha il resto.
+More in Settings › System › Advanced › Time.	Impostazioni › Sistema › Avanzate › Orario ha il resto.
 Hidden systems stay out of this list (Settings › Games › Systems on the shelf).	I giochi dei sistemi tolti dallo scaffale restano fuori da questo elenco (Impostazioni › Giochi › Sistemi sullo scaffale).
 {s} ended at once with an error. The log has the details (Settings › Help & tools › About shows where it is).	{s} si è chiuso subito con un errore. Il log ha i dettagli (Impostazioni › Aiuto e strumenti › Info mostra dov'è).
 File sharing is off. Turn it on in Settings › Games › Add games (X).	La condivisione file è disattivata. Attivala in Impostazioni › Giochi › Aggiungi giochi (X).
@@ -3657,6 +3664,7 @@ Every game in the pack is already here.	Tutti i giochi dello starter pack sono g
 {s} is already here.	{s} è già qui.
 {s} is already here. Nothing was changed.	{s} è già qui. Non è cambiato niente.
 This Pocket is offline. Connect to Wi-Fi in Settings and try again.	Il Pocket non è online. Connettiti al Wi-Fi nelle Impostazioni e riprova.
+This device is offline. Connect to Wi-Fi in Android's settings, then try again.	Questo dispositivo non è online. Connettiti al Wi-Fi nelle impostazioni di Android e riprova.
 Not enough space on the SD card: {n} MB free, {m} MB needed.	Spazio insufficiente sulla scheda SD: {n} MB liberi, {m} MB necessari.
 Download failed verification. Nothing was added.	Il download è danneggiato o è stato modificato. Non è stato aggiunto niente.
 Download didn't match the expected game. Nothing was added.	Il download non contiene il gioco previsto. Non è stato aggiunto niente.
@@ -3701,6 +3709,19 @@ Couldn't read your save from the SD card, so nothing overwrote it. It stays inta
 Couldn't save. Quit anyway?	Impossibile salvare. Esci comunque?
 Keep playing	Continua a giocare
 Quit anyway	Esci comunque
+Quit without saving	Esci senza salvare
+The save couldn't be confirmed on the SD card. Quitting now can lose progress since your last good save (that save stays safe).	Non è stato possibile verificare che il save sia arrivato sulla scheda SD. Se esci ora puoi perdere quello che hai fatto dall'ultimo save valido; quel save resta.
+The game looked frozen, so this moment wasn't saved. Quitting now keeps your last good save.	Il gioco sembrava bloccato, quindi questo momento non è stato salvato. Se esci ora resta l'ultimo salvataggio valido.
+The game doesn't answer. Quitting now ends it and can lose progress since your last good save.	Il gioco non risponde. Se esci ora viene chiuso e puoi perdere quello che hai fatto dall'ultimo save valido.
+Return to the game. What it saves from now on goes into the copy.	Torna al gioco. Quello che salva da ora in poi va nella copia.
+Another save arrived for this game. Yours goes into a copy.	È arrivato un altro save di questo gioco. Il tuo va in una copia.
+Another save took this one's place on the SD card, and the game starts from that one next time. Yours is kept beside it, named .conflict.	Un altro save ha preso il suo posto sulla scheda SD, e la prossima volta il gioco parte da quello. Il tuo resta accanto, con il nome .conflict.
+Another save arrived while you played. It is the game's save now; yours is beside it, named .conflict.	Mentre giocavi è arrivato un altro save. Ora è quello del gioco; il tuo è accanto, con il nome .conflict.
+The game is still starting. Try again in a moment.	Il gioco si sta ancora avviando. Riprova tra un attimo.
+The game has to start again. Pick it once more.	Il gioco deve ripartire. Sceglilo di nuovo.
+The emulator's graphics couldn't start. Start the game again: it uses OpenGL ES then.	La grafica dell'emulatore non si è avviata. Avvia di nuovo il gioco: allora userà OpenGL ES.
+{s} ended while it started	{s} si è chiuso durante l'avvio
+the graphics have started already	la grafica è già avviata
 Couldn't save. Switch off?	Non salvato. Spegnere?
 Couldn't save. Restart?	Non salvato. Riavviare?
 Game didn't quit. Switch off?	Il gioco non si chiude. Spegnere?
@@ -3718,6 +3739,7 @@ Stayed on: the game closed without a confirmed save. Switch off again to go on.	
 Didn't restart: the game closed without a confirmed save. Restart again to go on.	Non riavviato: il gioco si è chiuso senza un salvataggio confermato. Riavvia di nuovo per continuare.
 The game closed before its save was confirmed. Your last good save is safe.	Il gioco si è chiuso prima che il salvataggio fosse confermato. Il tuo ultimo salvataggio valido è al sicuro.
 The SD card isn't answering. Nothing was changed.	La scheda SD non risponde. Non è stato modificato nulla.
+Your watch history is full. Remove some titles from it first. Nothing was changed.	La cronologia di visione è piena. Togli prima qualche titolo. Non è stato cambiato nulla.
 Return to the game. It keeps retrying; the warning clears once a save succeeds.	Torna al gioco. Continua a provare a salvare; l'avviso sparisce quando un save riesce.
 Return to the game. Nothing is written over your save on the SD card this session.	Torna al gioco. In questa sessione non viene scritto nulla sopra il tuo save sulla scheda SD.
 Two versions	Due versioni
@@ -3760,6 +3782,7 @@ Two versions of the memory card. Choose one…	Due versioni della Memory Card. S
 That version is not there any more.	Quella versione non c'è più.
 That version is not there any more. Nothing was moved.	Quella versione non c'è più. Non è stato spostato niente.
 The version in use is not there any more. Nothing was moved.	La versione in uso non c'è più. Non è stato spostato niente.
+The version in use changed. Nothing was moved.	La versione in uso è cambiata. Non è stato spostato niente.
 Turn-based tactics	Tattica a turni
 Showing on the TV	Sulla TV
 Showing on the TV. Sound stays on this handheld.	Sulla TV. L'audio resta su questa console.
@@ -4659,7 +4682,7 @@ This game won't start right now. Press a button to pick another one.	Questo gioc
 {n} hidden	{n} nascosti
 No Wi-Fi on this handheld, so downloads aren't available.	Questo dispositivo non ha il Wi-Fi, quindi i download non sono disponibili.
 Splore is PICO-8's game browser, not a game, and it needs the PICO-8 program from lexaloffle.com in roms/pico-8. Your own PICO-8 games work without it.	Splore è il browser di giochi di PICO-8, non un gioco, e richiede il programma PICO-8 da lexaloffle.com in roms/pico-8. I tuoi giochi PICO-8 funzionano anche senza.
-The clock is on UTC. Set your time zone in Settings › System › Time.	L'orologio è su UTC. Imposta il tuo fuso orario in Impostazioni › Sistema › Orario.
+The clock is on UTC. Set your time zone in Settings › System › Advanced › Time.	L'orologio è su UTC. Imposta il tuo fuso orario in Impostazioni › Sistema › Avanzate › Orario.
 Forgot it? Put a file called {s} on the card and restart.	Dimenticato? Metti un file chiamato {s} sulla scheda e riavvia.
 Grown-ups: hold SELECT and START.	Adulti: tieni premuti SELECT e START.
 1 of the picked games isn't on the card any more.	1 dei giochi scelti non è più sulla scheda SD.
@@ -4704,7 +4727,7 @@ Show the starter pack	Mostra lo starter pack
 Press A for the starter pack or to add your own games.	Premi A per lo starter pack e i modi per aggiungere i tuoi giochi.
 After setup, power off, pop the card into a computer and copy games to the GAMES drive.	Dopo questo primo avvio, spegni, metti la scheda in un computer e copia i giochi nell'unità chiamata GAMES.
 Just Play	Gioca subito
-Less browsing. More playing.	Meno sfogliare, più giocare.
+Picks a game for you and starts it.	Sceglie un gioco per te e lo avvia.
 One press	Un solo tasto
 Nothing to play yet. Add a game first	Ancora niente da giocare. Prima aggiungi un gioco
 None of the games tried would start. Their files may be gone from the card.	Nessuno dei giochi provati è partito. I loro file potrebbero non essere più sulla scheda SD.
@@ -4728,7 +4751,7 @@ Stickers & labels	Sticker ed etichette
 Options › Picture	Opzioni › Immagine
 Options › Speed, rumble, fan	Opzioni › Velocità, vibrazione, ventola
 Options › Shortcuts	Opzioni › Scorciatoie
-Resets every extra (including On start and Screen frames) back to pocket-ui's defaults.	Se scelto ora, rimette ogni extra come lo fornisce pocket-ui, anche All'avvio e Cornici dello schermo.
+Resets every extra (including On start and Screen frames) back to pocket-ui's defaults.	Riporta tutti gli extra (anche All'avvio e Cornici dello schermo) ai valori predefiniti di pocket-ui.
 Open means your moment is waiting	Aperto significa che il tuo momento ti aspetta
 Quit won't auto-save: next launch starts fresh, keeping older states under Load.	Esci non conserva nessun momento: il prossimo avvio parte da zero, e il momento precedente resta sotto Carica.
 Action role-playing game	Gioco di ruolo d'azione
@@ -4820,6 +4843,16 @@ Not here yet	Non ancora qui
 {n} hearts	Cuori: {n}
 {n} of {m} stars	{n} di {m} stelle
 {n} of {m} gold cups	{n} di {m} coppe d'oro
+{n} of {m} golden bananas	{n} di {m} banane dorate
+{n} of {m} cups	{n} di {m} coppe
+{n} of {m} fighters	{n} di {m} lottatori
+{n} of {m} circuits	{n} di {m} circuiti
+{n} of {m} orbs	{n} di {m} sfere
+{n} of {m} treasures	{n} di {m} tesori
+Novice class	Classe Novice
+Standard class	Classe Standard
+Expert class	Classe Expert
+Master class	Classe Master
 {n} of {m} golden balloons	{n} di {m} palloncini dorati
 1 medal	1 medaglia
 {n} medals	{n} medaglie
@@ -4910,7 +4943,7 @@ The update list names too many download servers. Nothing was installed.	L'elenco
 The SD card is too full for this update: it needs {n} MB more. Nothing was changed.	La scheda SD è troppo piena per questo aggiornamento: servono altri {n} MB. Non è cambiato niente.
 The update couldn't be saved: the SD card is full or can't be written. Nothing was installed.	Impossibile salvare l'aggiornamento: la scheda SD è piena o non scrivibile. Non è stato installato niente.
 The download is too slow on this network. Nothing was installed. Try again on a faster Wi-Fi.	Il download è troppo lento su questa rete. Non è stato installato niente. Riprova con un Wi-Fi più veloce.
-The clock looks wrong, so the update server can't be checked. Set it in Settings › System › Time, or wait for network time over Wi-Fi.	L'orologio sembra sbagliato, quindi il server degli aggiornamenti non si può verificare. Impostalo in Impostazioni › Sistema › Orario, oppure aspetta l'ora di rete via Wi-Fi.
+The clock looks wrong, so the update server can't be checked. Set it in Settings › System › Advanced › Time, or wait for network time over Wi-Fi.	L'orologio sembra sbagliato, quindi il server degli aggiornamenti non si può verificare. Impostalo in Impostazioni › Sistema › Avanzate › Orario, oppure aspetta l'ora di rete via Wi-Fi.
 {t} {n}%	{t} {n}%
 Checking installed cores and data…	Controllo di core e dati installati…
 The update's asset list is invalid. Nothing was changed.	L'elenco dei file dell'aggiornamento non è valido. Non è cambiato niente.
@@ -5468,6 +5501,11 @@ Your cheat file can't be read	Il tuo file di cheat non si può leggere
 Found a .cht file for this game but couldn't read it, so it was skipped.	pocket-ui ha trovato un file .cht per questo gioco ma non è riuscito ad aprirlo, quindi è stato escluso.
 Your cheat file has no cheats in it	Il tuo file di cheat non contiene cheat
 Found a .cht file, but it has no valid cheats (cheat0_desc and cheat0_code), so it was skipped.	pocket-ui ha trovato un file .cht per questo gioco ma senza righe di cheat (cheat0_desc e cheat0_code), quindi è stato escluso.
+Cheats aren't available with this PSP core	Questo core PSP non supporta i cheat
+The game didn't take these cheats, so they stay off	Il gioco non ha accettato questi cheat, restano disattivati
+Not every cheat could be applied	Non tutti i cheat sono stati applicati
+Cheats go off when the game starts again	I cheat si disattivano quando il gioco riparte
+Your own PSP cheat file rests until the next start	Il tuo file di cheat PSP resta in pausa fino al prossimo avvio
 
 # --- Back to EmulationStation (dArkOS)
 Back to EmulationStation	Torna a EmulationStation
@@ -5660,6 +5698,9 @@ Deleted {s} of pictures.	{s} di immagini eliminati.
 Deleting pictures	Eliminazione immagini
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	I giochi del tuo server RomM, sullo scaffale. Ognuno si scarica al primo avvio.
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	Impossibile raggiungere il tuo server RomM. Controlla il Wi-Fi e che il server sia acceso.
+This system has no secure download tool, so RomM can't connect.	Questo sistema non ha uno strumento per i download sicuri, quindi RomM non può connettersi.
+That name wasn't found on your network. Try the server's IP address.	Quel nome non è stato trovato nella tua rete. Prova con l'indirizzo IP del server.
+Your server's certificate isn't trusted here. Check the clock, or use a trusted certificate.	Il certificato del tuo server qui non è attendibile. Controlla l'ora o usa un certificato attendibile.
 That address answers, but not as a RomM server. Check the address.	Quell'indirizzo risponde, ma non come un server RomM. Controlla l'indirizzo.
 RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.	RomM non accetta più questo Pocket. Associalo di nuovo in Impostazioni › Giochi › RomM.
 Your RomM account may not do this. Ask the server's owner for access.	Il tuo account RomM non può farlo. Chiedi l'accesso al proprietario del server.
@@ -5894,6 +5935,8 @@ Download diagnosis ZIP	Scarica ZIP di diagnostica
 Diagnosis	Diagnostica
 App version	Versione dell’app
 Device model	Modello del dispositivo
+Kernel	Kernel
+Filesystem	File system
 Device model unavailable	Modello del dispositivo sconosciuto
 The ZIP contains the version, device model and recent app events.	Lo ZIP contiene la versione, il modello del dispositivo e gli ultimi eventi dell’app.
 No shareable log entries yet.	Nessun evento da condividere per ora.
@@ -5942,6 +5985,68 @@ Deleted	Eliminato
 Smart shelves	Scaffali smart
 Make smart shelves on the Pocket with Curator's Lens.	Crea scaffali smart sul Pocket con Lens di Curator.
 Curator is still reading the library; the shelves' games show in a moment.	Curator sta ancora leggendo la libreria; i giochi degli scaffali arrivano tra un momento.
+The Pocket's answer could not be read.	Impossibile leggere la risposta del Pocket.
+Left out: {s}. The Pocket does not offer this filter for a shelf now.	Tralasciato: {s}. Il Pocket ora non offre questo filtro per uno scaffale.
+A shelf takes {n} filters at most.	Uno scaffale accetta al massimo {n} filtri.
+This is a new shelf now. Check its filters, then save it.	Ora è un nuovo scaffale. Controlla i filtri, poi salvalo.
+Your library changed. Check the result and save again.	La libreria è cambiata. Controlla il risultato e salva di nuovo.
+The name has a character the Pocket cannot use.	Il nome ha un carattere che il Pocket non può usare.
+The name can have {n} characters at most.	Il nome può avere al massimo {n} caratteri.
+Nothing has changed yet.	Non è ancora cambiato niente.
+Lens is off on the Pocket. Tick “Turn Lens on” to save this shelf.	Lens è spento sul Pocket. Spunta “Attiva Lens” per salvare questo scaffale.
+These are too many changes for one save. Undo some of them.	Sono troppe modifiche per un solo salvataggio. Annullane qualcuna.
+This browser cannot keep the draft, so nothing was sent. Leave private browsing or free some space, then try again.	Questo browser non può conservare la bozza, quindi non è stato inviato nulla. Esci dalla navigazione privata o libera spazio, poi riprova.
+Saved “{s}”	Salvato “{s}”
+Not sure “{s}” was saved. Open its filters to check.	Non è certo che “{s}” sia stato salvato. Apri i suoi filtri per controllare.
+“{s}” was not saved. Its filters are kept.	“{s}” non è stato salvato. I suoi filtri restano.
+Another shelf has this name. Choose a different one.	Un altro scaffale ha già questo nome. Scegline uno diverso.
+The Pocket has no room for another smart shelf.	Sul Pocket non c'è posto per un altro scaffale smart.
+The Pocket couldn't save it.	Il Pocket non è riuscito a salvarlo.
+Check your shelves, then save again if it's missing.	Controlla gli scaffali e salva di nuovo se manca.
+It was not saved.	Non salvato.
+Reload this page, then save again.	Ricarica questa pagina, poi salva di nuovo.
+The Pocket did not accept this shelf. Check its name and filters.	Il Pocket non ha accettato questo scaffale. Controlla nome e filtri.
+An earlier save is still open: “{s}”.	Un salvataggio precedente è ancora in sospeso: “{s}”.
+Check it	Controlla
+Filters	Filtri
+Pick a group to see its filters.	Scegli un gruppo per vedere i suoi filtri.
+Include	Includi
+Exclude	Escludi
+Filter groups	Gruppi di filtri
+Lens is off on the Pocket. Saving turns it on, so the shelf shows on Home.	Lens è spento sul Pocket. Salvando si attiva, così lo scaffale compare in Home.
+Turn Lens on	Attiva Lens
+New smart shelf	Nuovo scaffale smart
+Change filters	Modifica filtri
+No games match. Remove a filter to see games again.	Nessun gioco corrisponde. Togli un filtro per rivedere i giochi.
+Dashed filters match nothing in your library now.	I filtri tratteggiati ora non corrispondono a niente nella tua libreria.
+No filters yet, so this shelf shows every game.	Ancora nessun filtro, quindi questo scaffale mostra tutti i giochi.
+Undo changes	Annulla modifiche
+!not {t}	senza {t}
+!Not {t}	Senza {t}
+not {s}	senza {s}
+Remove {s}	Rimuovi {s}
+{n} included	Inclusi: {n}
+{n} excluded	Esclusi: {n}
+Include {s}	Includi {s}
+Exclude {s}	Escludi {s}
+Use “{s}”	Usa “{s}”
+No games match.	Nessun gioco corrisponde.
+The Pocket sent fewer games than it counted. Try again.	Il Pocket ha inviato meno giochi di quanti ne ha contati. Riprova.
+Not sure “{s}” was saved.	Non è certo che “{s}” sia stato salvato.
+This shelf changed on the Pocket.	Questo scaffale è cambiato sul Pocket.
+This shelf is no longer there.	Questo scaffale non c'è più.
+The Pocket restarted since you opened this shelf.	Il Pocket si è riavviato da quando hai aperto questo scaffale.
+Use as a new shelf	Usa come nuovo scaffale
+Discard my changes	Scarta le modifiche
+Back to shelves	Torna agli scaffali
+Curator is reading your library. This takes a moment.	Curator sta leggendo la tua libreria. Ci vuole un attimo.
+New games are waiting. Go to Home on the Pocket to add them.	Ci sono nuovi giochi in attesa. Vai in Home sul Pocket per aggiungerli.
+A game is running. Your filters stay here until it ends.	Un gioco è in corso. I tuoi filtri restano qui finché non finisce.
+The Pocket is restoring a backup. Your filters stay here until it is done.	Il Pocket sta ripristinando un backup. I tuoi filtri restano qui finché non ha finito.
+The Pocket has {n} smart shelves, and that is the most it takes. Delete one to make a new one.	Il Pocket ha {n} scaffali smart, il massimo possibile. Eliminane uno per crearne un altro.
+On the Pocket now: {s}	Ora sul Pocket: {s}
+There are no smart shelves on the Pocket now.	Ora non ci sono scaffali smart sul Pocket.
+A smart shelf shows every game that fits its filters, and updates itself.	Uno scaffale smart mostra tutti i giochi che rientrano nei suoi filtri e si aggiorna da solo.
 The connection dropped. Nothing was kept.	La connessione è caduta. Non è stato tenuto nulla.
 Waiting	In attesa
 The Pocket did not answer. Nothing was sent.	Il Pocket non ha risposto. Non è stato inviato nulla.
@@ -6520,13 +6625,13 @@ Shows more of the 3D world at the sides on a wide screen. With backgrounds: the 
 Fills the screen, stretching the picture. Off keeps the arcade's shape and lets Widescreen show more.	Riempie lo schermo allungando l'immagine. Spento mantiene la forma del cabinato e lascia che Widescreen mostri di più.
 The emulated arcade CPU. Auto: the speed ROCKNIX set for this game. Lower: runs faster on this handheld, some games then stutter. Higher: fewer slowdowns inside the game, needs more of this device's CPU.	La CPU del cabinato emulato. Auto: la velocità che ROCKNIX ha impostato per questo gioco. Più bassa: gira più veloce su questa console, alcuni giochi scattano. Più alta: meno rallentamenti nel gioco, richiede più CPU a questo dispositivo.
 
-# --- armGBA in Runs on: its own moments (src/armgba.rs), its line in the list (emu_choice::note)
+# --- arqGBA in Runs on: its own moments (src/armgba.rs), its line in the list (emu_choice::note)
 Your other saved moments of this game are for {s}: choose it in Runs on to load them. Your in-game save is shared.	Gli altri momenti salvati di questo gioco sono per {s}: sceglilo in Gira su per caricarli. Il salvataggio nel gioco è condiviso.
 Your other saved moments of this game are for another emulator: choose it in Runs on to load them. Your in-game save is shared.	Gli altri momenti salvati di questo gioco sono per un altro emulatore: sceglilo in Gira su per caricarli. Il salvataggio nel gioco è condiviso.
-pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	L'host di pocket-ui con armGBA: riprende da dove eri, otto slot di salvataggio, Opzioni e obiettivi. I momenti salvati restano con il loro emulatore; i salvataggi nel gioco sono condivisi.
+pocket-ui's own host with arqGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	L'host di pocket-ui con arqGBA: riprende da dove eri, otto slot di salvataggio, Opzioni e obiettivi. I momenti salvati restano con il loro emulatore; i salvataggi nel gioco sono condivisi.
 pocket-ui's own player with GBA DS: shows game maps and status on the second screen on dual-screen handhelds. Saved moments stay with the emulator that made them; in-game saves are shared.	Il player di pocket-ui con GBA DS: mostra mappe di gioco e stato sul secondo schermo delle console portatili a doppio schermo. I momenti salvati restano con il loro emulatore; i salvataggi nel gioco sono condivisi.
-# --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
-armGBA plays Game Boy Advance in pocket-ui's player and is a choice for the Game Boys. Saved moments stay with their emulator; in-game saves are shared.	armGBA gioca il Game Boy Advance nel player di pocket-ui e si può scegliere per i Game Boy. I momenti salvati restano con il loro emulatore; i salvataggi nel gioco sono condivisi.
+# --- arqGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
+arqGBA plays Game Boy Advance in pocket-ui's player and is a choice for the Game Boys. Saved moments stay with their emulator; in-game saves are shared.	arqGBA gioca il Game Boy Advance nel player di pocket-ui e si può scegliere per i Game Boy. I momenti salvati restano con il loro emulatore; i salvataggi nel gioco sono condivisi.
 # --- Android: the home screen's Continue asked for a game that can't start now (android/handheld/app_android.rs)
 {s} isn't on your shelf right now.	{s} ora non è sul tuo scaffale.
 {s} didn't start: NetherSX2 can't open games from your folders. Allow it All files access in Android's settings, or choose ARMSX2 on the game's Runs on page.	{s} non si è avviato: NetherSX2 non può aprire i giochi dalle tue cartelle. Concedigli l'accesso a tutti i file nelle impostazioni di Android oppure scegli ARMSX2 nella pagina Gira su del gioco.
@@ -6597,9 +6702,144 @@ Couldn't get RomM's newer save · playing this Pocket's save	Il save più recent
 Couldn't get RomM's newer save of {s} · it comes next time	Il save più recente di {s} non è arrivato da RomM · arriva la prossima volta
 {s}: took RomM's save, yours is in Older saves	{s}: preso il save di RomM, il tuo è in Salvataggi precedenti
 {s}: took RomM's save, yours is in the backup folder	{s}: preso il save di RomM, il tuo è nella cartella di backup
+{s}: two different saves · choose one on its card	{s}: due save diversi · scegline uno nella sua scheda
+Two different saves	Due save diversi
+Choose this Pocket's save or RomM's. Nothing syncs until then.	Scegli il save di questo Pocket o quello di RomM. Fino ad allora non si sincronizza nulla.
+Two different saves. Choose one on this card.	Due save diversi. Scegline uno in questa scheda.
+This Pocket and RomM have different saves of this game. Choose which one to keep playing.	Questo Pocket e RomM hanno save diversi di questo gioco. Scegli con quale continuare a giocare.
+This Pocket's save	Save di questo Pocket
+RomM's save	Save di RomM
+From this Pocket	Da questo Pocket
+Date unknown	Data sconosciuta
+The other one stays in Older saves.	L'altro resta in Salvataggi precedenti.
+The other one stays in the backup folder.	L'altro resta nella cartella di backup.
+One of the saves changed. Choose again.	Uno dei save è cambiato. Scegli di nuovo.
+RomM didn't confirm the save. Choose again.	RomM non ha confermato il save. Scegli di nuovo.
+RomM plays this game in Hardcore and takes no save from here.	Su RomM questo gioco è in Hardcore e non accetta save da qui.
+That didn't work. Both saves are still there.	Non ha funzionato. Entrambi i save sono ancora lì.
 Not synced: the name isn't unique	Non sincronizzato: il nome non è univoco
 By console now. Back: Settings › Look › Layout	Ora per console. Per tornare: Impostazioni › Aspetto › Disposizione
 Save shelf	Salva
+!{t} or {t2}	{t} o {t2}
+!{t} …	{t} …
+started	iniziato
+rated	con voto
+already played	già giocato
+grinding not ruled out	grinding non escluso
+english	inglese
+japanese	giapponese
+french	francese
+german	tedesco
+spanish	spagnolo
+italian	italiano
+dutch	olandese
+portuguese	portoghese
+swedish	svedese
+norwegian	norvegese
+danish	danese
+finnish	finlandese
+polish	polacco
+russian	russo
+korean	coreano
+chinese	cinese
+greek	greco
+turkish	turco
+arabic	arabo
+hebrew	ebraico
+hungarian	ungherese
+czech	ceco
+catalan	catalano
+romanian	rumeno
+croatian	croato
+indonesian	indonesiano
+vietnamese	vietnamita
+thai	tailandese
+fan translation	traduzione dei fan
+solo	giocatore singolo
+two or more	due o più
+playing now	in corso
+starred	preferiti
+not starred	non preferiti
+plays well on a d-pad	si gioca bene con la croce direzionale
+film or tv tie-in	da film o serie TV
+1970s	Anni 70
+1980s	Anni 80
+1990s	Anni 90
+2010s	Anni 2010
+2020s	Anni 2020
+32X	32X
+3DO	3DO
+3DS	3DS
+Amiga	Amiga
+Amstrad CPC	Amstrad CPC
+Atari 2600	Atari 2600
+Atari 5200	Atari 5200
+Atari 7800	Atari 7800
+Atari 800	Atari 800
+Atari ST	Atari ST
+Atomiswave	Atomiswave
+C64	C64
+CD-i	CD-i
+CD32	CD32
+Channel F	Channel F
+ColecoVision	ColecoVision
+DOS	DOS
+Dreamcast	Dreamcast
+FBNeo	FBNeo
+FDS	FDS
+Famicom	Famicom
+GB	GB
+Game Gear	Game Gear
+GameCube	GameCube
+Genesis	Genesis
+Intellivision	Intellivision
+J2ME	J2ME
+Jaguar	Jaguar
+Lutro	Lutro
+Lynx	Lynx
+MSX	MSX
+Master System	Master System
+Mega Drive	Mega Drive
+Mega-CD	Mega-CD
+Moonlight	Moonlight
+N64	N64
+NES	NES
+NGP	NGP
+NGPC	NGPC
+Naomi	Naomi
+Neo Geo	Neo Geo
+Odyssey 2	Odyssey 2
+OpenBOR	OpenBOR
+PC Engine	PC Engine
+PC Engine CD	PC Engine CD
+PC-98	PC-98
+PC-FX	PC-FX
+PICO-8	PICO-8
+PS1	PS1
+PS2	PS2
+PS3	PS3
+Pokémon Mini	Pokémon Mini
+Ports	Ports
+SG-1000	SG-1000
+SNES	SNES
+Saturn	Saturn
+ScummVM	ScummVM
+Sega CD	Sega CD
+Super Famicom	Super Famicom
+SuperGrafx	SuperGrafx
+TIC-80	TIC-80
+TurboGrafx-16	TurboGrafx-16
+TurboGrafx-CD	TurboGrafx-CD
+Vectrex	Vectrex
+Virtual Boy	Virtual Boy
+Vita	Vita
+WSC	WSC
+Wii	Wii
+Wii U	Wii U
+WonderSwan	WonderSwan
+Xbox	Xbox
+Xbox 360	Xbox 360
+ZX Spectrum	ZX Spectrum
 Press A to check it in Game check, SELECT for more, B to close.	Premi A per vederlo in Controllo giochi, SELECT per saperne di più, B per chiudere.
 Press A to check it in Game check, B to close.	Premi A per vederlo in Controllo giochi, B per chiudere.
 Press A to set the clock, SELECT for more, B to close.	Premi A per regolare l'orologio, SELECT per saperne di più, B per chiudere.
@@ -6815,9 +7055,7 @@ Found a bug? Report a problem in Help & tools gathers the details for a bug repo
 Quick settings on the shelf; pause menu in a game.	Impostazioni rapide sullo scaffale; menu di pausa in gioco.
 Quick settings on the shelf; pause menu in a game (Back too).	Impostazioni rapide sullo scaffale; menu di pausa in gioco (anche Indietro).
 Quick settings on Home; back in menus; pause menu in a game.	Impostazioni rapide nella Home; indietro nei menu; menu di pausa in gioco.
-Pause a game, or open quick settings on the shelf.	Mettere in pausa un gioco o aprire le Impostazioni rapide sullo scaffale.
 Pause a game, or open quick settings on the shelf. Back pauses too.	Mettere in pausa un gioco o aprire le Impostazioni rapide sullo scaffale. Anche Indietro mette in pausa.
-Open quick settings on Home, or pause a game.	Aprire le Impostazioni rapide nella Home o mettere in pausa un gioco.
 Quick-save (R1) and quick-load (L1) in a game.	Salvataggio rapido (R1) e caricamento rapido (L1) in gioco.
 Change brightness on the shelf and in a game.	Regola la luminosità sullo scaffale e in gioco.
 Search your games. Hold it for Recent games.	Cerca i tuoi giochi. Tieni premuto per Recenti.
@@ -6854,12 +7092,6 @@ pocket-ui stopped unexpectedly	pocket-ui si è fermato in modo imprevisto
 the device shut down unexpectedly	il dispositivo si è spento in modo imprevisto
 a game stopped unexpectedly	un gioco si è fermato in modo imprevisto
 Just a preview. Keep it, or switch back.	Solo un'anteprima. Tienila o torna alla precedente.
-Your 4 buttons	I tuoi 4 tasti
-Everything you need to play and get around.	Tutto ciò che serve per giocare e muoverti.
-Open, pick, or start a game.	Aprire, scegliere o avviare un gioco.
-Go back or close a menu.	Tornare indietro o chiudere un menu.
-Open Settings from the shelf.	Aprire Impostazioni dallo scaffale.
-More shortcuts any time in Settings › Help & tools › Shortcuts.	Altre scorciatoie in qualsiasi momento in Impostazioni › Aiuto e strumenti › Scorciatoie.
 Couldn't load where you quit. Load › Where I quit tries again.	Impossibile caricare dove avevi smesso. Carica › Dove ho smesso riprova.
 Couldn't load where you quit, so the game started from its own save. That moment is kept: Load lists it.	Impossibile caricare dove avevi smesso, quindi il gioco è partito dal suo salvataggio. Quel momento è conservato: lo trovi in Carica.
 Couldn't load where you quit, and the card is too full to keep that moment and save a new one. This session wasn't saved; your earlier moment is still there.	Impossibile caricare dove avevi smesso, e la scheda è troppo piena per conservare quel momento e salvarne uno nuovo. Questa sessione non è stata salvata; il tuo momento precedente è ancora lì.
@@ -6955,6 +7187,31 @@ Fan Edition	Edizione fan
 Use	Usa
 Could not save the patch choice.	Impossibile salvare la scelta della patch.
 This file is damaged or not a valid patch.	Questo file è danneggiato o non è una patch valida.
+Whose saves are these?	Di chi è questo save?
+Whose save states are these?	Di chi sono questi stati salvati?
+Older versions kept one in-game save for the original and the patch. Which one did you play?	Le versioni precedenti tenevano un solo save per l'originale e la patch. A quale hai giocato?
+Older versions kept one set of save states for the original and the patch. Which one did you play?	Le versioni precedenti tenevano gli stessi stati salvati per l'originale e la patch. A quale hai giocato?
+From now on each has its own. Nothing is deleted.	Da ora in poi ognuno ha i suoi. Non viene eliminato nulla.
+The original's	Dell'originale
+The patch's	Della patch
+The patch is gone	La patch non c'è più
+{s} isn't on the SD card any more. The original has saves of its own.	{s} non è più sulla scheda SD. L'originale ha salvataggi suoi.
+The patch	La patch
+Play the original	Gioca l'originale
+Not on the SD card any more	Non è più sulla scheda SD
+This game has saves from an older version. Start it from its page in pocket-ui and choose whose they are.	Questo gioco ha salvataggi di una versione precedente. Avvialo dalla sua pagina in pocket-ui e scegli di chi sono.
+The saves of this game couldn't be sorted. Nothing was changed. Try again in a moment.	Non è stato possibile riordinare i salvataggi di questo gioco. Nulla è cambiato. Riprova tra un attimo.
+pocket-ui can't read which patch this game plays with. Check the SD card and start the game again.	pocket-ui non riesce a leggere con quale patch va questo gioco. Controlla la scheda SD e avvia di nuovo il gioco.
+The patch {s} changed while the game was starting. {t}	La patch {s} è cambiata durante l'avvio del gioco. {t}
+Start the game again.	Avvia di nuovo il gioco.
+The patch {s} isn't on the SD card any more. {t}	La patch {s} non è più sulla scheda SD. {t}
+Choose another patch or the original on the game's page.	Scegli un'altra patch o l'originale nella pagina del gioco.
+Leave them in the backup	Lasciali nel backup
+Files: {n}. The newest is from {s}.	File: {n}. Il più recente è del {s}.
+Question {n} of {m}.	Domanda {n} di {m}.
+Not sorted yet, staying in the backup: {n}.	Non ancora assegnati, restano nel backup: {n}.
+Nothing to put back. {t}	Niente da rimettere. {t}
+A PSP save was being put back when the power went, and the note about it is damaged. Nothing was deleted. Look into PSP/SAVEDATA on a computer.	Un save PSP veniva rimesso al suo posto quando è mancata la corrente, e la nota che ne parla è danneggiata. Nulla è stato eliminato. Guarda in PSP/SAVEDATA da un computer.
 Checking patch…	Controllo della patch…
 Choose an .ips, .bps or .ups patch file.	Scegli un file patch .ips, .bps o .ups.
 Patch ready for {s}	Patch pronta per {s}
@@ -7931,6 +8188,12 @@ Card Lv. {n}	Scheda Lv. {n}
 Cleared	Completato
 {n} of {m} super emeralds	{n} di {m} Super Smeraldi
 {n} of {m} emeralds	{n} di {m} smeraldi
+{n} of {m} CDs	{n} di {m} CD
+{n} caught	Catturati: {n}
+{n} seen	Visti: {n}
+Team: {s}	Squadra: {s}
+Final Zone	Final Zone
+Moon Zone	Moon Zone
 Zone {n}	Zona {n}
 {n} of {m} stages	{n} di {m} livelli
 1 perfect stage	1 livello perfetto
@@ -7997,6 +8260,27 @@ Full details	Tutti i dettagli
 Story, facts and game connections.	Storia, dati e collegamenti tra giochi.
 Developer, publisher, play time and more.	Sviluppatore, editore, tempo di gioco e altro.
 
+{s} didn't start: its saved moment can't be protected, because the file {s2} is in the way. Your moment is unchanged. Rename that file, then try again.	{s} non si è avviato: il suo momento salvato non si può proteggere perché c'è di mezzo il file {s2}. Il tuo momento è rimasto com'era. Rinomina quel file e riprova.
+{s} didn't start: its saved moment can't be protected, because the SD card is full. Your moment is unchanged. Free some space, then try again.	{s} non si è avviato: il suo momento salvato non si può proteggere perché la scheda SD è piena. Il tuo momento è rimasto com'era. Libera un po' di spazio e riprova.
+{s} didn't start: its saved moment can't be protected, because the SD card can't be written to right now. Your moment is unchanged.	{s} non si è avviato: il suo momento salvato non si può proteggere perché ora non si può scrivere sulla scheda SD. Il tuo momento è rimasto com'era.
+Your saved moment can't be protected right now, so it wasn't loaded. It is unchanged	Ora il tuo momento salvato non si può proteggere, quindi non è stato caricato. È rimasto com'era
+Press A to try again, X to start without Continue, SELECT for more, B to go back.	Premi A per riprovare, X per avviare senza Continua, SELECT per saperne di più, B per tornare indietro.
+Press A to try again, X to start without Continue, B to go back.	Premi A per riprovare, X per avviare senza Continua, B per tornare indietro.
+Start without it	Avvia senza
+Play without this moment	Gioca senza questo momento
+Continue import	Continua importazione
+Import couldn't finish. Your saves are unchanged.	Importazione non riuscita. I tuoi save non sono cambiati.
+Your saves changed while unpacking. Choose again.	I tuoi save sono cambiati. Scegli di nuovo.
+Your saves changed while unpacking. Continue the import?	I tuoi save sono cambiati. Continuare l'importazione?
+The backup file can't be read anymore. Nothing was changed.	Il backup non è più leggibile. Non è cambiato nulla.
+A kept moment couldn't be found. Try again or play without it.	Manca un momento conservato. Riprova o gioca senza.
+This moment is still waiting for an unfinished import.	Questo momento attende ancora un'importazione incompleta.
+This game's saves are still in use. Try again in a moment.	I salvataggi di questo gioco sono ancora in uso. Riprova tra un momento.
+The import isn't finished yet. It goes on the next time pocket-ui starts.	L'importazione non è ancora finita. Continuerà al prossimo avvio di pocket-ui.
+The save import is finished.	L'importazione dei salvataggi è finita.
+Files the backup didn't replace are kept in {s}	I file che il backup non ha sostituito sono conservati in {s}
+Press A to try again, X to play without this moment, B to go back.	Premi A per riprovare, X per giocare senza questo momento, B per tornare indietro.
+Press A to try again, B to go back.	Premi A per riprovare, B per tornare indietro.
 # The 1.0.0 update tour, and a ROCKNIX card in slot 2 at the first start.
 how your games are shown	come vengono mostrati i tuoi giochi
 Pick how your games stand on Home. Your current look stays until you change it.	Scegli come appaiono i tuoi giochi su Home. L'aspetto attuale resta finché non lo cambi.
@@ -8051,3 +8335,167 @@ Wi-Fi sign-ins are unencrypted. Only use a network you trust.	L’accesso tramit
 ScreenScraper is off.	ScreenScraper è disattivato.
 ScreenScraper is off. To turn it on, open {s} on your handheld.	ScreenScraper è disattivato. Per attivarlo, vai in {s} sulla tua console.
 Another sign-in is in progress.	È già in corso un altro accesso.
+Open RomM to approve	Apri RomM per autorizzare
+Enter your server address, then approve this Pocket in RomM.	Inserisci l’indirizzo del tuo server, poi autorizza questo Pocket in RomM.
+This code only gives read access. To sync saves, pair with RomM 5.0 or later.	Questo codice consente solo la lettura. Per sincronizzare i salvataggi, abbina il tuo Pocket a RomM 5.0 o successivo.
+Confirm sign out	Conferma disconnessione
+Signing out clears the game list and unfinished downloads. Your games and saves stay here.	Se esci, la lista dei giochi e i download incompleti verranno eliminati. I tuoi giochi e salvataggi restano qui.
+Pending uploads: {s}. If you sign out or switch accounts, these saves stay on this Pocket only.	Caricamenti in sospeso: {s}. Se esci o cambi account, questi salvataggi resteranno solo su questo Pocket.
+Can't verify the account. Sync pending saves first, or sign out to keep them only here.	Non riesco a verificare l’account. Sincronizza i salvataggi in sospeso o esci per conservarli solo qui.
+“{s}” was deleted. X saves these filters as a new shelf	“{s}” è stato eliminato. X salva questi filtri come nuovo scaffale
+That shelf changed meanwhile. Nothing was changed.	Quello scaffale è cambiato nel frattempo. Non è cambiato nulla.
+Your setup could not be saved. Check for free space, then try again.	Impossibile salvare la configurazione. Controlla lo spazio libero, poi riprova.
+Your setup is not saved. The next start asks for it again.	La configurazione non è salvata. Il prossimo avvio la chiederà di nuovo.
+The settings could not be reset. Check for free space. Nothing was changed.	Impossibile ripristinare le impostazioni. Controlla lo spazio libero. Non è cambiato nulla.
+Not all settings could be reset. The backup “Before reset” in this list has them as they were.	Non è stato possibile ripristinare tutte le impostazioni. Il backup “Prima del reset” in questo elenco le contiene com’erano.
+Your own films and music	I tuoi film e la tua musica
+Films and music	Film e musica
+Looking at your card…	Lettura della scheda…
+Your games card is not there.	La scheda dei giochi non c'è.
+Put it back in, then press A.	Rimettila e premi A.
+Your card can't be read right now.	Al momento la scheda non si legge.
+No videos yet	Ancora nessun video
+Put them in Roms/Videos on your card.	Mettili in Roms/Videos sulla scheda.
+No music yet	Ancora niente musica
+Put albums in Roms/Music.	Metti gli album in Roms/Music.
+Press A again to do this. It can't be undone.	Premi di nuovo A per farlo. Non si può annullare.
+Your watch history needs a repair. Press X.	La cronologia di visione va riparata. Premi X.
+Your watch history is full. Press X to make room.	La cronologia di visione è piena. Premi X per fare spazio.
+Your place can't be saved right now.	Al momento il punto in cui sei non si può salvare.
+There is more on your card than fits here.	Sulla scheda c'è più di quanto ci stia qui.
+Some folders can't be read.	Alcune cartelle non si leggono.
+1 file has a name that can't be shown.	1 file ha un nome che non si può mostrare.
+{n} files have names that can't be shown.	{n} file hanno nomi che non si possono mostrare.
+Film	Film
+{n} episodes	{n} episodi
+1 song	1 brano
+{n} songs	{n} brani
+Watched	Visto
+Stop the music first, then try again.	Ferma prima la musica, poi riprova.
+That didn't work. Please try again.	Non ha funzionato. Riprova.
+This file is gone.	Questo file non c'è più.
+This file can't be read.	Questo file non si legge.
+Pocket Media can't play on this device yet.	Pocket Media non può ancora riprodurre su questo dispositivo.
+Videos or music	Video o musica
+Two folders on your card are for videos. Which one should be used?	Sulla scheda ci sono due cartelle per i video. Quale vuoi usare?
+Two folders on your card are for music. Which one should be used?	Sulla scheda ci sono due cartelle per la musica. Quale vuoi usare?
+Continue at {s}?	Continuare da {s}?
+Videos	Video
+Music	Musica
+Look at the card again	Rileggi la scheda
+Clear watch history	Cancella la cronologia di visione
+Remove what you have watched	Togli quello che hai visto
+Start fresh	Ricomincia da zero
+Use the copy from {s}	Usa la copia del {s}
+Opening…	Apertura…
+The end	Fine
+Episode	Episodio
+Track	Traccia
+Songs without an album	Brani senza album
+Still watching?	Stai ancora guardando?
+Next episode in {s} s	Prossimo episodio tra {s} s
+Press R1 again for the next episode.	Premi di nuovo R1 per il prossimo episodio.
+Press L1 again for the episode before.	Premi di nuovo L1 per l'episodio precedente.
+Next episode	Prossimo episodio
+Nothing to change in this one.	Qui non c'è nulla da cambiare.
+Subtitles	Sottotitoli
+Subtitle timing	Ritardo dei sottotitoli
+Shuffle	Casuale
+Repeat	Ripeti
+This song	Questo brano
+{n} of {m} trophies	{n} di {m} trofei
+{n} of {m} boss keys	{n} di {m} chiavi dei boss
+{n} of {m} secrets	{n} di {m} segreti
+Level {n}	Livello {n}
+Your own films and music, from folders you choose.	I tuoi film e la tua musica, dalle cartelle che scegli tu.
+Videos folder	Cartella dei video
+Music folder	Cartella della musica
+Pocket Media only reads these folders. It never changes or deletes a file.	Pocket Media legge soltanto queste cartelle. Non cambia né elimina mai un file.
+One moment…	Un momento…
+Playing stopped. Please try again.	La riproduzione si è fermata. Riprova.
+Pocket Media isn't installed.	Pocket Media non è installato.
+Pocket Media may not read this folder any more. Please choose it again.	Pocket Media non può più leggere questa cartella. Sceglila di nuovo.
+Pocket Media needs a repair. Please install it again.	Pocket Media va riparato. Installalo di nuovo.
+Press A to choose a folder.	Premi A per scegliere una cartella.
+Something is still busy. Please try again in a moment.	Qualcosa è ancora in corso. Riprova tra un momento.
+Subtitles can't be shown here.	Qui non si possono mostrare i sottotitoli.
+That took too long. Please try again.	Ci è voluto troppo. Riprova.
+The picture can't be shown.	Non si può mostrare l'immagine.
+The picture stopped. Please try again.	L'immagine si è fermata. Riprova.
+The sound is gone. Press A to try again.	L'audio è sparito. Premi A per riprovare.
+The sound stopped. Please try again.	L'audio si è fermato. Riprova.
+There are none in this folder. Press X to choose another one.	In questa cartella non ce ne sono. Premi X per sceglierne un'altra.
+This device can't choose folders, so Pocket Media can't be used.	Questo dispositivo non permette di scegliere cartelle, quindi Pocket Media non si può usare.
+This file can't be played.	Questo file non si può riprodurre.
+This one can't jump to another place.	In questo non si può saltare a un altro punto.
+This takes longer than usual…	Ci vuole più del solito…
+This version of Pocket Media can't be used any more. Please update it.	Questa versione di Pocket Media non si può più usare. Aggiornala.
+Where are your videos?	Dove sono i tuoi video?
+Where is your music?	Dov'è la tua musica?
+Your place couldn't be saved.	Non è stato possibile salvare il punto.
+Your place isn't saved this time.	Stavolta il punto non viene salvato.
+Chapter	Capitolo
+
+# Settings › System › Add-ons (app_addons)
+Add-ons	Componenti aggiuntivi
+Connect to Wi-Fi, or put the add-on files on your card.	Collegati al Wi-Fi o metti i file del componente sulla scheda.
+Couldn't remove Pocket Media. Please try again.	Impossibile rimuovere Pocket Media. Riprova.
+Downloads it over Wi-Fi. Your own files stay as they are.	Lo scarica via Wi-Fi. I tuoi file restano come sono.
+Found on your card: version {s}. No network needed.	Trovata sulla scheda: versione {s}. Non serve la rete.
+Frees {s}. Your films, music and places stay.	Libera {s}. Film, musica e punti di ripresa restano.
+Go back to the previous version	Torna alla versione precedente
+If the new version keeps stopping, the one before is still here.	Se la nuova versione continua a fermarsi, quella di prima è ancora qui.
+Install again	Installa di nuovo
+Installing and testing. This takes a moment…	Installazione e prova in corso. Ci vuole un momento…
+It couldn't be tested just now. Please try again.	Al momento non è stato possibile provarlo. Riprova.
+Loading: {s} of {s2}.	Download: {s} di {s2}.
+Looking for the newest version…	Ricerca della versione più recente…
+Looks for a newer version over Wi-Fi.	Cerca una versione più nuova via Wi-Fi.
+This handheld has no Wi-Fi. Put the add-on files on your card.	Questo portatile non ha Wi-Fi. Metti i file del componente sulla scheda.
+Put the add-on files on your card. Your own files stay as they are.	Metti i file del componente sulla scheda. I tuoi file restano come sono.
+Looks for a newer version.	Cerca una versione più nuova.
+Needs pocket-ui 1.1 or newer.	Richiede pocket-ui 1.1 o successivo.
+New: version {s}, {s2}.	Nuova: versione {s}, {s2}.
+No secure connection. Please check your clock.	Nessuna connessione sicura. Controlla l'orario.
+Not enough room: it needs {s} and {s2} is free.	Spazio insufficiente: servono {s} e ce ne sono {s2} liberi.
+Pocket Media is ready. You'll find it on Home.	Pocket Media è pronto. Lo trovi in Home.
+Pocket Media is removed.	Pocket Media è stato rimosso.
+Pocket Media is removed. 1 file we don't recognise was left in addons/pocket-media.	Pocket Media è stato rimosso. 1 file che non riconosciamo è rimasto in addons/pocket-media.
+Pocket Media is removed. Please check your card on a computer.	Pocket Media è stato rimosso. Controlla la scheda su un computer.
+Pocket Media is removed. {n} files we don't recognise were left in addons/pocket-media.	Pocket Media è stato rimosso. {n} file che non riconosciamo sono rimasti in addons/pocket-media.
+Pocket Media needs a repair.	Pocket Media va riparato.
+Pocket Media, for your own films and music.	Pocket Media, per i tuoi film e la tua musica.
+Removing isn't finished. Try again.	La rimozione non è finita. Riprova.
+Stopped. Install goes on where it stopped.	Fermato. Installa riprende da dove si era fermato.
+The add-on can't be loaded right now. Please try again later.	Al momento il componente non si può scaricare. Riprova più tardi.
+The connection broke. Install goes on where it stopped.	La connessione è caduta. Installa riprende da dove si era fermato.
+The download is damaged. Nothing was installed.	Il download è danneggiato. Non è stato installato nulla.
+The previous version is back.	La versione precedente è tornata.
+The server can't be reached. Please check your Wi-Fi.	Il server non è raggiungibile. Controlla il Wi-Fi.
+This card can't be updated safely.	Questa scheda non si può aggiornare in sicurezza.
+This version doesn't work on your device. Nothing was changed.	Questa versione non funziona sul tuo dispositivo. Non è cambiato nulla.
+This version has a known problem. Please update it.	Questa versione ha un problema noto. Aggiornala.
+Version {s}, {s2}	Versione {s}, {s2}
+You already had a newer list of add-ons. Please try again later.	Avevi già un elenco di componenti più recente. Riprova più tardi.
+You have the newest version.	Hai la versione più recente.
+Your card is full. Nothing was installed.	La scheda è piena. Non è stato installato nulla.
+Your card needs a check on a computer first.	Prima la scheda va controllata su un computer.
+Your films in Roms/Videos and your albums in Roms/Music.	I tuoi film in Roms/Videos e i tuoi album in Roms/Music.
+Your films, music and places stay. Press A again to remove Pocket Media.	Film, musica e punti di ripresa restano. Premi di nuovo A per rimuovere Pocket Media.
+The import couldn't start. Nothing was changed. Press A to try again.	Impossibile avviare l'importazione. Non è stato modificato nulla. Premi A per riprovare.
+This device has no folder picker. Allow all files access instead, then pocket-ui finds your ROMs folder by itself.	Questo dispositivo non ha un selettore di cartelle. Consenti l'accesso a tutti i file: pocket-ui troverà da solo la tua cartella ROMs.
+No folder was picked. Nothing changed.	Nessuna cartella scelta. Non è cambiato nulla.
+pocket-ui can't read this folder. Pick one on this device's storage or its SD card.	pocket-ui non riesce a leggere questa cartella. Scegline una nella memoria di questo dispositivo o sulla sua scheda SD.
+This folder has more than 50,000 files and folders. Pick a smaller one, such as your ROMs folder.	Questa cartella contiene più di 50.000 file e cartelle. Scegline una più piccola, per esempio la tua cartella ROMs.
+Take it out of the crate onto a free spot	Toglilo dallo scatolone su un posto libero
+Shelf is full · open Crate to swap it in	Scaffale pieno · apri Scatolone per scambiarlo
+Mix of favourites & recent	Mix di preferiti e recenti
+# The 1.1.0 update tour.
+More Living Box Backs	Altri retro delle scatole vivi
+Bigger 4:3 box art	Copertine più grandi in 4:3
+RomM pairing & save choices	Associare RomM e scegliere il save
+Press X on a value to leave its games out, or build a shelf in the Web companion.	Premi X su un valore per escludere i suoi giochi, o crea uno scaffale nel Companion web.
+Wario Land 4, Sonic Advance and four more Game Boy Advance games show your progress.	Wario Land 4, Sonic Advance e altri quattro giochi Game Boy Advance mostrano i tuoi progressi.
+On 4:3 screens, covers are bigger in Cabinet, Split and Easy, and in Shelf with Large text.	Sugli schermi 4:3 le copertine sono più grandi in Vetrina, Diviso e Facile, e in Scaffale con testo grande.
+Pair RomM 5.0 or newer in the Web companion, and choose which save to keep on a save conflict.	Associa RomM 5.0 o successivo nel Companion web e scegli quale save tenere in caso di conflitto.
+Settings › Games › RomM	Impostazioni › Giochi › RomM

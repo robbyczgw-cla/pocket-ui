@@ -9,7 +9,7 @@ import android.net.Uri;
 public class HandheldActivity extends PocketBase {
     static { System.loadLibrary("pocket_handheld"); }
     @Override protected boolean ownsBrightness() { return true; }
-    /** No Android dialog over the view: a start that failed is said on the shelf (`watch_document_start`). */
+    /** No Android dialog over the view: a start that failed is said on the shelf (`launch_attempt.rs`). */
     @Override protected boolean dialogs() { return false; }
     /** The Linux pages fill their window edge to edge (no safe insets): on a phone with a camera hole the window keeps out
      *  of the hole's edge, so nothing of a page is under it (19.11.2026, 20:9 phones: the hole stood over the pause menu
@@ -18,6 +18,9 @@ public class HandheldActivity extends PocketBase {
     @Override protected native boolean nativeBack();
     @Override protected native void nativeConfigurationChanged();
     @Override protected native String nativePrepareDocument(int fd,String key,String name);
+    @Override protected native void nativePadGone();
+    @Override protected native boolean nativeLaunchWanted(long attempt,boolean taking);
+    @Override protected native void nativeLaunchTaken(long attempt,boolean handed,String why);
 
     private native void nativeEnding();
     /** "Choose cover…" on a game's card (src/app_cover_pick.rs): picked, cancelled, too-big, no-picker or failed. */
@@ -25,7 +28,7 @@ public class HandheldActivity extends PocketBase {
     /** `PlayerActivity` launched on a secondary display (`Play on: Lower screen`) finished core teardown and acknowledged `launchId`. */
     private native void nativePlayerEnded(long launchId);
     /** Actual display/task launch outcome reported to Rust (`app_android.rs`), keeping fallback and error paths in sync. */
-    private native void nativeLaunchRoute(boolean secondary, long launchId, long handOff, boolean failed, String error);
+    private native void nativeLaunchRoute(long attempt, boolean secondary, long launchId, long handOff, boolean failed, String error);
     /** Android put this view in front again (`onResume`, `onNewIntent`): the native loop looks whether a game still out
      *  never took the view over (Home pressed while the player was opening), `app_android.rs` `android_view_in_front`.
      *  `handOffs`: the starts handed to Android so far, so a call made before this start's hand-over never ends it. */
@@ -220,7 +223,70 @@ public class HandheldActivity extends PocketBase {
         try { nativeCoverPicked(outcome); } catch (Throwable t) { android.util.Log.w("PocketHandheld", "cover answer", t); }
     }
 
+    // ---- Pocket Media (android/handheld/media.rs): the folders, the small pictures and the player's start ----
+
+    /** A word of the player (`MediaCore`, lines with `|`), its wish for another title, or that its process is gone. */
+    private native void nativeMediaTell(long sid, String what);
+    private native void nativeMediaPart(long sid, long n, int index);
+    private native void nativeMediaGone(long sid);
+    /** Android's folder picker is closed: yes, no, or a fault. */
+    private native void nativeMediaPicked(String request, String outcome);
+
+    private final MediaBridge.Answers mediaAnswers = new MediaBridge.Answers() {
+        @Override public void tell(long sid, String what) { try { nativeMediaTell(sid, what); } catch (Throwable t) { android.util.Log.w("PocketMedia", "word lost", t); } }
+        @Override public void part(long sid, long n, int index) { try { nativeMediaPart(sid, n, index); } catch (Throwable t) { android.util.Log.w("PocketMedia", "wish lost", t); } }
+        @Override public void gone(long sid) { try { nativeMediaGone(sid); } catch (Throwable t) { android.util.Log.w("PocketMedia", "end lost", t); } }
+    };
+    private MediaProbeClient mediaProbe;
+    private synchronized MediaProbeClient mediaProbe() {
+        if (mediaProbe == null) mediaProbe = new MediaProbeClient(this);
+        return mediaProbe;
+    }
+
+    public String mediaCanPick() { return Boolean.toString(mediaFiles().canPick()); }
+    /** The answer comes through nativeMediaPicked with the same number. */
+    public String mediaPick(String request, String kind) {
+        runOnUiThread(() -> mediaFiles().pick(this, request, kind, this::nativeMediaPicked));
+        return "";
+    }
+    /** "false" only for a folder that was chosen and that Android doesn't let this app read any more. */
+    public String mediaMayRead(String kind) { return Boolean.toString(mediaFiles().mayRead(kind)); }
+    public String mediaList(String kind) { return Long.toString(mediaFiles().list(kind)); }
+    public String mediaOpen(String kind, String storage, String rel) { return Long.toString(mediaFiles().open(kind, storage, rel)); }
+    /** "" while there is no answer; "=" and the answer; "!" and a fault. */
+    public String mediaTake(String job, String waitMs) throws InterruptedException {
+        return said(mediaFiles().take(Long.parseLong(job), Long.parseLong(waitMs)));
+    }
+    public String mediaDrop(String job) { mediaFiles().drop(Long.parseLong(job)); return ""; }
+    /** A small picture of the picture file `fd`, which is taken over. */
+    public String mediaPicture(String fd, String offset, String length) { return Long.toString(mediaProbe().begin(MediaBridge.Slice.of(fd, offset, length))); }
+    public String mediaPictureTake(String job, String waitMs) throws InterruptedException {
+        return said(mediaProbe().take(Long.parseLong(job), Long.parseLong(waitMs)));
+    }
+    public String mediaPictureDrop(String job) { mediaProbe().drop(Long.parseLong(job)); return ""; }
+    private static String said(String answer) { return answer == null ? "" : answer.startsWith("!") ? answer : "=" + answer; }
+
+    /** Opens the player with its first title (`MediaBridge.Title.of`). The files are taken over in any case. */
+    public String mediaStart(String sid, String item, String index, String kind, String atMs, String about,
+            String fd, String offset, String length, String besideFd, String besideOffset, String besideLength) {
+        MediaBridge.Title first = MediaBridge.Title.of(new String[] {item, index, kind, atMs, about, fd, offset, length, besideFd, besideOffset, besideLength}, mediaFiles().chosen(kind));
+        return Boolean.toString(MediaBridge.start(this, mediaAnswers, Long.parseLong(sid), first));
+    }
+    /** Another title for the player that asked for it with the number `n`. */
+    public String mediaTitle(String sid, String n, String item, String index, String kind, String atMs, String about,
+            String fd, String offset, String length, String besideFd, String besideOffset, String besideLength) {
+        MediaBridge.Title next = MediaBridge.Title.of(new String[] {item, index, kind, atMs, about, fd, offset, length, besideFd, besideOffset, besideLength}, mediaFiles().chosen(kind));
+        MediaBridge.title(Long.parseLong(sid), Long.parseLong(n), "", next);
+        return "";
+    }
+    public String mediaNoTitle(String sid, String n, String fault) { MediaBridge.title(Long.parseLong(sid), Long.parseLong(n), fault, null); return ""; }
+    public String mediaCommand(String sid, String what) { MediaBridge.command(Long.parseLong(sid), what); return ""; }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
+        if (request == MediaFiles.PICK_MEDIA_VIDEOS || request == MediaFiles.PICK_MEDIA_MUSIC) {
+            mediaFiles().picked(result == RESULT_OK, data, gameFolders(), this::nativeMediaPicked);
+            return;
+        }
         if (request == ASK_HOME) { android.util.Log.i("PocketHandheld", "home app: Android's question answered " + (result == RESULT_OK ? "yes" : "no")); return; }
         if (request != PICK_COVER) { super.onActivityResult(request, result, data); return; }
         Uri uri = data == null ? null : data.getData();
@@ -375,8 +441,8 @@ public class HandheldActivity extends PocketBase {
         }
     }
 
-    private void notifyLaunchRoute(boolean secondary, long launchId, long handOff, boolean failed, String error) {
-        try { nativeLaunchRoute(secondary, launchId, handOff, failed, error == null ? "" : error); }
+    private void notifyLaunchRoute(long attempt, boolean secondary, long launchId, long handOff, boolean failed, String error) {
+        try { nativeLaunchRoute(attempt, secondary, launchId, handOff, failed, error == null ? "" : error); }
         catch (Throwable t) { android.util.Log.w("PocketHandheld", "launch route", t); }
     }
 
@@ -527,14 +593,15 @@ public class HandheldActivity extends PocketBase {
 
     /** A game's Activity: tries the chosen secondary display on a cloned intent (leaving `baseIntent` untouched);
      *  any pre-check rejection or runtime `startActivity` error falls back cleanly to a complete normal top-display
-     *  launch with `PlayerSecond` prepared and reports the actual display/task result (or double failure) to Rust. */
-    @Override protected void startGame(Intent baseIntent) {
+     *  launch with `PlayerSecond` prepared and reports the actual display/task result (or double failure) of the start
+     *  `attempt` to Rust. */
+    @Override protected void startGame(long attempt, Intent baseIntent) {
         long handOff = HAND_OFFS.incrementAndGet();
         SecondDisplay.SecondaryLaunch sec = second == null ? null : second.prepareSecondaryLaunch(baseIntent);
         if (sec != null) {
             try {
                 startActivity(sec.intent, sec.options);
-                notifyLaunchRoute(sec.ours, sec.ticket != null ? sec.ticket.launchId : 0L, handOff, false, "");
+                notifyLaunchRoute(attempt, sec.ours, sec.ticket != null ? sec.ticket.launchId : 0L, handOff, false, "");
                 return;
             } catch (RuntimeException e) {
                 android.util.Log.w("PocketHandheld", "second display: launch on target display failed, preparing complete top-screen fallback", e);
@@ -545,11 +612,11 @@ public class HandheldActivity extends PocketBase {
         if (second != null) second.prepareTopLaunch(topIntent);
         try {
             startActivity(topIntent);
-            notifyLaunchRoute(false, 0L, handOff, false, "");
+            notifyLaunchRoute(attempt, false, 0L, handOff, false, "");
         } catch (RuntimeException e) {
             android.util.Log.w("PocketHandheld", "second display: top-screen launch failed", e);
             if (second != null) second.launchFailedCleanup();
-            notifyLaunchRoute(false, 0L, handOff, true, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            notifyLaunchRoute(attempt, false, 0L, handOff, true, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
             throw e;
         }
     }
@@ -566,8 +633,9 @@ public class HandheldActivity extends PocketBase {
         if (second != null) second.resumed(true);
         webInFront(true);
         viewInFront();
-        // A game in another emulator app ended (Android extras: our pause menu is only over our games, PadWatch).
-        Extras.gameEnded(this);
+        // A game in another emulator app ended (Android extras: our pause menu is only over our games, PadWatch). Not while a
+        // start is on its way: its note may just have been written.
+        if (!launchUnderway()) Extras.gameEnded(this);
     }
 
     @Override protected void onPause() {

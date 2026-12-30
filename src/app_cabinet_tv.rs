@@ -15,6 +15,8 @@ use pocket_ui::cabinet_art::{self as art, Pic};
 use pocket_ui::cabinet_tv::{self, Body, Loader, Want};
 use pocket_ui::gfx::Canvas;
 
+use pocket_ui::shelf_bake::{self, Job, Made, Shadow};
+
 use super::App;
 
 /// The TV's height as a share of the screen's.
@@ -77,7 +79,7 @@ pub(crate) struct TvState {
     /// The selected game's console beside the TV (`console_beside`): its picture made at a size, lit for the dark page
     /// where it is dark plastic, and its shadow (key: the system's picture, the box it fits, the page's light).
     /// The last few, newest last: going back to a shelf finds its console made.
-    console: Vec<((usize, i32, i32, bool), Rc<Pic>, Rc<art::ShapeShadow>)>,
+    console: Vec<(ConsoleKey, Rc<Pic>, Rc<art::ShapeShadow>)>,
     /// The console's place this frame (x, y, w, h): left of the TV, the same on every shelf (a narrower console stands
     /// at its right end, by the TV); None where it has no room (or no TV).
     pub(crate) console_place: Option<(i32, i32, i32, i32)>,
@@ -92,16 +94,17 @@ pub(crate) struct TvState {
     hand_light: Option<pocket_ui::frame_led::Clock>,
 }
 
-/// A run started off the frame: the process, its core, and whether A may go on from it (`showcase::may_continue`).
-type Started = Option<(std::process::Child, PathBuf, bool)>;
+/// A run started off the frame: the process, its core, and what it plays if A may go on from it (`showcase::Origin`).
+pub(crate) type Started = Option<(std::process::Child, PathBuf, Option<pocket_ui::showcase::Origin>)>;
 use std::sync::mpsc::Receiver;
 
 /// A on the playing TV (`App::showcase_hand_over`): the TV's picture grows to where pocket-core draws the game, which
 /// goes on from that very frame.
 pub(crate) struct Grow {
     rom: PathBuf,
-    /// The state the run handed over, for pocket-core (`showcase::STATE_ENV`).
+    /// The state the run handed over, for pocket-core (`showcase::STATE_ENV`), and what the run was.
     pub(crate) state: PathBuf,
+    pub(crate) origin: pocket_ui::showcase::Origin,
     /// The glass on the screen at A, and the TV's picture on it then.
     from: (i32, i32, i32, i32),
     tv: Rc<Pic>,
@@ -129,8 +132,8 @@ pub(crate) struct Live {
     child: std::process::Child,
     /// The core the run plays: A goes on from it only when the game starts on the same one.
     core: PathBuf,
-    /// The game has nothing of its own yet (`showcase::may_continue`), checked as the run started.
-    may: bool,
+    /// What it plays, fixed before it started; None: a game that A starts the usual way.
+    origin: Option<pocket_ui::showcase::Origin>,
     reader: pocket_ui::showcase::Reader,
     file: PathBuf,
     started: Instant,
@@ -140,6 +143,41 @@ pub(crate) struct Live {
 }
 
 impl TvState {
+    /// Takes in what [`TvMissing::job`] made.
+    pub(crate) fn keep(&mut self, missing: &TvMissing, made: Made) {
+        match (missing, made) {
+            (TvMissing::Console { key, .. }, Made::Console(pic, shadow)) => {
+                if self.console.len() >= CONSOLES_KEPT {
+                    self.console.remove(0);
+                }
+                self.console.push((*key, Rc::new(pic), Rc::new(shadow.into())));
+            }
+            (TvMissing::HandShadow { key, .. }, Made::Shadow(shadow)) => {
+                if self.hand_shadow.len() >= HAND_SHADOWS_KEPT {
+                    self.hand_shadow.remove(0);
+                }
+                self.hand_shadow.push((*key, Rc::new(shadow.into())));
+            }
+            _ => {}
+        }
+    }
+
+    /// The console made at `key`, the newest from now on.
+    fn console_kept(&mut self, key: ConsoleKey) -> Option<(Rc<Pic>, Rc<art::ShapeShadow>)> {
+        let kept = self.console.remove(self.console.iter().position(|(k, ..)| *k == key)?);
+        let found = (kept.1.clone(), kept.2.clone());
+        self.console.push(kept);
+        Some(found)
+    }
+
+    /// The handheld's shadow made at `key`, the newest from now on.
+    fn hand_shadow_kept(&mut self, key: (i32, usize)) -> Option<Rc<art::ShapeShadow>> {
+        let kept = self.hand_shadow.remove(self.hand_shadow.iter().position(|(k, _)| *k == key)?);
+        let found = kept.1.clone();
+        self.hand_shadow.push(kept);
+        Some(found)
+    }
+
     pub(crate) fn pictures_changed(&mut self) {
         if let Some(loader) = &mut self.loader {
             loader.invalidate();
@@ -153,18 +191,24 @@ impl TvState {
     }
 
     fn select(&mut self, want: Want, data_dir: &Path, inline: bool, now: Instant) {
-        // A new desk can arrive mid-crossfade. Drop both layers before waiting
-        // for the worker so the old hardware cannot linger behind the glass.
-        if self.shown.as_ref().is_some_and(|(old, _)| old.console_fallback != want.console_fallback) {
-            self.shown = None;
-            self.prev = None;
-            self.since = None;
-        }
-        if self.rest.as_ref().is_none_or(|(w, _)| !same_game(w, &want)) {
+        // A new desk can arrive mid-crossfade or during a live showcase. Stop
+        // the showcase before clearing both layers and the fade so
+        // `showcase_stop` cannot write the old frame back into `prev`. The next
+        // console brings a TV of its own at once: the last console's game never
+        // plays on it, not for the moment its own picture takes.
+        let changed = |old: &Want| old.console_fallback != want.console_fallback || old.system != want.system || old.lcd != want.lcd;
+        let display_changed = self.shown.as_ref().is_some_and(|(old, _)| changed(old))
+            || self.live.as_ref().is_some_and(|live| changed(&live.want));
+        if display_changed || self.rest.as_ref().is_none_or(|(w, _)| !same_game(w, &want)) {
             self.showcase_stop();
             self.rest = Some((want.clone(), now));
             self.played = None;
             self.dwell_asked = false;
+        }
+        if display_changed {
+            self.shown = None;
+            self.prev = None;
+            self.since = None;
         }
         let loader = self.loader.get_or_insert_with(|| match self.wake.clone() {
             Some(wake) => Loader::with_wake(data_dir, wake),
@@ -208,9 +252,8 @@ impl TvState {
             Some((k1, k2, k3, p)) if (*k1, *k2, *k3) == key => p.clone(),
             _ => {
                 // A picture made for another glass (the TV's, as a handheld game's handheld comes) is not shown on this one.
-                // Another era's TV's picture (its glass a little other in size, as the selection goes from a SNES game to
-                // a PlayStation one) is stretched onto this glass until this one's is made, so the tube does not go dark
-                // between; a picture of another shape stays out.
+                // The same console's picture made for a glass a little other in size is stretched onto this one until its
+                // own is made, so the tube does not go dark between; a picture of another shape stays out.
                 let (gw, gh) = (body.glass.2, body.glass.3);
                 let onto = |s: &Rc<Pic>| -> Option<Rc<Pic>> {
                     if (s.w, s.h) == (gw, gh) {
@@ -285,7 +328,7 @@ impl TvState {
             want,
             child,
             core: PathBuf::from("/cores/snes9x_libretro.so"),
-            may: true,
+            origin: None,
             reader: pocket_ui::showcase::Reader::new(&file),
             file,
             started: Instant::now(),
@@ -297,7 +340,7 @@ impl TvState {
     #[cfg(test)]
     pub(crate) fn install_test_starting_rx(
         &mut self,
-        rx: Receiver<Option<(std::process::Child, PathBuf, bool)>>,
+        rx: Receiver<Started>,
         file: PathBuf,
     ) {
         let want = Want {
@@ -348,9 +391,9 @@ impl TvState {
     fn poll_starting(&mut self, now: Instant) {
         let Some((_, _, rx)) = &self.starting else { return };
         match rx.try_recv() {
-            Ok(Some((child, core, may))) => {
+            Ok(Some((child, core, origin))) => {
                 let (want, file, _) = self.starting.take().unwrap();
-                self.live = Some(Live { want, child, core, may, reader: pocket_ui::showcase::Reader::new(&file), file, started: now, pic: None, frames: 0 });
+                self.live = Some(Live { want, child, core, origin, reader: pocket_ui::showcase::Reader::new(&file), file, started: now, pic: None, frames: 0 });
             }
             Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.played = self.starting.take().map(|(w, ..)| w);
@@ -406,7 +449,9 @@ pub(crate) fn tv_scale_with(w: i32, h: i32, room: i32, bigger: bool) -> Option<f
     let f = want / t.body.h as f32;
     // Whole template pixels from 2 up. A screen laid out at twice its size (640 x 480) rounds up: its TV stood a third
     // smaller than the case beside it, the game on its glass hard to make out; one step more is the case's height, and
-    // 1.5 screen pixels a template pixel look even after the halving (step 2 showcase, the H700).
+    // 1.5 screen pixels a template pixel look even after the halving (step 2 showcase, the H700). So does every 4:3
+    // screen laid out larger than it is: 960 x 720 has the same 1280 x 960 page (step 1, four of its pixels on three of
+    // the screen's) and stood with the TV of a native 1280 x 960 screen, 0.148 of the height.
     // A 4:3 screen under 900 lines painted natively (the Brick's 1024x768, step 1) rounds up to the next half step: its
     // TV is 0.231 of the height, the Plus's 0.222, and the console beside it (`CONSOLE_H` of it) as large (photos of the
     // Brick, 0.6: rounded down to whole steps the TV was 0.185 and the console 60 lines, with empty room over both).
@@ -415,6 +460,7 @@ pub(crate) fn tv_scale_with(w: i32, h: i32, room: i32, bigger: bool) -> Option<f
     // RG556): it goes half a template pixel over the next whole one (`DENSE_H`), up to `DENSE_WIDE` of the width.
     // Other natively painted screens (the Smart Pro's 1280x720, 1280x800) still round down.
     let step = pocket_ui::scaled_layout::step();
+    let reduced = step >= 2 || w * 3 == h * 4 && pocket_ui::scaled_layout::grid() > 1;
     let brick_like = step < 2 && h < pocket_ui::media::SHORT_SCREEN_H && w * 3 == h * 4;
     let dense = bigger && step < 2 && h >= DENSE_H && f >= 2.0;
     if dense {
@@ -424,7 +470,7 @@ pub(crate) fn tv_scale_with(w: i32, h: i32, room: i32, bigger: bool) -> Option<f
     }
     let f = if f < 2.0 {
         f
-    } else if step >= 2 {
+    } else if reduced {
         f.ceil()
     } else if brick_like {
         (f * 2.0).ceil() / 2.0
@@ -492,6 +538,48 @@ const CONSOLES_KEPT: usize = 32;
 const HAND_SHADOWS_KEPT: usize = 16;
 /// The TV's shadow (also the console's and a handheld's, in their shapes): how far right and down, how soft, how dark.
 const SHADOW: (i32, i32, i32, f32) = (10, 12, 18, 0.45);
+/// The same for a picture's own shape.
+const SHAPE: Shadow = Shadow { dx: SHADOW.0, dy: SHADOW.1, blur: SHADOW.2 };
+
+/// Where the TV stands in a frame, the console beside it and a handheld in its place: worked out once
+/// (`App::tv_place`), for what the frame lacks (`App::tv_missing`) and for painting it.
+pub(crate) struct TvPlace {
+    /// The case out of the shelf keeps this much further from the TV.
+    clear_more: i32,
+    /// The lower desk shows the selection's hardware.
+    on_desk: bool,
+    hand: Option<(&'static pocket_ui::system_art::Sprite, &'static pocket_ui::insert_scene::PlainDisplay)>,
+    /// The TV's left edge and its size.
+    px: i32,
+    pw: i32,
+    ph: i32,
+    /// The console's place beside it (x, y, w, h).
+    console: Option<(i32, i32, i32, i32)>,
+    /// The box a handheld fits.
+    hand_box: (i32, i32),
+    model: cabinet_tv::TvModel,
+    /// The TV's size (a template pixel's) and what its body is kept under.
+    f: f32,
+    key: (i32, usize),
+}
+
+/// What the TV's side of a frame lacks: made with the shelves' pictures (`App::plan_shelves`), kept by [`TvState::keep`].
+pub(crate) enum TvMissing {
+    Console { key: ConsoleKey, sprite: &'static pocket_ui::system_art::Sprite },
+    HandShadow { key: (i32, usize), body: Rc<Body> },
+}
+
+/// The system's picture, the box it fits, the page's light.
+type ConsoleKey = (usize, i32, i32, bool);
+
+impl TvMissing {
+    pub(crate) fn job(&self) -> Job<'_> {
+        match self {
+            TvMissing::Console { key: (_, w, h, lit), sprite } => Job::Console { sprite, w: *w, h: *h, glow: lit.then_some(ROOM_LIGHT), shadow: SHAPE },
+            TvMissing::HandShadow { body, .. } => Job::HandShadow { body: &body.pic, shadow: SHAPE },
+        }
+    }
+}
 
 /// The console a game is played on, shown beside the TV: a home console with a picture of its own (`system_art`, the
 /// player's colour). Not a handheld (it stands in the TV's place), not a computer, an arcade cabinet or a fantasy console.
@@ -529,35 +617,28 @@ impl App {
         loader.get(want)
     }
 
-    /// The TV for the selected entry (`system`, `rom`: empty for what is not a game; `cover` its box art), standing on
-    /// the top board whose top is at `board_y`; `room` the showcase's height. Sets `left` for `paint_out`.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn paint_cabinet_tv(&mut self, c: &mut Canvas, system: &str, rom: &Path, cover: Option<PathBuf>, board_y: i32, room: i32, now: Instant) {
-        let case_room = self.case_room(room);
-        // The square keeps the case out of the shelf `SQUARE_CLEAR` further from its bigger TV (not from the low console).
-        let above = board_y - super::app_cabinet::scene_top(c.h);
-        let square = square_scale(c.w, c.h, room, above, SQUARE_TV);
-        let clear_more = if square.is_some() { SQUARE_CLEAR } else { 0 };
-        self.cabinet.tv.left = None;
-        self.cabinet.tv.place = None;
-        self.cabinet.tv.at = None;
-        self.cabinet.tv.drawn = None;
-        self.cabinet.tv.console_place = None;
-        self.cabinet.tv.console_at = None;
+    /// The place of the TV for the selected entry (`system`: empty for what is not a game) on a canvas `w` x `h`, standing
+    /// on the top board whose top is at `board_y`; `room` the showcase's height. None: no TV in this frame.
+    pub(crate) fn tv_place(&self, (w, h): (i32, i32), system: &str, board_y: i32, room: i32) -> Option<TvPlace> {
         // The look step's sample cabinet has no TV: it shows how the cases look. Nor with its Cozy extra off.
         if self.sample_cover.is_some() || !pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::CabinetTv) {
-            return;
+            return None;
         }
-        let Some(mut f) = tv_scale(c.w, c.h, room) else { return };
+        let case_room = self.case_room(room);
+        // The square keeps the case out of the shelf `SQUARE_CLEAR` further from its bigger TV (not from the low console).
+        let above = board_y - super::app_cabinet::scene_top(h);
+        let square = square_scale(w, h, room, above, SQUARE_TV);
+        let clear_more = if square.is_some() { SQUARE_CLEAR } else { 0 };
+        let mut f = tv_scale(w, h, room)?;
         // The console beside a dense screen's bigger TV (`DENSE_H`) would leave the case out of the shelf too little room (the Mini V2's
         // 1240 columns at 4 template pixels): a whole template pixel back at a time, never under the old size.
-        let cw = c.w;
+        let cw = w;
         let console_fits = |f: f32| {
             let ph = (cabinet_tv::template().body.h as f32 * f).round();
             let pw = (cabinet_tv::template().body.w as f32 * f).round() as i32;
             cw - super::app_cabinet::CAB_X - art::WALL - GAP - pw - CONSOLE_GAP - (ph * CONSOLE_H * CONSOLE_WIDE).round() as i32 >= case_room
         };
-        if let Some(old) = tv_scale_with(c.w, c.h, room, false) {
+        if let Some(old) = tv_scale_with(w, h, room, false) {
             while f > old && !console_fits(f) {
                 f = (f - 1.0).max(old);
             }
@@ -585,12 +666,77 @@ impl App {
         // for the picture, the console itself stands below.
         let on_desk = self.deck_shows_console();
         let hand = cabinet_tv::handheld(system);
-        let px = c.w - super::app_cabinet::CAB_X - art::WALL - GAP - pw;
+        let px = w - super::app_cabinet::CAB_X - art::WALL - GAP - pw;
         // The console's place beside the TV: the same on every shelf, so the cases out of the shelf keep clear of it
         // there too (a handheld's shelf leaves it empty); left out where the widest case would no longer have its room.
         let (bh, bw) = ((ph as f32 * CONSOLE_H).round() as i32, (ph as f32 * CONSOLE_H * CONSOLE_WIDE).round() as i32);
         let cx = px - CONSOLE_GAP - bw;
-        let console_place = (cx >= case_room).then_some((cx, board_y - bh, bw, bh));
+        let console = (cx >= case_room).then_some((cx, board_y - bh, bw, bh));
+        // A handheld's box: the TV's height, and wider into the console's empty place where there is one (`HAND_WIDE`). On the
+        // square a step smaller than the TV where that is bigger (`SQUARE_HAND`), in the TV's place, standing on the board.
+        let fh = if square.is_some() { square_scale(w, h, room, above, SQUARE_HAND).map_or(f, |g| g.min(f)) } else { f };
+        let (hpw, hph) = if fh < f { ((t.body.w as f32 * fh).round() as i32, (t.body.h as f32 * fh).round() as i32) } else { (pw, ph) };
+        let hw = console.map_or(hpw, |_| ((hpw as f32 * HAND_WIDE).round() as i32).min(px + pw - cx));
+        // The TV of the game's console era (`cabinet_tv::TvModel`), fitted into today's TV box.
+        let model = cabinet_tv::TvModel::of(system);
+        let key = if hand.is_some() { ((fh * 100.0).round() as i32 + 1000 * hw, hand.map_or(0, |(sp, _)| sp as *const _ as usize)) } else { (fkey, model as usize) };
+        Some(TvPlace { clear_more, on_desk, hand, px, pw, ph, console, hand_box: (hw, hph), model, f, key })
+    }
+
+    /// The TV's body at its place, or the handheld's and true; the last few are kept.
+    fn tv_body(&mut self, place: &TvPlace) -> (bool, Rc<Body>) {
+        let bodies = &mut self.cabinet.tv.bodies;
+        if let Some(i) = bodies.iter().position(|(k, _, _)| *k == place.key) {
+            let kept = bodies.remove(i);
+            let found = (kept.1, kept.2.clone());
+            bodies.push(kept);
+            return found;
+        }
+        let made = place.hand.and_then(|(sp, d)| cabinet_tv::handheld_body(sp, d.at, d.fuzz, d.lit, place.hand_box.0, place.hand_box.1));
+        let lcd = made.is_some();
+        let body = Rc::new(made.unwrap_or_else(|| cabinet_tv::body_for(place.model, place.f)));
+        if bodies.len() >= HAND_SHADOWS_KEPT {
+            bodies.remove(0);
+        }
+        bodies.push((place.key, lcd, body.clone()));
+        (lcd, body)
+    }
+
+    /// The picture `system`'s console beside the TV, or the shadow of its handheld in the TV's place, when this frame shows
+    /// it and it is not made yet.
+    pub(crate) fn tv_missing(&mut self, place: &TvPlace, system: &str, now: Instant) -> Option<TvMissing> {
+        if place.on_desk || self.console_beside_shows(now) <= 0.0 {
+            return None;
+        }
+        let (lcd, body) = self.tv_body(place);
+        let tv = &self.cabinet.tv;
+        if lcd {
+            let key = place.key;
+            return tv.hand_shadow.iter().all(|(k, _)| *k != key).then_some(TvMissing::HandShadow { key, body });
+        }
+        let (sprite, key) = Self::console_shown(place, system)?;
+        tv.console.iter().all(|(k, ..)| *k != key).then_some(TvMissing::Console { key, sprite })
+    }
+
+    /// The console standing beside the TV, and what its picture is kept under.
+    fn console_shown(place: &TvPlace, system: &str) -> Option<(&'static pocket_ui::system_art::Sprite, ConsoleKey)> {
+        let (_, _, bw, bh) = place.console?;
+        let sprite = console_beside(system)?;
+        Some((sprite, (sprite as *const _ as usize, bw, bh, !pocket_ui::palette::pal().is_light())))
+    }
+
+    /// The TV at its place (`tv_place`) for the selected entry (`system`, `rom`: empty for what is not a game; `cover` its
+    /// box art), standing on the top board whose top is at `board_y`. Sets `left` for `paint_out`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn paint_cabinet_tv(&mut self, c: &mut Canvas, place: Option<TvPlace>, system: &str, rom: &Path, cover: Option<PathBuf>, board_y: i32, now: Instant) {
+        self.cabinet.tv.left = None;
+        self.cabinet.tv.place = None;
+        self.cabinet.tv.at = None;
+        self.cabinet.tv.drawn = None;
+        self.cabinet.tv.console_place = None;
+        self.cabinet.tv.console_at = None;
+        let Some(place) = place else { return };
+        let TvPlace { clear_more, on_desk, hand, px, pw, ph, console: console_place, key, .. } = place;
         // A handheld game while the desk shows its handheld, the game's picture lit in the handheld's own display: nothing
         // stands on the board, no TV and no second handheld. The places stay as on every shelf, so the case out of the
         // shelf, the era lamp and the seasons' pieces never move with the selection; nothing plays there unseen.
@@ -603,32 +749,7 @@ impl App {
             tv.placed_for = (c.w, c.h);
             return;
         }
-        // A handheld's box: the TV's height, and wider into the console's empty place where there is one (`HAND_WIDE`). On the
-        // square a step smaller than the TV where that is bigger (`SQUARE_HAND`), in the TV's place, standing on the board.
-        let fh = if square.is_some() { square_scale(c.w, c.h, room, above, SQUARE_HAND).map_or(f, |g| g.min(f)) } else { f };
-        let (hpw, hph) = if fh < f { ((t.body.w as f32 * fh).round() as i32, (t.body.h as f32 * fh).round() as i32) } else { (pw, ph) };
-        let hw = console_place.map_or(hpw, |_| ((hpw as f32 * HAND_WIDE).round() as i32).min(px + pw - cx));
-        // The TV of the game's console era (`cabinet_tv::TvModel`), fitted into today's TV box.
-        let model = cabinet_tv::TvModel::of(system);
-        let key = if hand.is_some() { ((fh * 100.0).round() as i32 + 1000 * hw, hand.map_or(0, |(sp, _)| sp as *const _ as usize)) } else { (fkey, model as usize) };
-        let (lcd, body) = match self.cabinet.tv.bodies.iter().position(|(k, _, _)| *k == key) {
-            Some(i) => {
-                let kept = self.cabinet.tv.bodies.remove(i);
-                let res = (kept.1, kept.2.clone());
-                self.cabinet.tv.bodies.push(kept);
-                res
-            }
-            None => {
-                let made = hand.and_then(|(sp, d)| cabinet_tv::handheld_body(sp, d.at, d.fuzz, d.lit, hw, hph));
-                let lcd = made.is_some();
-                let b = Rc::new(made.unwrap_or_else(|| cabinet_tv::body_for(model, f)));
-                if self.cabinet.tv.bodies.len() >= HAND_SHADOWS_KEPT {
-                    self.cabinet.tv.bodies.remove(0);
-                }
-                self.cabinet.tv.bodies.push((key, lcd, b.clone()));
-                (lcd, b)
-            }
-        };
+        let (lcd, body) = self.tv_body(&place);
         if self.cabinet.tv.body.as_ref().is_none_or(|(k, _)| *k != key) {
             self.cabinet.tv.body = Some((key, body.clone()));
             self.cabinet.tv.handheld = lcd;
@@ -702,32 +823,19 @@ impl App {
         self.cabinet.timing.part("tv glow", &mut lap);
         if let Some(p) = console_place {
             tv.console_place = Some(p);
-            tv.left = Some(cx);
+            tv.left = Some(p.0);
         }
         let (sdx, sdy, blur, dark) = SHADOW;
-        if let (Some(sprite), Some((cx, _, bw, bh))) = (console_beside(system).filter(|_| !lcd && shows > 0.0), tv.console_place) {
-            let lit = !pocket_ui::palette::pal().is_light();
-            let key = (sprite as *const _ as usize, bw, bh, lit);
-            let (_, cp, shadow) = match tv.console.iter().position(|(k, _, _)| *k == key) {
-                Some(i) => {
-                    let made = tv.console.remove(i);
-                    tv.console.push(made);
-                    tv.console.last().cloned().unwrap()
-                }
-                None => {
-                    let s = sprite.fitted(bw, bh);
-                    let mut p = Pic::of(s.w as i32, s.h as i32, s.px);
-                    if lit {
-                        art::light_from_above(&mut p, ROOM_LIGHT);
-                    }
-                    let shadow = art::ShapeShadow::of(&p, sdx, sdy, blur);
-                    if tv.console.len() >= CONSOLES_KEPT {
-                        tv.console.remove(0);
-                    }
-                    tv.console.push((key, Rc::new(p), Rc::new(shadow)));
-                    tv.console.last().cloned().unwrap()
-                }
-            };
+        // Made with the shelves' pictures (`tv_missing`); here only where the shelves were painted from a kept picture.
+        let console = Self::console_shown(&place, system).filter(|_| !lcd && shows > 0.0).and_then(|(sprite, key)| {
+            tv.console_kept(key).or_else(|| {
+                let missing = TvMissing::Console { key, sprite };
+                let made = shelf_bake::make(&mut self.text, &missing.job());
+                tv.keep(&missing, made);
+                tv.console_kept(key)
+            })
+        });
+        if let (Some((cp, shadow)), Some((cx, _, bw, _))) = (console, tv.console_place) {
             // At the right end of its place, by the TV, standing on the board.
             let (x, y) = (cx + bw - cp.w, board_y - cp.h);
             shadow.paint(c, x, y, dark * shows, (0, c.h));
@@ -745,23 +853,16 @@ impl App {
         }
         if lcd {
             // A handheld is no box: its shadow in its shape.
-            let shadow = match tv.hand_shadow.iter().position(|(k, _)| *k == key) {
-                Some(i) => {
-                    let kept = tv.hand_shadow.remove(i);
-                    tv.hand_shadow.push(kept);
-                    tv.hand_shadow.last().map(|(_, s)| s.clone()).unwrap()
-                }
-                None => {
-                    if tv.hand_shadow.len() >= HAND_SHADOWS_KEPT {
-                        tv.hand_shadow.remove(0);
-                    }
-                    let made = Rc::new(art::ShapeShadow::of(&body.pic, sdx, sdy, blur));
-                    tv.hand_shadow.push((key, made.clone()));
-                    made
-                }
-            };
+            let shadow = tv.hand_shadow_kept(key).or_else(|| {
+                let missing = TvMissing::HandShadow { key, body: body.clone() };
+                let made = shelf_bake::make(&mut self.text, &missing.job());
+                tv.keep(&missing, made);
+                tv.hand_shadow_kept(key)
+            });
             self.cabinet.timing.part("tv hand shadow made", &mut lap);
-            shadow.paint(c, x, y, dark * shows, (0, c.h));
+            if let Some(shadow) = shadow {
+                shadow.paint(c, x, y, dark * shows, (0, c.h));
+            }
         } else {
             art::soft_shadow(c, x + sdx, y + sdy, pic.w - 4, pic.h - sdy, blur, dark, (0, c.h));
         }
@@ -872,8 +973,9 @@ fn showcase_step_with(tv: &mut TvState, want: &Want, data_dir: &Path, now: Insta
         let file = showcase::next_frame_file(std::process::id());
         showcase::clear(&[&file, &showcase::hand_state(&file), &showcase::hand_frame(&file)]);
         let (tx, rx) = std::sync::mpsc::channel();
-        let (bin, out, w) = (PathBuf::from(super::host_bin()), file.clone(), want.clone());
+        let (bin, out, w, data) = (PathBuf::from(super::host_bin()), file.clone(), want.clone(), data_dir.to_path_buf());
         std::thread::spawn(move || {
+            let origin = showcase::Origin::of(&data, &out, &w.system, &w.rom, &core).ok();
             let log = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("pocket-showcase.log"));
             let mut spawn = showcase::command(&bin);
             let cmd = &mut spawn.cmd;
@@ -885,8 +987,7 @@ fn showcase_step_with(tv: &mut TvState, want: &Want, data_dir: &Path, now: Insta
             cmd.env_remove("POCKETUI_TRACE").env_remove("POCKETUI_FRAME_DUMP");
             let child = cmd.spawn().map_err(|e| eprintln!("showcase: {e}")).ok();
             drop(spawn);
-            let may = showcase::may_continue(&w.system, &w.rom);
-            let _ = tx.send(child.map(|c| (c, core, may)));
+            let _ = tx.send(child.map(|c| (c, core, origin)));
         });
         tv.starting = Some((want.clone(), file, rx));
     }
@@ -1098,17 +1199,18 @@ impl App {
         if live.want.rom != path {
             return false;
         }
-        if let Some(why) = pocket_ui::showcase::usual_way(live.may, pocket_ui::store::core_path(core) == live.core, sealed) {
+        let now = pocket_ui::showcase::Origin::of(&self.data_dir, &live.file, &live.want.system, path, &pocket_ui::store::core_path(core));
+        if let Some(why) = pocket_ui::showcase::usual_way(live.origin.as_ref(), &now, sealed) {
             println!("showcase: A starts {} the usual way ({why})", path.display());
             return false;
         }
         let (gx, gy, gw, gh) = body.glass;
         let from = (x + gx, y + gy, gw, gh);
-        let Some(Live { want, child, file, .. }) = tv.live.take() else { return false };
+        let Some(Live { want, child, file, origin: Some(origin), .. }) = tv.live.take() else { return false };
         // Back on the shelf the game shows the player's own last moment.
         tv.played = Some(want.clone());
         let long = if pocket_ui::motion::allowed(pocket_ui::motion::Kind::Fade) { pocket_ui::showcase::GROW } else { std::time::Duration::ZERO };
-        if !self.install_showcase_handover(want.system, path, child, file, from, pic, long) {
+        if !self.install_showcase_handover(want.system, path, child, file, origin, from, pic, long) {
             return false;
         }
         println!("showcase: A goes on with {} from the TV", path.display());
@@ -1124,6 +1226,7 @@ impl App {
         path: &Path,
         mut child: std::process::Child,
         file: PathBuf,
+        origin: pocket_ui::showcase::Origin,
         from: (i32, i32, i32, i32),
         pic: Rc<Pic>,
         long: std::time::Duration,
@@ -1140,13 +1243,13 @@ impl App {
         self.cabinet.tv.reap.push((child, Instant::now()));
         // The game's picture where pocket-core will draw it (`launch_picture::placement`), off the frame.
         let (tx, rx) = std::sync::mpsc::channel();
-        let rom = path.to_path_buf();
+        let (rom, run) = (path.to_path_buf(), origin.clone());
         std::thread::spawn(move || {
             let t = Instant::now();
             while !frame.exists() && t.elapsed() < HAND_WAIT {
                 std::thread::sleep(std::time::Duration::from_millis(4));
             }
-            let img = pocket_ui::showcase::read_hand_frame(&frame);
+            let img = pocket_ui::showcase::read_hand_frame(&frame, &run);
             pocket_ui::showcase::clear(&[&frame]);
             let game = img.map(|img| {
                 let v = pocket_ui::video::VideoSettings::load(&data_dir, &system, &rom);
@@ -1167,11 +1270,31 @@ impl App {
             let _ = tx.send(game);
         });
         let now = pocket_ui::frame_clock::now();
-        self.cabinet.tv.grow = Some(Grow { rom: path.to_path_buf(), state, from, tv: pic, rx: Some(rx), game: None, asked: now, began: None, long, told: false, kept: None });
+        self.cabinet.tv.grow = Some(Grow { rom: path.to_path_buf(), state, origin, from, tv: pic, rx: Some(rx), game: None, asked: now, began: None, long, told: false, kept: None });
         // Hide any lingering shelf toast once the TV grow launch scene takes over the screen.
         self.toast = None;
         self.toast_over_page = false;
         true
+    }
+
+    /// Right before the game starts: whether it may still go on from the TV (`showcase::untouched`), with a save or a patch
+    /// that came while the picture grew. If not, it starts the usual way, and what the run handed over goes.
+    pub(crate) fn hand_over_stands(&mut self, system: &str, path: &Path, core: &str) -> bool {
+        let Some(g) = &self.cabinet.tv.grow else { return false };
+        let now = pocket_ui::showcase::Origin::of(&self.data_dir, &g.state, system, path, &pocket_ui::store::core_path(core));
+        let Some(why) = pocket_ui::showcase::usual_way(Some(&g.origin), &now, false) else { return true };
+        println!("showcase: {} doesn't go on from the TV after all ({why})", path.display());
+        self.forget_hand_over();
+        // It was to stand still until the picture had grown.
+        pocket_ui::startup::skip_hold();
+        false
+    }
+
+    /// No game goes on from the TV: neither its picture nor what the run handed over is wanted.
+    pub(crate) fn forget_hand_over(&mut self) {
+        if let Some(g) = self.cabinet.tv.grow.take() {
+            pocket_ui::showcase::discard(g.state);
+        }
     }
 
     /// The grow over the shelf while the game starts (in place of the launch fade): the shelf goes dark, the picture
@@ -1505,6 +1628,7 @@ mod tests {
         let mut g = Grow {
             rom: PathBuf::from("Game.gb"),
             state: PathBuf::new(),
+            origin: origin(),
             from: (0, 0, 10, 10),
             tv: Rc::new(Pic::new(2, 2, 0)),
             rx: None,
@@ -1578,7 +1702,7 @@ mod tests {
         glass(&mut tv);
         let child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
         let file = dir.path().join("live.frames");
-        tv.live = Some(Live { want: want.clone(), child, core: PathBuf::new(), may: false, reader: pocket_ui::showcase::Reader::new(&file), file, started: Instant::now(), pic: None, frames: 0 });
+        tv.live = Some(Live { want: want.clone(), child, core: PathBuf::new(), origin: None, reader: pocket_ui::showcase::Reader::new(&file), file, started: Instant::now(), pic: None, frames: 0 });
         tv.handheld = true;
         tv.hide();
         assert!(tv.live.is_none() && !tv.is_live(), "no run goes on behind the hidden TV");
@@ -1591,6 +1715,126 @@ mod tests {
         assert!(tv.rest.is_none() && tv.played.is_none() && !tv.dwell_asked, "the glass rests on nothing: the next game rests anew");
         assert!(tv.shown.is_none() && tv.prev.is_none() && tv.frame.is_none() && tv.body.is_none(), "no old picture comes back on the next TV");
         assert!(!tv.handheld, "nothing stands there");
+    }
+
+    /// From one console's shelf to the next the desk shows the next one's TV at once, and its picture some frames later
+    /// (the worker's): until then the glass is dark, never the last console's game stretched onto it or fading out on it.
+    /// Along one console's shelf the last picture stays until the next one fades in.
+    #[test]
+    fn the_last_consoles_game_never_shows_on_the_next_consoles_tv() {
+        const RED: u32 = 0xff0000;
+        let dir = tempfile::tempdir().unwrap();
+        let want = |system: &str, name: &str| Want { system: system.into(), rom: dir.path().join(name), cover: None, w: 90, h: 70, lcd: false, console_fallback: true, quad: None, played: pocket_ui::look_settings::TvPlayed::Saved };
+        let shows = |w: &Want| {
+            let now = Instant::now();
+            let mut tv = TvState::default();
+            tv.shown = Some((want("snes", "First.sfc"), Some(Rc::new(Pic::new(90, 70, RED)))));
+            // Another one still fading out under it.
+            tv.prev = Some(Some(Rc::new(Pic::new(90, 70, RED))));
+            tv.since = Some(now);
+            tv.select(w.clone(), dir.path(), false, now);
+            (tv.shown.as_ref().map(|(w, _)| w.system.clone()), tv.prev.is_some())
+        };
+        assert_eq!(shows(&want("psx", "Second.chd")), (None, false), "another console: nothing of the last one's");
+        let lcd = Want { lcd: true, ..want("snes", "Second.sfc") };
+        assert_eq!(shows(&lcd), (None, false), "a flat screen after a tube");
+        assert_eq!(shows(&want("snes", "Second.sfc")), (Some("snes".to_string()), true), "the same shelf: the picture stays for the crossfade");
+    }
+
+    #[test]
+    fn switching_consoles_mid_showcase_never_flashes_the_old_live_frame() {
+        const STILL_RED: u32 = 0xff0000;
+        const LIVE_GREEN: u32 = 0x00ff00;
+        let dir = tempfile::tempdir().unwrap();
+        let body = cabinet_tv::body_for(cabinet_tv::TvModel::Wood80s, 2.0);
+        let (gw, gh) = (body.glass.2, body.glass.3);
+        assert!(gw > 0 && gh > 0);
+        let want = |system: &str, name: &str, lcd: bool| Want {
+            system: system.into(),
+            rom: dir.path().join(name),
+            cover: None,
+            w: gw,
+            h: gh,
+            lcd,
+            console_fallback: true,
+            quad: None,
+            played: pocket_ui::look_settings::TvPlayed::Saved,
+        };
+        fn glass_matches(body: &Body, composed: &Pic, expected: impl Fn(usize, usize) -> u32) {
+            let (gx, gy, gw, gh) = body.glass;
+            let mut checked = 0usize;
+            for y in 0..gh as usize {
+                for x in 0..gw as usize {
+                    if body.mask[y * gw as usize + x] {
+                        let idx = (gy as usize + y) * body.pic.w as usize + (gx as usize + x);
+                        assert_eq!(composed.px[idx], expected(x, y), "unexpected glass pixel at ({x}, {y})");
+                        checked += 1;
+                    }
+                }
+            }
+            assert!(checked > 0, "the TV glass must contain masked pixels");
+        }
+        let run_case = |with_still: bool, next: Want| {
+            let now = Instant::now();
+            let mut tv = TvState::default();
+            let old = want("snes", "First.sfc", false);
+            tv.rest = Some((old.clone(), now));
+            if with_still {
+                tv.shown = Some((old.clone(), Some(Rc::new(Pic::new(gw, gh, STILL_RED)))));
+            }
+            let child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+            let file = dir.path().join("live.frames");
+            tv.live = Some(Live {
+                want: old,
+                child,
+                core: PathBuf::new(),
+                origin: None,
+                reader: pocket_ui::showcase::Reader::new(&file),
+                file,
+                started: now,
+                pic: Some(Rc::new(Pic::new(gw, gh, LIVE_GREEN))),
+                frames: 1,
+            });
+            tv.select(next, dir.path(), false, now);
+            let reap = tv.reap.pop();
+            if let Some((mut child, _)) = reap {
+                let begun = Instant::now();
+                while child.try_wait().unwrap().is_none() && begun.elapsed() < std::time::Duration::from_secs(2) {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                assert!(child.try_wait().unwrap().is_some(), "the stopped showcase run exited");
+            }
+            tv
+        };
+
+        // Cross-console switch (SNES -> Mega Drive, shared TV body): the first composed frame shows only the bare glass.
+        for with_still in [true, false] {
+            let mut tv = run_case(with_still, want("megadrive", "Second.md", false));
+            assert!(tv.live.is_none() && tv.shown.is_none() && tv.prev.is_none() && tv.since.is_none(), "with_still={with_still}: old layers and fade cleared");
+            let composed = tv.compose(&body, Instant::now());
+            glass_matches(&body, &composed, |x, y| {
+                let (gx, gy, _, _) = body.glass;
+                body.pic.px[(gy as usize + y) * body.pic.w as usize + (gx as usize + x)]
+            });
+        }
+
+        // Display change on the same system (CRT -> LCD): no old frame lingers either.
+        let mut tv = run_case(true, want("snes", "First.sfc", true));
+        assert!(tv.live.is_none() && tv.shown.is_none() && tv.prev.is_none() && tv.since.is_none(), "display change clears old layers and fade");
+        let composed = tv.compose(&body, Instant::now());
+        glass_matches(&body, &composed, |x, y| {
+            let (gx, gy, _, _) = body.glass;
+            body.pic.px[(gy as usize + y) * body.pic.w as usize + (gx as usize + x)]
+        });
+
+        // Same console and display: the showcase hands its last frame to the crossfade as before.
+        let mut tv = run_case(true, want("snes", "Second.sfc", false));
+        assert!(tv.live.is_none(), "same console stops the old run");
+        assert_eq!(tv.shown.as_ref().map(|(w, _)| w.system.as_str()), Some("snes"));
+        let fade_start = tv.since.expect("same console starts a crossfade");
+        assert!(tv.prev.is_some(), "same console keeps the live frame for the crossfade");
+        let composed = tv.compose(&body, fade_start);
+        glass_matches(&body, &composed, |_, _| 0xff00_0000 | LIVE_GREEN);
     }
 
     #[test]
@@ -1670,8 +1914,18 @@ mod tests {
         assert!(tv.played.is_none());
     }
 
+    /// Of a run with a game that nobody has played yet.
+    fn origin() -> pocket_ui::showcase::Origin {
+        let dir = tempfile::tempdir().unwrap();
+        let [rom, core] = ["Game.gb", "core.so"].map(|name| dir.path().join(name));
+        for file in [&rom, &core] {
+            std::fs::write(file, b"x").unwrap();
+        }
+        pocket_ui::showcase::Origin::of(dir.path(), &dir.path().join("run"), "gb", &rom, &core).unwrap()
+    }
+
     fn grow(rx: Receiver<Option<(pocket_ui::image::Image, pocket_ui::launch_picture::Prepared)>>, asked: Instant, long: std::time::Duration) -> Grow {
-        Grow { rom: PathBuf::from("Game.gb"), state: PathBuf::new(), from: (1000, 100, 120, 90), tv: Rc::new(Pic::new(120, 90, 0)), rx: Some(rx), game: None, asked, began: None, long, told: false, kept: None }
+        Grow { rom: PathBuf::from("Game.gb"), state: PathBuf::new(), origin: origin(), from: (1000, 100, 120, 90), tv: Rc::new(Pic::new(120, 90, 0)), rx: Some(rx), game: None, asked, began: None, long, told: false, kept: None }
     }
 
     #[test]
@@ -1782,6 +2036,37 @@ mod tests {
         // A tall case out (little room): it shrinks to fit, as before.
         assert!(tv_scale(1280, 960, 180).is_some_and(|f| t.body.h as f32 * f <= 180.0));
         pocket_ui::scaled_layout::set_step((1280, 960), (1280, 960));
+    }
+
+    /// The TV's share of the height on every screen pocket-ui is judged on, laid out as the live frame lays it out, in a
+    /// showcase with room: 960 x 720 has the page of 640 x 480 and the same TV on it; the others keep theirs.
+    #[test]
+    fn on_every_screen_the_tv_has_its_share_of_the_height() {
+        let t = cabinet_tv::template();
+        let share = |panel: (u32, u32), room: i32| {
+            let page = pocket_ui::scaled_layout::logical_size_for(panel, false);
+            let f = pocket_ui::scaled_layout::with_step(page, panel, || tv_scale(page.0 as i32, page.1 as i32, room)).expect("a TV");
+            assert!(t.body.h as f32 * f <= room as f32 - 12.0, "{panel:?}: inside the showcase");
+            (page, t.body.h as f32 * f / page.1 as f32)
+        };
+        let (page, small) = share((640, 480), 300);
+        assert_eq!(page, (1280, 960));
+        assert_eq!(share((960, 720), 300), (page, small), "960 x 720 as 640 x 480");
+        for (panel, room, least, most) in [
+            ((640, 480), 300, 0.215, 0.23),
+            ((960, 720), 300, 0.215, 0.23),
+            ((720, 720), 460, 0.215, 0.225),
+            ((1024, 768), 250, 0.225, 0.235),
+            ((1280, 720), 260, 0.19, 0.205),
+            ((1920, 1080), 370, 0.29, 0.30),
+            ((2560, 1600), 600, 0.325, 0.34),
+        ] {
+            let (_, tv) = share(panel, room);
+            assert!((least..=most).contains(&tv), "{panel:?}: {tv}");
+        }
+        // A real 1280 x 960 screen keeps its size: nothing of its page is lost.
+        let (_, native) = share((1280, 960), 300);
+        assert!(native < small);
     }
 
     #[test]

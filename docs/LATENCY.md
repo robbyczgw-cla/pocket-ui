@@ -113,7 +113,7 @@ All times in milliseconds, lower is better. Each pass measures every number seve
 | `open.pause_menu_again` | The same after Continue and a second of play, in the first game of each cycle: the pause menu as it opens in play, after pocket-ui's window was moved behind the game once (the first menu after a start never was) |
 | `open.switcher_game` | SELECT in the pause menu until the first frame of the switcher |
 | `launch.<system>` | A on the game in its system's list until pocket-core's first frame. Includes the instant resume of the state the previous quit wrote |
-| `quit.to_shelf` | A on Quit in the pause menu until the first shelf frame after the game ended. Includes pocket-core writing its resume state; for the cores that hand over (`fast_switch::may_hand_over`) not its teardown and exit, for the others those too |
+| `quit.to_shelf` | A on Quit in the pause menu until the first shelf frame after the game ended. Includes pocket-core writing its resume state; for the cores that hand over (`fast_switch::may_hand_over`) not its teardown and exit, for the others the teardown but not the end of the process (`fast_switch::CLOSED`) |
 | `switch.game` | A on the previous game in the switcher (opened from the pause menu) until that game's first frame: the running game saves and quits, the other one starts |
 | `cpu.shelf_idle` | pocket-ui's CPU time on the shelf with no input, 10 s, in percent of one core (all its threads; how, below) |
 | `cpu.behind_game` | the same while a game runs and the menu is closed (`scripts/idle-cpu.sh` does this with a busy player too) |
@@ -370,7 +370,7 @@ The steps, in order:
 
 | Moment | Steps |
 |---|---|
-| Quit | pocket-ui `pause menu: quit`; pocket-core `quit received`, `save: battery save checked`, `save: state serialized`, `save: preview written`, `save: state synced to the card` (the fsyncs of the resume state), `exit save done`, `event loop left`, `achievements closed` (signed in only), `cpu, fan and rumble back`, `hand-over: saved, the next game may start` (hand-over cores), `system restored, reported`, `core unloaded`, `window and GL closed`, `torn down` (the sound stream closed too); pocket-ui `hand-over received` or `game process ended`, `game exit handled`, `game exit: shelf ready`, the first shelf frame; then `card writer: recents.json on the card` and `library.json` |
+| Quit | pocket-ui `pause menu: quit`; pocket-core `quit received`, `save: battery save checked`, `save: state serialized`, `save: preview written`, `save: state synced to the card` (the fsyncs of the resume state), `exit save done`, `event loop left`, `achievements closed` (signed in only), `cpu, fan and rumble back`, `hand-over: saved, the next game may start` (hand-over cores), `system restored, reported`, `core unloaded`, `window and GL closed`, `torn down` (the sound stream closed too), `hand-over: closed, only the process is left` (every other core); pocket-ui `hand-over received`, `hand-over received (closed)` or `game process ended`, `game exit handled`, `game exit: shelf ready`, the first shelf frame; then `card writer: recents.json on the card` and `library.json` |
 | Pause menu | pocket-ui `menu: window known` (sway's tree), `menu: screenshot taken` (grim, not for pocket-core), `menu: game paused` (pocket-core's `paused` came), `menu: in front`, `menu: built`, `frame waits for the full size` (only when sway still had the window half wide), the first menu frame; pocket-core `menu shot written`; pocket-ui `menu: picture in` |
 | Switcher | the first switcher frame and how long it took to paint |
 
@@ -537,6 +537,30 @@ The build of main writes no `step` lines but the `switch-time` lines of its log 
 /tmp/latency-pocket-ui.log` on the device, and `saved … (KB, ms)`): they give the first half of its Quit. Single
 changes can be switched off for an A/B in `/storage/pocket-ui/dev.env`: `POCKETUI_FAST_SWITCH=0` (Quit waits for the
 process again), `POCKETUI_SWAY_IPC=0` (`swaymsg` again).
+
+### Quit without a hand-over on the Brick (2026-12-22)
+
+Cores outside the hand-over list (armGBA, PCSX ReARMed, every 3D core) used to bring the shelf back when their process had
+ended. After the teardown the kernel still needs about 100 ms for that on the TrimUI Brick. pocket-core now writes `closed`
+once the save is confirmed and the core, GL, the window and the sound device are closed, and the shelf comes back on that line
+(`fast_switch::CLOSED`). The player releases EGL, waits for the sound writer to close the stream and flushes buffered
+writes before sending the line. The shelf checks the final save receipt for this game and keeps waiting during a save.
+The core that actually ran determines whether another game can start alongside it. A start sharing the same saves is
+cancelled if the old process has not been reaped even after a forced stop.
+
+Measured on the Brick with the saves on its card, both builds in turn, median (worst) in ms:
+
+| | GBA (armGBA) before | after | PS1 (PCSX ReARMed) before | after |
+|---|---|---|---|---|
+| Quits | 10 | 10 | 11 | 14 |
+| `torn down` to `game exit handled` | 108.5 (131.0) | **3.0** (8.0) | 110.3 (136.6) | **1.6** (36.4) |
+| Quit to the first shelf frame | 242.4 (294.7) | **139.7** (164.3) | 696.7 (3777.9) | 675.1 (738.3) |
+| `torn down` to the end of the process | 103.9 (125.4) | 109.4 (133.3) | 107.2 (129.9) | 132.6 (150.6) |
+
+On PS1 the save of the state decides the whole way (0.2 to 3.5 s on this card), so the step after the teardown is the number to
+compare there. In 3 of the 14 PS1 quits pocket-ui needed 19 to 29 ms for its own first part (`exit begin` to `game exit handled`,
+otherwise about 1 ms) while the old process was still ending. Fifty quits in a row with the same GBA game asked for again at once: every
+moment was there again, no start came before the old process had ended (28 ms at the closest), and the play time counted once.
 
 ### Screen frame off the first frame, Settings' battery (perf/bezel-cache, 2026-10-23)
 

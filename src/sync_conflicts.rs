@@ -13,6 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::moments::outside;
 use crate::sync::{Prefs, Share};
 
 /// What Syncthing puts in the name of the copy it keeps.
@@ -21,9 +22,8 @@ const MARK: &str = ".sync-conflict-";
 pub const BACKUP_DIR: &str = "/storage/roms/sync-backups";
 /// At most this many directory entries are looked at per folder, so an odd folder never makes the walk long.
 const BUDGET: usize = 40_000;
-/// Battery save extensions of the Saves folder (`sync::SAVES`), but the memory cards.
-const SAVE_EXTS: [&str; 6] = ["srm", "sav", "eep", "fla", "sra", "dsv"];
-/// Memory cards: one file holding the saves of many games.
+/// Memory cards: one file holding the saves of many games. Every other ending of the Saves folder (`sync::save_extensions`) is
+/// one game's: its battery save or its clock.
 const CARD_EXTS: [&str; 4] = ["ps2", "raw", "mcd", "mcr"];
 
 /// Where things are: the device's folders, or a test's.
@@ -90,7 +90,7 @@ pub fn owner_by_key(g: &Group, games: &[Game], layout: &Layout, key: &dyn Fn(&Pa
 /// What kind of file has two versions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// A game's battery save (`.srm` and friends) next to the game.
+    /// A game's battery save (`.srm` and friends) or its clock (`.rtc`) next to the game.
     Save,
     /// A save state (or the state Quit writes).
     State,
@@ -107,6 +107,16 @@ pub struct Version {
     /// Last changed, Unix seconds (Syncthing keeps the time of the version it moved aside).
     pub mtime: u64,
     pub size: u64,
+    /// What a copy held when it was listed: only that may be chosen. None for the version in the file's place, which
+    /// `Group::seen` tells of, and for a copy that couldn't be read.
+    pub held: Option<crate::fsutil::owned::Content>,
+}
+
+impl Version {
+    /// Whether the copy still is the one that was listed, byte for byte.
+    fn is_as_listed(&self) -> bool {
+        self.held.is_some() && copy(&self.path).as_ref() == Some(self)
+    }
 }
 
 /// A file with more than one version.
@@ -121,12 +131,34 @@ pub struct Group {
     pub others: Vec<Version>,
     /// A state's picture had a conflict too: its copies (of `<original>.png`), moved along with the state.
     pub previews: Vec<PathBuf>,
+    /// What lay in the file's place when the versions were listed. The choice counts for that and for nothing else. None: it
+    /// couldn't be read, or a game had it; then nothing can be chosen until it is listed again.
+    pub seen: Option<outside::Lay>,
 }
 
 impl Group {
     /// Every version, the one in use first.
     pub fn versions(&self) -> Vec<&Version> {
         self.current.iter().chain(self.others.iter()).collect()
+    }
+
+    /// The game whose lock covers the file (`moments::outside`). None for a memory card of many games and for save data no
+    /// game of the library is known to have.
+    fn base(&self, layout: &Layout) -> Option<PathBuf> {
+        match self.kind {
+            Kind::State => outside::game_of(&self.original).or_else(|| Some(self.original.with_file_name(state_stem(&self.name())?))),
+            Kind::Save | Kind::Card => outside::base_of_save(&layout.states, &layout.roms, &self.original),
+            Kind::Other => None,
+        }
+    }
+
+    /// Looks at the file's place, under the game's lock.
+    fn look(&self, layout: &Layout) -> Option<outside::Lay> {
+        let lock = match self.base(layout) {
+            Some(base) => Some(outside::lock_soon(&outside::data_dir(), &base).ok()??),
+            None => None,
+        };
+        outside::lay(&self.original, lock.as_ref().map(outside::Exclusion::of).as_ref()).ok()
     }
 
     pub fn name(&self) -> String {
@@ -173,21 +205,28 @@ fn tag(path: &Path) -> Option<(String, u64)> {
 
 /// The game's name in a state file's name: `uCity.pstate.auto` → `uCity`, `Zelda.state2.png` → `Zelda`,
 /// `Metroid Prime.s03` → `Metroid Prime`. None for a name that isn't a state's.
+///
+/// In any case: a card that ignores it takes `GAME.STATE1` for `Game.state1`, and whoever writes there needs the same lock.
 pub fn state_stem(name: &str) -> Option<&str> {
+    state_stem_len(&name.to_ascii_lowercase()).map(|n| &name[..n])
+}
+
+/// [`state_stem`]'s length, for a name in lower case.
+fn state_stem_len(name: &str) -> Option<usize> {
     let name = name.strip_suffix(".png").unwrap_or(name);
     for long in [
         ".pstate.auto.z.taken.retry", ".pstate.auto.z.taken", ".pstate.auto.z",
         ".pstate.auto.taken.retry", ".pstate.auto.taken", ".pstate.auto", ".pstate.undo", ".state.auto",
     ] {
         if let Some(stem) = name.strip_suffix(long) {
-            return Some(stem).filter(|s| !s.is_empty());
+            return Some(stem.len()).filter(|n| *n > 0);
         }
     }
     let (stem, ext) = name.rsplit_once('.')?;
     let numbered = |prefix: &str| ext.strip_prefix(prefix).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
     let dolphin = ext.len() == 3 && ext.starts_with('s') && ext[1..].bytes().all(|b| b.is_ascii_digit());
     let ok = numbered("pstate") || numbered("state") || dolphin || ext == "pocket-auto" || ext == "pocket-undo";
-    Some(stem).filter(|s| ok && !s.is_empty())
+    Some(stem.len()).filter(|n| ok && *n > 0)
 }
 
 /// A folder to look through, and how deep.
@@ -274,11 +313,24 @@ fn version(path: &Path) -> Option<Version> {
         path: path.to_path_buf(),
         mtime,
         size: m.len(),
+        held: None,
     })
+}
+
+/// A conflict copy with what it holds. The content comes first: a copy that changes in between isn't the one that is listed.
+fn copy(path: &Path) -> Option<Version> {
+    let held = outside::content_of(path).map_err(|e| eprintln!("sync: {}: {e}", path.display())).ok();
+    Some(Version { held, ..version(path)? })
 }
 
 fn ext_of(path: &Path) -> String {
     path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase()
+}
+
+/// Whether `path` lies in `folder` on a card that ignores case.
+fn is_below(path: &Path, folder: &Path) -> bool {
+    let mut path = path.components();
+    folder.components().all(|f| path.next().is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(f.as_os_str())))
 }
 
 /// What kind of file `original` is.
@@ -286,9 +338,9 @@ pub fn kind(original: &Path, layout: &Layout) -> Kind {
     let ext = ext_of(original);
     if CARD_EXTS.contains(&ext.as_str()) {
         Kind::Card
-    } else if original.starts_with(&layout.states) {
+    } else if is_below(original, &layout.states) {
         Kind::State
-    } else if original.starts_with(&layout.roms) && SAVE_EXTS.contains(&ext.as_str()) {
+    } else if original.starts_with(&layout.roms) && crate::sync::save_extensions().any(|e| e == ext) {
         Kind::Save
     } else {
         Kind::Other
@@ -301,8 +353,13 @@ pub fn gather(copies: &[PathBuf], layout: &Layout) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
     for copy in copies {
         let Some(name) = copy.file_name().and_then(|n| n.to_str()).and_then(original_name) else { continue };
-        let Some(v) = version(copy) else { continue };
-        let original = copy.with_file_name(name);
+        // The Continue is the Continue in every spelling a card may have: else neither its lock nor its kept names are known.
+        let original = copy.with_file_name(outside::own_spelling(&name));
+        // A private file of the other device says nothing here, and its name is nobody's to give.
+        if original.file_name().is_some_and(outside::stays_here) {
+            continue;
+        }
+        let Some(v) = self::copy(copy) else { continue };
         match groups.iter_mut().find(|g| g.original == original) {
             Some(g) => g.others.push(v),
             None => groups.push(Group {
@@ -311,6 +368,7 @@ pub fn gather(copies: &[PathBuf], layout: &Layout) -> Vec<Group> {
                 original,
                 others: vec![v],
                 previews: Vec::new(),
+                seen: None,
             }),
         }
     }
@@ -328,6 +386,11 @@ pub fn gather(copies: &[PathBuf], layout: &Layout) -> Vec<Group> {
         if let Some(g) = groups.iter_mut().find(|g| g.original == state) {
             g.previews.extend(p.others.into_iter().map(|v| v.path));
         }
+    }
+    for g in &mut groups {
+        // In this order: a file that changes in between is one the choice doesn't count for.
+        g.seen = g.look(layout);
+        g.current = version(&g.original);
     }
     groups
 }
@@ -469,45 +532,48 @@ pub struct Kept {
 /// Keeps version `pick` of `g` (an index into `g.versions()`) in the file's place and moves every other version
 /// into `folder` (a dated folder under the backup folder). Nothing is deleted: the version in use that is replaced
 /// is copied away first, and only then replaced in one step. Asked again after it was done, it finds nothing left
-/// to move and does nothing; a version that has gone meanwhile is an error and nothing is touched.
+/// to move and does nothing; a version that has gone or changed meanwhile is an error and nothing is touched.
+/// All of it under the game's lock, so that the file, its copy and its picture stay of one moment.
 pub fn keep(g: &Group, pick: usize, folder: &Path, layout: &Layout) -> Result<Kept, String> {
     let versions = g.versions();
     let chosen = versions.get(pick).ok_or("That version is not there any more.")?;
     let is_current = g.current.as_ref().is_some_and(|c| c.path == chosen.path);
     let copies: Vec<&Path> = g.others.iter().map(|v| v.path.as_path()).filter(|p| p.is_file()).collect();
     let mut kept = Kept::default();
+    // Done before: the copy is in the file's place and no other copy is left.
+    if !is_current && copies.is_empty() {
+        return Ok(kept);
+    }
+    let changed = || "The version in use changed. Nothing was moved.".to_string();
+    let lock = match g.base(layout) {
+        Some(base) => match outside::lock_soon(&outside::data_dir(), &base) {
+            Ok(Some(lock)) => Some(lock),
+            Ok(None) => return Err(crate::i18n::tr(crate::save_copy::SAVES_IN_USE).into()),
+            Err(e) => return Err(format!("{}: {e}", g.original.display())),
+        },
+        None => None,
+    };
+    let exclusion = lock.as_ref().map(outside::Exclusion::of);
+    let as_seen = || g.seen.is_some() && outside::lay(&g.original, exclusion.as_ref()).ok() == g.seen;
+    if is_current && !g.original.is_file() {
+        return Err("The version in use is not there any more. Nothing was moved.".into());
+    }
+    let gone = || "That version is not there any more. Nothing was moved.".to_string();
+    if !is_current && !chosen.is_as_listed() {
+        return Err(gone());
+    }
+    if !as_seen() {
+        return Err(changed());
+    }
     let away = |path: &Path, kept: &mut Kept| -> Result<(), String> {
         let to = backup_path(path, folder, layout);
         move_file(path, &to).map_err(|e| format!("{}: {e}", path.display()))?;
         kept.moved.push((path.to_path_buf(), to));
         Ok(())
     };
-    let mut picture_copy = None;
-    if is_current {
-        if !g.original.is_file() {
-            return Err("The version in use is not there any more. Nothing was moved.".into());
-        }
-    } else {
-        if !chosen.path.is_file() {
-            // Done before: the copy is in the file's place and no other copy is left.
-            if copies.is_empty() {
-                return Ok(kept);
-            }
-            return Err("That version is not there any more. Nothing was moved.".into());
-        }
-        if g.original.is_file() {
-            let to = backup_path(&g.original, folder, layout);
-            copy_flushed(&g.original, &to).map_err(|e| format!("{}: {e}", g.original.display()))?;
-            if let Err(e) = std::fs::rename(&chosen.path, &g.original) {
-                let _ = std::fs::remove_file(&to);
-                return Err(format!("{}: {e}", g.original.display()));
-            }
-            kept.moved.push((g.original.clone(), to));
-        } else {
-            std::fs::rename(&chosen.path, &g.original).map_err(|e| format!("{}: {e}", g.original.display()))?;
-        }
+    if !is_current {
         // The state's picture of the same moment: the one from the same device closest in time.
-        picture_copy = tag(&chosen.path).and_then(|(device, time)| {
+        let picture = tag(&chosen.path).and_then(|(device, time)| {
             g.previews
                 .iter()
                 .filter(|p| p.is_file())
@@ -515,21 +581,93 @@ pub fn keep(g: &Group, pick: usize, folder: &Path, layout: &Layout) -> Result<Ke
                 .min_by_key(|(d, _)| *d)
                 .map(|(_, p)| p.clone())
         });
+        let to = backup_path(&g.original, folder, layout);
+        let copied = g.original.is_file();
+        if copied {
+            copy_flushed(&g.original, &to).map_err(|e| format!("{}: {e}", g.original.display()))?;
+        }
+        let guarded = outside::base_of(&g.original).is_some();
+        // Once more after the copy: Syncthing knows nothing of the lock. What was copied is what goes, and what was listed is
+        // what comes.
+        let placed = if !as_seen() {
+            Err(changed())
+        } else if !chosen.is_as_listed() {
+            Err(gone())
+        } else if guarded {
+            // A Continue: the one in use isn't replaced, it gets a kept name, and the chosen one comes in as a new file with its
+            // own picture. The chosen file itself then goes to the backup folder like every other version.
+            exclusion.as_ref().ok_or_else(changed).and_then(|x| install_moment(g, chosen, picture.as_deref(), x))
+        } else {
+            replace_plain(g, &chosen.path, picture.as_deref(), copied, &away, &mut kept)
+        };
+        if let Err(e) = placed {
+            if copied {
+                let _ = std::fs::remove_file(&to);
+            }
+            return Err(e);
+        }
+        if copied {
+            kept.moved.push((g.original.clone(), to));
+        }
+        if guarded {
+            away(&chosen.path, &mut kept)?;
+        }
     }
     for c in copies.into_iter().filter(|c| *c != chosen.path) {
         away(c, &mut kept)?;
     }
-    if let Some(p) = &picture_copy {
-        let picture = PathBuf::from(format!("{}.png", g.original.display()));
-        if picture.is_file() {
-            away(&picture, &mut kept)?;
-        }
-        std::fs::rename(p, &picture).map_err(|e| format!("{}: {e}", picture.display()))?;
-    }
-    for p in g.previews.iter().filter(|p| p.is_file() && Some(*p) != picture_copy.as_ref()) {
+    for p in g.previews.iter().filter(|p| p.is_file()) {
         away(p, &mut kept)?;
     }
     Ok(kept)
+}
+
+/// The chosen version of an ordinary file in the place of the one in use, which is copied away by now. The picture of the one
+/// that goes makes way first: a state without a picture shows none, one beside another's picture would show that.
+fn replace_plain(g: &Group, chosen: &Path, picture: Option<&Path>, copied: bool, away: &dyn Fn(&Path, &mut Kept) -> Result<(), String>, kept: &mut Kept) -> Result<(), String> {
+    let old = crate::slots::preview_path(&g.original);
+    if g.kind == Kind::State && old.is_file() {
+        away(&old, kept)?;
+    }
+    let placed = if copied { std::fs::rename(chosen, &g.original) } else { crate::exfat_rename::rename_no_replace_fallback(chosen, &g.original) };
+    if let Err(e) = placed {
+        // The picture that was put aside belongs to the one that stays.
+        if let Some((_, to)) = kept.moved.pop() {
+            let _ = move_file(&to, &old);
+        }
+        return Err(format!("{}: {e}", g.original.display()));
+    }
+    if let Some(p) = picture {
+        if let Err(e) = move_file(p, &old) {
+            eprintln!("sync: {}: {e}", old.display());
+        }
+    }
+    Ok(())
+}
+
+/// The chosen version of a Continue in the place of the one in use, if that still is the one the choice was made against.
+fn install_moment(g: &Group, chosen: &Version, picture: Option<&Path>, exclusion: &outside::Exclusion) -> Result<(), String> {
+    let failed = |e: String| format!("{}: {e}", g.original.display());
+    let changed = || "The version in use changed. Nothing was moved.".to_string();
+    let ticket = match outside::decide_holding(exclusion, &g.original, |_| true).map_err(|e| failed(e.to_string()))? {
+        outside::Decided::Go(t) => t,
+        outside::Decided::No | outside::Decided::Busy => return Err(changed()),
+    };
+    if let Some(outside::Lay::Moment(shown)) = &g.seen {
+        if !ticket.is_as(shown) {
+            return Err(changed());
+        }
+    }
+    let (file, at) = outside::read_whole(&chosen.path).map_err(|e| format!("{}: {e}", chosen.path.display()))?;
+    if chosen.held.as_ref() != Some(&crate::fsutil::owned::Content::of(&file)) {
+        return Err("That version is not there any more. Nothing was moved.".into());
+    }
+    let beside = outside::Beside { picture: picture.and_then(|p| std::fs::read(p).ok()), battery_unsaved: false };
+    match outside::bring_with(exclusion, ticket, file, at, beside) {
+        outside::Installed::Done => Ok(()),
+        outside::Installed::Late => Err(changed()),
+        outside::Installed::Nothing(why) | outside::Installed::Unconfirmed(why) => Err(failed(why.to_string())),
+    }
 }
 
 /// The dated backup folder for a day: `<backup>/2026-10-25`.
@@ -728,7 +866,7 @@ mod tests {
 
     fn group(l: &Layout, rel: &str) -> Group {
         let original = l.roms.join(rel);
-        Group { kind: kind(&original, l), original, current: None, others: Vec::new(), previews: Vec::new() }
+        Group { kind: kind(&original, l), original, current: None, others: Vec::new(), previews: Vec::new(), seen: None }
     }
 
     #[test]
@@ -761,6 +899,7 @@ mod tests {
             current: None,
             others: Vec::new(),
             previews: Vec::new(),
+            seen: None,
         };
         assert_eq!(owner(&wii, &games, &l), Owner::Nobody);
         assert_eq!(owner(&group(&l, "gba/Game.srm"), &[], &l), Owner::Nobody, "an empty library");
@@ -838,7 +977,7 @@ mod tests {
         let (_t, l) = tmp("gone");
         let mut g = conflict(&l);
         // A third version that is gone by the time A is pressed.
-        g.others.push(Version { path: l.roms.join("gba/Game.sync-conflict-20261025-090000-ZZZZZZZ.srm"), mtime: 1, size: 1 });
+        g.others.push(Version { path: l.roms.join("gba/Game.sync-conflict-20261025-090000-ZZZZZZZ.srm"), mtime: 1, size: 1, held: None });
         let folder = l.backup.join("2026-10-25");
         assert!(keep(&g, 2, &folder, &l).is_err());
         assert!(keep(&g, 7, &folder, &l).is_err());
@@ -938,5 +1077,229 @@ mod tests {
         assert_eq!(name.len(), 10);
         assert_eq!(&name[4..5], "-");
         assert!(crate::sync::saves_ignore().contains("\n/sync-backups\n"), "{}", crate::sync::saves_ignore());
+    }
+
+    /// The other version of a Continue goes through every promise of a writer from outside
+    /// (`moments::tests::from_outside`).
+    #[test]
+    fn a_chosen_continue_keeps_what_every_writer_from_outside_promises() {
+        use crate::moments::tests::from_outside::{check, Route, Source};
+        check("sync conflict", &|set, file| {
+            let root = TestDir::in_memory("conflicts-moment");
+            let l = Layout::under(&root);
+            let other = l.states.join("gba/Game.pstate.auto.sync-conflict-20261024-181502-ABCDEF7.z");
+            put(&other, "", 1_900_000_000);
+            std::fs::write(&other, file).unwrap();
+            let base = l.states.join("gba/Game");
+            set(&base);
+            let groups = find(&all_roots(&l), &l);
+            let group = groups.into_iter().find(|g| g.others.iter().any(|v| v.path == other)).expect("the conflict is found");
+            let pick = group.versions().iter().position(|v| v.path == other).unwrap();
+            let folder = l.backup.join("2026-10-25");
+            Route {
+                keep: Box::new(root),
+                base,
+                data: outside::data_dir(),
+                rotates: false,
+                source: Source::File(Box::new(move |p| p == other)),
+                run: Box::new(move || keep(&group, pick, &folder, &l).is_ok()),
+            }
+        });
+    }
+
+    const THERE: &str = "sync-conflict-20261024-181502-ABCDEF7";
+    const SECOND: u64 = 1_900_000_000;
+
+    fn moment(text: &str) -> Vec<u8> {
+        crate::state_file::pack(text.as_bytes()).unwrap()
+    }
+
+    fn put_bytes(path: &Path, bytes: &[u8]) {
+        put(path, "", 1);
+        std::fs::write(path, bytes).unwrap();
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(SECOND)).unwrap();
+    }
+
+    /// One conflict of each kind of file a game has: the file's place and the other version.
+    fn kinds(l: &Layout) -> [(PathBuf, PathBuf); 3] {
+        [
+            (l.roms.join("gba/Game.srm"), l.roms.join(format!("gba/Game.{THERE}.srm"))),
+            (l.states.join("gba/Game.pstate2"), l.states.join(format!("gba/Game.{THERE}.pstate2"))),
+            (l.states.join("gba/Game.pstate.auto.z"), l.states.join(format!("gba/Game.pstate.auto.{THERE}.z"))),
+        ]
+    }
+
+    #[test]
+    fn a_choice_waits_for_the_games_lock() {
+        for kind in 0..3 {
+            for pick in [0, 1] {
+                let (_t, l) = tmp("lock");
+                let (at, other) = kinds(&l)[kind].clone();
+                put_bytes(&at, &moment("here"));
+                put_bytes(&other, &moment("there"));
+                let g = find(&all_roots(&l), &l).remove(0);
+                let folder = l.backup.join("d");
+                crate::moments::tests::locks::waits(&g.name(), &outside::data_dir(), &l.states.join("gba/Game"), &[&l.roms, &l.states], &mut || keep(&g, pick, &folder, &l).is_ok());
+                assert_eq!(std::fs::read(&at).unwrap(), moment(["here", "there"][pick]));
+            }
+        }
+    }
+
+    /// The choice counts for what was on the screen. A version that was written since stays, however little shows it, and so does
+    /// everything else.
+    #[test]
+    fn a_choice_counts_for_the_version_that_was_shown() {
+        for (kind, which) in [(0, ""), (1, ""), (2, ""), (2, ".prev")] {
+            for pick in [0, 1] {
+                let (_t, l) = tmp("drift");
+                let (at, other) = kinds(&l)[kind].clone();
+                put_bytes(&at, &moment("here"));
+                put_bytes(&other, &moment("there"));
+                let mut changes = at.clone().into_os_string();
+                changes.push(which);
+                let changes = PathBuf::from(changes);
+                put_bytes(&changes, &moment("aaaa"));
+                let g = find(&all_roots(&l), &l).into_iter().find(|g| g.original == at).unwrap();
+                put_bytes(&changes, &moment("bbbb"));
+                assert_eq!(moment("aaaa").len(), moment("bbbb").len());
+                let look = || crate::moments::tests::locks::all(&[&l.roms, &l.states, &l.backup]);
+                let before = look();
+                assert!(keep(&g, pick, &l.backup.join("d"), &l).is_err(), "{}{which} {pick}", g.name());
+                assert!(look() == before, "{}{which} {pick}: {:?}", g.name(), files(&l.states));
+                // Listed again, it goes through.
+                let g = find(&all_roots(&l), &l).into_iter().find(|g| g.original == at).unwrap();
+                keep(&g, pick, &l.backup.join("d"), &l).unwrap();
+            }
+        }
+    }
+
+    /// A Continue comes in with its own picture; one that doesn't come in leaves the picture there as it is.
+    #[test]
+    fn a_kept_continue_takes_its_own_picture_along() {
+        let (_t, l) = tmp("auto-picture");
+        let (at, other) = kinds(&l)[2].clone();
+        let (ours, theirs) = (crate::slots::preview_path(&at), at.with_file_name(format!("Game.pstate.auto.z.{THERE}.png")));
+        put_bytes(&at, &moment("here"));
+        put_bytes(&other, &moment("there"));
+        put_bytes(&ours, b"picture here");
+        put_bytes(&theirs, b"picture there");
+        let mut g = find(&all_roots(&l), &l).into_iter().find(|g| g.original == at).unwrap();
+        assert_eq!(g.previews, [theirs.clone()]);
+        let seen = g.seen.take();
+        assert!(keep(&g, 1, &l.backup.join("d"), &l).is_err(), "never looked at");
+        assert_eq!((read(&ours), read(&theirs)), ("picture here".into(), "picture there".into()));
+        g.seen = seen;
+        keep(&g, 1, &l.backup.join("d"), &l).unwrap();
+        assert_eq!((std::fs::read(&at).unwrap(), read(&ours)), (moment("there"), "picture there".into()));
+        let old = std::fs::read_dir(at.parent().unwrap()).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().contains(".kept") && p.extension().is_none_or(|e| e != "png")).expect("the old one has a kept name");
+        assert_eq!((std::fs::read(&old).unwrap(), read(&crate::slots::preview_path(&old))), (moment("here"), "picture here".into()));
+    }
+
+    /// Syncthing also made copies of files that are only for this device: no choice puts one in their place.
+    #[test]
+    fn a_games_private_files_are_no_choice() {
+        let (_t, l) = tmp("private");
+        for name in [format!("Game.pstate.auto.z.{THERE}.held"), format!(".pui-empty/Game.{THERE}.srm"), format!(".PUI-0123456789abcdef-1.{THERE}.new")] {
+            put_bytes(&l.states.join("gba").join(name), b"x");
+        }
+        assert!(find(&all_roots(&l), &l).is_empty());
+    }
+
+    /// Every ending the Saves folder shares is one game's file or its card, the clock too, and a Continue is one in every
+    /// spelling: a card that ignores case has the running game's own file there. All of them wait for the game.
+    #[test]
+    fn every_shared_file_waits_for_its_game_in_any_spelling() {
+        let saves = crate::sync::save_extensions().flat_map(|e| [e.to_string(), e.to_ascii_uppercase()]).map(|e| ("gbc", format!("Crystal.{THERE}.{e}"), format!("Crystal.{e}")));
+        let states = [("PSTATE.AUTO", "Z", "pstate.auto.z"), ("Pstate", "AUTO", "pstate.auto"), ("", "PSTATE3", "pstate3"), ("", "STATE1", "STATE1"), ("STATE", "AUTO", "STATE.AUTO")]
+            .map(|(a, b, name)| (if b == "PSTATE3" { "SaveStates/gbc" } else { "savestates/gbc" }, format!("Crystal.{a}{}{THERE}.{b}", if a.is_empty() { "" } else { "." }), format!("Crystal.{name}")));
+        let mut seen = 0;
+        for (dir, other, at) in saves.chain(states) {
+            let (_t, l) = tmp("spelling");
+            let dir = l.roms.join(dir);
+            put_bytes(&dir.join(&other), &moment("there"));
+            put_bytes(&dir.join(&at), &moment("here"));
+            let g = find(&all_roots(&l), &l).remove(0);
+            let pick = g.versions().iter().position(|v| v.path == dir.join(&other)).unwrap();
+            let folder = l.backup.join("d");
+            crate::moments::tests::locks::waits(&other, &outside::data_dir(), &l.states.join("gbc/Crystal"), &[&l.roms], &mut || keep(&g, pick, &folder, &l).is_ok());
+            // Nothing makes way for an unpacked Continue of an older version: the chosen one gets a kept name beside it.
+            let came = if at == "Crystal.pstate.auto" { format!("{at}.kept0") } else { at.clone() };
+            assert_eq!(std::fs::read(dir.join(&came)).ok(), Some(moment("there")), "{other}: {:?}", files(&dir));
+            seen += 1;
+        }
+        assert!(seen > 20);
+    }
+
+    /// A clock belongs to its game like the battery save beside it.
+    #[test]
+    fn a_clocks_conflict_is_the_games() {
+        let (_t, l) = tmp("clock");
+        let rom = l.roms.join("gbc/Crystal.gbc");
+        put(&l.roms.join("gbc/Crystal.rtc"), "here", 1);
+        put(&l.roms.join(format!("gbc/Crystal.{THERE}.rtc")), "there", 1);
+        let g = find(&all_roots(&l), &l).remove(0);
+        assert_eq!((g.kind, owner(&g, &[Game { system: "gbc", path: &rom }], &l)), (Kind::Save, Owner::Game(rom.clone())));
+    }
+
+    /// The running game's Continue under another spelling: the one in use gets a protected name, as with the usual one.
+    #[test]
+    fn a_continue_in_another_spelling_keeps_the_one_in_use() {
+        let (_t, l) = tmp("spelled-continue");
+        let dir = l.states.join("gba");
+        let at = dir.join("Game.pstate.auto.z");
+        put_bytes(&at, &moment("here"));
+        put_bytes(&dir.join(format!("Game.PSTATE.AUTO.{THERE}.Z")), &moment("there"));
+        let g = find(&all_roots(&l), &l).remove(0);
+        keep(&g, g.versions().len() - 1, &l.backup.join("d"), &l).unwrap();
+        assert_eq!(std::fs::read(&at).unwrap(), moment("there"));
+        assert_eq!(std::fs::read(dir.join("Game.pstate.auto.z.kept0")).unwrap(), moment("here"), "{:?}", files(&dir));
+    }
+
+    /// The copy that is chosen counts as it was listed too: another one of the same length and time stays where it is, whether it
+    /// came before the choice or while the version in use was copied away.
+    #[test]
+    fn a_choice_counts_for_the_copy_that_was_listed() {
+        for kind in 0..3 {
+            for when in ["before", "after the copy", "as it is read"] {
+                if when == "as it is read" && kind != 2 {
+                    continue;
+                }
+                let (_t, l) = tmp("chosen");
+                let (at, other) = kinds(&l)[kind].clone();
+                put_bytes(&at, &moment("here"));
+                put_bytes(&other, &moment("aaaa"));
+                let g = find(&all_roots(&l), &l).remove(0);
+                assert_eq!(moment("aaaa").len(), moment("bbbb").len());
+                let (folder, places) = (l.backup.join("d"), [l.roms.join("gba"), l.states.clone()]);
+                let look = || crate::moments::tests::locks::all(&[&places[0], &places[1]]);
+                if when == "before" {
+                    put_bytes(&other, &moment("bbbb"));
+                }
+                let before = look().len();
+                let mut opened = 0;
+                let (hook_at, hook_other, hook_folder) = (at.clone(), other.clone(), folder.clone());
+                let hook = move |step: &'static str, path: &Path| {
+                    opened += usize::from(step == "open" && path == hook_other);
+                    let now = match when {
+                        "after the copy" => step == "open" && path == hook_at && hook_folder.exists(),
+                        "as it is read" => step == "open" && path == hook_other && opened == 3,
+                        _ => false,
+                    };
+                    if now {
+                        put_bytes(&hook_other, &moment("bbbb"));
+                    }
+                    None
+                };
+                let (done, _) = crate::fsutil::owned::steps::record(hook, || keep(&g, 1, &folder, &l));
+                assert!(done.is_err(), "{} {when}: another copy than the listed one went in", g.name());
+                assert_eq!(std::fs::read(&at).unwrap(), moment("here"), "{} {when}", g.name());
+                assert_eq!(std::fs::read(&other).unwrap(), moment("bbbb"), "{} {when}: it was never there", g.name());
+                assert_eq!(look().len(), before, "{} {when}: {:?}", g.name(), files(&l.states));
+                // Listed again, it goes through.
+                let g = find(&all_roots(&l), &l).remove(0);
+                keep(&g, 1, &folder, &l).unwrap();
+                assert_eq!(std::fs::read(&at).unwrap(), moment("bbbb"));
+            }
+        }
     }
 }

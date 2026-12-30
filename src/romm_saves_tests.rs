@@ -273,14 +273,37 @@ fn a_clock_that_was_never_set_never_wins() {
 }
 
 #[test]
-fn romms_times_are_read() {
-    assert_eq!(parse_time("1970-01-01T00:00:00Z"), Some(0));
-    assert_eq!(parse_time("2026-12-03T23:14:29+00:00"), Some(1_796_339_669));
-    assert_eq!(parse_time("2026-12-03T23:14:29.080817+00:00"), Some(1_796_339_669));
-    assert_eq!(parse_time("2026-12-04T00:14:29+01:00"), Some(1_796_339_669));
-    assert_eq!(parse_time("2026-12-03 23:14:29"), Some(1_796_339_669));
-    assert_eq!(parse_time("yesterday"), None);
-    assert_eq!(parse_time(&iso(NOW)), Some(NOW));
+fn romms_times_are_read_and_anything_else_is_no_time() {
+    let now = iso(NOW);
+    for (what, text, want) in [
+        ("the epoch", "1970-01-01T00:00:00Z", Some(0)),
+        ("UTC as an offset", "2026-12-03T23:14:29+00:00", Some(1_796_339_669)),
+        ("fractions of a second", "2026-12-03T23:14:29.080817+00:00", Some(1_796_339_669)),
+        ("an hour east", "2026-12-04T00:14:29+01:00", Some(1_796_339_669)),
+        ("a blank for the T, no zone", "2026-12-03 23:14:29", Some(1_796_339_669)),
+        ("a word", "yesterday", None),
+        ("our own form", &now, Some(NOW)),
+        ("a zone without a colon", "2026-12-04T00:14:29+0100", Some(1_796_339_669)),
+        ("a zone of hours only", "2026-12-04T00:14:29+01", Some(1_796_339_669)),
+        ("a letter behind the zone", "2026-12-03T23:14:29+0530x", None),
+        ("a year past every number", "99999999999999-01-01T00:00:00Z", None),
+        ("month 13", "2026-13-01T00:00:00Z", None),
+        ("a euro sign in the zone", "2026-12-03T23:14:29+\u{20ac}1", None),
+        ("an accent in the zone", "2026-12-03T23:14:29+0\u{e9}", None),
+        ("31 February", "2026-02-31T12:00:00Z", None),
+        ("29 February of a leap year", "2028-02-29T12:00:00Z", Some(1_835_438_400)),
+        ("31 April", "2026-04-31T12:00:00Z", None),
+        ("NaN seconds", "2026-03-02T12:00:NaNZ", None),
+        ("endless seconds", "2026-03-02T12:00:inf", None),
+        ("letters behind the day", "2026-03-02-extraT12:00:30Z", None),
+        ("letters behind the seconds", "2026-03-02T12:00:30:garbageZ", None),
+        ("digits behind the Z", "2026-03-02T12:00:30Z01", None),
+        ("a zone with two colons", "2026-03-02T12:00:30+01::00", None),
+        ("the same zone with one", "2026-03-02T12:00:30+01:00", Some(1_772_449_230)),
+        ("a zone ending in its colon", "2026-03-02T12:00:30+01:", None),
+    ] {
+        assert_eq!(parse_time(text), want, "{what}: {text}");
+    }
 }
 
 #[test]
@@ -320,7 +343,7 @@ fn sync_continue_states_off_keeps_continues_here_while_in_game_saves_sync() {
     let quit = |p: &Pocket, raw: &[u8]| {
         let auto = moments(p).auto();
         std::fs::create_dir_all(auto.parent().unwrap()).unwrap();
-        crate::state_file::write(&auto, raw).unwrap();
+        crate::state_file::lay_out(&auto, raw).unwrap();
     };
     let (open, yes) = (Gate::default(), || true);
     let ctx_a = Ctx { net: &romm, server: "http://romm", token: "tok", device_id: Some(a.device), data_dir: &a.data, emulator: "pocket-ui", wanted: &yes, gate: &open };
@@ -447,6 +470,34 @@ fn a_cut_or_wrong_download_never_replaces_a_save() {
     assert_eq!(b.kept(), vec![b"b".to_vec()]);
 }
 
+/// Whatever keeps curl from the server, the save here stays as it is, waits, and goes up once there is a way again.
+#[test]
+fn a_save_waits_whatever_curl_ends_with() {
+    for (exit, why) in [
+        (None, Failure::NoTool),
+        (Some(6), Failure::UnknownName),
+        (Some(7), Failure::Unreachable),
+        (Some(28), Failure::Unreachable),
+        (Some(60), Failure::Untrusted),
+    ] {
+        let bin = tempfile::tempdir().unwrap();
+        if let Some(code) = exit {
+            crate::testutil::write_executable(&bin.path().join("curl"), format!("#!/bin/sh\nexit {code}\n"));
+        }
+        let curl = crate::romm_net::Curl::found_in(bin.path(), true);
+        let a = Pocket::new("dev-a");
+        a.play(b"level 3", NOW);
+        let (open, yes) = (Gate::default(), || true);
+        let ctx = Ctx { net: &curl, server: "http://romm", token: "tok", device_id: Some(a.device), data_dir: &a.data, emulator: "pocket-ui", wanted: &yes, gate: &open };
+        assert_eq!(sync_game(&ctx, ROM, &a.place), Outcome::Waiting(why), "curl {exit:?}");
+        assert_eq!(a.save().as_deref(), Some(&b"level 3"[..]), "curl {exit:?}: the save is untouched");
+        assert_eq!(Book::load(&a.data).waiting(), [ROM], "curl {exit:?}: it waits");
+        let romm = Romm::default();
+        assert_eq!(a.sync(&romm), Outcome::Sent, "curl {exit:?}: it goes with the next sync");
+        assert_eq!(romm.newest(ROM).unwrap().bytes, b"level 3");
+    }
+}
+
 #[test]
 fn offline_the_save_waits_and_goes_with_the_next_sync() {
     let romm = Romm::default();
@@ -568,7 +619,7 @@ fn history_place_keeps_the_save_there_in_the_game_s_history_first() {
         eprintln!("skipped: the temp folder is not a plain folder here");
         return;
     }
-    place.install(b"RomM's", &|| Ok(())).unwrap();
+    place.install(b"RomM's", 0, &|| Ok(())).unwrap();
     assert_eq!(std::fs::read(&sram).unwrap(), b"RomM's");
     let kept: Vec<Vec<u8>> = h::list_entries(&history_root, &save_root, &sram).iter().map(|e| std::fs::read(h::game_dir(&history_root, &save_root, &sram).join(&e.stored)).unwrap()).collect();
     assert!(kept.contains(&b"ours".to_vec()), "the save that was there is in the history: {kept:?}");
@@ -696,15 +747,6 @@ fn a_huge_file_is_never_read_as_a_save() {
 }
 
 #[test]
-fn zones_in_every_form_and_odd_numbers() {
-    assert_eq!(parse_time("2026-12-04T00:14:29+0100"), Some(1_796_339_669));
-    assert_eq!(parse_time("2026-12-04T00:14:29+01"), Some(1_796_339_669));
-    assert_eq!(parse_time("2026-12-03T23:14:29+0530x"), None);
-    assert_eq!(parse_time("99999999999999-01-01T00:00:00Z"), None);
-    assert_eq!(parse_time("2026-13-01T00:00:00Z"), None);
-}
-
-#[test]
 fn history_place_refuses_before_it_touches_the_history() {
     use crate::save_history as h;
     let d = tempfile::tempdir().unwrap();
@@ -716,7 +758,7 @@ fn history_place_refuses_before_it_touches_the_history() {
     // Two versions wait for a choice (Syncthing's copy beside the save).
     std::fs::write(save_root.join("gba/Golden Sun.sync-conflict-20261201-101010-ABCDEFG.srm"), b"other").unwrap();
     let place = HistoryPlace { history_root: history_root.clone(), save_root: save_root.clone(), states_dir: save_root.join("savestates"), system: "gba".into(), rom_stem: "Golden Sun".into(), sram_path: sram.clone() };
-    assert!(place.install(b"RomM's", &|| Ok(())).is_err());
+    assert!(place.install(b"RomM's", 0, &|| Ok(())).is_err());
     assert!(place.keep(b"RomM's").is_err());
     assert_eq!(std::fs::read(&sram).unwrap(), b"ours");
     assert!(h::list_entries(&history_root, &save_root, &sram).is_empty(), "nothing went into the history (nothing made room)");
@@ -751,12 +793,6 @@ fn a_sync_that_began_before_a_game_never_writes_after_it() {
     assert_eq!(sync_game(&ctx, ROM, &b.place), Outcome::Late);
     assert_eq!(b.save(), None, "the game that ran meanwhile may have saved: nothing over it");
     assert_eq!(b.sync(&romm), Outcome::Fetched { from: Some("RG35XX Plus".into()) }, "the next sync brings it");
-}
-
-#[test]
-fn a_timestamp_with_odd_letters_is_no_time() {
-    assert_eq!(parse_time("2026-12-03T23:14:29+\u{20ac}1"), None);
-    assert_eq!(parse_time("2026-12-03T23:14:29+0\u{e9}"), None);
 }
 
 #[test]
@@ -904,8 +940,8 @@ impl Place for WithContinue<'_> {
     fn read(&self) -> std::io::Result<Option<(Vec<u8>, u64)>> {
         self.0.read()
     }
-    fn install(&self, bytes: &[u8], still: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
-        self.0.install(bytes, still)
+    fn install(&self, bytes: &[u8], at: u64, still: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+        self.0.install(bytes, at, still)
     }
     fn keep(&self, bytes: &[u8]) -> Result<(), String> {
         self.0.keep(bytes)
@@ -1155,19 +1191,6 @@ fn a_save_romm_had_but_could_not_send_is_said() {
 }
 
 #[test]
-fn impossible_dates_are_no_dates() {
-    assert_eq!(parse_time("2026-02-31T12:00:00Z"), None);
-    assert!(parse_time("2028-02-29T12:00:00Z").is_some());
-    assert_eq!(parse_time("2026-04-31T12:00:00Z"), None);
-}
-
-#[test]
-fn a_malformed_second_is_no_time() {
-    assert_eq!(parse_time("2026-03-02T12:00:NaNZ"), None);
-    assert_eq!(parse_time("2026-03-02T12:00:inf"), None);
-}
-
-#[test]
 fn a_save_restored_back_to_the_agreed_one_waits_no_more() {
     let romm = Romm::default();
     let a = Pocket::new("dev-a");
@@ -1227,12 +1250,6 @@ fn clock_skew_on_send_never_rolls_back_new_play_when_romm_is_unchanged() {
 }
 
 #[test]
-fn trailing_letters_make_no_time() {
-    assert_eq!(parse_time("2026-03-02-extraT12:00:30Z"), None);
-    assert_eq!(parse_time("2026-03-02T12:00:30:garbageZ"), None);
-}
-
-#[test]
 fn a_save_from_romm_carries_when_it_was_played() {
     let romm = Romm::default();
     let (a, b) = (Pocket::new("dev-a"), Pocket::new("dev-b"));
@@ -1241,17 +1258,6 @@ fn a_save_from_romm_carries_when_it_was_played() {
     b.sync(&romm);
     let t = std::fs::metadata(&b.place.sram_path).unwrap().modified().unwrap();
     assert_eq!(t, std::time::UNIX_EPOCH + std::time::Duration::from_secs(NOW), "not the download's time");
-}
-
-#[test]
-fn a_zone_that_is_not_one_is_no_time() {
-    assert_eq!(parse_time("2026-03-02T12:00:30Z01"), None);
-}
-
-#[test]
-fn a_zone_with_two_colons_is_no_time() {
-    assert_eq!(parse_time("2026-03-02T12:00:30+01::00"), None);
-    assert!(parse_time("2026-03-02T12:00:30+01:00").is_some());
 }
 
 #[test]
@@ -1293,11 +1299,6 @@ fn a_blank_first_save_is_no_save() {
     assert!(matches!(b.sync(&romm), Outcome::Fetched { .. }));
     assert_eq!(b.save().as_deref(), Some(&b"real progress"[..]));
     assert_eq!(romm.newest(ROM).unwrap().bytes, b"real progress");
-}
-
-#[test]
-fn a_zone_ending_in_a_colon_is_no_time() {
-    assert_eq!(parse_time("2026-03-02T12:00:30+01:"), None);
 }
 
 #[test]
@@ -2271,6 +2272,7 @@ struct Romm55Server {
     bases: Mutex<HashMap<String, u64>>,
     legacy_uploads: AtomicU64,
     snapshot_uploads: AtomicU64,
+    reject_next_snapshot: AtomicBool,
     users_me_calls: AtomicU64,
     last_manifest: Mutex<Option<serde_json::Value>>,
     next_save: AtomicU64,
@@ -2296,6 +2298,7 @@ impl Romm55Server {
             bases: Mutex::new(HashMap::new()),
             legacy_uploads: AtomicU64::new(0),
             snapshot_uploads: AtomicU64::new(0),
+            reject_next_snapshot: AtomicBool::new(false),
             users_me_calls: AtomicU64::new(0),
             last_manifest: Mutex::new(None),
             next_save: AtomicU64::new(100),
@@ -2630,6 +2633,9 @@ impl Net for Romm55Server {
         assert_eq!(path, "/api/snapshots", "native snapshot push must hit /api/snapshots");
         assert_eq!(field, "save", "native snapshot push must name the file part `save`");
         self.snapshot_uploads.fetch_add(1, Ordering::Relaxed);
+        if self.reject_next_snapshot.swap(false, Ordering::Relaxed) {
+            return Answer { status: 503, body: Vec::new() };
+        }
 
         let manifest_str = fields.iter().find(|(k, _)| *k == "manifest").expect("manifest part required").1;
         let manifest: serde_json::Value = serde_json::from_str(manifest_str).expect("valid manifest JSON");
@@ -4383,4 +4389,1149 @@ fn other_channel_save_is_reported_even_when_the_default_save_matches() {
     server.channels.lock().unwrap().retain(|c| c.id != "ch-retroarch");
     let rep = sync_game_report(&ctx, ROM, None, &dev.place);
     assert_eq!((rep.outcome, rep.unsynced), (Outcome::Same, UnsyncedSaves::None));
+}
+
+/// Pause exactly inside POST, after staging and the last gate check.
+struct DelayedPost<'a> {
+    server: &'a dyn Net,
+    before: &'a (dyn Fn() + Send + Sync),
+    after: &'a (dyn Fn() + Send + Sync),
+    lose_reply: bool,
+}
+
+impl Net for DelayedPost<'_> {
+    fn call(&self, m: &str, u: &str, t: Option<&str>, j: Option<&str>) -> Answer {
+        self.server.call(m, u, t, j)
+    }
+    fn fetch(&self, u: &str, t: &str, p: &Path, s: u64, st: &AtomicBool, pr: &(dyn Fn(u64) + Sync)) -> Fetched {
+        self.server.fetch(u, t, p, s, st, pr)
+    }
+    fn upload(&self, u: &str, t: &str, f: &str, n: &str, file: &Path) -> Answer {
+        self.upload_with_fields(u, t, &[], f, n, file)
+    }
+    fn upload_with_fields(&self, u: &str, t: &str, fields: &[(&str, &str)], f: &str, n: &str, file: &Path) -> Answer {
+        (self.before)();
+        let reply = self.server.upload_with_fields(u, t, fields, f, n, file);
+        (self.after)();
+        if self.lose_reply { Answer::none() } else { reply }
+    }
+}
+
+fn save_ctx<'a>(net: &'a dyn Net, pocket: &'a Pocket, gate: &'a Gate) -> Ctx<'a> {
+    Ctx { net, server: "http://romm", token: "tok", device_id: Some(pocket.device), data_dir: &pocket.data,
+        emulator: "pocket-ui", wanted: &|| true, gate }
+}
+
+fn rescanned_game(remote: &[u8]) -> (Pocket, Romm55Server) {
+    let a = Pocket::new("dev-a");
+    update_book(&a.data, |book| {
+        book.games.insert(ROM, Base {
+            channel_id: Some("ch-old".into()), rom_file_id: Some(101),
+            ..base(&crate::md5::hex(b"agreed"), 59)
+        });
+    });
+    let server = Romm55Server::new(
+        vec![save_row(60, "ch-new", remote, NOW + 100)],
+        vec![own_channel("ch-new", "default", Some(202), Some(snap_of(220, 60, NOW + 100, "Browser")))],
+        vec![R55File { id: 202, file_name: "Golden Sun.gba".into(), size: 1024, md5: None }],
+        Some(202),
+    );
+    (a, server)
+}
+
+fn retry_after_rescan(a: &Pocket, server: &Romm55Server, gate: &Gate, expected: Outcome) {
+    let outcome = sync_game(&save_ctx(server, a, gate), ROM, &a.place);
+    assert_eq!(a.save().unwrap(), b"newer local", "retry replaced local progress ({outcome:?})");
+    assert_eq!(server.current_bytes("ch-new").unwrap(), b"newer local");
+    assert_eq!(outcome, expected);
+}
+
+fn failed_rescan_post(remote: &[u8], expected: Outcome) {
+    let (a, server) = rescanned_game(remote);
+    let gate = Gate::default();
+    a.play(b"newer local", NOW + 200);
+    server.reject_next_snapshot.store(true, Ordering::Relaxed);
+    assert_eq!(sync_game(&save_ctx(&server, &a, &gate), ROM, &a.place), Outcome::Waiting(Failure::Server(503)));
+    assert_eq!(server.current_bytes("ch-new").unwrap(), remote);
+    retry_after_rescan(&a, &server, &gate, expected);
+}
+
+#[test]
+fn rescan_failed_post_retries_against_the_agreed_save() {
+    failed_rescan_post(b"agreed", Outcome::Sent);
+}
+
+#[test]
+fn rescan_failed_post_retries_against_an_older_divergent_save() {
+    failed_rescan_post(b"older remote", Outcome::KeptOurs);
+}
+
+#[test]
+fn rescan_stop_before_post_keeps_newer_local_play() {
+    // The upload asks for its filename after recording the pending save, before the final stop check.
+    struct StopBeforePost<'a>(&'a BackupPlace, &'a LaunchSave);
+    impl Place for StopBeforePost<'_> {
+        fn read(&self) -> std::io::Result<Option<(Vec<u8>, u64)>> { self.0.read() }
+        fn install(&self, bytes: &[u8], at: u64, still: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+            self.0.install(bytes, at, still)
+        }
+        fn keep(&self, bytes: &[u8]) -> Result<(), String> { self.0.keep(bytes) }
+        fn name(&self) -> String {
+            self.1.stop.store(true, Ordering::Release);
+            self.0.name()
+        }
+        fn keeps_history(&self) -> bool { false }
+        fn files(&self) -> Option<Files> { self.0.files() }
+    }
+    let (a, server) = rescanned_game(b"older remote");
+    let gate = Gate::default();
+    let launch = LaunchSave::default();
+    a.play(b"newer local", NOW + 200);
+    let ctx = save_ctx(&server, &a, &gate);
+    assert_eq!(sync_launch(&ctx, ROM, None, &StopBeforePost(&a.place, &launch), &launch).outcome, Outcome::Late);
+    assert_eq!(server.snapshot_uploads.load(Ordering::Relaxed), 0);
+    retry_after_rescan(&a, &server, &gate, Outcome::KeptOurs);
+}
+
+#[test]
+fn rescan_failed_install_keeps_progress_made_before_retry() {
+    let (a, server) = rescanned_game(b"remote play");
+    let gate = Gate::default();
+    a.play(b"older local", NOW);
+    // Block the backup needed to install RomM's save, then play on before the next sync.
+    std::fs::write(&a.place.backups, b"blocked").unwrap();
+    let outcome = sync_game(&save_ctx(&server, &a, &gate), ROM, &a.place);
+    assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+    assert_eq!(a.save().unwrap(), b"older local");
+    std::fs::remove_file(&a.place.backups).unwrap();
+    a.play(b"newer local", NOW + 200);
+    retry_after_rescan(&a, &server, &gate, Outcome::KeptOurs);
+}
+
+#[test]
+fn rescan_save_kept_aside_does_not_replace_later_play() {
+    let (a, server) = rescanned_game(b"remote play");
+    let gate = Gate::default();
+    a.play(b"older local", NOW);
+    let ctx = save_ctx(&server, &a, &gate);
+    let place = WithContinue(&a.place, NOW + 150);
+    assert_eq!(sync_game(&ctx, ROM, &place), Outcome::KeptAside);
+    assert_eq!(sync_game(&ctx, ROM, &place), Outcome::Same);
+    a.play(b"newer local", NOW + 200);
+    retry_after_rescan(&a, &server, &gate, Outcome::KeptOurs);
+}
+
+#[test]
+fn rescan_quiet_retry_never_sends_an_older_save_under_continue() {
+    let (a, server) = rescanned_game(b"agreed");
+    let gate = Gate::default();
+    a.play(b"older local", NOW);
+    let ctx = save_ctx(&server, &a, &gate);
+    let place = WithContinue(&a.place, NOW + 150);
+    assert_eq!(sync_game(&ctx, ROM, &place), Outcome::KeptAside);
+    assert_eq!(sync_game(&ctx, ROM, &place), Outcome::Same);
+    assert_eq!(server.current_bytes("ch-new").unwrap(), b"agreed");
+    assert_eq!(server.snapshot_uploads.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn romm_launch_cancel_during_post_keeps_later_progress() {
+    for wake in [false, true] {
+        let server = Romm::default();
+        let a = Pocket::new("dev-a");
+        let gate = Gate::default();
+        let launch = LaunchSave::default();
+        a.play(b"offline", NOW);
+        update_book(&a.data, |b| b.games.entry(ROM).or_default().waiting = true);
+        let cancel = || {
+            launch.stop.store(true, Ordering::Release);
+            gate.close();
+            a.play(b"next level", NOW - 100);
+        };
+        let net = DelayedPost { server: &server, before: &cancel, after: &|| {}, lose_reply: false };
+        let ctx = save_ctx(&net, &a, &gate);
+        if wake {
+            sync_wake(&ctx, ROM, None, &a.place, &gate.romm_woke().unwrap());
+        } else {
+            sync_launch(&ctx, ROM, None, &a.place, &launch);
+        }
+        let landed = server.newest(ROM).unwrap();
+        assert_eq!(landed.bytes, b"offline");
+        let recorded = Book::load(&a.data).games[&ROM].clone();
+        gate.open();
+        assert_eq!(a.sync_gated(&server, Some(&gate)), Outcome::Sent);
+        assert_eq!(a.save().unwrap(), b"next level");
+        assert_eq!(server.newest(ROM).unwrap().bytes, b"next level");
+        assert_eq!((recorded.md5, recorded.id), (crate::md5::hex(b"offline"), landed.id));
+    }
+}
+
+#[test]
+fn romm_launch_lost_post_reply_recovers_even_without_a_clock() {
+    for time in [1, NOW] {
+        let server = Romm::default();
+        let a = Pocket::new("dev-a");
+        let gate = Gate::default();
+        a.play(b"offline", time);
+        let net = DelayedPost { server: &server, before: &|| {}, after: &|| {}, lose_reply: true };
+        assert!(matches!(sync_game(&save_ctx(&net, &a, &gate), ROM, &a.place), Outcome::Waiting(_)));
+        a.play(b"next level", time + 1);
+        assert_eq!(a.sync(&server), Outcome::Sent);
+        assert_eq!(a.save().unwrap(), b"next level");
+        assert_eq!(server.newest(ROM).unwrap().bytes, b"next level");
+    }
+}
+
+#[test]
+fn romm_launch_after_rename_reports_the_installed_save_before_worker_reply() {
+    struct CancelAfterRename<'a>(&'a BackupPlace, &'a LaunchSave);
+    impl Place for CancelAfterRename<'_> {
+        fn read(&self) -> std::io::Result<Option<(Vec<u8>, u64)>> { self.0.read() }
+        fn install(&self, bytes: &[u8], at: u64, still: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+            self.0.install(bytes, at, still)?;
+            self.1.stop.store(true, Ordering::Release);
+            Ok(())
+        }
+        fn keep(&self, bytes: &[u8]) -> Result<(), String> { self.0.keep(bytes) }
+        fn name(&self) -> String { self.0.name() }
+        fn keeps_history(&self) -> bool { false }
+    }
+    let server = Romm::default();
+    server.add(ROM, b"remote", None);
+    let a = Pocket::new("dev-a");
+    a.play(b"offline", NOW);
+    let gate = Gate::default();
+    let launch = LaunchSave::default();
+    sync_launch(&save_ctx(&server, &a, &gate), ROM, None, &CancelAfterRename(&a.place, &launch), &launch);
+    gate.close();
+    assert_eq!(a.save().unwrap(), b"remote");
+    let note = crate::romm_page::start_note_in(crate::i18n::Lang::En, &launch.outcome(None), "Game", false, true).unwrap();
+    assert!(note.contains("took RomM's save") && note.contains("Older saves"), "{note}");
+    a.play(b"next level", 1);
+    gate.open();
+    assert_eq!(a.sync_gated(&server, Some(&gate)), Outcome::Sent);
+    assert_eq!(server.newest(ROM).unwrap().bytes, b"next level");
+}
+
+#[test]
+fn romm_launch_snapshot_conflict_while_wake_post_is_in_flight() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let server = Romm55Server::new(vec![], vec![own_channel("line", "default", Some(101), None)],
+        vec![R55File { id: 101, file_name: "Golden Sun.gba".into(), size: 1024, md5: None }], Some(101));
+    let a = Pocket::new("dev-a");
+    a.play(b"offline", 1);
+    let gate = Gate::default();
+    let pass = gate.romm_woke().unwrap();
+    let (started, ready) = mpsc::channel();
+    let (release, stalled) = mpsc::channel();
+    let (accepted, landed) = mpsc::channel();
+    let (stalled, landed) = (Mutex::new(stalled), Mutex::new(landed));
+    let timeout = Duration::from_secs(10);
+    let wake = DelayedPost { server: &server, before: &|| {
+        started.send(()).unwrap();
+        stalled.lock().unwrap().recv_timeout(timeout).unwrap();
+    }, after: &|| accepted.send(()).unwrap(), lose_reply: false };
+    let launch = DelayedPost { server: &server, before: &|| {
+        release.send(()).unwrap();
+        landed.lock().unwrap().recv_timeout(timeout).unwrap();
+    }, after: &|| {}, lose_reply: false };
+    std::thread::scope(|scope| {
+        scope.spawn(|| sync_wake(&save_ctx(&wake, &a, &gate), ROM, None, &a.place, &pass));
+        ready.recv_timeout(timeout).unwrap();
+        // Identical bytes take the server's unchanged fast path. New local
+        // progress races the earlier POST against the same snapshot parent.
+        a.play(b"second", 2);
+        assert_eq!(sync_game(&save_ctx(&launch, &a, &gate), ROM, &a.place), Outcome::Waiting(Failure::Server(409)));
+    });
+    assert_eq!(server.current_bytes("line").unwrap(), b"offline");
+    a.play(b"next level", 3);
+    assert_eq!(sync_game(&save_ctx(&server, &a, &gate), ROM, &a.place), Outcome::Sent);
+    assert_eq!(a.save().unwrap(), b"next level");
+    assert_eq!(server.current_bytes("line").unwrap(), b"next level");
+}
+
+#[test]
+fn romm_launch_cancelled_wake_releases_slot_before_http_returns() {
+    let gate = Gate::default();
+    let first = gate.romm_woke().unwrap();
+    assert!(gate.romm_woke().is_none());
+    gate.cancel_wake();
+    let next = gate.romm_woke().expect("next wake must sync while the first still holds its handle");
+    let server = Romm::default();
+    server.add(ROM, b"new", None);
+    let a = Pocket::new("dev-a");
+    let ctx = save_ctx(&server, &a, &gate);
+    sync_wake(&ctx, ROM, None, &a.place, &next);
+    assert_eq!(a.save().unwrap(), b"new");
+    server.add(ROM, b"later", None);
+    sync_wake(&ctx, ROM, None, &a.place, &first);
+    assert_eq!(a.save().unwrap(), b"new");
+}
+
+#[test]
+fn romm_launch_late_wake_receipt_cannot_replace_a_newer_agreement() {
+    let server = Romm::default();
+    let a = Pocket::new("dev-a");
+    let gate = Gate::default();
+    let first = gate.romm_woke().unwrap();
+    a.play(b"first", NOW);
+    let next = || {
+        gate.cancel_wake();
+        let pass = gate.romm_woke().expect("the next wake can sync during the stalled POST");
+        a.play(b"second", NOW + 100);
+        assert_eq!(sync_wake(&save_ctx(&server, &a, &gate), ROM, None, &a.place, &pass).outcome, Outcome::Sent);
+    };
+    let delayed = DelayedPost { server: &server, before: &|| {}, after: &next, lose_reply: false };
+    sync_wake(&save_ctx(&delayed, &a, &gate), ROM, None, &a.place, &first);
+    assert_eq!(Book::load(&a.data).games[&ROM].md5, crate::md5::hex(b"second"));
+    a.play(b"third", 1);
+    assert_eq!(a.sync(&server), Outcome::Sent);
+    assert_eq!(server.newest(ROM).unwrap().bytes, b"third");
+}
+
+#[test]
+fn romm_launch_unpair_during_post_does_not_restore_the_book() {
+    let a = Pocket::new("dev-a");
+    let server = Romm::default();
+    let gate = Gate::default();
+    let launch = LaunchSave::default();
+    let paired = AtomicBool::new(true);
+    a.play(b"first", NOW);
+    let unpair = || {
+        paired.store(false, Ordering::Release);
+        launch.stop.store(true, Ordering::Release);
+        std::fs::remove_file(Book::path(&a.data)).unwrap();
+    };
+    let net = DelayedPost { server: &server, before: &unpair, after: &|| {}, lose_reply: false };
+    let ctx = Ctx { wanted: &|| paired.load(Ordering::Acquire), ..save_ctx(&net, &a, &gate) };
+    sync_launch(&ctx, ROM, None, &a.place, &launch);
+    assert_eq!(server.newest(ROM).unwrap().bytes, b"first");
+    assert!(!Book::path(&a.data).exists());
+}
+
+/// Both places a save from RomM can go to are the game's: while it plays, or something else is at its files, the save stays as
+/// it is, and RomM's comes with the next sync.
+#[test]
+fn a_save_from_romm_waits_for_the_games_lock() {
+    use crate::moments::{outside, tests::locks::waits};
+    let d = crate::testutil::TestDir::new("romm-lock");
+    let (roms, states) = (d.join("roms"), d.join("roms/savestates"));
+    let sram = roms.join("gba/Golden Sun.srm");
+    std::fs::create_dir_all(sram.parent().unwrap()).unwrap();
+    std::fs::write(&sram, b"ours").unwrap();
+    let place = HistoryPlace { history_root: roms.join("backup").join(crate::save_history::DIR_NAME), save_root: roms.clone(), states_dir: states.clone(), system: "gba".into(), rom_stem: "Golden Sun".into(), sram_path: sram.clone() };
+    waits("RomM, history", &outside::data_dir(), &states.join("gba/Golden Sun"), &[&roms], &mut || match place.install(b"RomM's", 1_750_000_000, &|| Ok(())) {
+        Ok(()) => true,
+        Err(e) => {
+            assert_eq!(e, CHANGED);
+            false
+        }
+    });
+    assert_eq!(place.read().unwrap(), Some((b"RomM's".to_vec(), 1_750_000_000)), "with the time it was played");
+
+    // The Android player's folder, which an import exchanges as a whole.
+    let files = d.join("files");
+    let sram = files.join("saves/00000000000000aa/Golden Sun.srm");
+    std::fs::create_dir_all(sram.parent().unwrap()).unwrap();
+    std::fs::write(&sram, b"ours").unwrap();
+    let place = BackupPlace { sram_path: sram, backups: files.join("backups"), states: None };
+    waits("RomM, backup", &files, &files.join("states/00000000000000aa/.cores/armgba/Golden Sun"), &[&files.join("saves"), &files.join("backups")], &mut || {
+        place.install(b"RomM's", 1_750_000_000, &|| Ok(())).is_ok()
+    });
+    assert_eq!(place.read().unwrap(), Some((b"RomM's".to_vec(), 1_750_000_000)));
+}
+
+// ---- Late uploads, interrupted replacements and the player's choice -------------------------------------------------
+
+/// Nothing of an upload arrives, and nobody says so.
+struct LostPost<'a>(&'a dyn Net);
+
+impl Net for LostPost<'_> {
+    fn call(&self, m: &str, u: &str, t: Option<&str>, j: Option<&str>) -> Answer {
+        self.0.call(m, u, t, j)
+    }
+    fn fetch(&self, u: &str, t: &str, p: &Path, s: u64, st: &AtomicBool, pr: &(dyn Fn(u64) + Sync)) -> Fetched {
+        self.0.fetch(u, t, p, s, st, pr)
+    }
+    fn upload(&self, _: &str, _: &str, _: &str, _: &str, _: &Path) -> Answer {
+        Answer::none()
+    }
+    fn upload_with_fields(&self, _: &str, _: &str, _: &[(&str, &str)], _: &str, _: &str, _: &Path) -> Answer {
+        Answer::none()
+    }
+}
+
+fn two_saves() -> Outcome {
+    Outcome::Failed(TWO_SAVES.into())
+}
+
+fn choose(a: &Pocket, net: &dyn Net, choice: choice::Choice) -> choice::Resolved {
+    let gate = Gate::default();
+    let seen = choice::open(&a.data, ROM, &a.place).expect("there is something to choose");
+    choice::resolve(&save_ctx(net, a, &gate), ROM, None, &a.place, &seen, choice, &AtomicBool::new(false))
+}
+
+/// A's "late run" went up without an answer, B's later save took its place on A. The upload hasn't arrived yet.
+fn replaced_while_its_upload_was_lost(romm: &Romm) -> (Pocket, Pocket) {
+    let (a, b) = (Pocket::new("dev-a"), Pocket::new("dev-b"));
+    a.play(b"start", NOW);
+    a.sync(romm);
+    b.sync(romm);
+    a.play(b"late run", NOW + 10);
+    let gate = Gate::default();
+    assert!(matches!(sync_game(&save_ctx(&LostPost(romm), &a, &gate), ROM, &a.place), Outcome::Waiting(_)));
+    b.play(b"B", NOW + 100);
+    assert_eq!(b.sync(romm), Outcome::Sent);
+    (a, b)
+}
+
+#[test]
+fn a_renamed_games_agreed_save_is_not_lost_when_its_upload_fails_first() {
+    // RomM lists the game anew with an older save on top. Ours is still the agreed one, and newer.
+    let (a, server) = rescanned_game(b"older remote");
+    let gate = Gate::default();
+    a.play(b"agreed", NOW + 200);
+    server.reject_next_snapshot.store(true, Ordering::Relaxed);
+    assert_eq!(sync_game(&save_ctx(&server, &a, &gate), ROM, &a.place), Outcome::Waiting(Failure::Server(503)));
+    assert_eq!(sync_game(&save_ctx(&server, &a, &gate), ROM, &a.place), Outcome::KeptOurs);
+    assert_eq!(a.save().unwrap(), b"agreed");
+    assert_eq!(server.current_bytes("ch-new").unwrap(), b"agreed");
+}
+
+#[test]
+fn a_late_upload_never_replaces_newer_play_unasked() {
+    for unpaired in ["never", "after B's save came", "before B's save came"] {
+        let romm = Romm::default();
+        let (mut a, b) = replaced_while_its_upload_was_lost(&romm);
+        // Pairing again gives the Pocket another id on RomM.
+        if unpaired == "before B's save came" {
+            forget(&a.data);
+            a.device = "dev-a2";
+        }
+        assert!(matches!(a.sync(&romm), Outcome::KeptTheirs { .. }), "{unpaired}");
+        if unpaired == "after B's save came" {
+            forget(&a.data);
+            a.device = "dev-a2";
+        }
+        romm.add(ROM, b"late run", Some("dev-a"));
+        let uploads = romm.uploads.load(Ordering::Relaxed);
+        assert_eq!(a.sync(&romm), two_saves(), "{unpaired}");
+        assert_eq!(a.save().unwrap(), b"B", "{unpaired}: the save here plays on");
+        a.play(b"B, played on", NOW + 200);
+        assert_eq!(a.sync(&romm), two_saves(), "{unpaired}: asked until it is chosen");
+        assert_eq!(a.save().unwrap(), b"B, played on");
+        assert_eq!(romm.uploads.load(Ordering::Relaxed), uploads, "{unpaired}: nothing goes up before the choice");
+        let book = Book::load(&a.data);
+        assert_eq!((book.conflicts(), book.waiting(), book.to_retry()), (vec![ROM], vec![], vec![]), "{unpaired}");
+        assert!(!book.save_on_romm(ROM, &crate::md5::hex(b"B, played on")));
+
+        assert_eq!(choose(&a, &romm, choice::Choice::Ours), choice::Resolved::Done, "{unpaired}");
+        assert_eq!(romm.newest(ROM).unwrap().bytes, b"B, played on");
+        assert!(a.kept().contains(&b"late run".to_vec()), "{unpaired}: the other one is kept here");
+        assert_eq!(a.sync(&romm), Outcome::Same);
+        assert!(matches!(b.sync(&romm), Outcome::Fetched { .. }));
+        assert_eq!(b.save().unwrap(), b"B, played on");
+    }
+}
+
+#[test]
+fn a_late_upload_can_be_taken_after_all() {
+    let romm = Romm::default();
+    let (a, _) = replaced_while_its_upload_was_lost(&romm);
+    a.sync(&romm);
+    romm.add(ROM, b"late run", Some("dev-a"));
+    assert_eq!(a.sync(&romm), two_saves());
+    romm.offline.store(true, Ordering::Relaxed);
+    assert_eq!(choose(&a, &romm, choice::Choice::Romms), choice::Resolved::Offline(Failure::Unreachable));
+    assert_eq!(a.save().unwrap(), b"B");
+    romm.offline.store(false, Ordering::Relaxed);
+    assert_eq!(choose(&a, &romm, choice::Choice::Romms), choice::Resolved::Done);
+    assert_eq!(a.save().unwrap(), b"late run");
+    assert!(a.kept().contains(&b"B".to_vec()));
+    assert_eq!(a.sync(&romm), Outcome::Same);
+}
+
+/// A place whose program ends right after the save is in place, before anything else is written.
+struct EndsAfterInstall<'a>(&'a dyn Place);
+
+impl Place for EndsAfterInstall<'_> {
+    fn read(&self) -> std::io::Result<Option<(Vec<u8>, u64)>> { self.0.read() }
+    fn install(&self, _: &[u8], _: u64, _: &dyn Fn() -> Result<(), String>) -> Result<(), String> { unreachable!() }
+    fn install_noted(&self, bytes: &[u8], at: u64, still: &dyn Fn() -> Result<(), String>, note: Note) -> Result<(), PlaceError> {
+        self.0.install_noted(bytes, at, still, note)?;
+        panic!("the power goes")
+    }
+    fn keep(&self, bytes: &[u8]) -> Result<(), String> { self.0.keep(bytes) }
+    fn name(&self) -> String { self.0.name() }
+    fn keeps_history(&self) -> bool { false }
+    fn files(&self) -> Option<Files> { self.0.files() }
+}
+
+#[test]
+fn an_older_choice_builds_on_the_head_of_that_time_even_after_a_power_cut() {
+    for power_cut in [false, true] {
+        for another_save_meanwhile in [false, true] {
+            let case = format!("power cut: {power_cut}, another save: {another_save_meanwhile}");
+            let romm = Romm::default();
+            let (a, b) = replaced_while_its_upload_was_lost(&romm);
+            assert!(matches!(a.sync(&romm), Outcome::KeptTheirs { .. }));
+            // B played on and synced, then A's old upload arrived on top: B's is the one to choose.
+            b.play(b"B later", NOW + 300);
+            b.sync(&romm);
+            let head = romm.add(ROM, b"late run", Some("dev-a"));
+            assert_eq!(a.sync(&romm), two_saves(), "{case}");
+            let seen = choice::open(&a.data, ROM, &a.place).unwrap();
+            assert_eq!((seen.conflict.remote.md5.clone(), seen.conflict.head.save_id), (crate::md5::hex(b"B later"), head), "{case}");
+
+            if power_cut {
+                let gate = Gate::default();
+                let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    choice::resolve(&save_ctx(&romm, &a, &gate), ROM, None, &EndsAfterInstall(&a.place), &seen, choice::Choice::Romms, &AtomicBool::new(false))
+                }));
+                assert!(ended.is_err());
+                assert!(undecided(&a.data, ROM));
+            } else {
+                assert_eq!(choose(&a, &romm, choice::Choice::Romms), choice::Resolved::Done, "{case}");
+            }
+            assert_eq!(a.save().unwrap(), b"B later", "{case}");
+
+            // Offline, the game goes on from the chosen save.
+            mark_played(&a.data, ROM);
+            a.play(b"played on from B later", NOW + 400);
+            romm.offline.store(true, Ordering::Relaxed);
+            assert_eq!(a.sync(&romm), Outcome::Waiting(Failure::Unreachable), "{case}");
+            romm.offline.store(false, Ordering::Relaxed);
+            assert_eq!(Book::load(&a.data).games[&ROM].id, head, "{case}: built on RomM's head when it was chosen");
+
+            let uploads = romm.uploads.load(Ordering::Relaxed);
+            if another_save_meanwhile {
+                romm.add(ROM, b"C", Some("dev-b"));
+                assert_eq!(a.sync(&romm), two_saves(), "{case}: that one was never chosen against");
+                assert_eq!(romm.uploads.load(Ordering::Relaxed), uploads, "{case}");
+                assert_eq!(romm.newest(ROM).unwrap().bytes, b"C", "{case}");
+            } else {
+                assert_eq!(a.sync(&romm), Outcome::Sent, "{case}");
+                assert_eq!(romm.newest(ROM).unwrap().bytes, b"played on from B later", "{case}");
+            }
+            assert_eq!(a.save().unwrap(), b"played on from B later", "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_choice_does_nothing_when_a_save_changed_since_it_was_shown() {
+    let romm = Romm::default();
+    let (a, _) = replaced_while_its_upload_was_lost(&romm);
+    a.sync(&romm);
+    romm.add(ROM, b"late run", Some("dev-a"));
+    assert_eq!(a.sync(&romm), two_saves());
+    let gate = Gate::default();
+    let seen = choice::open(&a.data, ROM, &a.place).unwrap();
+    let uploads = romm.uploads.load(Ordering::Relaxed);
+    let stay = AtomicBool::new(false);
+    for choice in [choice::Choice::Romms, choice::Choice::Ours] {
+        a.play(b"B, played on", NOW + 200);
+        assert_eq!(choice::resolve(&save_ctx(&romm, &a, &gate), ROM, None, &a.place, &seen, choice, &stay), choice::Resolved::Changed);
+        assert_eq!(a.save().unwrap(), b"B, played on");
+    }
+    a.play(b"B", NOW + 100);
+    romm.add(ROM, b"C", Some("dev-b"));
+    for choice in [choice::Choice::Romms, choice::Choice::Ours] {
+        assert_eq!(choice::resolve(&save_ctx(&romm, &a, &gate), ROM, None, &a.place, &seen, choice, &stay), choice::Resolved::Changed);
+        assert_eq!(a.save().unwrap(), b"B");
+    }
+    assert_eq!(romm.uploads.load(Ordering::Relaxed), uploads);
+    // The next sync knows RomM's new one.
+    assert_eq!(a.sync(&romm), two_saves());
+    assert_eq!(choice::open(&a.data, ROM, &a.place).unwrap().conflict.remote.md5, crate::md5::hex(b"C"));
+}
+
+/// The channel of a RomM 5.5: A's lost upload arrives on top of the browser's save that took its place on A.
+fn late_upload_on_a_channel() -> (Pocket, Romm55Server) {
+    let (a, server) = rescanned_game(b"agreed");
+    let gate = Gate::default();
+    a.play(b"late run", NOW + 200);
+    assert!(matches!(sync_game(&save_ctx(&LostPost(&server), &a, &gate), ROM, &a.place), Outcome::Waiting(_)));
+    let push = |bytes: &[u8], created: u64| server.browser_push(R55SneakBrowserPush { channel_id: "ch-new".into(), bytes: bytes.to_vec(), created, states: BTreeMap::new(), make_hardcore: false });
+    push(b"browser", NOW + 300);
+    assert!(matches!(sync_game(&save_ctx(&server, &a, &gate), ROM, &a.place), Outcome::KeptTheirs { .. }));
+    push(b"late run", NOW + 400);
+    server.rows.lock().unwrap().last_mut().unwrap().device = Some("dev-a".into());
+    server.channels.lock().unwrap()[0].current.as_mut().unwrap().device_id = Some("dev-a".into());
+    assert_eq!(sync_game(&save_ctx(&server, &a, &gate), ROM, &a.place), two_saves());
+    assert_eq!(a.save().unwrap(), b"browser");
+    (a, server)
+}
+
+#[test]
+fn romm_55_a_choice_goes_over_exactly_the_head_that_was_shown() {
+    let (a, server) = late_upload_on_a_channel();
+    let head = server.channel("ch-new").unwrap().current.unwrap().id;
+    // Somebody saves in the moment ours goes up: RomM refuses it, and nothing is lost.
+    *server.sneak_push.lock().unwrap() = Some(R55SneakBrowserPush { channel_id: "ch-new".into(), bytes: b"sneaked in".to_vec(), created: NOW + 500, states: BTreeMap::new(), make_hardcore: false });
+    assert_eq!(choose(&a, &server, choice::Choice::Ours), choice::Resolved::Changed);
+    assert_eq!(server.last_manifest.lock().unwrap().as_ref().unwrap()["expected_current_id"].as_u64(), Some(head));
+    assert_eq!(server.current_bytes("ch-new").unwrap(), b"sneaked in");
+    assert_eq!(a.save().unwrap(), b"browser");
+
+    let (a, server) = late_upload_on_a_channel();
+    assert_eq!(choose(&a, &server, choice::Choice::Ours), choice::Resolved::Done);
+    assert_eq!(server.current_bytes("ch-new").unwrap(), b"browser");
+    let gate = Gate::default();
+    assert_eq!(sync_game(&save_ctx(&server, &a, &gate), ROM, &a.place), Outcome::Same);
+
+    let (a, server) = late_upload_on_a_channel();
+    assert_eq!(choose(&a, &server, choice::Choice::Romms), choice::Resolved::Done);
+    assert_eq!(a.save().unwrap(), b"late run");
+    assert_eq!(sync_game(&save_ctx(&server, &a, &gate), ROM, &a.place), Outcome::Same);
+}
+
+#[test]
+fn a_chosen_save_whose_answer_got_lost_is_settled_by_the_next_sync() {
+    let romm = Romm::default();
+    let (a, _) = replaced_while_its_upload_was_lost(&romm);
+    a.sync(&romm);
+    romm.add(ROM, b"late run", Some("dev-a"));
+    assert_eq!(a.sync(&romm), two_saves());
+    struct Unanswered<'a>(&'a Romm);
+    impl Net for Unanswered<'_> {
+        fn call(&self, m: &str, u: &str, t: Option<&str>, j: Option<&str>) -> Answer { self.0.call(m, u, t, j) }
+        fn fetch(&self, u: &str, t: &str, p: &Path, s: u64, st: &AtomicBool, pr: &(dyn Fn(u64) + Sync)) -> Fetched { self.0.fetch(u, t, p, s, st, pr) }
+        fn upload(&self, u: &str, t: &str, f: &str, n: &str, file: &Path) -> Answer {
+            self.0.upload(u, t, f, n, file);
+            Answer::none()
+        }
+    }
+    assert_eq!(choose(&a, &Unanswered(&romm), choice::Choice::Ours), choice::Resolved::Unknown);
+    a.play(b"B, played on", 1);
+    assert_eq!(a.sync(&romm), Outcome::Sent, "the choice arrived, and later play goes on top of it");
+    assert_eq!(romm.newest(ROM).unwrap().bytes, b"B, played on");
+}
+
+#[test]
+fn nothing_is_replaced_while_its_open_upload_cannot_be_noted() {
+    let romm = Romm::default();
+    let (a, _) = replaced_while_its_upload_was_lost(&romm);
+    let notes = crate::romm::dir(&a.data).join("late");
+    std::fs::write(&notes, b"in the way").unwrap();
+    assert!(matches!(a.sync(&romm), Outcome::Failed(_)));
+    assert_eq!(a.save().unwrap(), b"late run");
+    std::fs::remove_file(&notes).unwrap();
+    assert!(matches!(a.sync(&romm), Outcome::KeptTheirs { .. }));
+    assert_eq!(a.save().unwrap(), b"B");
+}
+
+#[test]
+fn a_lost_book_never_lets_this_pockets_older_upload_replace_newer_play() {
+    let romm = Romm::default();
+    let a = Pocket::new("dev-a");
+    a.play(b"first", NOW);
+    assert_eq!(a.sync(&romm), Outcome::Sent);
+    a.play(b"played on", NOW + 100);
+    std::fs::write(Book::path(&a.data), b"{ torn").unwrap();
+    assert_eq!(a.sync(&romm), two_saves());
+    assert_eq!(a.save().unwrap(), b"played on");
+    // Another Pocket's save is no upload of this one: that comes as at any first meeting.
+    romm.add(ROM, b"B", Some("dev-b"));
+    let b = Pocket::new("dev-a");
+    std::fs::create_dir_all(crate::romm::dir(&b.data)).unwrap();
+    std::fs::write(Book::path(&b.data), b"{ torn").unwrap();
+    b.play(b"played on", NOW + 100);
+    assert!(matches!(b.sync(&romm), Outcome::KeptTheirs { .. }));
+}
+
+/// The Android player's folders of one game: its save, and a Continue with its picture, one of armGBA's and one of a patched
+/// edition.
+struct Player {
+    pocket: Pocket,
+    states: PathBuf,
+}
+
+impl Player {
+    fn new() -> Player {
+        let mut pocket = Pocket::new("dev-a");
+        let files = pocket._dir.path().join("files");
+        let states = files.join("states/00000000000000aa");
+        pocket.place = BackupPlace { sram_path: files.join("saves/00000000000000aa/Golden Sun.srm"), backups: files.join("backups"), states: Some(states.clone()) };
+        std::fs::create_dir_all(states.join(".cores/armgba")).unwrap();
+        for name in ["Golden Sun.pstate.auto.z", "Golden Sun.pstate.auto.z.png", ".cores/armgba/Golden Sun.pstate.auto.z", "Golden Sun.patch-0123abcd.pstate.auto.z"] {
+            let path = states.join(name);
+            if name.ends_with(".png") {
+                std::fs::write(&path, name).unwrap();
+            } else {
+                crate::state_file::lay_out(&path, name.as_bytes()).unwrap();
+            }
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(NOW - 1_000)).unwrap();
+        }
+        Player { pocket, states }
+    }
+
+    fn moment(&self, name: &str) -> Option<String> {
+        crate::state_file::read(&self.states.join(name)).ok().map(|b| String::from_utf8(b).unwrap())
+    }
+
+    fn continues(&self) -> [bool; 3] {
+        ["Golden Sun.pstate.auto.z", ".cores/armgba/Golden Sun.pstate.auto.z", "Golden Sun.patch-0123abcd.pstate.auto.z"].map(|n| self.moment(n).as_deref() == Some(n))
+    }
+}
+
+/// The program ends once the Continue made way, before the save's rename.
+struct EndsBeforeRename<'a>(&'a Player);
+
+impl Place for EndsBeforeRename<'_> {
+    fn read(&self) -> std::io::Result<Option<(Vec<u8>, u64)>> {
+        assert!(self.0.continues()[0], "the power goes");
+        self.0.pocket.place.read()
+    }
+    fn install(&self, _: &[u8], _: u64, _: &dyn Fn() -> Result<(), String>) -> Result<(), String> { unreachable!() }
+    fn install_noted(&self, bytes: &[u8], at: u64, still: &dyn Fn() -> Result<(), String>, note: Note) -> Result<(), PlaceError> {
+        self.0.pocket.place.install_noted(bytes, at, still, note)
+    }
+    fn keep(&self, bytes: &[u8]) -> Result<(), String> { self.0.pocket.place.keep(bytes) }
+    fn name(&self) -> String { self.0.pocket.place.name() }
+    fn keeps_history(&self) -> bool { false }
+    fn files(&self) -> Option<Files> { self.0.pocket.place.files() }
+}
+
+#[test]
+fn the_continue_makes_way_for_romms_save_and_comes_back_when_that_never_came() {
+    let romm = Romm::default();
+    let (p, b) = (Player::new(), Pocket::new("dev-b"));
+    let a = &p.pocket;
+    a.play(b"start", NOW - 900);
+    a.sync(&romm);
+    b.sync(&romm);
+    b.play(b"B", NOW + 100);
+    b.sync(&romm);
+
+    let gate = Gate::default();
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sync_game(&save_ctx(&romm, a, &gate), ROM, &EndsBeforeRename(&p))));
+    assert!(ended.is_err());
+    assert_eq!((a.save().unwrap(), p.continues()), (b"start".to_vec(), [false, false, true]), "ended in between");
+    mark_played(&a.data, ROM);
+    assert_eq!((a.save().unwrap(), p.continues()), (b"start".to_vec(), [true; 3]), "the old save starts with its own Continue");
+    assert!(p.states.join("Golden Sun.pstate.auto.z.png").exists());
+    assert!(!undecided(&a.data, ROM));
+
+    assert!(matches!(a.sync(&romm), Outcome::Fetched { .. }));
+    assert_eq!((a.save().unwrap(), p.continues()), (b"B".to_vec(), [false, false, true]), "no old Continue over the new save");
+    let load = crate::frozen_phone::kept(&p.states.join("Golden Sun"));
+    assert_eq!(load, vec![p.states.join("Golden Sun.pstate.auto.z.kept0")], "Load has it");
+    assert_eq!(p.moment("Golden Sun.pstate.auto.z.kept0").as_deref(), Some("Golden Sun.pstate.auto.z"));
+    assert!(p.states.join("Golden Sun.pstate.auto.z.kept0.png").exists(), "with its picture");
+    assert_eq!(p.moment(".cores/armgba/Golden Sun.pstate.auto.z.kept0").as_deref(), Some(".cores/armgba/Golden Sun.pstate.auto.z"));
+}
+
+#[test]
+fn a_save_the_card_did_not_confirm_is_finished_by_the_next_sync() {
+    struct FolderFails<'a>(&'a BackupPlace);
+    impl Place for FolderFails<'_> {
+        fn read(&self) -> std::io::Result<Option<(Vec<u8>, u64)>> { self.0.read() }
+        fn install(&self, _: &[u8], _: u64, _: &dyn Fn() -> Result<(), String>) -> Result<(), String> { unreachable!() }
+        fn install_noted(&self, bytes: &[u8], at: u64, still: &dyn Fn() -> Result<(), String>, note: Note) -> Result<(), PlaceError> {
+            self.0.install_noted(bytes, at, still, &mut |parks| {
+                note(parks)?;
+                crate::fsutil::dir_sync_fails_once();
+                Ok(())
+            })
+        }
+        fn keep(&self, bytes: &[u8]) -> Result<(), String> { self.0.keep(bytes) }
+        fn name(&self) -> String { self.0.name() }
+        fn keeps_history(&self) -> bool { false }
+        fn files(&self) -> Option<Files> { self.0.files() }
+    }
+    let romm = Romm::default();
+    let (a, b) = (Pocket::new("dev-a"), Pocket::new("dev-b"));
+    a.play(b"start", NOW);
+    a.sync(&romm);
+    b.sync(&romm);
+    b.play(b"B", NOW + 100);
+    b.sync(&romm);
+    let gate = Gate::default();
+    let uploads = romm.uploads.load(Ordering::Relaxed);
+    assert!(matches!(sync_game(&save_ctx(&romm, &a, &gate), ROM, &FolderFails(&a.place)), Outcome::Failed(_)));
+    assert!(undecided(&a.data, ROM), "not said as done");
+    assert_eq!(a.sync(&romm), Outcome::KeptTheirs { from: None }, "finished, and said then");
+    assert_eq!((a.save().unwrap(), undecided(&a.data, ROM)), (b"B".to_vec(), false));
+    assert_eq!(a.sync(&romm), Outcome::Same, "said once");
+    assert_eq!(romm.uploads.load(Ordering::Relaxed), uploads);
+}
+
+#[test]
+fn an_unclear_replacement_is_asked_about() {
+    // The save's name lost the new save again, and another one lies there than before.
+    let romm = Romm::default();
+    let (a, b) = (Pocket::new("dev-a"), Pocket::new("dev-b"));
+    a.play(b"start", NOW);
+    a.sync(&romm);
+    b.sync(&romm);
+    b.play(b"B", NOW + 100);
+    b.sync(&romm);
+    struct EndsAtNote<'a>(&'a BackupPlace);
+    impl Place for EndsAtNote<'_> {
+        fn read(&self) -> std::io::Result<Option<(Vec<u8>, u64)>> { self.0.read() }
+        fn install(&self, _: &[u8], _: u64, _: &dyn Fn() -> Result<(), String>) -> Result<(), String> { panic!("the power goes") }
+        fn keep(&self, bytes: &[u8]) -> Result<(), String> { self.0.keep(bytes) }
+        fn name(&self) -> String { self.0.name() }
+        fn keeps_history(&self) -> bool { false }
+        fn files(&self) -> Option<Files> { self.0.files() }
+    }
+    let gate = Gate::default();
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sync_game(&save_ctx(&romm, &a, &gate), ROM, &EndsAtNote(&a.place)))).is_err());
+    a.play(b"from somewhere else", NOW + 50);
+    assert_eq!(a.sync(&romm), two_saves());
+    assert_eq!(a.save().unwrap(), b"from somewhere else");
+    assert_eq!(Book::load(&a.data).conflict(ROM).unwrap().why, Why::Unfinished);
+    assert_eq!(choose(&a, &romm, choice::Choice::Romms), choice::Resolved::Done);
+    assert_eq!(a.save().unwrap(), b"B");
+    assert!(a.kept().contains(&b"from somewhere else".to_vec()));
+    assert_eq!(a.sync(&romm), Outcome::Same);
+}
+
+#[test]
+fn a_power_cut_after_romms_save_went_through_the_history_never_asks() {
+    // The launcher ends between the history's restore and the book: the game plays on from RomM's save, which then goes up
+    // over the version it came from.
+    let romm = Romm::default();
+    let (a, b) = (Pocket::new("dev-a"), Pocket::new("dev-b"));
+    let roms = a._dir.path().join("card");
+    let sram = roms.join("gba/Golden Sun.srm");
+    let states = roms.join("savestates");
+    std::fs::create_dir_all(sram.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(states.join("gba")).unwrap();
+    let write = |bytes: &[u8], time: u64| {
+        std::fs::write(&sram, bytes).unwrap();
+        set_file_time(&sram, time);
+    };
+    let place = HistoryPlace { history_root: roms.join("backup").join(crate::save_history::DIR_NAME), save_root: roms.clone(), states_dir: states.clone(), system: "gba".into(), rom_stem: "Golden Sun".into(), sram_path: sram.clone() };
+    let gate = Gate::default();
+    write(b"start", NOW);
+    assert_eq!(sync_game(&save_ctx(&romm, &a, &gate), ROM, &place), Outcome::Sent);
+    b.sync(&romm);
+    b.play(b"B", NOW + 100);
+    b.sync(&romm);
+    let head = romm.newest(ROM).unwrap().id;
+    let auto = states.join("gba/Golden Sun.pstate.auto.z");
+    crate::state_file::lay_out(&auto, b"Continue of the old save").unwrap();
+    set_file_time(&auto, NOW - 10);
+
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sync_game(&save_ctx(&romm, &a, &gate), ROM, &EndsAfterInstall(&place))));
+    assert!(ended.is_err());
+    assert_eq!(std::fs::read(&sram).unwrap(), b"B");
+    assert!(!auto.exists(), "no old Continue over the new save");
+    mark_played(&a.data, ROM);
+    write(b"played on from B", NOW + 200);
+    romm.offline.store(true, Ordering::Relaxed);
+    assert_eq!(sync_game(&save_ctx(&romm, &a, &gate), ROM, &place), Outcome::Waiting(Failure::Unreachable));
+    assert_eq!(Book::load(&a.data).games[&ROM].id, head);
+    romm.offline.store(false, Ordering::Relaxed);
+    assert_eq!(sync_game(&save_ctx(&romm, &a, &gate), ROM, &place), Outcome::Sent);
+    assert_eq!(romm.newest(ROM).unwrap().bytes, b"played on from B");
+}
+
+#[test]
+fn a_renamed_games_save_that_romm_leaves_below_an_older_one_is_not_replaced_by_it() {
+    let (a, server) = rescanned_game(b"older remote");
+    let gate = Gate::default();
+    a.play(b"agreed", NOW + 200);
+    server.freeze_current_with_legacy_decoy.store(true, Ordering::Relaxed);
+    for _ in 0..2 {
+        assert_eq!(sync_game(&save_ctx(&server, &a, &gate), ROM, &a.place), Outcome::Failed(NOT_ON_TOP.into()));
+        assert_eq!(a.save().unwrap(), b"agreed");
+        assert_eq!(server.current_bytes("ch-new").unwrap(), b"older remote");
+    }
+    server.freeze_current_with_legacy_decoy.store(false, Ordering::Relaxed);
+    assert_eq!(sync_game(&save_ctx(&server, &a, &gate), ROM, &a.place), Outcome::KeptOurs);
+    assert_eq!((a.save().unwrap(), server.current_bytes("ch-new").unwrap()), (b"agreed".to_vec(), b"agreed".to_vec()));
+}
+
+#[test]
+fn an_answered_retry_does_not_answer_for_the_first_upload_of_the_same_save() {
+    let romm = Romm::default();
+    let a = Pocket::new("dev-a");
+    let gate = Gate::default();
+    a.play(b"start", NOW);
+    a.sync(&romm);
+    a.play(b"twice", NOW + 10);
+    for _ in 0..2 {
+        assert!(matches!(sync_game(&save_ctx(&LostPost(&romm), &a, &gate), ROM, &a.place), Outcome::Waiting(_)));
+    }
+    assert_eq!(a.sync(&romm), Outcome::Sent);
+    a.play(b"played on", NOW + 20);
+    assert_eq!(a.sync(&romm), Outcome::Sent);
+    // The first request arrives only now.
+    romm.add(ROM, b"twice", Some("dev-a"));
+    assert_eq!(a.sync(&romm), two_saves());
+    assert_eq!(a.save().unwrap(), b"played on");
+}
+
+#[test]
+fn a_late_upload_is_known_by_the_id_it_was_sent_with_after_pairing_again() {
+    let romm = Romm::default();
+    let (mut a, _) = replaced_while_its_upload_was_lost(&romm);
+    // The same account, another id for this Pocket, and one more upload without an answer before anything else came.
+    a.device = "dev-a2";
+    a.play(b"later run", NOW + 20);
+    let gate = Gate::default();
+    struct NoSaveThere<'a>(&'a Romm);
+    impl Net for NoSaveThere<'_> {
+        fn call(&self, m: &str, u: &str, t: Option<&str>, j: Option<&str>) -> Answer {
+            if u.contains("/api/saves?") { Answer { status: 200, body: b"[]".to_vec() } } else { self.0.call(m, u, t, j) }
+        }
+        fn fetch(&self, _: &str, _: &str, _: &Path, _: u64, _: &AtomicBool, _: &(dyn Fn(u64) + Sync)) -> Fetched { Fetched::Unreachable }
+        fn upload(&self, _: &str, _: &str, _: &str, _: &str, _: &Path) -> Answer { Answer::none() }
+    }
+    assert!(matches!(sync_game(&save_ctx(&NoSaveThere(&romm), &a, &gate), ROM, &a.place), Outcome::Waiting(_)));
+    assert!(matches!(a.sync(&romm), Outcome::KeptTheirs { .. }));
+    for (bytes, device) in [(b"late run".as_slice(), "dev-a"), (b"later run", "dev-a2")] {
+        romm.add(ROM, bytes, Some(device));
+        assert_eq!(a.sync(&romm), two_saves(), "{device}");
+        assert_eq!(a.save().unwrap(), b"B");
+        assert_eq!(Book::load(&a.data).conflict(ROM).unwrap().why, Why::LateUpload);
+    }
+}
+
+#[test]
+fn a_replacement_stays_noted_until_the_book_is_certainly_on_the_card() {
+    /// The card stops confirming folders once the save is in place.
+    struct ThenFoldersFail<'a>(&'a BackupPlace);
+    impl Place for ThenFoldersFail<'_> {
+        fn read(&self) -> std::io::Result<Option<(Vec<u8>, u64)>> { self.0.read() }
+        fn install(&self, _: &[u8], _: u64, _: &dyn Fn() -> Result<(), String>) -> Result<(), String> { unreachable!() }
+        fn install_noted(&self, bytes: &[u8], at: u64, still: &dyn Fn() -> Result<(), String>, note: Note) -> Result<(), PlaceError> {
+            self.0.install_noted(bytes, at, still, note)?;
+            crate::fsutil::dir_syncs_fail(true);
+            Ok(())
+        }
+        fn keep(&self, bytes: &[u8]) -> Result<(), String> { self.0.keep(bytes) }
+        fn name(&self) -> String { self.0.name() }
+        fn keeps_history(&self) -> bool { false }
+        fn files(&self) -> Option<Files> { self.0.files() }
+    }
+    let romm = Romm::default();
+    let (a, b) = (Pocket::new("dev-a"), Pocket::new("dev-b"));
+    a.play(b"start", NOW);
+    a.sync(&romm);
+    b.sync(&romm);
+    b.play(b"B", NOW + 100);
+    b.sync(&romm);
+    let gate = Gate::default();
+    let first = sync_game(&save_ctx(&romm, &a, &gate), ROM, &ThenFoldersFail(&a.place));
+    let saved = Book::default().save(&a._dir.path().join("another"));
+    crate::fsutil::dir_syncs_fail(false);
+    assert!(matches!(first, Outcome::Failed(_)), "{first:?}");
+    assert!(saved.is_err(), "a book the card didn't confirm isn't saved");
+    assert_eq!((a.save().unwrap(), undecided(&a.data, ROM)), (b"B".to_vec(), true));
+    // The book's bytes are there already, but nobody confirmed them: they are written again before the note goes.
+    crate::fsutil::card_refuses(&Book::path(&a.data), 5);
+    let second = a.sync(&romm);
+    crate::fsutil::card_works_again(&Book::path(&a.data));
+    assert!(matches!(second, Outcome::Failed(_)), "{second:?}");
+    assert!(undecided(&a.data, ROM));
+    assert_eq!(a.sync(&romm), Outcome::KeptTheirs { from: None });
+    assert_eq!((a.sync(&romm), undecided(&a.data, ROM)), (Outcome::Same, false));
+}
+
+#[test]
+fn a_continue_that_is_not_certainly_back_keeps_the_note_of_it() {
+    let romm = Romm::default();
+    let (p, b) = (Player::new(), Pocket::new("dev-b"));
+    let a = &p.pocket;
+    a.play(b"start", NOW - 900);
+    a.sync(&romm);
+    b.sync(&romm);
+    b.play(b"B", NOW + 100);
+    b.sync(&romm);
+    let gate = Gate::default();
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sync_game(&save_ctx(&romm, a, &gate), ROM, &EndsBeforeRename(&p)))).is_err());
+    crate::fsutil::dir_syncs_fail(true);
+    mark_played(&a.data, ROM);
+    crate::fsutil::dir_syncs_fail(false);
+    assert!(undecided(&a.data, ROM), "the card didn't confirm it");
+    mark_played(&a.data, ROM);
+    assert_eq!((undecided(&a.data, ROM), p.continues()), (false, [true; 3]));
+
+    // A name that can't be looked at or moved: the note says where the moment is.
+    let (from, to) = (p.states.join("Golden Sun.pstate.auto.z"), p.states.join("Golden Sun.pstate.auto.z.kept0"));
+    let park = Park::of(&from, &to).unwrap().unwrap();
+    let (mut nowhere, mut unnamed) = (park.clone(), park.clone());
+    nowhere.from = p.states.join("gone/Golden Sun.pstate.auto.z");
+    unnamed.to = from.with_file_name("x".repeat(300));
+    std::fs::rename(&from, &to).unwrap();
+    assert!(op::unpark(&[nowhere]).is_err());
+    assert!(op::unpark(&[unnamed]).is_err());
+    assert_eq!(op::unpark(&[park]), Ok(()));
+    assert!(from.exists());
+}
+
+#[test]
+fn a_link_to_the_save_itself_is_no_backup_of_it() {
+    let link = std::os::unix::fs::symlink::<&Path, &Path>;
+    let romm = Romm::default();
+    let (a, b) = (Pocket::new("dev-a"), Pocket::new("dev-b"));
+    a.play(b"start", NOW);
+    a.sync(&romm);
+    b.sync(&romm);
+    b.play(b"B", NOW + 100);
+    b.sync(&romm);
+    a.place.keep(b"makes the folder").unwrap();
+    let romm_dir = a.place.backups.join("romm");
+    let day = std::fs::read_dir(&romm_dir).unwrap().next().unwrap().unwrap().path();
+
+    // The day's folder leads to the save's own.
+    std::fs::rename(&day, day.with_extension("aside")).unwrap();
+    link(a.place.sram_path.parent().unwrap(), &day).unwrap();
+    assert!(matches!(a.sync(&romm), Outcome::Failed(_)));
+    assert_eq!(a.save().unwrap(), b"start");
+    std::fs::remove_file(&day).unwrap();
+    std::fs::rename(day.with_extension("aside"), &day).unwrap();
+
+    // The name in it leads to the save.
+    std::fs::remove_file(day.join("Golden Sun.srm")).unwrap();
+    link(&a.place.sram_path, &day.join("Golden Sun.srm")).unwrap();
+    assert!(matches!(a.sync(&romm), Outcome::Fetched { .. } | Outcome::KeptTheirs { .. }));
+    assert_eq!(a.save().unwrap(), b"B");
+    assert_eq!(std::fs::read(day.join("Golden Sun (1).srm")).unwrap(), b"start", "a copy of its own");
+}
+
+#[test]
+fn a_choice_counts_only_for_the_very_snapshot_that_was_shown() {
+    for choice in [choice::Choice::Ours, choice::Choice::Romms] {
+        let (a, server) = late_upload_on_a_channel();
+        let uploads = server.snapshot_uploads.load(Ordering::Relaxed);
+        // A new snapshot with the same save on top: somebody was there since.
+        server.channels.lock().unwrap()[0].current.as_mut().unwrap().id = 990;
+        assert_eq!(choose(&a, &server, choice), choice::Resolved::Changed);
+        assert_eq!(a.save().unwrap(), b"browser");
+        assert_eq!(server.snapshot_uploads.load(Ordering::Relaxed), uploads);
+        let gate = Gate::default();
+        assert_eq!(sync_game(&save_ctx(&server, &a, &gate), ROM, &a.place), two_saves());
+        assert_eq!(Book::load(&a.data).conflict(ROM).unwrap().head.snapshot_id, Some(990));
+        assert_eq!(choose(&a, &server, choice), choice::Resolved::Done);
+    }
+}
+
+#[test]
+fn an_older_choice_never_goes_over_the_same_bytes_saved_again_elsewhere() {
+    for while_sending in [false, true] {
+        let romm = Romm::default();
+        let (a, b) = replaced_while_its_upload_was_lost(&romm);
+        a.sync(&romm);
+        b.play(b"B later", NOW + 300);
+        b.sync(&romm);
+        romm.add(ROM, b"late run", Some("dev-a"));
+        assert_eq!(a.sync(&romm), two_saves());
+        assert_eq!(choose(&a, &romm, choice::Choice::Romms), choice::Resolved::Done);
+        assert_eq!(a.save().unwrap(), b"B later");
+        assert!(a.kept().contains(&b"late run".to_vec()), "the one on top is kept here too");
+        let uploads = romm.uploads.load(Ordering::Relaxed);
+        if while_sending {
+            *romm.sneak.lock().unwrap() = Some(b"late run".to_vec());
+        } else {
+            romm.add(ROM, b"late run", Some("dev-b"));
+        }
+        assert_eq!(a.sync(&romm), two_saves(), "while sending: {while_sending}");
+        assert_eq!(romm.uploads.load(Ordering::Relaxed), uploads + u64::from(while_sending), "sent once at most, never again over it");
+        let top = romm.newest(ROM).unwrap();
+        assert_eq!((top.bytes.as_slice(), top.device.as_deref()), (b"late run".as_slice(), Some("dev-b")));
+        assert_eq!(a.save().unwrap(), b"B later");
+        assert_eq!(choose(&a, &romm, choice::Choice::Ours), choice::Resolved::Done);
+        assert_eq!(romm.newest(ROM).unwrap().bytes, b"B later");
+    }
+}
+
+#[test]
+fn power_lost_while_an_arrived_upload_is_noted_does_not_answer_for_the_other_one() {
+    struct EndsAtLabel<'a>(&'a Romm);
+    impl Net for EndsAtLabel<'_> {
+        fn call(&self, m: &str, u: &str, t: Option<&str>, j: Option<&str>) -> Answer {
+            assert_ne!(m, "PUT", "the power goes");
+            self.0.call(m, u, t, j)
+        }
+        fn fetch(&self, u: &str, t: &str, p: &Path, s: u64, st: &AtomicBool, pr: &(dyn Fn(u64) + Sync)) -> Fetched {
+            self.0.fetch(u, t, p, s, st, pr)
+        }
+        fn upload(&self, u: &str, t: &str, f: &str, n: &str, file: &Path) -> Answer {
+            self.0.upload(u, t, f, n, file)
+        }
+    }
+    let romm = Romm::default();
+    let a = Pocket::new("dev-a");
+    let gate = Gate::default();
+    a.play(b"start", NOW);
+    a.sync(&romm);
+    a.play(b"twice", NOW + 10);
+    for _ in 0..2 {
+        assert!(matches!(sync_game(&save_ctx(&LostPost(&romm), &a, &gate), ROM, &a.place), Outcome::Waiting(_)));
+    }
+    // One of the two arrives, and the sync that sees it ends before both sides are noted to agree.
+    romm.add(ROM, b"twice", Some("dev-a"));
+    for _ in 0..2 {
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sync_game(&save_ctx(&EndsAtLabel(&romm), &a, &gate), ROM, &a.place)));
+        assert!(ended.is_err());
+        assert_eq!(Book::load(&a.data).games[&ROM].posts.len(), 2, "nothing is half noted");
+    }
+    assert_eq!(a.sync(&romm), Outcome::Same);
+    a.play(b"played on", NOW + 20);
+    assert_eq!(a.sync(&romm), Outcome::Sent);
+    // The other one arrives only now.
+    romm.add(ROM, b"twice", Some("dev-a"));
+    assert_eq!(a.sync(&romm), two_saves());
+    assert_eq!(a.save().unwrap(), b"played on");
+}
+
+#[test]
+fn a_backup_folder_that_is_a_link_is_never_written_through() {
+    for linked in ["", "romm"] {
+        let romm = Romm::default();
+        let (a, b) = (Pocket::new("dev-a"), Pocket::new("dev-b"));
+        a.play(b"start", NOW);
+        a.sync(&romm);
+        b.sync(&romm);
+        b.play(b"B", NOW + 100);
+        b.sync(&romm);
+        let elsewhere = a._dir.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let link = if linked.is_empty() { a.place.backups.clone() } else { a.place.backups.join(linked) };
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        assert!(matches!(a.sync(&romm), Outcome::Failed(_)), "{linked:?}");
+        assert_eq!(a.save().unwrap(), b"start", "{linked:?}");
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0, "{linked:?}: nothing was made there");
+        std::fs::remove_file(&link).unwrap();
+        assert!(matches!(a.sync(&romm), Outcome::Fetched { .. }), "{linked:?}");
+        assert_eq!((a.save().unwrap(), a.kept()), (b"B".to_vec(), vec![b"start".to_vec()]), "{linked:?}");
+    }
+}
+
+#[test]
+fn after_a_damaged_book_a_game_stays_undecided_until_its_own_sync_worked() {
+    let romm = Romm::default();
+    let a = Pocket::new("dev-a");
+    a.play(b"start", NOW);
+    a.sync(&romm);
+    assert!(!undecided(&a.data, ROM));
+    std::fs::write(Book::path(&a.data), b"{ torn").unwrap();
+    assert!(undecided(&a.data, ROM));
+
+    // The sync lays it aside, writes a new one and doesn't get through; the page's switch writes it too.
+    romm.offline.store(true, Ordering::Relaxed);
+    assert!(matches!(a.sync(&romm), Outcome::Waiting(_)));
+    update_book(&a.data, |b| b.on = Some(true));
+    assert!(serde_json::from_slice::<Book>(&std::fs::read(Book::path(&a.data)).unwrap()).is_ok());
+    assert!(undecided(&a.data, ROM));
+    // The same when the power went before the new one was written.
+    std::fs::remove_file(Book::path(&a.data)).unwrap();
+    assert!(undecided(&a.data, ROM));
+
+    romm.offline.store(false, Ordering::Relaxed);
+    assert_eq!(a.sync(&romm), Outcome::Same);
+    assert!(!undecided(&a.data, ROM));
+    // Another game wasn't asked about yet; one without a save anywhere is settled by its sync as well.
+    assert!(undecided(&a.data, ROM + 1));
+    std::fs::remove_file(&a.place.sram_path).unwrap();
+    let gate = Gate::default();
+    assert_eq!(sync_game(&save_ctx(&romm, &a, &gate), ROM + 1, &a.place), Outcome::Same);
+    assert!(!undecided(&a.data, ROM + 1));
 }

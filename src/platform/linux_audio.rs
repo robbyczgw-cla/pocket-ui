@@ -1,5 +1,5 @@
 //! Linux audio sink. Queueing, resampling and rate control stay in audio.rs.
-use crate::audio::out_rate;
+use crate::audio::{media::Wrote, out_rate};
 use crate::audio_diagnostics::{Diagnostics, WriterObservation};
 use libloading::Library;
 use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
@@ -39,6 +39,7 @@ type PaNew = unsafe extern "C" fn(
 type PaWrite = unsafe extern "C" fn(*mut c_void, *const c_void, usize, *mut c_int) -> c_int;
 type PaLatency = unsafe extern "C" fn(*mut c_void, *mut c_int) -> u64;
 type PaFree = unsafe extern "C" fn(*mut c_void);
+type PaFlush = unsafe extern "C" fn(*mut c_void, *mut c_int) -> c_int;
 
 type SndOpen = unsafe extern "C" fn(*mut *mut c_void, *const c_char, c_int, c_int) -> c_int;
 type SndSetParams = unsafe extern "C" fn(*mut c_void, c_int, c_int, c_uint, c_uint, c_int, c_uint) -> c_int;
@@ -46,7 +47,6 @@ type SndWritei = unsafe extern "C" fn(*mut c_void, *const c_void, c_ulong) -> c_
 type SndRecover = unsafe extern "C" fn(*mut c_void, c_int, c_int) -> c_int;
 type SndDelay = unsafe extern "C" fn(*mut c_void, *mut c_long) -> c_int;
 type SndClose = unsafe extern "C" fn(*mut c_void) -> c_int;
-#[cfg(feature = "brick")]
 type SndControl = unsafe extern "C" fn(*mut c_void) -> c_int;
 type SndAvail = unsafe extern "C" fn(*mut c_void) -> c_long;
 type SndGetParams = unsafe extern "C" fn(*mut c_void, *mut c_ulong, *mut c_ulong) -> c_int;
@@ -67,6 +67,9 @@ pub(crate) struct Observation {
     last_sample: Option<Instant>,
     /// True when this ALSA PCM targets a direct/non-PipeWire device (e.g. `hw:0,0`, BlueALSA, or native Brick chip).
     non_graph_alsa: bool,
+    /// `snd_pcm_drop` and `snd_pcm_prepare`, or PulseAudio's flush: what is written and not yet played goes (`Sink::discard`).
+    discard: Option<(SndControl, SndControl)>,
+    flush: Option<PaFlush>,
     #[cfg(feature = "brick")]
     native_pause: Option<(SndControl, SndControl)>,
     #[cfg(feature = "brick")]
@@ -97,6 +100,9 @@ impl Observation {
         // SAFETY: symbols are used only while the Sink retains this Library, on its owning writer.
         unsafe {
             out.avail = lib.get::<SndAvail>(b"snd_pcm_avail_update").ok().map(|s| *s);
+            if let (Ok(drop), Ok(prepare)) = (lib.get::<SndControl>(b"snd_pcm_drop"), lib.get::<SndControl>(b"snd_pcm_prepare")) {
+                out.discard = Some((*drop, *prepare));
+            }
             if let Ok(get) = lib.get::<SndGetParams>(b"snd_pcm_get_params") {
                 let (mut buffer, mut period) = (0, 0);
                 if get(pcm, &mut buffer, &mut period) >= 0 && buffer != 0 && period != 0 {
@@ -386,13 +392,15 @@ impl Sink {
                 &mut err,
             )
         };
+        // SAFETY: the symbol is used only while the Sink keeps this library.
+        let flush = unsafe { lib.get::<PaFlush>(b"pa_simple_flush") }.ok().map(|f| *f);
         (!stream.is_null()).then(|| Sink::Pulse {
             _lib: Some(lib),
             stream,
             write,
             latency,
             free,
-            observation: Observation::default(),
+            observation: Observation { flush, ..Observation::default() },
         })
     }
 
@@ -654,6 +662,63 @@ impl Sink {
             }
         }
     }
+
+    /// `write` for films and music: how many frames the driver took, and why it ended there. `wanted` is asked before every part and
+    /// after every recovery of the driver; when it says no, the rest stays unwritten.
+    pub(crate) fn write_while(&mut self, samples: &[i16], wanted: &dyn Fn() -> bool) -> (usize, Wrote) {
+        #[cfg(feature = "brick")]
+        if self.closed() {
+            return (0, Wrote::Failed);
+        }
+        match self {
+            Sink::Pulse { .. } if !wanted() => (0, Wrote::Unwanted),
+            Sink::Pulse { .. } => if self.write(samples) { (samples.len() / 2, Wrote::All) } else { (0, Wrote::Failed) },
+            Sink::Alsa { pcm, writei, recover, observation, .. } => {
+                write_alsa_while(*pcm, *writei, *recover, samples, observation.writer.diagnostics.as_deref(), wanted)
+            }
+        }
+    }
+
+    /// Audio written but not yet played, in µs; None when the driver doesn't say.
+    pub(crate) fn known_latency_us(&mut self) -> Option<u64> {
+        #[cfg(feature = "brick")]
+        if self.closed() {
+            return None;
+        }
+        match self {
+            Sink::Pulse { stream, latency, .. } => {
+                let mut err = 0;
+                // SAFETY: the stream is open, and this thread owns it.
+                let us = unsafe { latency(*stream, &mut err) };
+                (us != u64::MAX).then_some(us)
+            }
+            Sink::Alsa { pcm, delay, .. } => {
+                let mut frames: c_long = 0;
+                // SAFETY: as above.
+                let result = unsafe { delay(*pcm, &mut frames) };
+                (result >= 0).then(|| frames.max(0) as u64 * 1_000_000 / u64::from(out_rate()))
+            }
+        }
+    }
+
+    /// Throws away what is written and not yet played. False: the driver didn't confirm it, only closing the stream does then.
+    pub(crate) fn discard(&mut self) -> bool {
+        #[cfg(feature = "brick")]
+        if self.closed() {
+            return true;
+        }
+        match self {
+            Sink::Pulse { stream, observation, .. } => {
+                let mut err = 0;
+                // SAFETY: the stream is open, and this thread owns it.
+                observation.flush.is_some_and(|flush| unsafe { flush(*stream, &mut err) } >= 0)
+            }
+            Sink::Alsa { pcm, observation, .. } => {
+                // SAFETY: as above.
+                observation.discard.is_some_and(|(drop, prepare)| unsafe { drop(*pcm) >= 0 && prepare(*pcm) >= 0 })
+            }
+        }
+    }
 }
 
 /// Maximum consecutive ALSA recoveries on one chunk without writing a single frame.
@@ -662,9 +727,20 @@ impl Sink {
 const MAX_WRITE_RECOVERIES: u32 = 4;
 
 fn write_alsa(pcm: *mut c_void, writei: SndWritei, recover: SndRecover, samples: &[i16], diagnostics: Option<&Diagnostics>) -> bool {
+    write_alsa_while(pcm, writei, recover, samples, diagnostics, &|| true).1 == Wrote::All
+}
+
+/// Writes `samples` part by part as long as they are `wanted`, and counts the frames the driver took.
+fn write_alsa_while(
+    pcm: *mut c_void, writei: SndWritei, recover: SndRecover, samples: &[i16], diagnostics: Option<&Diagnostics>, wanted: &dyn Fn() -> bool,
+) -> (usize, Wrote) {
     let mut rest = samples;
     let mut consecutive_recoveries = 0u32;
     while !rest.is_empty() {
+        let taken = (samples.len() - rest.len()) / 2;
+        if !wanted() {
+            return (taken, Wrote::Unwanted);
+        }
         let requested = rest.len() / 2;
         let n = unsafe { writei(pcm, rest.as_ptr() as *const c_void, requested as c_ulong) };
         if n < 0 {
@@ -673,11 +749,11 @@ fn write_alsa(pcm: *mut c_void, writei: SndWritei, recover: SndRecover, samples:
             }
             // -ENODEV: hot-unplugged USB audio device is gone; return immediately so the writer closes and reopens.
             if n == -(libc::ENODEV as c_long) {
-                return false;
+                return (taken, Wrote::Failed);
             }
             consecutive_recoveries += 1;
             if consecutive_recoveries > MAX_WRITE_RECOVERIES {
-                return false;
+                return (taken, Wrote::Failed);
             }
             // An xrun (-EPIPE) or a suspend (-ESTRPIPE): count even a silent successful recovery, then retry the chunk.
             let failed = unsafe { recover(pcm, n as c_int, 1) } < 0;
@@ -685,7 +761,7 @@ fn write_alsa(pcm: *mut c_void, writei: SndWritei, recover: SndRecover, samples:
                 d.alsa_recover(failed);
             }
             if failed {
-                return false;
+                return (taken, Wrote::Failed);
             }
             continue;
         }
@@ -694,13 +770,13 @@ fn write_alsa(pcm: *mut c_void, writei: SndWritei, recover: SndRecover, samples:
                 d.alsa_zero_write();
             }
             // No progress must reopen through the caller, rather than spin forever on this writer.
-            return false;
+            return (taken, Wrote::Failed);
         }
         if n as usize > requested {
             if let Some(d) = diagnostics {
                 d.alsa_write_error(n as i64);
             }
-            return false;
+            return (taken, Wrote::Failed);
         }
         consecutive_recoveries = 0;
         if let Some(d) = diagnostics {
@@ -711,7 +787,7 @@ fn write_alsa(pcm: *mut c_void, writei: SndWritei, recover: SndRecover, samples:
         }
         rest = &rest[n as usize * 2..];
     }
-    true
+    (samples.len() / 2, Wrote::All)
 }
 
 /// The first ALSA open or setup that fails in this process, with its error (`-16` busy: another program holds the chip;
@@ -1092,6 +1168,55 @@ mod tests {
         assert_eq!(alsa.delay_frames.latest, Some(120));
         assert_eq!(alsa.query_xrun_errors, 1);
         assert_eq!(alsa.recover_calls, 0);
+    }
+
+    #[test]
+    fn a_film_counts_what_the_driver_took_and_stops_when_its_sound_is_no_longer_wanted() {
+        use std::cell::Cell;
+        let diagnostics = Arc::new(Diagnostics::default());
+        let write = |writes: &[c_long], stop_after: usize| {
+            let mut state = FakePcm::new(writes);
+            let asked = Cell::new(0);
+            let got = sink(&mut state, &diagnostics).write_while(&[100; 20], &|| {
+                asked.set(asked.get() + 1);
+                asked.get() <= stop_after
+            });
+            (got, state.write_calls)
+        };
+        let always = usize::MAX;
+        assert_eq!(write(&[3, 7], always), ((10, Wrote::All), 2));
+        assert_eq!(write(&[3, -19], always), ((3, Wrote::Failed), 2), "what it took before the device went counts");
+        assert_eq!(write(&[3, 0], always), ((3, Wrote::Failed), 2));
+        assert_eq!(write(&[3, 7], 1), ((3, Wrote::Unwanted), 1), "between two parts");
+        assert_eq!(write(&[-32, 10], 1), ((0, Wrote::Unwanted), 1), "after a recovery");
+        assert_eq!(write(&[10], 0), ((0, Wrote::Unwanted), 0));
+    }
+
+    #[test]
+    fn a_film_hears_that_the_latency_is_unknown_and_not_that_it_is_zero() {
+        let diagnostics = Arc::new(Diagnostics::default());
+        let mut state = FakePcm::new(&[]);
+        let mut sink = sink(&mut state, &diagnostics);
+        assert_eq!(sink.known_latency_us(), Some(120 * 1_000_000 / u64::from(out_rate())));
+        state.delay_result = -32;
+        assert_eq!(sink.known_latency_us(), None);
+        assert_eq!(sink.latency_us(), 0, "a game's rate control still gets its zero");
+    }
+
+    #[test]
+    fn only_a_driver_that_confirms_it_has_thrown_the_sound_away() {
+        unsafe extern "C" fn works(_: *mut c_void) -> c_int { 0 }
+        unsafe extern "C" fn fails(_: *mut c_void) -> c_int { -5 }
+        let diagnostics = Arc::new(Diagnostics::default());
+        let mut state = FakePcm::new(&[]);
+        let mut sink = sink(&mut state, &diagnostics);
+        let mut with = |calls: Option<(SndControl, SndControl)>| {
+            let Sink::Alsa { observation, .. } = &mut sink else { unreachable!() };
+            observation.discard = calls;
+            sink.discard()
+        };
+        assert!(with(Some((works, works))));
+        assert!(!with(Some((fails, works))) && !with(Some((works, fails))) && !with(None));
     }
 
     #[test]

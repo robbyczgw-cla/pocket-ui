@@ -402,6 +402,12 @@ pub fn crt_lines(src_h: u32, upscaled_3d: bool, native: Option<u32>) -> f32 {
     }
 }
 
+/// The lines of a film or video, which has none of its own: two screen rows for each, and never more than a TV's 240. `rows` is how
+/// many rows of the screen the picture's height covers.
+pub fn film_lines(rows: u32) -> u32 {
+    (rows / 2).clamp(1, 240)
+}
+
 /// Decoding and encoding with `GAMMA`.
 pub fn lin(c: f32) -> f32 {
     c.max(0.0).powf(GAMMA)
@@ -1314,6 +1320,11 @@ mod tests {
         assert_eq!(crt_lines(480, true, Some(480)), 480.0, "Dreamcast at 1×");
         assert_eq!(crt_lines(240, true, Some(240)), 240.0);
         assert_eq!(crt_lines(0, false, None), 1.0);
+    }
+
+    #[test]
+    fn a_film_has_a_line_for_every_two_rows_and_never_more_than_a_tv() {
+        assert_eq!([400, 401, 480, 720, 1080, 2, 0].map(film_lines), [200, 200, 240, 240, 240, 1, 1]);
     }
 
     #[test]

@@ -8,11 +8,12 @@ Home lays everything out along one shelf from left to right (or top to bottom as
 
 1. **Curator**, your library by mood: the Lens and your smart shelves ([Curator](curator.md#curator)). Its row highlights
    today's pick ("Today: Super Metroid"). It sits at the top on Home (in Cabinet, it sits as its own shelf below
-   Favourites).
-2. **Search**, to find any game as you type ([Finding a game](#finding-a-game)). Home opens right below it so Continue is
-   one tap away, Search is one press up, and Curator two. In Cabinet, press Up from the top shelf to open Search.
-   **Just Play** sits right above Continue (or one box left of your last game in Cabinet, where Up or Down onto the
-   Continue shelf always lands on your last game): hit A to jump straight into a
+   Favourites). A new Pocket has **Find a game · Lens** below Search instead, until you save your first smart shelf.
+2. **Search**, to find any game as you type ([Finding a game](#finding-a-game)). SELECT opens it from anywhere on the
+   shelf. In Cabinet, you can also press Up from the top shelf.
+   **Find a game · Lens** narrows your games down by mood, time or how you like to play ([Lens](curator.md#lens)).
+   **Just Play** sits right above Continue, where Home opens (or one box left of your last game in Cabinet, where Up or
+   Down onto the Continue shelf always lands on your last game): hit A to jump straight into a
    picked game, **X** to see what it chose and why, or **Y** to start a 5-minute **Mystery Box** surprise from your
    unplayed shelf ([Just Play](curator.md#just-play)). Toggle it in Settings → Games → Curator (hidden in Kids Mode).
 3. **Your recent games**, up to six. The first is your last-played game, labelled **Continue** on the Shelf so you can
@@ -132,12 +133,14 @@ plant sprouts and grows with your total hours, a trophy appears after your first
 first 100 % sticker, and playing any console for 10 hours earns its mini figurine. Room lighting shifts with the clock too
 (bright morning, warm evening lamp, dim night). Both decorations and time-of-day lighting can be toggled under Settings →
 Look → Cozy extras. The selected game slides out onto the top of the cabinet with its full cover visible, never cropped.
-Shelves run top to bottom: recent games, Favourites, Curator shelves, then one shelf per console. Press A to launch and
-watch the cartridge or disc load into its console.
+Shelves run top to bottom: recent games, Favourites, then one shelf per console. With the Curator row on, the Curator shelves
+stand between Favourites and the consoles. Without it, the Curator shelf (Play history, Mystery Box and Rediscover) stands
+below the last console. Press A to launch and watch the cartridge or disc load into its console.
 
 ![A game with no box art: masking tape with its name in marker on a plain box, and a blank cartridge beside it](pictures/tape-label.webp)
 
-**Curator in Cabinet** ([Curator](curator.md#curator)): the **Curator** shelf holds a box for the Lens plus one for each
+**Curator in Cabinet** ([Curator](curator.md#curator)): on a new Pocket, **Find a game · Lens** is the first box on the
+Continue shelf, left of Just Play. With the Curator row on, the **Curator** shelf holds a box for the Lens plus one for each
 smart shelf and label (press Y to pin one to Home, or X for its options). Pressing A on any box opens its games on a temporary
 shelf right below Curator; B closes it. Smart shelves and labels pinned to Home stay visible permanently below Curator.
 Pressing START inside the Lens displays matching games the same way. Empty lists stay closed with a short note. Your
@@ -281,8 +284,9 @@ versions of the same game display their region or filename just like in console 
 While playing, **hold HOME and press SELECT** (or press SELECT inside the pause menu) to pause and open the switcher with
 your current game highlighted first as "Now playing". Press A on it to resume, or press A on another game to save and quit
 the current one and jump straight into the next. Switching from Game Boy, GBC, GBA, NES, SNES or Mega Drive to another game
-in pocket-ui's [built-in player](systems.md#on-pocket-uis-own-host) starts as soon as the first saves, taking barely longer
-than a normal launch.
+in pocket-ui's [built-in player](systems.md#on-pocket-uis-own-host) starts as soon as the first has saved, taking barely
+longer than a normal launch. If the first game can't save, it stays open and pocket-ui asks you what to do; the other game
+doesn't start.
 
 The [Easy](easy.md) layout has no switcher; SELECT opens search there, pressed or held.
 

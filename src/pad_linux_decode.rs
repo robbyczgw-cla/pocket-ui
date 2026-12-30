@@ -164,6 +164,10 @@ impl Decoder {
         let retroid_triggers = native_mcu && has(Abs::ABS_HAT2X) && has(Abs::ABS_HAT2Y);
         let baseos_pad = { #[cfg(feature = "brick")] { crate::baseos::host() && crate::baseos::is_anbernic_pad(name) } #[cfg(not(feature = "brick"))] { false } };
         let known_layout = brick || native_mcu || baseos_pad || super::linux::is_h700_pad(name);
+        // ROCKNIX's joypad driver and the stock H700 kernel's `ANBERNIC-keys` always report four stick axes.
+        // On a model with one stick nothing is wired to the right one's.
+        let no_right_stick = (name.trim() == "H700 Gamepad" || anbernic_sticks)
+            && model.is_some_and(|m| m.is_h700() && m.stick_count() == 1);
         let z_stick = !known_layout && !has(Abs::ABS_RX) && !has(Abs::ABS_RY) && has(Abs::ABS_Z) && has(Abs::ABS_RZ);
         for &key in &keys {
             let mapped = super::linux::button_on_for(model, name, KeyCode(key), legacy_fkeys);
@@ -179,8 +183,10 @@ impl Decoder {
             let axis = match Abs(code) {
                 Abs::ABS_X | Abs::ABS_Y if anbernic_sticks => continue,
                 Abs::ABS_Z if anbernic_sticks => Axis::LeftX, Abs::ABS_RX if anbernic_sticks => Axis::LeftY,
+                Abs::ABS_RY | Abs::ABS_RZ if anbernic_sticks && no_right_stick => continue,
                 Abs::ABS_RY if anbernic_sticks => Axis::RightX, Abs::ABS_RZ if anbernic_sticks => Axis::RightY,
                 Abs::ABS_X => Axis::LeftX, Abs::ABS_Y => Axis::LeftY,
+                Abs::ABS_RX | Abs::ABS_RY if no_right_stick => continue,
                 Abs::ABS_RX => Axis::RightX, Abs::ABS_RY => Axis::RightY,
                 Abs::ABS_Z | Abs::ABS_RZ if retroid_triggers => continue, // unused MCU axes, not triggers
                 Abs::ABS_HAT2X if retroid_triggers => Axis::L2,
@@ -860,22 +866,55 @@ mod noise_tests {
         assert_eq!(presses.len(), out.len(), "{out:?}");
     }
 
-    /// The RG40XX-V on the stock H700 kernel (`ANBERNIC-keys`): its left stick reports ABS_Z/ABS_RX around 0 (±4096).
-    /// Pushed right it is the left stick and never L2; pushed up it is LeftY and never the right stick. The unused
-    /// ABS_X/ABS_Y and a driver that leaves the stick range empty both rest centred instead of pulling to a corner.
+    /// Stock H700 kernel (`ANBERNIC-keys`): its left stick reports ABS_Z/ABS_RX around 0 (±4096) and its right stick
+    /// ABS_RY/ABS_RZ. Pushed right it is the left stick and never L2; pushed up it is LeftY and never the right stick.
+    /// The unused ABS_X/ABS_Y and a driver that leaves the stick range empty both rest centred instead of pulling to a
+    /// corner. On the one-stick RG40XX V the phantom ABS_RY/ABS_RZ axes are dropped; two-stick models keep them.
     #[test]
     #[cfg(feature = "brick")]
     fn anbernic_keys_left_stick_is_a_stick_not_a_trigger() {
         let keys: Vec<u16> = (304..=316).chain([114, 115, 354]).collect();
         let full = vec![(2, -4096, 4096), (3, -4096, 4096), (4, -4096, 4096), (5, -4096, 4096), (16, -1, 1), (17, -1, 1)];
         let empty = vec![(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0), (4, 0, 0), (5, 0, 0), (16, -1, 1), (17, -1, 1)];
-        for ranges in [full, empty] {
-            let model = crate::device::from_override("rg40xx-v").model;
-            let mut dec = Decoder::with_caps_for_device((0x19, 0x0001, 0x0001, 0x0100), "ANBERNIC-keys", keys.clone(), ranges.clone(), false, model);
-            let out = read(&mut dec, &[(ABS, 2, 4096), (ABS, 3, -4096), (ABS, 2, 0), (ABS, 3, 0), (ABS, 0, 0), (ABS, 1, 0), (ABS, 4, 4096), (ABS, 5, 0)], Duration::ZERO);
+        for (device, right) in [("rg40xx-v", false), ("rg40xx-h", true), ("rg35xx-h", true)] {
+            for ranges in [&full, &empty] {
+                let model = crate::device::from_override(device).model;
+                let mut dec = Decoder::with_caps_for_device((0x19, 0x0001, 0x0001, 0x0100), "ANBERNIC-keys", keys.clone(), ranges.clone(), false, model);
+                let out = read(&mut dec, &[(ABS, 2, 4096), (ABS, 3, -4096), (ABS, 2, 0), (ABS, 3, 0), (ABS, 0, 0), (ABS, 1, 0), (ABS, 4, 4096), (ABS, 5, 4096)], Duration::ZERO);
+                let axes: Vec<_> = out.iter().filter_map(|e| match *e { PadEvent::Axis { axis, value, .. } => Some((axis, value)), _ => None }).collect();
+                let mut expected = vec![(Axis::LeftX, 1.0), (Axis::LeftY, -1.0), (Axis::LeftX, 0.0), (Axis::LeftY, 0.0)];
+                if right { expected.extend([(Axis::RightX, 1.0), (Axis::RightY, 1.0)]); }
+                assert_eq!(axes, expected, "{device} {ranges:?}: {out:?}");
+                assert!(!out.iter().any(|e| matches!(e, PadEvent::Button { .. })), "a stick never presses L2/R2 or the d-pad ({device}): {out:?}");
+            }
+        }
+    }
+
+    /// The RG40XX V has one stick, but its built-in pad (`H700 Gamepad`) reports four axes, and the two without a stick
+    /// can read anything. They never reach the menus or a game. The models with two sticks keep both, and so does a
+    /// controller plugged into the RG40XX V.
+    #[test]
+    fn only_the_built_in_pad_of_a_one_stick_h700_has_no_right_stick() {
+        const XBOX: (u16, u16, u16, u16) = (3, 0x045e, 0x028e, 0x0114);
+        const BUILT_IN: (u16, u16, u16, u16) = (0x19, 0x484b, 0x14df, 0x0100);
+        let keys: Vec<u16> = (304..=318).filter(|k| ![306, 309].contains(k)).collect();
+        for (device, id, name, right) in [
+            ("rg40xx-v", BUILT_IN, "H700 Gamepad", false),
+            ("rg40xx-h", BUILT_IN, "H700 Gamepad", true),
+            ("rg35xx-h", BUILT_IN, "H700 Gamepad", true),
+            ("rg34xx-sp", BUILT_IN, "H700 Gamepad", true),
+            ("rgcubexx", BUILT_IN, "H700 Gamepad", true),
+            ("rg40xx-v", XBOX, "Microsoft X-Box 360 pad", true),
+        ] {
+            let mut ranges = vec![(0, -1800, 1800), (1, -1800, 1800), (3, -1800, 1800), (4, -1800, 1800), (16, -1, 1), (17, -1, 1)];
+            if id == XBOX { ranges.extend([(2, 0, 255), (5, 0, 255)]); }
+            let mut dec = Decoder::with_caps_for_device(id, name, keys.clone(), ranges, false, crate::device::from_override(device).model);
+            let out = read(&mut dec, &[(ABS, 0, 1800), (ABS, 1, -1800), (ABS, 3, 1800), (ABS, 4, -1800), (KEY, 304, 1)], Duration::ZERO);
             let axes: Vec<_> = out.iter().filter_map(|e| match *e { PadEvent::Axis { axis, value, .. } => Some((axis, value)), _ => None }).collect();
-            assert_eq!(axes, vec![(Axis::LeftX, 1.0), (Axis::LeftY, -1.0), (Axis::LeftX, 0.0), (Axis::LeftY, 0.0), (Axis::RightX, 1.0), (Axis::RightY, 0.0)], "{ranges:?}: {out:?}");
-            assert!(!out.iter().any(|e| matches!(e, PadEvent::Button { .. })), "a stick never presses L2/R2 or the d-pad: {out:?}");
+            let mut expected = vec![(Axis::LeftX, 1.0), (Axis::LeftY, -1.0)];
+            if right { expected.extend([(Axis::RightX, 1.0), (Axis::RightY, -1.0)]); }
+            assert_eq!(axes, expected, "{name} on {device}: {out:?}");
+            assert!(out.iter().any(|e| matches!(e, PadEvent::Button { button: Button::South, pressed: true, .. })), "{name} on {device}: {out:?}");
         }
     }
 

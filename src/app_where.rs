@@ -121,6 +121,7 @@ fn settings_name(page: SettingsPage) -> String {
         Tabs(row) => return format!("Tabs {}", SETTINGS_GROUPS[app_settings_groups::group_of(row)].0.trim_end_matches('\u{200b}')),
         Advanced(_) => "Advanced",
         Starter => "Starter",
+        Media => "Media",
         GameCheck => "GameCheck",
         Updates => "Updates",
         Battery(_) => "Battery",
@@ -158,6 +159,8 @@ fn settings_name(page: SettingsPage) -> String {
         AndroidExtras => "Android extras",
         SaveBackup => "Save backup",
         MediaPlace => "Artwork storage",
+        MediaSetup => "Pocket Media",
+        Addons => super::ADDONS_ROW,
         CardImport => "Card import",
         Migrate => "Import existing library",
         SleepPower => "SleepPower",
@@ -688,6 +691,9 @@ impl App {
                 (self.tools_row(), self.pc_streaming_row(), self.backup_row(), self.web_row(), self.night_light_row(), self.storage_row(), self.gamelist_row(), self.gallery_row(), self.game_check_mark(), self.conflicts_mark(), self.curator_mark()).hash(h);
                 (self.android_games_row(), self.android_apps_row(), self.android_extras_row(), self.save_backup_row(), self.card_import_row(), self.emulators_row(), self.emulators_choice_open().then(|| self.emu_choice_mark()).flatten(), self.multidisc_mark()).hash(h);
                 self.media_place_row().hash(h);
+                self.media_mark().hash(h);
+                #[cfg(target_os = "linux")]
+                self.addons_mark().hash(h);
             }
             Place::Tour => self.tour_mark().hash(h),
             Place::Setup { .. } => self.setup.as_ref().map(|s| s.ui_mark()).hash(h),

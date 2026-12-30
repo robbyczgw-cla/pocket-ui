@@ -6,7 +6,7 @@
 //! into the crate for it, and the two swap places (`Swap`), each case carried from where it stood to where it goes.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,7 @@ use pocket_ui::cabinet_art::{self as art, Pic};
 use pocket_ui::crate_scene::{self, Case, Laid};
 use pocket_ui::palette::*;
 use pocket_ui::scene_check::{self, Rests};
+use pocket_ui::shelf_space::ShelfSpace;
 use pocket_ui::text::Face;
 use pocket_ui::touch::Area;
 
@@ -100,6 +101,104 @@ fn crate_groups(items: &[Item]) -> (Vec<usize>, Vec<usize>) {
         }
     }
     (groups, systems)
+}
+
+/// The game L1 (`forward` false) or R1 goes to from game `sel` of the crate, console by console (`crate_groups`): R1 the
+/// next console's first game, L1 this console's first game and from there the previous console's. At the ends it stays.
+fn console_jump(items: &[Item], sel: usize, forward: bool) -> usize {
+    let mut start = 0;
+    let mut previous = 0;
+    for n in crate_groups(items).0 {
+        let next = start + n;
+        if sel < next {
+            return match forward {
+                true if next < items.len() => next,
+                true => sel,
+                false if sel > start => start,
+                false => previous,
+            };
+        }
+        (previous, start) = (start, next);
+    }
+    sel
+}
+
+/// `space` with `inn` out of the crate: in `out`'s place, or without `out` on a free one. A place whose game is not
+/// among `shown` (the shelf's games the card has) is free too once no other is left. None when nothing can change: `out`
+/// left the shelf meanwhile, or `inn` is on it.
+fn with_game(space: &ShelfSpace, inn: &Path, out: Option<&Path>, shown: &[PathBuf]) -> Option<ShelfSpace> {
+    let mut next = space.clone();
+    let changed = match out {
+        Some(out) => next.swap(out, inn),
+        None => {
+            if next.free() == 0 {
+                next.forget_missing(|p| shown.iter().any(|s| s == p));
+            }
+            next.put(inn)
+        }
+    };
+    changed.then_some(next)
+}
+
+/// What a game card's Shelf space row does when activated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CardCratePlan {
+    /// Take the game off the shelf into the crate.
+    PutAway,
+    /// Put the game from the crate onto a free place on the shelf.
+    PutFree,
+    /// The shelf is full: open Crate's swap picker with this shelf index offered first.
+    SwapPick(usize),
+}
+
+/// The game card's Shelf space row (`RowKind::Crate`): only while Shelf space is on and the game is in the local
+/// catalog (`local`, excluding non-local RomM entries).
+fn card_crate_row_for(space: &ShelfSpace, local: bool, path: &Path, has_on_screen_shelf: bool) -> Option<pocket_ui::game_card_model::CuratorRow> {
+    if !space.on() || !local {
+        return None;
+    }
+    let (title, line) = if space.on_shelf(path) {
+        ("Into the crate", "Off the shelf, its place free for another game")
+    } else if space.free() == 0 && has_on_screen_shelf {
+        ("Put on shelf", "Shelf is full · open Crate to swap it in")
+    } else {
+        ("Put on shelf", "Take it out of the crate onto a free spot")
+    };
+    Some(pocket_ui::game_card_model::CuratorRow {
+        kind: pocket_ui::game_card_model::RowKind::Crate,
+        title: title.into(),
+        line: line.into(),
+    })
+}
+
+/// How A on the game card's `RowKind::Crate` row acts for `path`.
+fn card_crate_plan(space: &ShelfSpace, local: bool, path: &Path, stalest: Option<usize>) -> Option<CardCratePlan> {
+    if !space.on() || !local {
+        return None;
+    }
+    if space.on_shelf(path) {
+        return Some(CardCratePlan::PutAway);
+    }
+    match (space.free() == 0).then_some(stalest).flatten() {
+        Some(sel) => Some(CardCratePlan::SwapPick(sel)),
+        None => Some(CardCratePlan::PutFree),
+    }
+}
+
+/// Said when shelf_space.json can't be written.
+const NOT_SAVED: &str = "Couldn't save. Is the card full or read-only?";
+
+/// `next` saved in `data_dir` and then the shelf from now on. When the card refuses it the shelf stays as it was and
+/// `toast` says so, `over_page` too: the setting is changed on a Settings page, which hides the shelf's own lines.
+fn save_shelf(space: &mut ShelfSpace, next: ShelfSpace, data_dir: &Path, toast: &mut Option<(String, Instant)>, over_page: &mut bool) -> bool {
+    if let Err(e) = next.save(data_dir) {
+        eprintln!("shelf space: not saved: {e}");
+        *toast = Some((NOT_SAVED.into(), Instant::now()));
+        *over_page = true;
+        return false;
+    }
+    *space = next;
+    true
 }
 
 pub(crate) struct Pick {
@@ -266,13 +365,16 @@ impl App {
             return true;
         }
         if let Some((sel, inn)) = self.crate_ui.pick.as_ref().map(|p| (p.sel, p.inn.clone())) {
-            let n = self.shelf_space.shelf.len();
+            // The games on screen, which are the ones to pick from: a shelf may still name games the card has lost.
+            let shelf = self.crate_shelf();
+            let n = shelf.len();
+            let sel = sel.min(n.saturating_sub(1));
             let now = pocket_ui::frame_clock::now();
             let to = match b {
                 Button::Left | Button::Up if sel > 0 => Some(sel - 1),
                 Button::Right | Button::Down if sel + 1 < n => Some(sel + 1),
                 b if b == CONFIRM => {
-                    let out = self.crate_shelf().get(sel).and_then(|i| self.path_of(*i));
+                    let out = shelf.get(sel).and_then(|i| self.path_of(*i));
                     self.crate_start(inn, out);
                     None
                 }
@@ -291,59 +393,71 @@ impl App {
         }
         if b == CONFIRM {
             let Some(inn) = self.items.get(self.sel).and_then(|i| self.path_of(*i)) else { return true };
-            if self.shelf_space.free() > 0 {
-                self.crate_start(inn, None);
-            } else {
-                // The shelf is full: which game makes room? The one played longest ago is offered first.
-                let sel = self.crate_stalest();
-                self.crate_ui.pick = Some(Pick { inn, sel, moved_at: pocket_ui::frame_clock::now() });
+            // With a free place it goes straight up. The shelf is full: which game makes room? The one played longest ago
+            // is offered first. None at all (the card has lost every game of the shelf): it takes one of their places.
+            let full = self.shelf_space.free() == 0;
+            match full.then(|| self.crate_stalest()).flatten() {
+                None => self.crate_start(inn, None),
+                Some(sel) => self.crate_ui.pick = Some(Pick { inn, sel, moved_at: pocket_ui::frame_clock::now() }),
             }
+            self.request_redraw();
+            return true;
+        }
+        if matches!(b, Button::L1 | Button::R1) {
+            self.select(console_jump(&self.items, self.sel, b == Button::R1));
             self.request_redraw();
             return true;
         }
         false
     }
 
-    /// The shelf's game played longest ago (or never), the first offered to make room.
-    fn crate_stalest(&self) -> usize {
-        let last = |p: &PathBuf| self.recents.list.iter().find(|r| &r.path == p).map_or(0, |r| r.last_played);
-        (0..self.shelf_space.shelf.len()).min_by_key(|&i| last(&self.shelf_space.shelf[i])).unwrap_or(0)
+    /// The place among `crate_shelf` of the shelf's game played longest ago (or never), the first offered to make room.
+    fn crate_stalest(&self) -> Option<usize> {
+        let last = |item: Item| self.path_of(item).and_then(|p| self.recents.list.iter().find(|r| r.path == p)).map_or(0, |r| r.last_played);
+        self.crate_shelf().into_iter().enumerate().min_by_key(|&(_, item)| last(item)).map(|(i, _)| i)
     }
 
+    /// `save_shelf` for the app's shelf: false, with a line on the screen, when the card refused it.
+    fn shelf_space_commit(&mut self, next: ShelfSpace) -> bool {
+        let saved = save_shelf(&mut self.shelf_space, next, &self.data_dir, &mut self.toast, &mut self.toast_over_page);
+        if !saved {
+            self.request_redraw();
+        }
+        saved
+    }
+
+    /// `inn` goes onto the shelf, in `out`'s place or a free one: saved first, then the two cases go their way over the
+    /// rows as they were (`Swap`). A swap that isn't on the card is never shown as one.
     pub(crate) fn crate_start(&mut self, inn: PathBuf, out: Option<PathBuf>) {
         self.crate_ui.pick = None;
-        self.crate_ui.swap = Some(Swap { at: pocket_ui::frame_clock::now(), inn, out, shelf_before: self.crate_shelf(), crate_before: self.items.clone() });
+        let shelf_before = self.crate_shelf();
+        let shown: Vec<PathBuf> = shelf_before.iter().filter_map(|i| self.path_of(*i)).collect();
+        let Some(next) = with_game(&self.shelf_space, &inn, out.as_deref(), &shown) else {
+            self.rebuild();
+            return;
+        };
+        if !self.shelf_space_commit(next) {
+            return;
+        }
+        self.crate_ui.swap = Some(Swap { at: pocket_ui::frame_clock::now(), inn, out, shelf_before, crate_before: self.items.clone() });
         if pocket_ui::motion::span(pocket_ui::motion::Kind::Move, crate_scene::SWAP).is_zero() {
             self.crate_finish();
         }
     }
 
-    /// The swap is done: the shelf as it is now, saved, the crate's list again, the game that went in selected.
+    /// The two cases are where they go: the crate's list again, the selection where it was (`rebuild` keeps it within the
+    /// list), so the player goes on browsing from there.
     pub(crate) fn crate_finish(&mut self) {
         let Some(swap) = self.crate_ui.swap.take() else { return };
-        // Shelf space went off on the way: the remembered shelf stays as it was (`crate_without_shelf_space`).
+        self.rebuild();
+        // Shelf space went off on the way (`crate_without_shelf_space`).
         if !self.shelf_space_on() {
-            self.rebuild();
             return;
         }
-        match &swap.out {
-            Some(out) => {
-                self.shelf_space.swap(out, &swap.inn);
-            }
-            None => {
-                self.shelf_space.put(&swap.inn);
-            }
-        }
-        self.shelf_space.save(&self.data_dir);
-        let went = swap.out.clone();
-        self.rebuild();
         self.cabinet.clear_scroll();
-        if let Some(i) = went.and_then(|p| self.item_of_path(&p)).and_then(|it| self.items.iter().position(|x| *x == it)) {
-            self.sel = i;
-            self.prev_sel = i;
-        }
         let name = self.item_of_path(&swap.inn).map(|i| self.crate_title(i)).unwrap_or_default();
         self.toast = Some((format!("{name} is on the shelf now"), Instant::now()));
+        self.toast_over_page = false;
         self.request_redraw();
     }
 
@@ -893,10 +1007,12 @@ impl App {
         let all: Vec<PathBuf> = all.into_iter().map(|a| a.1).collect();
         let on_card: std::collections::HashSet<&PathBuf> = all.iter().collect();
         let order: Vec<PathBuf> = pocket_ui::shelf_space::order(fill, &recent, &favourites, &all).into_iter().filter(|p| on_card.contains(p)).collect();
-        self.shelf_space.forget_missing(|p| on_card.contains(&p.to_path_buf()));
-        self.shelf_space.switch_on(n, order);
-        self.shelf_space.save(&self.data_dir);
-        self.shelf_space_changed(true);
+        let mut next = self.shelf_space.clone();
+        next.forget_missing(|p| on_card.contains(&p.to_path_buf()));
+        next.switch_on(n, order);
+        if self.shelf_space_commit(next) {
+            self.shelf_space_changed(true);
+        }
     }
 
     /// Home's rows, the systems' rows and the crate after the shelf changed.
@@ -932,9 +1048,11 @@ impl App {
         let next = steps[if forward { (at + 1) % steps.len() } else { (at + steps.len() - 1) % steps.len() }];
         match (self.shelf_space.limit, next) {
             (_, None) => {
-                self.shelf_space.switch_off();
-                self.shelf_space.save(&self.data_dir);
-                self.shelf_space_changed(true);
+                let mut next = self.shelf_space.clone();
+                next.switch_off();
+                if self.shelf_space_commit(next) {
+                    self.shelf_space_changed(true);
+                }
             }
             (None, Some(n)) => {
                 self.leave = Some(pocket_ui::rescue::Dialog { sel: 1, ..pocket_ui::rescue::Dialog::new(pocket_ui::rescue::DialogKind::ShelfSpace(n)) });
@@ -945,26 +1063,83 @@ impl App {
         self.save_settings();
     }
 
-    /// The game card's "Into the crate" row: only while Shelf space is on and the game stands on the shelf.
+    /// The game card's Shelf space row: "Into the crate" while the game stands on the shelf, or "Put on shelf" while
+    /// it waits in the crate (only for local catalog games, never non-local server entries).
     pub(crate) fn card_crate_row(&self, path: &std::path::Path) -> Option<pocket_ui::game_card_model::CuratorRow> {
-        (self.shelf_space.on() && self.shelf_space.shelf.iter().any(|p| p == path)).then(|| pocket_ui::game_card_model::CuratorRow {
-            kind: pocket_ui::game_card_model::RowKind::Crate,
-            title: "Into the crate".into(),
-            line: "Off the shelf, its place free for another game".into(),
-        })
+        if !self.shelf_space.on() {
+            return None;
+        }
+        let local = self.item_of_path(path).is_some();
+        let has_on_screen_shelf = local && !self.shelf_space.on_shelf(path) && self.shelf_space.free() == 0 && self.crate_stalest().is_some();
+        card_crate_row_for(&self.shelf_space, local, path, has_on_screen_shelf)
     }
 
-    /// A on "Into the crate": the game goes into the crate, its place on the shelf is free; the card closes.
-    pub(crate) fn card_into_crate(&mut self) {
-        let Some(path) = self.card.as_ref().map(|o| o.path.clone()) else { return };
-        if !self.shelf_space.put_away(&path) {
+    /// A on the game card's `RowKind::Crate` row: takes an on-shelf game into the crate, puts a crate game onto a free
+    /// spot, or opens the crate's swap picker when the shelf is full.
+    pub(crate) fn card_crate_action(&mut self) {
+        if !self.shelf_space.on() {
             return;
         }
-        self.shelf_space.save(&self.data_dir);
-        let name = self.item_of_path(&path).map(|i| self.crate_title(i)).unwrap_or_default();
-        self.card = None;
-        self.shelf_space_changed(false);
-        self.toast = Some((format!("{name} is in the crate now"), Instant::now()));
+        let Some(path) = self.card.as_ref().map(|o| o.path.clone()) else { return };
+        let Some(item) = self.item_of_path(&path) else { return };
+        let stalest = (self.shelf_space.on() && !self.shelf_space.on_shelf(&path) && self.shelf_space.free() == 0)
+            .then(|| self.crate_stalest())
+            .flatten();
+        match card_crate_plan(&self.shelf_space, true, &path, stalest) {
+            None => {}
+            Some(CardCratePlan::PutAway) => {
+                let mut next = self.shelf_space.clone();
+                if !next.put_away(&path) || !self.shelf_space_commit(next) {
+                    return;
+                }
+                let name = self.crate_title(item);
+                self.card = None;
+                self.shelf_space_changed(false);
+                self.toast = Some((format!("{name} is in the crate now"), Instant::now()));
+                self.toast_over_page = false;
+            }
+            Some(CardCratePlan::PutFree) => {
+                let shown: Vec<PathBuf> = self.crate_shelf().into_iter().filter_map(|i| self.path_of(i)).collect();
+                let Some(next) = with_game(&self.shelf_space, &path, None, &shown) else {
+                    return;
+                };
+                if !self.shelf_space_commit(next) {
+                    return;
+                }
+                let name = self.crate_title(item);
+                self.card = None;
+                self.shelf_space_changed(false);
+                self.toast = Some((format!("{name} is on the shelf now"), Instant::now()));
+                self.toast_over_page = false;
+            }
+            Some(CardCratePlan::SwapPick(sel)) => {
+                // Clear overlays above Screen::Crate so the swap picker is immediately visible and interactive.
+                self.card = None;
+                self.console = None;
+                self.series.page = None;
+                if self.find.is_open() {
+                    self.close_search();
+                }
+                self.switcher = None;
+                self.curator.page = None;
+                self.home_item = Some(Item::Crate);
+                self.screen = Screen::Crate;
+                self.rebuild();
+                if let Some(at) = self.items.iter().position(|i| *i == item) {
+                    self.sel = at;
+                    self.prev_sel = at;
+                    self.moved_at = Instant::now() - Duration::from_secs(2);
+                }
+                self.crate_ui.pick = Some(Pick { inn: path, sel, moved_at: pocket_ui::frame_clock::now() });
+                self.cabinet.clear_scroll();
+                self.request_redraw();
+            }
+        }
+    }
+
+    /// Kept for `app_curator::curator_card_row`: delegates to [`Self::card_crate_action`].
+    pub(crate) fn card_into_crate(&mut self) {
+        self.card_crate_action();
     }
 
     /// The crate's hints: A takes the game out (or, picking, swaps), B goes back (or stops picking), X its card.
@@ -984,18 +1159,23 @@ impl App {
         out
     }
 
-    /// `--snapshot crate:<row>[:pick:<k>|:swap:<k>:<ms>|:home|:ask|:clip:<k>|:rests|:boxes|:cost]`: the crate in the Shelf look on the snapshot's
+    /// `--snapshot crate:<row>[:pick:<k>|:swap:<k>:<ms>|:home|:ask|:clip:<k>|:rests|:boxes|:cost|:press:<buttons>]`: the crate in the Shelf look on the snapshot's
     /// library, with Shelf space on (`POCKETUI_SNAPSHOT_SHELF_SPACE`, 10 places when not given), game `<row>` of the crate
     /// selected; `pick:<k>`: making room, the shelf's game `<k>` picked; `swap:<k>:<ms>`: `<ms>` into the swap with it
     /// (`<k>` = `free`: onto a free place); `home`: Home with the Crate row selected; `ask`: the question of switching it on; `clip:<k>`: the whole way as 60 frames a second into `<out>.rgb` (raw `bgr0`);
     /// `rests`: the physics check of every selection, every pick and swaps at twenty moments each (`scene_check`);
     /// `boxes`: every selection at rest, the boxes painted and the ones the view's edge cuts (`crate_boxes`);
-    /// `cost`: the spines a frame asks for and its CPU time, at rest, picking and swapping (`crate_cost`).
+    /// `cost`: the spines a frame asks for and its CPU time, at rest, picking and swapping (`crate_cost`);
+    /// `press:<buttons>`: buttons pressed one after the other, what each did in words (`crate_presses`).
     pub(crate) fn crate_snapshot(&mut self, rest: &str, w: u32, h: u32, out: &str) {
         self.shelf_snapshot(":shelf");
         // `POCKETUI_SNAPSHOT_SHELF_SPACE`: the places (10 when not given), filled with the games played last.
         let n = std::env::var("POCKETUI_SNAPSHOT_SHELF_SPACE").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
-        self.shelf_space_fill(n, pocket_ui::shelf_space::Fill::Recent);
+        let press = rest.split(':').nth(1) == Some("press");
+        // Buttons are pressed on the library's own shelf, with any game on it that the card has lost.
+        if !press || !self.shelf_space_on() {
+            self.shelf_space_fill(n, pocket_ui::shelf_space::Fill::Recent);
+        }
         self.cabinet.inline = true;
         self.screen = super::Screen::Crate;
         self.rebuild();
@@ -1047,6 +1227,7 @@ impl App {
             Some("rests") => return self.crate_rests(w, h),
             Some("boxes") => return self.crate_boxes(w, h),
             Some("cost") => return self.crate_cost(w, h),
+            Some("press") => return self.crate_presses(parts.get(2).copied().unwrap_or("")),
             _ => {}
         }
         let mut c = super::snap_canvas(&mut buf, w, h);
@@ -1055,6 +1236,37 @@ impl App {
         self.paint_leave(&mut c);
         super::write_png(&buf, w, h, out);
         pocket_ui::frame_clock::thaw();
+    }
+
+    /// `crate:<row>:press:<button>,…`: each button pressed as a player's is (`press`), then one line: `crate press <button>
+    /// sel=<i> of=<games> pick=<place on the shelf, or -> way=<0|1> game=<selected> toast=<line, or ->`. `land`: the two
+    /// cases are where they go. `refuse`: from here on nothing can be written into the data folder.
+    fn crate_presses(&mut self, buttons: &str) {
+        for name in buttons.split(',') {
+            match name {
+                "l1" => self.press(Button::L1),
+                "r1" => self.press(Button::R1),
+                "repeat-l1" => self.repeat_step(Button::L1),
+                "repeat-r1" => self.repeat_step(Button::R1),
+                "left" => self.press(Button::Left),
+                "right" => self.press(Button::Right),
+                "a" => self.press(CONFIRM),
+                "b" => self.press(CANCEL),
+                "land" => self.crate_finish(),
+                // A folder inside a file.
+                "refuse" => self.data_dir = self.data_dir.join("settings.json"),
+                _ => panic!("crate press: no button {name:?}"),
+            }
+            println!(
+                "crate press {name} sel={} of={} pick={} way={} game={} toast={}",
+                self.sel,
+                self.items.len(),
+                self.crate_ui.pick.as_ref().map_or("-".into(), |p| p.sel.to_string()),
+                u8::from(self.crate_ui.swap.is_some()),
+                self.items.get(self.sel).map(|i| self.crate_title(*i)).unwrap_or_default(),
+                self.toast.as_ref().map_or("-", |t| t.0.as_str()),
+            );
+        }
     }
 
     /// The clip: the crate, two moves to the right, A, the shelf's stalest game picked, one to the right, A, the swap,
@@ -1359,6 +1571,117 @@ mod big_card_tests {
 }
 
 #[cfg(test)]
+mod swap_tests {
+    use super::*;
+
+    /// Three consoles of 7, 1 and 12 games: L1/R1 go from console to console, however many games a box has.
+    #[test]
+    fn l1_and_r1_go_through_the_crate_console_by_console() {
+        let items: Vec<Item> = [(0, 7), (2, 1), (5, 12)].iter().flat_map(|&(s, n)| (0..n).map(move |g| Item::Game(s, g))).collect();
+        let walk = |mut at: usize, forward: bool, n: usize| -> Vec<usize> {
+            (0..n)
+                .map(|_| {
+                    at = console_jump(&items, at, forward);
+                    at
+                })
+                .collect()
+        };
+        assert_eq!(walk(3, true, 4), [7, 8, 8, 8], "R1: each next console's first game, and the last console stays");
+        assert_eq!(console_jump(&items, 13, true), 13, "no console after the last: the selection stays");
+        assert_eq!(walk(13, false, 5), [8, 7, 0, 0, 0], "L1: this console's first game, then each previous console's");
+        assert_eq!((console_jump(&[], 0, true), console_jump(&[], 0, false)), (0, 0), "an empty crate");
+    }
+
+    fn p(s: &str) -> PathBuf {
+        PathBuf::from(format!("/roms/{s}"))
+    }
+
+    /// Settings → Games → Shelf space switched off while the card can't be written: it stays on, and the line that says so
+    /// shows over the Settings page. Written, it is off without a line.
+    #[test]
+    fn a_setting_the_card_refuses_is_told_over_settings_and_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a file");
+        std::fs::write(&file, "x").unwrap();
+        let mut space = ShelfSpace::default();
+        space.switch_on(10, [p("a")]);
+        let mut off = space.clone();
+        off.switch_off();
+
+        let (mut toast, mut over_page) = (None, false);
+        assert!(!save_shelf(&mut space, off.clone(), &file, &mut toast, &mut over_page), "a file is no data folder");
+        assert!(over_page, "the line must show over Settings");
+        assert_eq!(toast.map(|t| t.0).as_deref(), Some(NOT_SAVED));
+        assert_eq!(space.limit, Some(10), "the setting stays as it was");
+
+        let (mut toast, mut over_page) = (None, false);
+        assert!(save_shelf(&mut space, off, dir.path(), &mut toast, &mut over_page));
+        assert!(toast.is_none() && !over_page && space.limit.is_none());
+    }
+
+    #[test]
+    fn a_game_takes_the_picked_ones_place_or_a_free_one_or_nothing_changes() {
+        let mut space = ShelfSpace::default();
+        space.switch_on(3, [p("lost"), p("a"), p("b")]);
+        let shown = [p("a"), p("b")];
+        assert_eq!(with_game(&space, &p("x"), Some(&p("b")), &shown).unwrap().shelf, [p("lost"), p("a"), p("x")]);
+        assert!(with_game(&space, &p("x"), Some(&p("gone")), &shown).is_none(), "the picked game left the shelf meanwhile");
+        assert!(with_game(&space, &p("a"), Some(&p("b")), &shown).is_none(), "it is on the shelf already");
+        assert_eq!(with_game(&space, &p("x"), None, &shown).unwrap().shelf, [p("a"), p("b"), p("x")], "a lost game's place is free");
+        assert!(with_game(&space, &p("x"), None, &[p("lost"), p("a"), p("b")]).is_none(), "a full shelf has no place without a pick");
+    }
+
+    /// Game card's Shelf space row (`RowKind::Crate`): hidden when off or for non-local server games; shows
+    /// "Into the crate" for on-shelf games and "Put on shelf" for local crate games, choosing a free spot directly or
+    /// the deliberate swap picker (`SwapPick`) when the shelf is full.
+    #[test]
+    fn card_put_on_shelf_handles_local_free_full_and_non_local_games() {
+        let off = ShelfSpace::default();
+        assert!(card_crate_row_for(&off, true, &p("a"), false).is_none(), "off: no row");
+        assert_eq!(card_crate_plan(&off, true, &p("a"), None), None);
+
+        let mut space = ShelfSpace::default();
+        space.switch_on(2, [p("a"), p("b")]);
+        // Non-local (e.g. RomM OffShelf) games never offer Put on shelf.
+        assert!(card_crate_row_for(&space, false, &p("romm-only"), true).is_none());
+        assert_eq!(card_crate_plan(&space, false, &p("romm-only"), Some(0)), None);
+
+        // Local game already on the shelf: Into the crate.
+        let on_row = card_crate_row_for(&space, true, &p("a"), true).expect("on-shelf row");
+        assert_eq!(on_row.kind, pocket_ui::game_card_model::RowKind::Crate);
+        assert_eq!(on_row.title, "Into the crate");
+        assert_eq!(card_crate_plan(&space, true, &p("a"), Some(0)), Some(CardCratePlan::PutAway));
+
+        // Local crate game with a full shelf: Put on shelf opens deliberate swap picker on stalest shelf game.
+        let full_row = card_crate_row_for(&space, true, &p("c"), true).expect("full-shelf row");
+        assert_eq!(full_row.kind, pocket_ui::game_card_model::RowKind::Crate);
+        assert_eq!(full_row.title, "Put on shelf");
+        assert_eq!(full_row.line, "Shelf is full · open Crate to swap it in");
+        assert_eq!(card_crate_plan(&space, true, &p("c"), Some(1)), Some(CardCratePlan::SwapPick(1)));
+
+        // Full limit, but every shelf path is missing from the card (`stalest == None`): puts straight on a free spot.
+        let missing_row = card_crate_row_for(&space, true, &p("c"), false).expect("missing-shelf row");
+        assert_eq!(missing_row.title, "Put on shelf");
+        assert_eq!(missing_row.line, "Take it out of the crate onto a free spot");
+        assert_eq!(card_crate_plan(&space, true, &p("c"), None), Some(CardCratePlan::PutFree));
+
+        // Local crate game with a free spot: Put on shelf goes straight onto the shelf and saves atomically.
+        assert!(space.put_away(&p("b")));
+        let free_row = card_crate_row_for(&space, true, &p("c"), false).expect("free-spot row");
+        assert_eq!(free_row.title, "Put on shelf");
+        assert_eq!(free_row.line, "Take it out of the crate onto a free spot");
+        assert_eq!(card_crate_plan(&space, true, &p("c"), None), Some(CardCratePlan::PutFree));
+
+        let dir = tempfile::tempdir().unwrap();
+        let next = with_game(&space, &p("c"), None, &[p("a")]).expect("free spot accepts c");
+        let (mut toast, mut over_page) = (None, false);
+        assert!(save_shelf(&mut space, next, dir.path(), &mut toast, &mut over_page));
+        assert!(space.on_shelf(&p("c")) && space.free() == 0);
+        assert_eq!(ShelfSpace::load(dir.path()), space);
+    }
+}
+
+#[cfg(test)]
 mod row_fit_tests {
     use super::*;
     use pocket_ui::media::Medium;
@@ -1387,7 +1710,7 @@ mod row_fit_tests {
             for system in systems {
                 let m = Medium::of(system);
                 let spine = media::spine_with(&mut text, m, k, look, "Made-up Quest", 24.0);
-                let ajar = media::ajar_spine(&mut text, spine, system, std::path::Path::new("/roms/Game (USA).rom"), g, look);
+                let ajar = media::ajar_spine(&mut text, spine, media::game_in(system, std::path::Path::new("/roms/Game (USA).rom")), g, look);
                 assert_eq!((ajar.w, ajar.h), { let c = case_at(m, true, g); (c.w, c.h) }, "{system} ({m:?}) open at {g}");
             }
         }

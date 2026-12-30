@@ -5,9 +5,11 @@
 //! back through the same function. Nothing runs at a normal start: one comparison of two version strings, after
 //! the first frame.
 
+use pocket_ui::curator::prefs::Prefs;
 use pocket_ui::features::{self, Cards, Mode, Out, Switches};
 use pocket_ui::gfx::Canvas;
 use pocket_ui::leds::{self, Job};
+use pocket_ui::over_game::Level;
 use pocket_ui::pad::Button;
 use pocket_ui::update;
 use pocket_ui::update_tour::UpdateTour;
@@ -113,21 +115,49 @@ impl App {
             self.frames = s.frames;
             settings = true;
         }
-        // The Pixel Path level only where the switches keep the pause menu's Pixel Path (`over_game::Level::offered`).
-        let over_game = s.over_game.offered(s.curator.pixel_path);
+        // The cards know the switches from when they opened, and none of them has a shelf: the shelves are the Pocket's as
+        // they are now, also after a browser or another Pocket changed them meanwhile.
+        let mut curator = Prefs { shelves: self.curator.prefs.shelves.clone(), ..s.curator.clone() };
+        curator.curator_stays();
+        let mut refused = false;
+        if curator != self.curator.prefs {
+            match self.curator.prefs.edit(&self.data_dir, |p| *p = curator) {
+                Ok(()) => {
+                    // The pause menu reads the flag, not the file (`app_pixel_path.rs`).
+                    self.pixel_path = self.curator.prefs.pixel_path;
+                    self.curator_counts();
+                    self.rebuild();
+                }
+                Err(e) => {
+                    eprintln!("curator: not saved: {e}");
+                    pocket_ui::ui_sound::refuse();
+                    refused = true;
+                }
+            }
+        }
+        // The Pixel Path level only where the switches keep the pause menu's Pixel Path (`over_game::Level::offered`); when the
+        // card refused those, a Pixel Path level asked for with them changes nothing either.
+        let over_game = match s.over_game {
+            Level::PixelPath if refused => self.over_game,
+            level => level.offered(self.curator.prefs.pixel_path),
+        };
         if over_game != self.over_game {
             self.over_game = over_game;
             settings = true;
         }
-        if s.curator != self.curator.prefs {
-            self.curator.prefs = s.curator.clone();
-            if !self.curator.prefs.save(&self.data_dir) {
-                pocket_ui::ui_sound::refuse();
+        if refused {
+            // The cards still open show what is saved, and their next change doesn't bring the refused one along.
+            let (curator, over_game) = (self.curator.prefs.clone(), self.over_game);
+            let back = |open: &mut Switches| (open.curator, open.over_game) = (curator.clone(), over_game);
+            if let Some(cards) = self.tour.cards.as_mut() {
+                cards.correct(back);
             }
-            // The pause menu reads the flag, not the file (`app_pixel_path.rs`).
-            self.pixel_path = self.curator.prefs.pixel_path;
-            self.curator_counts();
-            self.rebuild();
+            if let Some(tour) = self.tour.update.as_mut() {
+                back(&mut tour.switches);
+            }
+            if let Some(setup) = self.setup.as_mut() {
+                setup.correct_switches(back);
+            }
         }
         if s.sound != self.sound {
             self.sound = s.sound;

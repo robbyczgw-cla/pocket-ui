@@ -1,0 +1,29 @@
+{
+ "schema": "pocket-ui-addons/1",
+ "serial": 7,
+ "revoked": [
+  "53d8fcb272ada65f9b6de1760ea80d8016d26864643d54a3b8c66dbccf36379e"
+ ],
+ "addons": [
+  {
+   "id": "pocket-media",
+   "version": "1.0.0",
+   "min_app": "1.1.0",
+   "engine_abi": 1,
+   "packages": [
+    {
+     "target": "linux-aarch64-glibc2.17",
+     "hosts": [
+      "baseos"
+     ],
+     "size": 2000000,
+     "sha256": "bc4a71180870f7945155fbb02f4b0a2e3faa2a62d6d31b7039013055ed19869a",
+     "payload": 4889587,
+     "manifest_sha256": "c0f951a75b266af8b436f6d91794c922a56c34f7e9b522276399aeb3cc36aaa9",
+     "source_size": 12915079,
+     "source_sha256": "18eb52007ce69224013ab154d16ceca28b4b0a4e5ca9b567fcfa5e0621c0608e"
+    }
+   ]
+  }
+ ]
+}

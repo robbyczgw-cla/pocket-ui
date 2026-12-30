@@ -9,7 +9,7 @@
 //!   the view read the folder document by document. Its games then stand under `<data>/picked/<folder>/<system>/…` as small
 //!   placeholder files, each in its system's folder as the Mobile view sorted it (`document_library::system`: the nearest
 //!   folder named for a system, else the picked folder's name, else the file type), the disc sheets and `gamelist.xml` with
-//!   their text, a known BIOS file as big as it is but taking no room. The shelf, the search and every list read them as any
+//!   their text, a known BIOS file as big as Android lists it but taking no room. The shelf, the search and every list read them as any
 //!   folder; a game started from there goes to the player as its document (`document`), as the Mobile view started it. A
 //!   folder read through Android stays so while the view can't read it by path, so its games keep their place.
 //!
@@ -22,6 +22,9 @@ use serde::{Deserialize, Serialize};
 
 /// The placeholders' folder, under the view's data folder.
 pub const DIR: &str = "picked";
+/// A BIOS placeholder is never longer (every known BIOS is far smaller, so it still has a wrong size): a file system may
+/// refuse the length of a huge file of that name.
+const MAX_BIOS_PLACEHOLDER: u64 = 64 << 20;
 /// What the view keeps about the picked folders, in its data folder.
 pub const INDEX: &str = "picked.json";
 
@@ -183,7 +186,8 @@ fn inside(folder: &str, id: &str) -> bool {
 /// beside them, in a folder of another name). Otherwise, or past a few thousand entries, the folder is read through
 /// Android, which sorts every game as the Mobile view did (`placement`).
 pub fn games_root(dir: &Path) -> bool {
-    if dir.to_string_lossy().contains(['&', '<', '>', '"']) {
+    // A picked `bios` folder is no games folder: the BIOS is looked for in a games folder's `bios`, which its placeholders have.
+    if dir.to_string_lossy().contains(['&', '<', '>', '"']) || dir.file_name().is_some_and(|n| is_bios(&n.to_string_lossy())) {
         return false;
     }
     let Ok(entries) = std::fs::read_dir(dir) else { return false };
@@ -362,8 +366,14 @@ pub fn mode(data: &Path, index: &Index, tree: &str, readable_root: impl Fn(&Path
     }
 }
 
+/// A folder named for the BIOS files, in any case.
+fn is_bios(name: &str) -> bool {
+    name.eq_ignore_ascii_case("bios")
+}
+
 /// Where a document of a picked folder stands among the placeholders: `<system>/<path below the system's folder>` (at most
-/// one folder below it, as the shelf reads a system's folder), `bios/<…>` for the BIOS. None for a file that is no game
+/// one folder below it, as the shelf reads a system's folder), `bios/<…>` for the BIOS (a folder named `bios`, or the picked
+/// folder itself when that is its name). None for a file that is no game
 /// of a known system (pictures, films, notes, a gamelist outside a system's folder, a hidden file).
 fn placement(relative: &str, root_name: &str) -> Option<String> {
     let parts: Vec<&str> = relative.split('/').collect();
@@ -373,9 +383,10 @@ fn placement(relative: &str, root_name: &str) -> Option<String> {
     let (dirs, file) = parts.split_at(parts.len() - 1);
     let file = file[0];
     let ext = crate::document_library::game_type(file);
-    if let Some(b) = dirs.iter().rposition(|d| d.eq_ignore_ascii_case("bios")) {
-        let rest = &parts[b + 1..];
-        return Some(format!("bios/{}", below(rest)));
+    // Before any system: a picked `bios` folder's `dc` is Dreamcast's BIOS folder, not its games.
+    let below_bios = dirs.iter().rposition(|d| d.eq_ignore_ascii_case("bios")).map(|b| b + 1).or_else(|| is_bios(root_name).then_some(0));
+    if let Some(first) = below_bios {
+        return Some(format!("bios/{}", below(&parts[first..])));
     }
     let named = dirs.iter().rposition(|d| crate::document_library::system(d).is_some());
     let (system, rest): (&str, &[&str]) = match named {
@@ -495,8 +506,10 @@ pub fn sync(data: &Path, index: &mut Index, tree: &str, documents: &[crate::docu
     let mut changed = false;
     let mut files = BTreeMap::new();
     let mut placed_of: HashMap<&str, String> = HashMap::new();
-    let place = places(documents, &root_name);
-    for d in documents {
+    // Films and music get no placeholder, else `Videos/psx/Disc.cue` would stand on the PlayStation's shelf.
+    let games: Vec<crate::document_library::Document> = documents.iter().filter(|d| !d.is_media()).cloned().collect();
+    let place = places(&games, &root_name);
+    for d in &games {
         let Some(at) = place.get(d.relative.as_str()).cloned() else { continue };
         // One place for two (a system's folder named twice, "gba" and "GBA", only on a case-sensitive card): the first keeps it.
         if files.contains_key(&at) {
@@ -504,8 +517,9 @@ pub fn sync(data: &Path, index: &mut Index, tree: &str, documents: &[crate::docu
         }
         let path = root.join(&at);
         let text = d.sheet.as_bytes();
-        // A BIOS file the view knows stands as big as it is (sparse: no room on the device), so the BIOS checks count it.
-        let bios_size = at.starts_with("bios/").then(|| crate::document_library::bios_file(d.relative.rsplit('/').next().unwrap_or_default()).map(|(_, _, size)| size as u64)).flatten();
+        // A BIOS file the view knows stands as big as Android lists it (sparse: no room on the device), so a file of a wrong
+        // size counts as one in the BIOS checks too; as big as it should be while Android doesn't say (the copy checks it).
+        let bios_size = at.starts_with("bios/").then(|| crate::document_library::bios_file(d.relative.rsplit('/').next().unwrap_or_default())).flatten().map(|(_, _, size)| u64::try_from(d.size).map_or(size as u64, |listed| listed.min(MAX_BIOS_PLACEHOLDER)));
         let want_len = bios_size.unwrap_or(text.len() as u64);
         let same = match std::fs::metadata(&path) {
             Ok(m) if m.is_file() && m.len() == want_len => bios_size.is_some() || std::fs::read(&path).is_ok_and(|b| b == text),
@@ -536,7 +550,7 @@ pub fn sync(data: &Path, index: &mut Index, tree: &str, documents: &[crate::docu
         files.insert(at, Doc { uri: d.uri.clone(), id: d.id.clone(), relative: d.relative.clone(), size: d.size });
     }
     changed |= prune(&root, &root, &files)?;
-    let parts = crate::document_library::scan(documents.to_vec())
+    let parts = crate::document_library::scan(games.clone())
         .into_iter()
         .filter(|g| !g.parts.is_empty())
         .filter_map(|g| Some((placed_of.get(g.relative.as_str())?.clone(), g.parts.iter().map(|p| (p.uri.clone(), p.name.clone())).collect())))
@@ -692,8 +706,9 @@ pub fn upgradeable_folders_with(
 }
 
 /// Upgrades eligible document-backed folders to direct path mode once All files access is granted, migrating matching
-/// keys in `favorites.json`, `recents.json`, and `library.json` atomically before flipping `picked.json` and removing
-/// placeholders. Any I/O error leaves the folder in document mode so no player data is silently lost.
+/// keys in `favorites.json`, `recents.json`, `library.json`, and `shelf_space.json` atomically before flipping
+/// `picked.json` and removing placeholders. Any I/O error leaves the folder in document mode so no player data is
+/// silently lost.
 pub fn upgrade_folders(data: &Path, trees: &[String]) -> bool {
     upgrade_folders_with(data, trees, real_path, games_root)
 }
@@ -703,6 +718,18 @@ pub fn upgrade_folders_with(
     trees: &[String],
     real_of: impl Fn(&str) -> Option<PathBuf>,
     readable_root: impl Fn(&Path) -> bool,
+) -> bool {
+    upgrade_folders_inner(data, trees, real_of, readable_root, |data, remap| {
+        crate::shelf_space::ShelfSpace::load(data).remap_paths(data, remap)
+    })
+}
+
+fn upgrade_folders_inner(
+    data: &Path,
+    trees: &[String],
+    real_of: impl Fn(&str) -> Option<PathBuf>,
+    readable_root: impl Fn(&Path) -> bool,
+    mut remap_shelf: impl FnMut(&Path, &HashMap<PathBuf, PathBuf>) -> std::io::Result<bool>,
 ) -> bool {
     if trees.is_empty() {
         return false;
@@ -734,6 +761,10 @@ pub fn upgrade_folders_with(
             let mut meta = crate::library_meta::LibraryMeta::load(data);
             if let Err(e) = meta.remap_paths(&remap) {
                 eprintln!("picked upgrade: library not migrated: {e}");
+                continue;
+            }
+            if let Err(e) = remap_shelf(data, &remap) {
+                eprintln!("picked upgrade: shelf space not migrated: {e}");
                 continue;
             }
         }
@@ -846,6 +877,39 @@ mod tests {
         assert!(mirror_root(Path::new("/d"), "primary:Games & ROMs").to_str().unwrap().chars().all(|c| c != '&' && c != ' '), "no XML marks in the system list");
     }
 
+    /// Films and music in a folder read through Android stand on no console's shelf, also when an earlier listing had put
+    /// them there. `gba/Music` is the console's.
+    #[test]
+    fn films_and_music_get_no_placeholder() {
+        let dir = TestDir::new("picked-media");
+        let data = dir.join("data");
+        let cue = "FILE \"Disc.bin\" BINARY";
+        let film = [doc("Videos/psx/Disc.cue", cue), doc("Videos/psx/Disc.bin", ""), doc("Videos/gba/x.gba", ""), doc("Music/snes/y.sfc", "")];
+        let games = [doc("psx/Game.cue", "FILE \"Game.bin\" BINARY"), doc("psx/Game.bin", ""), doc("gba/Music/Song Maker.gba", "")];
+        let mut index = Index::default();
+        let mirror = mirror_root(&data, "primary:ROMs");
+        std::fs::create_dir_all(mirror.join("psx")).unwrap();
+        std::fs::write(mirror.join("psx/Disc.cue"), cue).unwrap();
+        let all: Vec<Document> = film.iter().chain(&games).cloned().collect();
+        assert!(sync(&data, &mut index, TREE, &all).unwrap());
+        let placed: Vec<&str> = index.folders[0].files.keys().map(String::as_str).collect();
+        assert_eq!(placed, ["gba/Music/Song Maker.gba", "psx/Game.bin", "psx/Game.cue"]);
+        assert!(!mirror.join("psx/Disc.cue").exists(), "the earlier listing's placeholder goes");
+        assert_eq!(index.folders[0].parts.keys().collect::<Vec<_>>(), ["psx/Game.cue"]);
+    }
+
+    /// The console's own folder chosen: a disc in its `Music` keeps its tracks.
+    #[test]
+    fn a_chosen_console_folder_keeps_the_tracks_of_a_disc_in_its_music() {
+        let dir = TestDir::new("picked-own-music");
+        let (data, mut index) = (dir.join("data"), Index::default());
+        let (tree, id) = ("content://com.android.externalstorage.documents/tree/primary%3AROMs%2Fpsx", "primary:ROMs/psx");
+        let own = [doc_in(id, "Music/Game.cue", "FILE \"Track.bin\" BINARY"), doc_in(id, "Music/Track.bin", "")];
+        sync(&data, &mut index, tree, &own).unwrap();
+        let (_, _, parts, _) = document(&data, &index, &mirror_root(&data, id).join("psx/Music/Game.cue")).expect("the game is on the shelf");
+        assert_eq!(parts, [(own[1].uri.clone(), "Track.bin".to_string())], "its track is copied beside it at the start");
+    }
+
     /// A ROMs folder the view can read is read where it is; without access, or a folder that is no ROMs folder (one system's
     /// folder, games loose in Download), through Android, and so it stays while the view can't read it as before. A folder read
     /// by path that the view can't read any more is read through Android. Another app's storage is refused.
@@ -878,6 +942,8 @@ mod tests {
         assert_ne!(placement("gba/A/USA/Game.gba", "ROMs"), placement("gba/A \u{2215} USA/Game.gba", "ROMs"), "unambiguous");
         assert_ne!(placement("gba/A/USA/Game.gba", "ROMs"), placement("gba/B/USA/Game.gba", "ROMs"));
         assert_eq!(placement("bios/dc/dc_boot.bin", "ROMs").as_deref(), Some("bios/dc/dc_boot.bin"));
+        assert_eq!(placement("dc/dc_boot.bin", "BIOS").as_deref(), Some("bios/dc/dc_boot.bin"), "the bios folder picked itself: dc is no system there");
+        assert_eq!(placement("us_scd1_9210.bin", "bios").as_deref(), Some("bios/us_scd1_9210.bin"));
         assert_eq!(placement("gba/media/Golden Sun.png", "ROMs"), None, "no picture placeholders");
         assert_eq!(placement("notes.txt", "Download"), None);
         assert_eq!(placement("gba/.hidden.gba", "ROMs"), None);
@@ -934,7 +1000,7 @@ mod tests {
             doc("psx/Game.cue", cue),
             doc("psx/Game (Track 1).bin", ""),
             doc("gba/media/Ace Combat.png", ""),
-            doc("bios/scph5501.bin", ""),
+            Document { size: 512 << 10, ..doc("bios/scph5501.bin", "") },
         ];
         assert!(sync(&data, &mut index, TREE, &list).unwrap());
         let root = mirror_root(&data, "primary:ROMs");
@@ -989,12 +1055,42 @@ mod tests {
             d
         };
         assert!(games_root(&make("gr-ok", &["gba/Golden Sun.gba", "psx/FF7/FF7.cue", "bios/scph5501.bin", "notes.txt"])));
+        assert!(!games_root(&make("gr-bios-in", &["BIOS/fds/disksys.rom"]).join("BIOS")), "a bios folder is no games folder");
         assert!(!games_root(&make("gr-loose", &["gba/Golden Sun.gba", "Tetris.gb"])), "a loose game");
         assert!(!games_root(&make("gr-deep", &["gba/A/USA/Game.gba"])), "two folders below the system's");
         assert!(!games_root(&make("gr-other", &["gba/x.gba", "Nintendo/SNES/Game.sfc"])), "in a folder of another name");
         assert!(!games_root(&make("gr-alias", &["Game Boy Advance/x.gba"])), "an alias name");
         assert!(!games_root(&make("gr-none", &["Download/x.txt"])), "no system's folder");
         assert!(!games_root(&make("gr-underscore", &["gba/_Japan/Game.gba"])), "a folder the shelf skips");
+    }
+
+    /// The `bios` folder itself picked: before, `dc` in it became Dreamcast's games folder and the other files stood nowhere
+    /// the player looks. Only a `bios` folder inside a picked one was tested. Each file it takes is handed over as its document.
+    #[test]
+    fn a_picked_bios_folder_reaches_the_player() {
+        let data = TestDir::new("picked-bios");
+        let (tree, id) = ("content://com.android.externalstorage.documents/tree/primary%3AEmu%2FBIOS", "primary:Emu/BIOS");
+        let file = |relative: &str, size: i64| Document { size, ..doc_in(id, relative, "") };
+        let list = [file("US_SCD1_9210.BIN", 128 << 10), file("dc/dc_boot.bin", 2 << 20), file("dc/dc_flash.bin", 128 << 10), file("scph5501.bin", -1),
+            // Of a wrong size: too short, empty, far too long for some file systems.
+            file("saturn_bios.bin", 1000), file("sega_101.bin", 0), file("mpr-17933.bin", i64::MAX), file("bios_CD_U.bin", 1000)];
+        let mut index = Index::default();
+        sync(&data, &mut index, tree, &list).unwrap();
+        let roots = roots(&data, &index);
+        let given = |system: &str| {
+            let mut out: Vec<(String, String)> = super::super::bios_files(system, &roots).into_iter().map(|(file, name)| (name, document(&data, &index, &file).expect("its document").1)).collect();
+            out.sort();
+            out
+        };
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(given("segacd"), [pair("bios_CD_U.bin", "US_SCD1_9210.BIN")], "the right one, not the short one of the player's name");
+        assert_eq!(given("dreamcast"), [pair("dc/dc_boot.bin", "dc/dc_boot.bin"), pair("dc/dc_flash.bin", "dc/dc_flash.bin")]);
+        assert_eq!(given("psx"), [pair("scph5501.bin", "scph5501.bin")], "Android didn't say its size: the copy checks it");
+        assert_eq!(given("saturn"), [], "no file of a wrong size");
+        assert!(!sync(&data, &mut index, tree, &list).unwrap(), "the same listing changes nothing");
+        // The short file is replaced by a whole one: the next listing has it.
+        sync(&data, &mut index, tree, &[file("saturn_bios.bin", 512 << 10)]).unwrap();
+        assert_eq!(super::super::bios_files("saturn", &roots).len(), 1);
     }
 
     /// A placeholder file of an earlier listing where a game now needs a folder is replaced, the sync goes on.
@@ -1129,7 +1225,7 @@ mod tests {
         // Populate favorites, recents, and library metadata (status, note, rating, curator stickers, case stickers, preferred)
         // under the placeholder paths.
         let mut favs = crate::favorites::Favorites::load(&data);
-        assert!(favs.toggle("gba", "Golden Sun", &old_gba));
+        assert!(favs.toggle("gba", "Golden Sun", &old_gba).unwrap());
         let mut recents = crate::recents::Recents::load(&data);
         recents.record("gba", "Golden Sun", &old_gba, 420);
         recents.record("snes", "Chrono Trigger", &old_snes, 180);
@@ -1145,6 +1241,9 @@ mod tests {
         )
         .unwrap();
         meta.set_preferred("Q12345", &old_gba).unwrap();
+        let mut space = crate::shelf_space::ShelfSpace::default();
+        space.switch_on(10, [old_snes.clone(), old_gba.clone()]);
+        space.save(&data).unwrap();
 
         let real_of = |id: &str| (id == "primary:ROMs").then(|| real.to_path_buf());
 
@@ -1180,6 +1279,12 @@ mod tests {
         assert_eq!(meta_after.preferred().get("Q12345").map(String::as_str), Some(new_gba.to_string_lossy().as_ref()));
         assert_eq!(meta_after.get(&old_gba), crate::library_meta::GameMeta::default(), "old placeholder key removed");
 
+        let space_after = crate::shelf_space::ShelfSpace::load(&data);
+        assert_eq!(space_after.limit, Some(10));
+        assert_eq!(space_after.shelf, vec![new_snes.clone(), new_gba.clone()], "shelf order and limit preserved");
+        assert!(space_after.on_shelf(&new_gba) && space_after.on_shelf(&new_snes));
+        assert!(!space_after.on_shelf(&old_gba) && !space_after.on_shelf(&old_snes));
+
         // Second run is an idempotent no-op.
         assert!(!upgrade_folders_with(&data, &eligible, real_of, games_root));
     }
@@ -1197,7 +1302,10 @@ mod tests {
         let mirror = mirror_root(&data, "primary:Download");
         let old_gb = mirror.join("gb/Tetris.gb");
         let mut favs = crate::favorites::Favorites::load(&data);
-        favs.toggle("gb", "Tetris", &old_gb);
+        favs.toggle("gb", "Tetris", &old_gb).unwrap();
+        let mut space = crate::shelf_space::ShelfSpace::default();
+        space.switch_on(10, [old_gb.clone()]);
+        space.save(&data).unwrap();
 
         let real_of = |id: &str| (id == "primary:Download").then(|| loose.to_path_buf());
         // Loose games fail games_root and must remain safely in document mode with keys untouched.
@@ -1205,6 +1313,7 @@ mod tests {
         assert!(!upgrade_folders_with(&data, &[download_tree.to_string()], real_of, games_root));
         assert_eq!(Index::load(&data).folder(download_tree).map(|f| f.documents), Some(true));
         assert!(crate::favorites::Favorites::load(&data).contains(&old_gb));
+        assert_eq!(crate::shelf_space::ShelfSpace::load(&data).shelf, vec![old_gb]);
 
         // Unsafe relative paths are also refused.
         let mut bad = Index::default();
@@ -1212,5 +1321,37 @@ mod tests {
         files.insert("gba/x.gba".into(), Doc { uri: "u".into(), id: "primary:ROMs/x.gba".into(), relative: "../escape.gba".into(), size: 1 });
         bad.folders.push(Folder { tree: TREE.into(), id: "primary:ROMs".into(), documents: true, files, parts: BTreeMap::new(), saves: Vec::new() });
         assert!(upgradeable_folders_with(&bad, true, |_| Some(loose.to_path_buf()), |_| true).is_empty());
+    }
+
+    #[test]
+    fn upgrade_folders_keeps_document_mode_when_shelf_space_cannot_be_saved() {
+        let data = TestDir::new("picked-upgrade-shelf-err-data");
+        let real = TestDir::new("picked-upgrade-shelf-err-real");
+        std::fs::create_dir_all(real.join("gba")).unwrap();
+        std::fs::write(real.join("gba/Golden Sun.gba"), b"rom").unwrap();
+
+        let mut index = Index::default();
+        sync(&data, &mut index, TREE, &[doc_in("primary:ROMs", "Golden Sun.gba", "gba")]).unwrap();
+        index.save(&data).unwrap();
+
+        let mirror = mirror_root(&data, "primary:ROMs");
+        let old_gba = mirror.join("gba/Golden Sun.gba");
+        let mut space = crate::shelf_space::ShelfSpace::default();
+        space.switch_on(10, [old_gba.clone()]);
+        space.save(&data).unwrap();
+
+        // If saving shelf_space.json fails (e.g. ENOSPC / EROFS), the folder must stay in document mode with
+        // placeholders and shelf_space.json untouched.
+        let real_of = |id: &str| (id == "primary:ROMs").then(|| real.to_path_buf());
+        let refused = data.join("shelf_space.json");
+        let upgraded = upgrade_folders_inner(&data, &[TREE.to_string()], real_of, games_root, |dir, remap| {
+            let mut space = crate::shelf_space::ShelfSpace::load(dir);
+            // A regular file as the target directory always fails with ENOTDIR, even as root in containers.
+            space.remap_paths(&refused, remap)
+        });
+        assert!(!upgraded);
+        assert_eq!(Index::load(&data).folder(TREE).map(|f| f.documents), Some(true), "folder stays in document mode on error");
+        assert!(mirror.exists(), "placeholders stay intact on error");
+        assert_eq!(crate::shelf_space::ShelfSpace::load(&data).shelf, vec![old_gba]);
     }
 }

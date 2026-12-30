@@ -12,6 +12,9 @@ use crate::case_knows::tests::*;
 use crate::case_knows::{self, Kind::*, Lang, Memory, Progress, TeamArt, RELEASES};
 use crate::case_knows_art;
 use crate::case_knows_more_tests::*;
+use crate::case_knows_portable_tests::*;
+use crate::case_knows_ps1::test_support as ps1;
+use crate::case_knows_retro_tests::variants;
 use crate::case_knows_rpg_tests::*;
 
 /// xorshift64*: the same numbers on every machine.
@@ -173,10 +176,137 @@ fn valid_saves() -> Vec<(case_knows::Kind, Vec<u8>)> {
         seed(Zelda1, || zelda1_save(&[(0, true, 11, 0b0001_1111, 2, 180, 4, 0)])),
         seed(MarioLand2, || sml2_save(&[Some((4, 21, 15, 345)), None, None])),
         seed(AdvanceWars, || aw_save(&[(7, 162, 2, 111, 41, 14, 11, 0, 4)])),
+        seed(ExplorersOfSky, || sky_save(&[(true, false, 58, "Pikachu"), (true, true, 60, "Evan")], b"Blue", None)),
+        seed(MysteryDungeonBlue, || mystery_dungeon_save(295, 25, "Evan", (5, 45, 9), false)),
+        seed(SonicRush, || rush_save(&[(0, 5, 0b1, false), (1, 6, 0x7F, true)])),
+        seed(SonicAdvance, || sonic_advance_save(&[([2, 0, 0, 0], 0), ([14, 3, 0, 0], 0x7F)])),
+        seed(SonicAdvance2, || sonic_advance_2_save(&[([2, 0, 0, 0, 0], [0; 5]), ([9, 3, 0, 0, 0], [0b111, 0, 0, 0, 0])])),
+        seed(SonicAdvance3, || sonic_advance_3_save(&[(2, 0), (4, 0b11)])),
+        seed(WarioLand4, || wario_land_4_save(&[(1, 0b01_1110, 0b0111_1111)])),
+        seed(ChainOfMemories, || chain_of_memories_save(false, &[(1, 72, 112_325)])),
+        seed(ChainOfMemories, || chain_of_memories_save(true, &[(1, 72, 112_325)])),
+        seed(CircleOfTheMoon, || circle_of_the_moon_save(&[(7, 57, 640, 5_130_720, 499)])),
+        seed(PinballRubySapphire, || pinball_save(&[(0, 4), (3, 1), (204, 4)])),
+        // The USA's card first: the file-source rule below takes each kind's first English release.
+        seed(CrashBandicoot, || ps1_card(|mc| ps1::put_crash1(mc, 0, b"BASCUS-9490012345678", (0x13, 11, 8, 0, 31)))),
+        seed(CrashTeamRacing, || ps1_card(|mc| ps1::put_ctr(mc, 0, b"BASCUS-94426-SLOTS", CTR_PROFILES))),
+        seed(CrashTeamRacing, || ps1_card(|mc| ps1::put_ctr(mc, 0, b"BESCES-02105-SLOTS", CTR_PROFILES))),
+        seed(SilentHill, || ps1_card(|mc| ps1::put_silent_hill(mc, 0, b"BASLUS-00707SILENT00", HILL_FILES))),
+        seed(SilentHill, || ps1_card(|mc| ps1::put_silent_hill(mc, 0, b"BESLES-01514SILENT00", HILL_FILES))),
+        seed(ChronoCross, || ps1_card(|mc| ps1::put_chrono_cross(mc, 0, b"BASLUSP01041USCHRO00", (45_240, 5000, 120, 3, 0b1111)))),
+        seed(TombRaider2, || ps1_card(|mc| ps1::put_tomb_raider_2(mc, 0, b"BASLUS-00437TOMB2", 9, &[0b111, 0b10]))),
+        seed(TombRaider2, || ps1_card(|mc| ps1::put_tomb_raider_2(mc, 0, b"BESLES-00718TOMB2", 9, &[0b111, 0b10]))),
     ];
-    let made: Vec<(case_knows::Kind, Vec<u8>)> = seeds.into_iter().flatten().collect();
-    assert!(made.len() >= 45, "only {} of the seed saves could be made", made.len());
+    let mut made: Vec<(case_knows::Kind, Vec<u8>)> = seeds.into_iter().flatten().collect();
+    // Each layout, container and byte order of the retro classics once; the ROM's other names read the same bytes.
+    for v in variants() {
+        let kind = case_knows::release(v.key, None).unwrap().kind;
+        if !made.iter().any(|(k, save)| *k == kind && *save == v.save) {
+            made.push((kind, v.save));
+        }
+    }
+    assert!(made.len() >= 68, "only {} of the seed saves could be made", made.len());
     made
+}
+
+const CTR_PROFILES: &[ps1::CtrProfile] = &[(0, b"CRASH", 0, 8, 2)];
+const HILL_FILES: &[ps1::SilentHillFile] = &[(0, 7, 15_300, 5, 0), (3, 6, 9000, 4, 1)];
+
+fn ps1_card(write: impl FnOnce(&mut [u8])) -> Vec<u8> {
+    let mut mc = ps1::blank_mc();
+    write(&mut mc);
+    mc
+}
+
+/// Whether each region of `kind` has a save layout or a card code of its own, so that one release of a language can't
+/// stand for the others.
+fn by_region(kind: case_knows::Kind) -> bool {
+    matches!(kind, ChainOfMemories | CrashBandicoot | CrashTeamRacing | SilentHill | ChronoCross | TombRaider2 | BanjoTooie | SmashBros64 | ActRaiser | KirbysAdventure)
+}
+
+/// The newest PlayStation games' seeds: each release reads exactly its own region's, and Europe's Crash Bandicoot none.
+#[test]
+fn the_newest_discs_seeds_are_made_and_read() {
+    let seeds = valid_saves();
+    let expected = [
+        (CrashBandicoot, "31% complete · 8 of 26 gems"),
+        (CrashTeamRacing, "8 of 16 trophies · 2 of 4 boss keys"),
+        (SilentHill, "Normal mode · 5 saves · game clock 4:15"),
+        (ChronoCross, "3 friends · game clock 12:34"),
+        (TombRaider2, "Level 9 · 4 of 48 secrets"),
+    ];
+    let mut releases = 0;
+    for (kind, line) in expected {
+        for release in RELEASES.iter().filter(|r| r.kind == kind) {
+            let lines: Vec<String> = seeds
+                .iter()
+                .filter(|(k, _)| *k == kind)
+                .filter_map(|(_, save)| case_knows::read_with_card(release, save, None).0)
+                .map(|p| p.parts().join(" · "))
+                .collect();
+            let own: &[&str] = if release.crc == u32::from_be_bytes(*b"CB1E") { &[] } else { &[line] };
+            assert_eq!(lines, own, "{}", release.name);
+            releases += 1;
+        }
+    }
+    assert_eq!(releases, 9);
+}
+
+/// A builder that fails is left out of the run in silence: so the seeds of these layouts are counted here, and each has
+/// to be a save its reader answers, or the fuzzer would only try early refusals.
+#[test]
+fn the_portable_classics_seeds_are_made_and_read() {
+    let seeds = valid_saves();
+    let expected = [
+        (ExplorersOfSky, "Evan Lv. 60 · Team: Blue"),
+        (MysteryDungeonBlue, "Evan Lv. 25 · game clock 5:45"),
+        (SonicRush, "7 of 7 emeralds · Cleared"),
+        (SonicAdvance, "Sonic · Moon Zone · 7 of 7 emeralds"),
+        (SonicAdvance2, "Sonic · Zone 3 · 3 of 7 emeralds"),
+        (SonicAdvance3, "Zone 4 · 2 of 7 emeralds"),
+        (WarioLand4, "4 of 6 bosses · 7 of 16 CDs"),
+        (ChainOfMemories, "Sora Lv. 72 · game clock 31:12"),
+        (CircleOfTheMoon, "Nathan Lv. 57 · 50.9% map · game clock 23:45"),
+        (PinballRubySapphire, "2 caught · 3 seen"),
+    ];
+    for (kind, line) in expected {
+        for release in RELEASES.iter().filter(|r| r.kind == kind) {
+            let read = seeds.iter().filter(|(k, _)| *k == kind).filter(|(_, save)| {
+                let (progress, card, _) = case_knows::read_with_card(release, save, None);
+                card.is_some() && progress.is_some_and(|p| p.parts().join(" · ") == line)
+            });
+            assert_eq!(read.count(), 1, "{}", release.name);
+        }
+    }
+}
+
+/// The retro classics: every layout a seed is made of is read by the releases that write it, with its own line and card, and
+/// by the four that never read (Super Smash Bros. of Europe and Australia) not at all.
+#[test]
+fn the_retro_classics_seeds_are_made_and_read() {
+    let seeds = valid_saves();
+    let variants = variants();
+    let mut read = 0;
+    for release in RELEASES.iter().filter(|r| r.kind as u32 >= BanjoTooie as u32) {
+        let own: Vec<_> = variants.iter().filter(|v| v.key == release.crc).collect();
+        let dark = matches!(release.crc, 0x45A9_1CB1 | 0x7976_248C | 0xE967_79FA | 0xB2F0_4090);
+        assert_eq!(own.is_empty(), dark, "{}", release.name);
+        for v in own {
+            assert!(seeds.iter().any(|(kind, save)| *kind == release.kind && *save == v.save), "{} ({}): no seed", release.name, v.name);
+            let (progress, card, _) = case_knows::read_with_card(release, &v.save, None);
+            let progress = progress.unwrap_or_else(|| panic!("{} ({}): nothing", release.name, v.name));
+            assert_eq!(progress.parts().join(" · "), v.line, "{} ({})", release.name, v.name);
+            assert_eq!(card.unwrap().header_parts, progress.parts());
+        }
+        if dark {
+            for (_, save) in seeds.iter().filter(|(kind, _)| *kind == release.kind) {
+                assert_eq!(case_knows::read_with_card(release, save, None).0, None, "{}", release.name);
+            }
+        } else {
+            read += 1;
+        }
+    }
+    assert_eq!(read, 43);
 }
 
 /// The lengths a save is cut to: every one up to 64, then 64 steps over the rest, and the ones beside the end.
@@ -214,10 +344,11 @@ fn save_readers_never_panic_on_damaged_cut_or_foreign_saves() {
     let mut found = Vec::new();
     let saves = valid_saves();
     let mut rng = Rng(0x5EED_CA5E_0005);
-    // One release of each kind and language is enough for the layouts; the rest differ only in the CRC.
+    // One release of each kind and language is enough for the layouts; the rest differ only in the CRC. Not where each
+    // region has an opening or a card code of its own.
     let mut releases: Vec<&case_knows::Release> = Vec::new();
     for r in RELEASES {
-        if !releases.iter().any(|o| o.kind == r.kind && o.lang == r.lang) {
+        if !releases.iter().any(|o| o.kind == r.kind && o.lang == r.lang && !by_region(r.kind)) {
             releases.push(r);
         }
     }

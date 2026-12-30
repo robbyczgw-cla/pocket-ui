@@ -14,6 +14,12 @@ view (`PocketActivity`, `libpocket_android.so`) was removed after 0.9.
   library on Android (`src/lib.rs`). `main.rs` is an example built as a cdylib.
 - `app_android.rs`: `android_main` (folders, then `main`), the pad's keys, a game in the APK's player by its real path
   (`launchPath`), its end when the Activity comes back, the way back from the player's `last-picture.json`.
+- `launch_attempt.rs`: a start's number and its one end. Java gets the number with every launch call and names it in every
+  answer (`PocketBase.LaunchAttempts`), so a late answer changes nothing of a newer start. A start in another app that isn't
+  ready 30 s after its scene is cancelled, and the shelf says so; a big game's first copy may take as long as it needs. A call
+  to Java that fails is a start that failed. Tested on the host (`pad_once.rs` names it there).
+- `brief_settle.rs`: as the view goes behind, Android's main thread waits for the native loop, so the loop waits for the card
+  writer 1.2 s at most; the rest is written behind it and nothing queued is dropped.
 - Java: `PocketBase` (`PocketBase.java`) has the Activity's Android I/O and loads no library; `HandheldActivity` loads
   its own and names its own native methods (JNI binds by class name).
 - **What the player is handed** (`android_handheld.rs`, plain functions the Linux tests check): the game's moments are the

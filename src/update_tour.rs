@@ -76,7 +76,7 @@ pub const VALUE_LINES: &[(&str, &[&str])] = &[
     (
         "look_100",
         &[
-            "Cases lined up on a wooden shelf. Pull any case out to see its box art.",
+            "Cases lined up on a wooden shelf. Up and Down switch consoles.",
             "Games lined up on a shelf, showing the selected game's box art.",
             "One big case at a time, zero clutter.",
             "List on the left, details on the right.",
@@ -1372,6 +1372,22 @@ mod tests {
         let old = pages(&features::due_all(Some("0.8.3"), "1.0.0"));
         assert_eq!(old[0], Page::Big(idx("look_100")));
         assert!(matches!(&old[1], Page::Pair(l) if l.len() == 2 && l[0] == idx("pocket_tv_100")), "{old:?}");
+    }
+
+    /// 1.0.2 to 1.1: one page of four lines, nothing to choose; A closes it.
+    #[test]
+    fn upgrade_from_1_0_2_to_1_1_shows_one_page_of_news() {
+        for version in ["1.1.0-beta.1", "1.1.0"] {
+            features::check_release_has_tour(version).unwrap();
+            let due = features::due_all(Some("1.0.2"), version);
+            // (a TrimUI build on another system's card has no Web companion, so it leaves out the lines that name it)
+            let want: Vec<usize> = ["lens_110", "box_backs_110", "box_art_110", "romm_110"].into_iter().filter_map(features::by_id).collect();
+            assert!(want.len() >= 2, "{:?}", ids(&due));
+            let mut t = UpdateTour::new(version, &due, Switches::default()).expect("the 1.1 tour");
+            assert_eq!(t.pages(), [Page::Also(want)], "{version}");
+            assert_eq!(t.press(Button::East), Out::Done);
+            assert!(t.take_switches().is_none(), "A alone switched something");
+        }
     }
 
     /// The names and lines of the 1.0 choices are those of their Settings pages, in their order, and each value has a picture

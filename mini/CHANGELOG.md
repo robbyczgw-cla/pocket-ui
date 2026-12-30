@@ -2,6 +2,16 @@
 
 pocket-ui mini for the Miyoo Mini family (Allium). The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- New switch "pocket-ui covers only" in Settings > Games & player: shows pocket-ui's covers instead of the pictures in `Imgs/`. With Wi-Fi and Box art on, games that only had a picture in `Imgs/` get a cover too. Your own spines in `spines/` stay. Off by default.
+
+### Fixed
+
+- Game Boy games (`.gb`) in `Roms/GBC/` now show on the Game Boy Color shelf and start from there.
+
 ## [0.12.1] - 2026-12-19
 
 ### Highlights

@@ -1,8 +1,8 @@
 //! Where the artwork pocket-ui downloads is kept: box art and custom covers, screenshots and title screens, ScreenScraper's
-//! other pictures and the manuals' pages ([`folders`]). They stay in the data folder unless Android's Settings › Games ›
-//! Artwork storage puts them on a removable card (`app_media_place`): the pictures of a big library can take several GB,
-//! too much for a handheld's small internal storage. Saves, save states, settings, logins and every index stay in the
-//! data folder.
+//! other pictures, the consoles' logos and the manuals' pages ([`folders`]). They stay in the data folder unless Android's
+//! Settings › Games › Artwork storage puts them on a removable card (`app_media_place`): the pictures of a big library can
+//! take several GB, too much for a handheld's small internal storage. Saves, save states, settings, logins and every
+//! index stay in the data folder.
 //!
 //! * **One place to ask.** Every path to a picture starts at [`dir`]`(data_dir)`: the data folder itself, or the
 //!   [`CARD_FOLDER`] on the card registered for that data folder ([`use_card`]). A data folder nobody registered (Linux,
@@ -40,9 +40,10 @@ pub const RESERVE: u64 = 64 << 20;
 const NO_MEDIA: &str = ".nomedia";
 
 /// The folders under the data folder that hold artwork: the downloaders' picture caches (with the player's own covers in
-/// `covers/.custom`) and the manuals' pages.
+/// `covers/.custom`), the consoles' logos (`media::system_spine`: the player's own, and ScreenScraper's in `cache` inside)
+/// and the manuals' pages.
 pub fn folders() -> Vec<&'static str> {
-    let mut f: Vec<&'static str> = vec!["covers", "snaps", "titles", "boxbacks", "boxsides", "boxtextures", "supports", "supporttextures", "maps", "manuals"];
+    let mut f: Vec<&'static str> = vec!["covers", "snaps", "titles", "boxbacks", "boxsides", "boxtextures", "supports", "supporttextures", "maps", "manuals", crate::media::system_spine::FOLDER];
     f.sort_unstable();
     f
 }
@@ -496,11 +497,18 @@ fn same_file(a: &Path, b: &Path) -> bool {
     crc(a).is_some_and(|x| crc(b) == Some(x))
 }
 
+/// A logo the player put there (`media::system_spine`): there is no other copy of it to fetch.
+fn players_own(rel: &Path) -> bool {
+    use crate::media::system_spine as spine;
+    rel.starts_with(spine::FOLDER) && !rel.starts_with(Path::new(spine::FOLDER).join(spine::CACHE))
+}
+
 /// Copies the artwork of the place `from` into the place `to` (each the folder the artwork folders are in: a data folder
 /// or a card's [`CARD_FOLDER`]), checking every copy. `progress` gets (bytes done, bytes in all); `stop` is asked between
 /// files. On success every copy and every folder it is in are synced: nothing is removed yet, switch the place, then
 /// [`remove_moved`]. On failure only the files and folders this move made are taken away again; an older copy this
-/// move replaced holds the new picture's checked bytes (the one in use stays in `from`).
+/// move replaced holds the new picture's checked bytes (the one in use stays in `from`). Where both places have a logo of
+/// the player's own under one name, neither is touched: each stays where it is, and the one in `to` shows after the switch.
 pub fn move_media(from: &Path, to: &Path, progress: &dyn Fn(u64, u64), stop: &dyn Fn() -> bool) -> Result<Moved, MoveError> {
     let (a, b) = (resolved(from), resolved(to));
     if a.starts_with(&b) || b.starts_with(&a) {
@@ -548,7 +556,7 @@ pub fn move_media(from: &Path, to: &Path, progress: &dyn Fn(u64, u64), stop: &dy
             return Err(MoveError::Stopped);
         }
         let (src, dst) = (from.join(&rel), to.join(&rel));
-        let step = (|| -> io::Result<()> {
+        let step = (|| -> io::Result<bool> {
             make_dirs(to, dst.parent().unwrap_or(to), &mut made)?;
             let mut at = dst.parent();
             while let Some(d) = at.filter(|d| d.starts_with(to)) {
@@ -558,7 +566,11 @@ pub fn move_media(from: &Path, to: &Path, progress: &dyn Fn(u64, u64), stop: &dy
             let replaces = match std::fs::symlink_metadata(&dst) {
                 // Already there with the same bytes (a move that was cut short before): kept, not made by this one,
                 // and synced now, as the original goes after the switch.
-                Ok(m) if m.is_file() && same_file(&src, &dst) => return std::fs::File::open(&dst)?.sync_all(),
+                Ok(m) if m.is_file() && same_file(&src, &dst) => return std::fs::File::open(&dst)?.sync_all().map(|()| true),
+                Ok(m) if m.is_file() && players_own(&rel) => {
+                    println!("artwork: another {} is there already, both stay where they are", rel.display());
+                    return Ok(false);
+                }
                 // An older copy of the same picture in pocket-ui's own folder: the one in use replaces it, by a rename
                 // over it once the new copy is whole, so a failure keeps the older one.
                 Ok(m) if m.is_file() => true,
@@ -570,15 +582,21 @@ pub fn move_media(from: &Path, to: &Path, progress: &dyn Fn(u64, u64), stop: &dy
             if !replaces {
                 created.push(dst.clone());
             }
-            Ok(())
+            Ok(true)
         })();
-        if let Err(e) = step {
-            undo(&created, &made);
-            return Err(MoveError::Failed(e.to_string()));
-        }
         done += len;
-        moved.bytes += len;
-        moved.files.push(rel);
+        match step {
+            // Only what is whole at the new place may go from the old one (`remove_moved`).
+            Ok(true) => {
+                moved.bytes += len;
+                moved.files.push(rel);
+            }
+            Ok(false) => {}
+            Err(e) => {
+                undo(&created, &made);
+                return Err(MoveError::Failed(e.to_string()));
+            }
+        }
         progress(done, total);
     }
     // Deepest first: a folder's own entry is in the one above it.

@@ -40,7 +40,7 @@ stella|https://github.com/stella-emu/stella|c1ffb833c8b180433b0cad76bb6b55f8dfbc
 prosystem|https://github.com/libretro/prosystem-libretro|8a88014287c7a01cd568067e5a557d0a2b2a051f|.|Makefile|prosystem_libretro.so
 fbneo|https://github.com/libretro/FBNeo|f3b774987e009d07f1322ebc4910532ed5b8c808|src/burner/libretro|Makefile|fbneo_libretro.so
 mupen64plus_next|https://github.com/libretro/mupen64plus-libretro-nx|f275caf4b2bfa1e6d1c51636746ea793f3d80320|.|Makefile|mupen64plus_next_libretro.so
-ppsspp|https://github.com/hrydgard/ppsspp|fa50bb1976065c4f8b1b47af227d367fe9771555|.|cmake3d|ppsspp_libretro.so
+ppsspp|https://github.com/hrydgard/ppsspp|facf1f401c5fe1cf56c66463352c80ec1f2f7419|.|cmake3d|ppsspp_libretro.so
 flycast|https://github.com/flyinghead/flycast|c3763d8fc4208dd6f8f0bc456383543b8406a8a0|.|cmake3d|flycast_libretro.so
 nodosumi|https://github.com/cloudwithax/nodosumi|70c5be7b1cd0a2a0d497ad7fcae735784dbbe8a5|.|cmake-nodosumi|nodosumi_libretro.so
 beetle_supergrafx|https://github.com/libretro/beetle-supergrafx-libretro|3c6fcd3deded54ebecd69408f108407ac03d11b5|.|Makefile|mednafen_supergrafx_libretro.so
@@ -55,7 +55,7 @@ melondsds|https://github.com/JesseTG/melonds-ds|bc4e4b67d2d470d7c682810a1e892caf
 dsperate|https://github.com/thwonp/dsperate-lr|27b9d76fb4c900d29f9629806f316527b5da90c2|.|cmake-dsperate|dsperate_libretro.so
 scummvm|https://github.com/libretro/scummvm|292e409938384ac0b3819a336c61fbb71dcbb9c3|backends/platform/libretro|Makefile|scummvm_libretro.so
 bsnes_hd_beta|https://github.com/DerKoun/bsnes-hd|fc26b25ea236f0f877f0265d2a2c37dfd93dfde9|bsnes|GNUmakefile|bsnes_hd_beta_libretro.so
-armgba|https://github.com/MagnominusGit/armGBA|a70182ade0ff4e8eef3f0c987627739e0aa12401|.|cmake-armgba|armgba_libretro.so
+armgba|https://github.com/Arqulation/arqGBA|06ce1ec11cfb9dccd05b7ca287f622b181f3310a|.|cmake-armgba|arq_gba_libretro.so
 '
 ONLY=${BRICK_CORES:-}
 mkdir -p "$OUT/cores" "$OUT/licences" "$OUT/sources" "$WORK"
@@ -109,7 +109,7 @@ echo "$CORES" | while IFS='|' read -r id repo commit dir mk so; do
   export BRICK_MCPU_FLAG="${BRICK_MCPU:+-mcpu=$BRICK_MCPU}"
   # One portable DS build serves every Linux device and its OTA package.
   [ "$id" != dsperate ] || { export BRICK_TARGET_OVERRIDE=aarch64-linux-gnu.2.17; export BRICK_MCPU_FLAG=""; }
-  # armGBA (v2.1.1, scripts/build-armgba.sh) too: the same bytes for ROCKNIX, the Brick's card and dArkOS, from either builder.
+  # arqGBA (id armgba, v2.6.1, scripts/build-armgba.sh) too: the same bytes for ROCKNIX, the Brick's card and dArkOS, from either builder.
   [ "$id" != armgba ] || { export BRICK_TARGET_OVERRIDE=aarch64-linux-gnu.2.17; export BRICK_MCPU_FLAG=""; }
   if [ ! -d "$src/.git" ] || [ "$(git -C "$src" rev-parse HEAD 2>/dev/null)" != "$commit" ]; then
     rm -rf "$src"; git init -q "$src"
@@ -120,11 +120,27 @@ echo "$CORES" | while IFS='|' read -r id repo commit dir mk so; do
   SUBS=; REC=
   case $id in
     flycast) SUBS="core/deps/asio core/deps/libchdr core/deps/rcheevos core/deps/tinygettext core/deps/xbyak"; REC=--recursive;;
-    ppsspp) SUBS="ext/aemu_postoffice ext/armips ext/cpu_features ext/glslang ext/libchdr ext/lua ext/miniupnp ext/naett ext/OpenXR-SDK ext/rapidjson ext/rcheevos ext/SPIRV-Cross ext/zstd ext/freetype ffmpeg libretro/libretro-common"; REC=--recursive;;
+    ppsspp) SUBS="libretro/libretro-common ext/armips ext/glslang ext/SPIRV-Cross ext/rcheevos ext/libchdr ext/zstd ext/lua ext/aemu_postoffice ext/rapidjson ext/OpenXR-SDK ext/miniupnp"; REC=--recursive;;
   esac
   # shellcheck disable=SC2086
-  # (armGBA's only submodule, Armulators, is its SDL app's frontend: the libretro core does not build it.)
-  [ "$id" = armgba ] || git -C "$src" submodule update -q --init --depth 1 $REC $SUBS 2>/dev/null || true
+  # (arqGBA's submodule is fetched by itself below: its URL is relative, and this checkout has no origin to resolve it against.)
+  if [ "$id" = ppsspp ]; then
+    git -C "$src" submodule update -q --init --depth 1 $REC $SUBS
+    for s in $SUBS; do
+      [ -n "$(ls -A "$src/$s" 2>/dev/null | grep -v '^\.git$')" ] || { echo "brick-build-cores: $id submodule $s is empty" >&2; exit 1; }
+    done
+  else
+    [ "$id" = armgba ] || git -C "$src" submodule update -q --init --depth 1 $REC $SUBS 2>/dev/null || true
+  fi
+  # Arqulators: arqGBA's Game Boy core, code generators, libretro helpers and archive reading, at the commit arqGBA names. A
+  # repository of its own in the core's folder, so brick-core-source.py puts it into the corresponding source.
+  if [ "$id" = armgba ]; then
+    rm -rf "$src/arqulators"; git init -q "$src/arqulators"
+    git -C "$src/arqulators" fetch -q --depth 1 https://github.com/Arqulation/Arqulators.git ff0bf482daabb1fe4439c324e0b5d67ee6b1a89b
+    git -C "$src/arqulators" checkout -q --detach FETCH_HEAD
+    [ "$(git -C "$src/arqulators" rev-parse HEAD)" = ff0bf482daabb1fe4439c324e0b5d67ee6b1a89b ] || { echo "brick-build-cores: Arqulators is not at its pin" >&2; exit 1; }
+    [ "$(git -C "$src" rev-parse HEAD:arqulators)" = ff0bf482daabb1fe4439c324e0b5d67ee6b1a89b ] || { echo "brick-build-cores: arqGBA names another Arqulators commit" >&2; exit 1; }
+  fi
   [ "$(git -C "$src" rev-parse HEAD)" = "$commit" ] || { echo "brick-build-cores: $id is not at $commit" >&2; exit 1; }
   case $id in fake08|tic80) git -C "$src" submodule update --init --depth 1;; esac
   git -C "$src" clean -fdxq
@@ -155,10 +171,17 @@ echo "$CORES" | while IFS='|' read -r id repo commit dir mk so; do
     cp -R "$WORK/vulkan-headers/LICENSE.md" "$WORK/vulkan-headers/LICENSES" "$src/third_party/vulkan-headers/"
     git -C "$src" add -f src/gpu_scale.h third_party/vulkan-headers
   fi
-  # Apply the PowerVR fixes and the Linux AArch64 dependency changes before archiving the source.
+  # Apply the AArch64 dependency, backbuffer, and read-only case-sensitivity patches before archiving the source.
   if [ "$id" = ppsspp ]; then
-    for p in powervr-copy-image gles3-init-fallback no-xbrz-linux-aarch64; do
-      git -C "$src" apply "$(cd "$(dirname "$0")" && pwd)/ppsspp/$p.patch"
+    pdir="$(cd "$(dirname "$0")" && pwd)/ppsspp"
+    for spec in \
+      "no-xbrz-aarch64:3c4d031058914bfb348f536e03bdecda4f2f58b537b3418df9f63db31735c4e3" \
+      "skip-buffer-effects-backbuffer:401251f1d44d6080f8030e3eff0411e3cafb8d22344cffe572eff8f25b366f15" \
+      "no-case-probe-write:0ef428dc0e4bc3e6a210ca2a0536490f23261966e47d4927f30ff3a16e42c76d"; do
+      p="${spec%%:*}"; want="${spec#*:}"
+      got=$(shasum -a 256 "$pdir/$p.patch" 2>/dev/null | cut -d' ' -f1 || sha256sum "$pdir/$p.patch" | cut -d' ' -f1)
+      [ "$got" = "$want" ] || { echo "brick-build-cores: patch $p.patch sha256 mismatch ($got != $want)" >&2; exit 1; }
+      git -C "$src" apply "$pdir/$p.patch"
     done
   fi
   # Nodosumi v1.4.0 (GPL-3.0-or-later) with upstream stability PRs #3 to #7; track the added RTC files for brick-core-source.py.
@@ -171,12 +194,10 @@ echo "$CORES" | while IFS='|' read -r id repo commit dir mk so; do
   # The 3D cores: their source is taken here, before the build (cmake edits the tree; ppsspp's ffmpeg is cut to linux/aarch64); the others'
   # after it (brick-core-source.py, with what CMake and ScummVM fetch).
   if [ "$mk" = cmake3d ]; then
-    # Corresponding source: the commit's tree with its submodules' files (picodrive's libchdr, zstd and lzma are submodules), taken before the build (cmake edits files in the tree); deterministic.
-    # (ppsspp: its ffmpeg submodule carries every platform's prebuilt libraries, 1.5 GB; only the source and linux/aarch64, the one linked, go in.)
-    ( cd "$src" && { git ls-files -z --recurse-submodules >"$WORK/$id.files" 2>/dev/null || git ls-files -z >"$WORK/$id.files"; cat "$WORK/$id.files"; } | python3 -I -c '
-import sys, tarfile, gzip, os, re
-skip = re.compile(rb"^ffmpeg/(android|Windows|Windows10|WindowsInclude|ios|macosx|tvos|symbian|blackberry|wiiu|linux/(?!aarch64/))") if sys.argv[2] == "ppsspp" else None
-names = sorted(n for n in sys.stdin.buffer.read().split(b"\0") if n and not (skip and skip.match(n)))
+    # Corresponding source: the commit's tree with its submodules' files, taken before the build (cmake edits files in the tree); deterministic.
+    ( cd "$src" && { if [ "$id" = ppsspp ]; then git ls-files -z --recurse-submodules >"$WORK/$id.files"; else git ls-files -z --recurse-submodules >"$WORK/$id.files" 2>/dev/null || git ls-files -z >"$WORK/$id.files"; fi; cat "$WORK/$id.files"; } | python3 -I -c '
+import sys, tarfile, gzip, os
+names = sorted(n for n in sys.stdin.buffer.read().split(b"\0") if n)
 with gzip.GzipFile(fileobj=open(sys.argv[1], "wb"), mode="wb", mtime=0) as gz, tarfile.open(fileobj=gz, mode="w") as t:
     for n in names:
         n = os.fsdecode(n)
@@ -225,20 +246,21 @@ with gzip.GzipFile(fileobj=open(sys.argv[1], "wb"), mode="wb", mtime=0) as gz, t
     BRICK_CC_EXTRA="-w -Wno-invalid-specialization -L$WORK/gomp-stub -Wl,-s -Wl,-z,noexecstack -Wl,-z,nodelete"; export BRICK_CC_EXTRA
   fi
   [ "$id" = scummvm ] && XARGS+=(core BUILD_64BIT=1 FORCE_OPENGLNONE=1 USE_LIBCO=0 "AR=$BIN/ar cru" "LDFLAGS=-shared -fPIC -Wl,-z,noexecstack -Wl,-z,nodelete -s -pthread -lm -ldl -Wl,--no-undefined")
-  # armGBA links zlib (-lz: crc32 of games, BIOS and patches; zip reading), which zig's targets lack: zlib 1.3.1, pinned, as a static
+  # arqGBA links zlib (ZLIB::ZLIB: crc32 of games, BIOS and patches; zip reading), which zig's targets lack: zlib 1.3.1, pinned, as a static
   # library inside the core. Its tree sits in the core's folder as its own repository, so brick-core-source.py puts it into the
   # corresponding source. Its recompiler syncs the instruction cache with __builtin___clear_cache: scripts/brick-clear-cache.h
-  # in its place, as for PicoDrive and DSperate.
+  # in its place, as for PicoDrive and DSperate. That header brings in the C library's features, so _GNU_SOURCE comes before it
+  # (Arqulators' files.c uses off64_t). No -I for zlib here: its crc32.h would hide Arqulators' own; CMake gets the folder below.
   if [ "$id" = armgba ]; then
     rm -rf "$src/zlib" "$WORK/zlib-build"; git init -q "$src/zlib"; mkdir -p "$WORK/zlib-build"
     git -C "$src/zlib" fetch -q --depth 1 https://github.com/madler/zlib 51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf
     git -C "$src/zlib" checkout -q --detach FETCH_HEAD
     [ "$(git -C "$src/zlib" rev-parse HEAD)" = 51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf ] || { echo "brick-build-cores: zlib is not at its pin" >&2; exit 1; }
+    BRICK_CC_EXTRA="-L$WORK/zlib-build -D_GNU_SOURCE=1 -D__builtin___clear_cache=brick_clear_cache -include $(cd "$(dirname "$0")" && pwd)/brick-clear-cache.h"; export BRICK_CC_EXTRA
     for z in adler32 compress crc32 deflate infback inffast inflate inftrees trees uncompr zutil; do
-      "$BIN/cc" -O2 -fPIC -DHAVE_HIDDEN -c "$src/zlib/$z.c" -o "$WORK/zlib-build/$z.o" || exit 1
+      "$BIN/cc" -O2 -fPIC -DHAVE_HIDDEN -I"$src/zlib" -c "$src/zlib/$z.c" -o "$WORK/zlib-build/$z.o" || exit 1
     done
     "$BIN/ar" rcs "$WORK/zlib-build/libz.a" "$WORK"/zlib-build/*.o
-    BRICK_CC_EXTRA="-I$src/zlib -L$WORK/zlib-build -D__builtin___clear_cache=brick_clear_cache -include $(cd "$(dirname "$0")" && pwd)/brick-clear-cache.h"; export BRICK_CC_EXTRA
   fi
   if [[ "$mk" = cmake-* ]]; then
     CARGS=(); CXX_EXTRA=
@@ -246,8 +268,8 @@ with gzip.GzipFile(fileobj=open(sys.argv[1], "wb"), mode="wb", mtime=0) as gz, t
     TRYTYPE=STATIC_LIBRARY; [ "$id" = nodosumi ] && TRYTYPE=EXECUTABLE
     case $id in
       dsperate) CARGS=("-DDSPERATE_VULKAN_INCLUDE=$src/third_party/vulkan-headers/include" "-DCMAKE_C_COMPILER_AR=$BIN/ar" "-DCMAKE_CXX_COMPILER_AR=$BIN/ar" "-DCMAKE_C_COMPILER_RANLIB=$BIN/ranlib" "-DCMAKE_CXX_COMPILER_RANLIB=$BIN/ranlib"); CXX_EXTRA="-D__builtin___clear_cache=brick_clear_cache -include $(cd "$(dirname "$0")" && pwd)/brick-clear-cache.h";;
-      # The recompiler on, no SDL app (it would need the Armulators submodule), no test programs (EXCLUDE_FROM_ALL anyway).
-      armgba) CARGS=(-DARMGBA_JIT=ON -DARMGBA_SDL=OFF "-DCMAKE_C_COMPILER_AR=$BIN/ar" "-DCMAKE_C_COMPILER_RANLIB=$BIN/ranlib");;
+      # The recompiler on, no SDL app, no test programs (EXCLUDE_FROM_ALL anyway).
+      armgba) CARGS=(-DARQ_GBA_JIT=ON -DARQ_GBA_SDL=OFF -DARQULATORS_STATIC_ZLIB=OFF "-DZLIB_INCLUDE_DIR=$src/zlib" "-DZLIB_LIBRARY=$WORK/zlib-build/libz.a" "-DCMAKE_C_COMPILER_AR=$BIN/ar" "-DCMAKE_C_COMPILER_RANLIB=$BIN/ranlib");;
       nodosumi) CARGS=(-DBUILD_LIBRETRO=ON -DA64_JIT=ON -DVIDEO_X11=OFF "-DCMAKE_C_COMPILER_AR=$BIN/ar" "-DCMAKE_CXX_COMPILER_AR=$BIN/ar" "-DCMAKE_C_COMPILER_RANLIB=$BIN/ranlib" "-DCMAKE_CXX_COMPILER_RANLIB=$BIN/ranlib"); BRICK_CC_EXTRA="-D_GNU_SOURCE=1 -D__builtin___clear_cache=brick_clear_cache -include $(cd "$(dirname "$0")" && pwd)/brick-clear-cache.h"; export BRICK_CC_EXTRA;;
       tic80) CARGS=(-DBUILD_LIBRETRO=ON -DBUILD_SDL=OFF -DBUILD_EDITORS=OFF -DBUILD_PLAYER=OFF -DBUILD_TOOLS=OFF -DBUILD_STATIC=ON);;
       # fmt needs an explicit cstdlib include with this libc++; DS networking headers are unconditional upstream.
@@ -263,6 +285,7 @@ with gzip.GzipFile(fileobj=open(sys.argv[1], "wb"), mode="wb", mtime=0) as gz, t
     fi
     build_target="${id}_libretro"
     if [ "$id" = nodosumi ]; then build_target=nodosumi; fi
+    if [ "$id" = armgba ]; then build_target=arq_gba_libretro; fi
     ( cd "$src" && cmake -S . -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
       -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 -DCMAKE_C_COMPILER="$BIN/cc" -DCMAKE_CXX_COMPILER="$BIN/c++" \
       -DCMAKE_AR="$BIN/ar" -DCMAKE_RANLIB="$BIN/ranlib" -DCMAKE_MAKE_PROGRAM="$MAKE" -DCMAKE_TRY_COMPILE_TARGET_TYPE=$TRYTYPE \
@@ -279,7 +302,12 @@ with gzip.GzipFile(fileobj=open(sys.argv[1], "wb"), mode="wb", mtime=0) as gz, t
     TRYTYPE=STATIC_LIBRARY; [ "$id" = flycast ] && TRYTYPE=EXECUTABLE
     case $id in
       flycast) CM3=(-DLIBRETRO=ON -DUSE_GLES=ON -DUSE_VULKAN=OFF -DUSE_DX9=OFF -DUSE_DX11=OFF -DUSE_HOST_LIBZIP=OFF -DUSE_BREAKPAD=OFF -DUSE_LUA=OFF -DUSE_OPENMP=OFF -DUSE_DISCORD=OFF -DUSE_LIBCDIO=OFF -DUSE_ALSA=OFF -DUSE_LIBAO=OFF -DUSE_PULSEAUDIO=OFF);;
-      ppsspp) CM3=(-DLIBRETRO=ON -DUSING_GLES2=ON -DARM_NO_VULKAN=ON -DUSE_WAYLAND_WSI=OFF -DUSING_X11_VULKAN=OFF -DUSE_DISCORD=OFF -DUNITTEST=OFF -DHEADLESS=OFF -DSIMULATOR=OFF);;
+      ppsspp) CM3=(-DLIBRETRO=ON -DUSING_GLES2=ON -DUSING_EGL=OFF
+        -DARM_NO_VULKAN=ON -DUSE_WAYLAND_WSI=OFF -DUSING_X11_VULKAN=OFF -DPPSSPP_NO_X11=ON
+        -DUSE_FFMPEG=ON -DUSE_SYSTEM_FFMPEG=OFF -DUSE_SYSTEM_LIBPNG=OFF -DUSE_SYSTEM_ZSTD=OFF
+        -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON -DCMAKE_DISABLE_FIND_PACKAGE_X11=ON
+        -DUSE_DISCORD=OFF -DUNITTEST=OFF -DHEADLESS=OFF -DSIMULATOR=OFF -DUSE_CCACHE=OFF
+        -DCMAKE_EXPORT_COMPILE_COMMANDS=ON "-DCMAKE_CXX_STANDARD_LIBRARIES=-lGLESv2 -lEGL");;
     esac
     ( cd "$src" && rm -rf build && cmake -S . -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_SYSTEM_NAME=Linux \
         -DCMAKE_SYSTEM_PROCESSOR=aarch64 -DCMAKE_C_COMPILER="$BIN/cc" -DCMAKE_CXX_COMPILER="$BIN/c++" -DCMAKE_AR="$BIN/ar" \
@@ -335,8 +363,15 @@ with gzip.GzipFile(fileobj=open(sys.argv[1], "wb"), mode="wb", mtime=0) as gz, t
     find . -type f \( -iname 'license*' -o -iname 'licence*' -o -iname 'copying*' -o -iname 'copyright*' -o -iname 'notice*' \) ! -path '*/.git/*' ! -path './build/*' ! -name '*.o' ! -name '*.a' ! -name '*.d' ! -name '*.so' | while read -r p; do
       d="$OUT/licences/$id/$(dirname "${p#./}" | tr '/' '_')"; mkdir -p "$d"; cp "$p" "$d/"; done )
   if [ "$id" = dsperate ]; then cp "$src/include/libretro.h" "$OUT/licences/$id/libretro.h"; fi
-  # armGBA keeps the MPL-2.0 and SameBoy texts in LICENSES/ (names the search above does not take).
-  if [ "$id" = armgba ]; then cp -R "$src/LICENSES" "$OUT/licences/$id/LICENSES"; fi
+  # arqGBA and Arqulators keep the texts of their other licences in LICENSES/ (names the search above does not take), and the
+  # parts of libretro-common linked in carry theirs only in the source files.
+  if [ "$id" = armgba ]; then
+    L=$OUT/licences/$id; rm -rf "$L/LICENSES" "$L/arqulators/LICENSES"; mkdir -p "$L/arqulators"
+    cp -R "$src/LICENSES" "$L/LICENSES"
+    cp "$src/arqulators/LICENSE" "$L/arqulators/LICENSE"
+    cp -R "$src/arqulators/LICENSES" "$L/arqulators/LICENSES"
+    python3 -I "$(dirname "$0")/brick-inline-notices.py" "$src" arqulators/deps/libretro-common "$L/arqulators/INLINE-NOTICES.txt"
+  fi
   # Handy carries its zlib notice in source headers rather than a top-level licence file.
   if [ "$id" = handy ]; then
     cp "$src/lynx/ram.h" "$OUT/licences/$id/ram.h"

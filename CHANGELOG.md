@@ -5,6 +5,40 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## [Unreleased]
 
+## [1.1.0-beta.1] - 2026-12-30
+
+This is a test version. Save in-game and back up your saves before you try it. Save states made with an older emulator version may not load.
+
+### Highlights
+
+- **Pocket Media.** Watch your own films, pick up an episode where you left off and play your music. In **pocket-ui for Android** it is built in: turn it on under **Settings › System › Pocket Media** and choose a folder for videos and one for music. On **BaseOS H700**, install it under **Settings › System › Add-ons**. Pocket Media only reads your files and never changes them.
+- **Lens can leave games out.** Press **X** on a value to exclude it, for example every sports game. Press **X** on the filters to save the search as a smart shelf. In a paired browser, the **Web companion** can make and change smart shelves too.
+- **Larger box art on 4:3 screens.** Covers are bigger in **Cabinet**, **Split** and **Easy** on 640x480, 960x720 and 1024x768 screens. **Shelf** no longer shrinks them with **Large** text on 640x480, and wide covers are a little larger in **Split**'s game info. **Split** also shows larger covers on 1280x720.
+- **Six more Living Box Backs.** *Wario Land 4* (USA, Europe) and the US versions of *Sonic Advance*, *Sonic Advance 2*, *Kingdom Hearts: Chain of Memories*, *Castlevania: Circle of the Moon* and *Pokémon Pinball: Ruby & Sapphire* show your progress from your in-game save.
+
+### New features
+
+- **Shelf space** can fill the shelf with a mix of favourites and recent games. In the Crate, **L1** and **R1** go from console to console. **Put on shelf** on a game's card brings a game back from the Crate.
+- **RomM saves.** On an unresolved save conflict, the game's card says **Two different saves**. Look at both and choose the one to keep playing. That game doesn't sync until you do.
+- **Console logos.** With **Real spines** on, ScreenScraper also fetches your consoles' logos for the spines in **Shelf**.
+
+### Fixes & polish
+
+- **PSP and Game Boy Advance.** The built-in PSP player moves to PPSSPP 2.0.2 and armGBA becomes arqGBA 2.6.1. Your own PSP fonts, shaders and cheat files stay.
+- **Saves on exFAT cards.** On H700 handhelds, in-game saves, **Continue** and uploads through the Web companion work on exFAT cards again.
+- **Save conflicts.** If another save of a game arrives while you play, pocket-ui keeps both. If your progress can't be saved, the game stays open and asks before it closes.
+- **Backup & reset.** Anything saved while a restore or a reset runs is kept, and you can undo both.
+- **Android.** You can pick the `bios` folder itself, more Sega CD BIOS file names are recognised, and **B** stops a running save import. A slow memory card no longer holds up the shelf while pocket-ui looks for missing covers. On Android 11 and newer, problem reports can include details about recent freezes.
+- **Favourites first.** A gap separates your favourites from the other games in **Shelf** and **Cabinet**.
+- **Faster first shelf.** **Cabinet** uses more than one processor core to prepare the first shelf, so it shows up sooner after a cold start.
+- **A shorter first start.** After **How cozy should it be?** you are on your shelf. **Settings › Help & tools › Shortcuts** still lists every button.
+- **Consoles first in Cabinet.** Up and Down go from your recent games straight to your consoles. Without the Curator row, Play history, Mystery Box and Rediscover stand below the last console. The first tips on the hint bar name Up and Down too.
+- **Just Play says what it does.** Its line now reads "Picks a game for you and starts it."
+- **Large text on small screens.** Game details, the save card, **Split**, **Cabinet** and **How you like to play** keep whole lines and one size on 640x480 and 720x720. The Lens shows **Save shelf** and **Clear** there.
+- **Save slots show their numbers on 1920x1080.**
+- **Messages in the Lens stand at the bottom,** clear of the page's name and the clock.
+- **Cabinet's TV** no longer shows the last console's game for a moment when you move to another console.
+
 ## [1.0.2] - 2026-12-26
 
 ### Highlights

@@ -470,6 +470,13 @@ pub fn for_this_thread(lang: Lang) -> ThreadLang {
     ThreadLang(THREAD_LANG.with(|t| t.replace(lang as u8)))
 }
 
+/// `for_this_thread` for a thread that paints for another one (`shelf_bake::PaintEnv`): the value only, no thread of its
+/// own that reads the language's table (`load_soon`).
+#[must_use = "the thread's language goes back when the guard is dropped"]
+pub fn pin_for_helper(lang: Lang) -> ThreadLang {
+    ThreadLang(THREAD_LANG.with(|t| t.replace(lang as u8)))
+}
+
 /// See `for_this_thread`.
 pub struct ThreadLang(u8);
 
@@ -1307,7 +1314,7 @@ pub fn device_text_for<'a>(s: &str, text: Tr<'a>) -> Tr<'a> {
 /// `text` with HOME as `key`, the name printed on this handheld's pause key (`device::pause_key`); None where nothing
 /// changes: the key is HOME, the line has no HOME, or it already names another handheld's key (MENU, FN: "MENU on Brick
 /// and H700, FN on R36S"), which reads right as written and wrong with every HOME swapped. Hint bars, the Tour and Options
-/// then name the key the "Your 4 buttons" card names (the H700's bar said "HOME Quick settings" under a card that said MENU).
+/// then name the key Settings › Help & tools › Shortcuts names (the H700's bar said "HOME Quick settings" where its key says MENU).
 pub fn pause_key_text(text: &str, key: &str) -> Option<String> {
     // Android extras' pause-menu line names the literal HOME / SELECT + START chord over other emulator apps
     // (where Android's Back opens the emulator's own menu instead of pocket-ui's).
@@ -1418,7 +1425,7 @@ pub const BRICK_KEEPS_BEFORE: &[&str] = &["Retroid ", "Geo ", "Boy ", "GB ", "Mi
 #[cfg(feature = "brick")]
 pub const BRICK_KEEPS_AFTER: &[&str] = &[
     " Sync", " TV", " UI", " Monsters", " Mini", " Classic", " Flip", " Nova", " Duo", " Max", " DS", " Two", " CD", " Demo",
-    " Fighter", " Color", " Colour", " Gamepad", " Controller",
+    " Fighter", " Color", " Colour", " Gamepad", " Controller", " Media",
 ];
 
 /// The Brick's own name where a line calls the handheld "the Pocket" (the Mini V2's word, in every language: "this Pocket",
@@ -1500,11 +1507,19 @@ pub struct Cache {
 
 const CACHE_LIMIT: usize = 4096;
 
+/// A version with a word in it ("1.1.0-beta.1"): a figure in every language, as "1.0.2" is without one.
+fn is_version(s: &str) -> bool {
+    let Some((numbers, rest)) = s.split_once('-') else { return false };
+    numbers.split('.').count() == 3
+        && numbers.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && rest.split(['.', '-']).all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 impl Cache {
     /// `s` in the language of the interface. English: `s`, at the cost of one atomic load.
     pub fn get<'a>(&mut self, s: &'a str) -> Tr<'a> {
         let lang = current();
-        let Some(table) = lang.table().filter(|_| s.bytes().any(|b| b.is_ascii_alphabetic())) else {
+        let Some(table) = lang.table().filter(|_| s.bytes().any(|b| b.is_ascii_alphabetic()) && !is_version(s)) else {
             return Tr::Same(s);
         };
         self.follow(lang);
@@ -1746,7 +1761,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     /// Every painted line names this handheld's pause key where it says HOME (an RG35XX's shelf said "HOME Quick settings"
-    /// under a "Your 4 buttons" card that said MENU), in every language, and leaves alone the lines that already name
+    /// where its key says MENU), in every language, and leaves alone the lines that already name
     /// several handhelds' keys and HOME inside another word.
     #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
     #[test]
@@ -1984,7 +1999,7 @@ mod tests {
                 .filter_map(|name| t.translate(name).filter(|g| g != name).map(|g| format!("{name:?} -> {g:?}")))
                 .collect();
             assert!(changed.is_empty(), "{file}: {} names the table changes:\n{}", changed.len(), changed.join("\n"));
-            for name in ["Castlevania - Symphony of the Night", "Secret of Mana", "Street Fighter II' is the first update of Street Fighter"] {
+            for name in ["Castlevania - Symphony of the Night", "Secret of Mana", "Team Ninja", "Team Sonic Racing", "Street Fighter II' is the first update of Street Fighter"] {
                 assert_eq!(t.translate(name), None, "{file}: {name}");
             }
         }
@@ -2064,6 +2079,19 @@ mod tests {
         assert_eq!(t.translate("  Settings ").as_deref(), Some("  Einstellungen "));
         assert_eq!(t.translate("many games"), None, "{{n}} needs a number");
         assert_eq!(t.translate("Super Mario World"), None);
+    }
+
+    #[test]
+    fn a_version_with_a_word_in_it_is_a_figure() {
+        let _g = for_this_thread(Lang::De);
+        let mut c = Cache::default();
+        for v in ["1.1.0-beta.1", "1.1.0-beta.1-android.1", "1.0.2-test.3"] {
+            assert_eq!(&*c.get(v), v);
+        }
+        assert_eq!(c.patterns_run(), 0);
+        for text in ["1.1.0 beta", "1.1-beta.1", "beta-1.1.0", "1.1.0-", "1.1.0-beta 1", "3D-Box"] {
+            assert!(!is_version(text), "{text}");
+        }
     }
 
     #[test]

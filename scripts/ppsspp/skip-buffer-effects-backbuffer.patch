@@ -1,0 +1,36 @@
+Subject: libretro: bind the backbuffer before emulation with Skip Buffer Effects
+
+Idea and first version: PaperPlane, 0001-skip-buffer-effects-backbuffer.patch
+(GPL-3.0-or-later). Adapted to v2.0.2 (facf1f401c); the software renderer keeps
+its buffered order, as in UI/EmuScreen.cpp.
+
+diff --git a/libretro/libretro.cpp b/libretro/libretro.cpp
+index bb29db0..b227542 100644
+--- a/libretro/libretro.cpp
++++ b/libretro/libretro.cpp
+@@ -1459,6 +1459,15 @@ namespace Libretro {
+       }
+ 
+       const DisplayLayoutConfig &displayLayoutConfig = g_Config.GetDisplayLayoutConfig(g_display.GetDeviceOrientation());
++
++      // With Skip Buffer Effects the game draws straight into the backbuffer during emulation, so bind it
++      // first, as UI/EmuScreen.cpp does. The software renderer always renders buffered.
++      using namespace Draw;
++      const bool skipBufferEffects = g_Config.bSkipBufferEffects && PSP_CoreParameter().gpuCore != GPUCORE_SOFTWARE;
++      if (draw && skipBufferEffects) {
++         draw->BindFramebufferAsRenderTarget(draw->GetPrimarySwapchain(), {RPAction::CLEAR, RPAction::CLEAR, RPAction::CLEAR, 0xFF000000}, "BackBuffer");
++      }
++
+       if (gpu) {
+          gpu->BeginHostFrame(displayLayoutConfig);
+       }
+@@ -1483,8 +1492,7 @@ namespace Libretro {
+       }
+ 
+       // gotta do the backbuffer bind somewhere.
+-      using namespace Draw;
+-      if (draw) {
++      if (draw && !skipBufferEffects) {
+          draw->BindFramebufferAsRenderTarget(draw->GetPrimarySwapchain(), {RPAction::CLEAR, RPAction::CLEAR, RPAction::CLEAR, 0xFF000000}, "BackBuffer");
+       }
+ 

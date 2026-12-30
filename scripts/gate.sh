@@ -368,7 +368,7 @@ if [ "$shard" != brick ] && [ "$shard" != fast-brick ]; then
     # its verdict the same on every gate host (the vetoed list is the maintainer's, the queue client checks it before queueing).
     fast_started=$(date +%s) fast_pids= fast_names=
     for fast_check in i18n-extract.py reader-inventory.py check-changelog.py systems-gen.py devices-gen.py game-profiles-gen.py test-check-changelog.py test-reader-inventory.py \
-        test-i18n-extract.py kern-walk.py; do
+        test-i18n-extract.py kern-walk.py curator-audit.py test-curator-data.py test-build-curatordb.py; do
         [ -f "scripts/$fast_check" ] || continue
         case $fast_check in
         # The Kern walker's own numbers on made-up pictures (no shell suite reads it; gate-parts.py NOT_SHELL).
@@ -376,8 +376,10 @@ if [ "$shard" != brick ] && [ "$shard" != fast-brick ]; then
         test-check-changelog.py) tool_changed '^scripts/(test-)?check-changelog\.py$|^scripts/changelog-published\.txt$' || continue ;;
         test-reader-inventory.py) tool_changed '^scripts/(test-)?reader-inventory\.py$' || continue ;;
         test-i18n-extract.py) tool_changed '^scripts/(test-)?i18n-extract\.py$' || continue ;;
+        # The Lens data: its errors always (under a second), the builders' fixtures when a builder or the data changed.
+        test-curator-data.py|test-build-curatordb.py) tool_changed '^scripts/(test-)?(curator[-_](audit|data)|build-(curatordb|gamedb))\.py$|^assets/(curatordb|gamedb)\.bin$|^assets/data/curator-' || continue ;;
         esac
-        case $fast_check in i18n-extract.py|systems-gen.py|devices-gen.py|game-profiles-gen.py) fast_args=--check ;; check-changelog.py) fast_args=--no-vetoed ;; kern-walk.py) fast_args=--self-test ;; *) fast_args= ;; esac
+        case $fast_check in i18n-extract.py|systems-gen.py|devices-gen.py|game-profiles-gen.py|curator-audit.py) fast_args=--check ;; check-changelog.py) fast_args=--no-vetoed ;; kern-walk.py) fast_args=--self-test ;; *) fast_args= ;; esac
         # shellcheck disable=SC2086
         python3 -I "scripts/$fast_check" $fast_args >"/tmp/gate-fast-$name.$fast_check.log" 2>&1 &
         fast_pids="$fast_pids $!" fast_names="$fast_names $fast_check"
@@ -568,12 +570,53 @@ brick_passed_count() {
         END { print n + 0 }
     ' "$1" 2>/dev/null
 }
+# auto: nextest when it is installed (one process per test, all test binaries side by side, one retry), else cargo test.
+gate_runner() {
+    if [ "${GATE_RUNNER:-auto}" != auto ]; then echo "$GATE_RUNNER"
+    elif cargo nextest --version >/dev/null 2>&1 && [ -f .config/nextest.toml ]; then echo nextest
+    else echo cargo; fi
+}
+brick_feature() { grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml 2>/dev/null; }
+# tests/button_layout.rs carries the captured controllers and the FN slider: two filters, and every test they must find.
+brick_corpus_expr='test(/^input_corpus_tests::/)'
+brick_slider_test=brick_hw::tests::the_saved_slider_choice_reaches_the_card_watcher
+brick_slider_expr="test(=$brick_slider_test)"
+brick_corpus_names="rg35xx_plus retroid_mini_native odin_native retroid_mini_inputplumber odin_inputplumber lite2_d lite2_s
+    r36s_rk3326 r36s_darkos rk3566_rgb30 rg_cubexx rg_rotate android_pad trimui_brick trimui_smart_pro"
+# Each filter alone has to list its tests: a renamed or lost one would otherwise pass unseen (the runners accept a filter
+# that finds fewer tests, and one empty half of a joined filter). Nothing runs here.
+brick_corpus_listed() {
+    _bl_log=$1; shift
+    _bl_corpus= _bl_slider= _bl_missing= _bl_rc=0
+    if [ "$1" = nextest ]; then
+        _bl_corpus=$(run_brick_cmd cargo nextest list --cargo-profile "$profile" --features brick --test button_layout \
+            -E "kind(test) & binary(=button_layout) & $brick_corpus_expr" 2>>"$_bl_log") || _bl_rc=1
+        _bl_slider=$(run_brick_cmd cargo nextest list --cargo-profile "$profile" --features brick --test button_layout \
+            -E "kind(test) & binary(=button_layout) & $brick_slider_expr" 2>>"$_bl_log") || _bl_rc=1
+    else
+        # shellcheck disable=SC2086  # pflag is words
+        _bl_corpus=$(run_brick_cmd cargo test $pflag --features brick --test button_layout -q -- --list input_corpus_tests:: 2>>"$_bl_log") || _bl_rc=1
+        # shellcheck disable=SC2086
+        _bl_slider=$(run_brick_cmd cargo test $pflag --features brick --test button_layout -q -- --list --exact "$brick_slider_test" 2>>"$_bl_log") || _bl_rc=1
+    fi
+    for _bl_name in $brick_corpus_names; do
+        printf '%s\n' "$_bl_corpus" | grep -Eq "(^|[[:space:]])input_corpus_tests::$_bl_name(: test)?\$" || _bl_missing="$_bl_missing input_corpus_tests::$_bl_name"
+    done
+    printf '%s\n' "$_bl_slider" | grep -Eq "(^|[[:space:]])$brick_slider_test(: test)?\$" || _bl_missing="$_bl_missing $brick_slider_test"
+    [ "$_bl_rc" -ne 0 ] || [ -n "$_bl_missing" ] || return 0
+    printf '%s\n' "error: Brick stage: tests/button_layout.rs does not list:${_bl_missing:- (listing its tests failed)}" >>"$_bl_log"
+    return 1
+}
 brick_stage() {
 out_log=${1:-$T}
 b_rc=0
 has_brick=0
-if [ -f src/input_corpus_tests.rs ] && grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml; then has_brick=1; fi
+if brick_feature; then has_brick=1; fi
 if [ "$docs_only" -ne 0 ] || [ "$has_brick" -eq 0 ]; then return 0; fi
+if [ "$brick_full" -eq 1 ] && [ ! -f tests/button_layout.rs ]; then
+    echo "error: Brick stage: no tests/button_layout.rs (the captured controllers and the FN slider)" >>"$out_log"
+    return 1
+fi
 brick_targets= brick_expr=
 # Settings visibility crosses shared Linux and Brick code, so the ordered Brick
 # profiles run even when the diff does not mention Brick.
@@ -585,8 +628,8 @@ fi
 # corpus, slider, navigation and title search wait for the nightly run (gate-parts.py).
 if [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; then
     if [ "$brick_full" -eq 1 ]; then
-        brick_targets="${brick_targets:+$brick_targets }--lib"
-        brick_expr="${brick_expr:+$brick_expr | }(kind(lib) & (test(input_corpus_tests) | test(the_saved_slider_choice_reaches_the_card_watcher)))"
+        brick_targets="${brick_targets:+$brick_targets }--test button_layout"
+        brick_expr="${brick_expr:+$brick_expr | }(kind(test) & binary(=button_layout) & ($brick_corpus_expr | $brick_slider_expr))"
     fi
     for suite in brick_settings_walk text_size long_titles search_titles nav_explorer data_sources; do
         [ -f "tests/$suite.rs" ] || continue
@@ -602,26 +645,11 @@ if [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; then
     done
 fi
 [ -n "$brick_targets" ] || return 0
-b_runner=${GATE_RUNNER:-auto}
-if [ "$b_runner" = auto ]; then
-    if cargo nextest --version >/dev/null 2>&1 && [ -f .config/nextest.toml ]; then b_runner=nextest; else b_runner=cargo; fi
-fi
-if [ "$b_runner" = nextest ]; then
-    # Optional serial --lib prebuild (only when --lib is selected) keeps peak compile RAM bounded
-    # inside tight container memory caps without wasting time compiling --lib when brick_full=0.
-    if [ "${GATE_BRICK_SERIAL_LIB_PREBUILD:-0}" = 1 ]; then
-        case " $brick_targets " in
-            *" --lib "*)
-                run_brick_cmd cargo test --no-run $pflag --features brick --lib >>"$out_log" 2>&1 || b_rc=1
-                ;;
-        esac
-    fi
+if [ "$(gate_runner)" = nextest ]; then
     # One batched compile (respects jobs=2 while parallel with runner, unthrottles after runner.done)
     # followed by one cargo nextest run across all selected Brick binaries and filters.
-    if [ "$b_rc" -eq 0 ]; then
-        # shellcheck disable=SC2086
-        run_brick_cmd cargo test --no-run $pflag --features brick $brick_targets >>"$out_log" 2>&1 || b_rc=1
-    fi
+    # shellcheck disable=SC2086
+    run_brick_cmd cargo test --no-run $pflag --features brick $brick_targets >>"$out_log" 2>&1 || b_rc=1
     # When running alongside the main runner, wait for runner.done before executing Brick tests so
     # cargo nextest run launches immediately on unthrottled threads instead of crawling at 2 threads.
     if [ "$b_rc" -eq 0 ] && [ "$brick_parallel" -eq 1 ] && [ -n "${RCD:-}" ]; then
@@ -632,6 +660,7 @@ if [ "$b_runner" = nextest ]; then
             return 143
         fi
     fi
+    if [ "$b_rc" -eq 0 ] && [ "$brick_full" -eq 1 ]; then brick_corpus_listed "$out_log" nextest || b_rc=1; fi
     if [ "$b_rc" -eq 0 ]; then
         _bnt_default=$gate_cores; [ "$_bnt_default" -le 8 ] || _bnt_default=8
         _bnt=${GATE_TEST_THREADS:-${NEXTEST_TEST_THREADS:-$_bnt_default}}
@@ -647,10 +676,13 @@ if [ -f src/settings_visibility_snapshot.rs ]; then
 fi
 if [ "$b_rc" -eq 0 ] && { [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; }; then
     if [ "$brick_full" -eq 1 ]; then
-        run_brick_cmd cargo test $pflag --features brick --lib input_corpus_tests -q >>"$out_log" 2>&1 || b_rc=1
+        brick_corpus_listed "$out_log" cargo || b_rc=1
     fi
     if [ "$b_rc" -eq 0 ] && [ "$brick_full" -eq 1 ]; then
-        run_brick_cmd cargo test $pflag --features brick --lib the_saved_slider_choice_reaches_the_card_watcher -q >>"$out_log" 2>&1 || b_rc=1
+        run_brick_cmd cargo test $pflag --features brick --test button_layout input_corpus_tests:: -q >>"$out_log" 2>&1 || b_rc=1
+    fi
+    if [ "$b_rc" -eq 0 ] && [ "$brick_full" -eq 1 ]; then
+        run_brick_cmd cargo test $pflag --features brick --test button_layout -q -- --exact "$brick_slider_test" >>"$out_log" 2>&1 || b_rc=1
     fi
     for suite in brick_settings_walk text_size long_titles search_titles nav_explorer data_sources; do
         [ "$b_rc" -eq 0 ] || break
@@ -680,7 +712,7 @@ if [ "$shard" = brick ]; then
     brick_stage "$T" || trc=$?
     brick_done=$(date +%s)
     rm -rf "$RCD"
-    [ "$has_brick" -eq 1 ] || { echo "GATE: shard brick: this tree has no Brick feature (Cargo.toml) or no src/input_corpus_tests.rs"; exit 1; }
+    [ "$has_brick" -eq 1 ] || { echo "GATE: shard brick: this tree has no Brick feature (Cargo.toml)"; exit 1; }
     echo "gate: tier $tier; shard brick"
     echo "gate: shard brick; profile $profile; brick corpus+UI $((brick_done - brick_started)) s"
     if [ "$trc" -ne 0 ]; then
@@ -698,7 +730,7 @@ if [ "$shard" = fast-brick ]; then
         exit 0
     fi
     has_brick=0
-    if [ -f src/input_corpus_tests.rs ] && grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml; then has_brick=1; fi
+    if brick_feature; then has_brick=1; fi
     fb_needed=0
     if [ "$has_brick" -eq 1 ] && { [ -f src/settings_visibility_snapshot.rs ] || [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; }; then
         fb_needed=1
@@ -844,8 +876,15 @@ if [ "$docs_only" -eq 0 ] && [ -f scripts/preflight.sh ]; then
     cheap_total=0 cheap_rc=0
     for filter in doc_checks:: document_check:: manual:: i18n::; do
         part=$(mktemp "${TMPDIR:-/tmp}/gate-cheap-part.XXXXXX") || { kill_selftests; exit 1; }
+        # Compile and run --lib before --bins on the first filter so Cargo never links both huge test binaries at once.
+        if [ "$filter" = "doc_checks::" ]; then
+            nice -n "$nice_increment" cargo test $pflag --lib "$filter" -q >"$part" 2>&1 &&
+                nice -n "$nice_increment" cargo test $pflag --bins "$filter" -q >>"$part" 2>&1
+        else
+            nice -n "$nice_increment" cargo test $pflag --lib --bins "$filter" -q >"$part" 2>&1
+        fi
         # An empty filter (a renamed module) must not pass silently: at least one test has to run.
-        if nice -n "$nice_increment" cargo test $pflag --lib --bins "$filter" -q >"$part" 2>&1 &&
+        if [ "$?" -eq 0 ] &&
             awk '/^test result: ok\./ { passed += $4 } END { exit !(passed > 0) }' "$part"; then
             cheap_total=$(( cheap_total + $(awk '/^test result: ok\./ { passed += $4 } END { print passed + 0 }' "$part") ))
             cat "$part" >>"$cheap_log"
@@ -947,7 +986,23 @@ RCD=$(mktemp -d "${TMPDIR:-/tmp}/gate-rc.XXXXXX") || { echo "GATE: cannot create
 export POCKETUI_SNAPSHOT_CACHE_DIR="$RCD/snapshots"
 brick_pid= post_pids=
 gate_main_pid=$$
-trap 'rc=$?; [ -z "${brick_pid:-}" ] || kill "$brick_pid" 2>/dev/null || true; for _pp in ${post_pids:-}; do kill "$_pp" 2>/dev/null || true; done; rm -rf "$RCD"; if command -v run_tmp_end >/dev/null 2>&1; then run_tmp_end "$rc"; fi' EXIT
+freeze_tree() {
+    kill -STOP "$1" 2>/dev/null || true
+    for _c in $(ps -o pid= --ppid "$1" 2>/dev/null); do freeze_tree "$_c"; done
+}
+_term_tree() {
+    for _c in $(ps -o pid= --ppid "$1" 2>/dev/null); do _term_tree "$_c"; done
+    kill -TERM "$1" 2>/dev/null || true
+    kill -CONT "$1" 2>/dev/null || true
+}
+# Freeze top-down before scanning so a fast parent cannot fork a child past ps, then terminate bottom-up.
+stop_tree() {
+    freeze_tree "$1"
+    freeze_tree "$1"
+    _term_tree "$1"
+}
+# The Brick lane with its children: a compiler left alone would build on beside the next gate.
+trap 'rc=$?; [ -z "${brick_pid:-}" ] || stop_tree "$brick_pid"; for _pp in ${post_pids:-}; do kill "$_pp" 2>/dev/null || true; done; rm -rf "$RCD"; if command -v run_tmp_end >/dev/null 2>&1; then run_tmp_end "$rc"; fi' EXIT
 trap 'exit 143' HUP INT TERM
 shell_tests_run() {
     sh scripts/gate-shell.sh launcher "$name" "$RCD"
@@ -973,7 +1028,7 @@ shell_rc() {
 # run the Brick build and tests in an isolated target directory alongside nextest and the shell lanes
 # after default test compilation finishes, keeping peak RAM bounded under ~15 GB hosts.
 brick_needed=0
-if [ "$skip_brick" -eq 0 ] && { [ "$shard" = all ] || [ "$shard" = fast1 ]; } && [ "$docs_only" -eq 0 ] && [ -f src/input_corpus_tests.rs ] && grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml; then
+if [ "$skip_brick" -eq 0 ] && { [ "$shard" = all ] || [ "$shard" = fast1 ]; } && [ "$docs_only" -eq 0 ] && brick_feature; then
     if [ -f src/settings_visibility_snapshot.rs ] || [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; then
         brick_needed=1
     fi
@@ -983,7 +1038,12 @@ if [ -r /proc/meminfo ]; then
     mem_kb=$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo 2>/dev/null)
     case $mem_kb in ''|*[!0-9]*) ;; *) [ "$mem_kb" -ge 12582912 ] || brick_mem_ok=0 ;; esac
 fi
-if [ "$gate_parallel" -eq 1 ] && [ "$brick_needed" -eq 1 ] && { [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; }; then
+# brick_small: only the settings-visibility check is selected (one program, two tests of a fraction of a second). Its build
+# overlaps the runner too, its tests wait for runner.done. Only with nextest: the cargo fallback runs its tests at once,
+# beside the runner, so there the small check stays after it.
+brick_small=0
+[ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ] || brick_small=1
+if [ "$gate_parallel" -eq 1 ] && [ "$brick_needed" -eq 1 ] && { [ "$brick_small" -eq 0 ] || [ "$(gate_runner)" = nextest ]; }; then
     case ${GATE_BRICK_PARALLEL:-auto} in
         0) brick_parallel=0 ;;
         1) brick_parallel=1 ;;
@@ -1074,11 +1134,7 @@ apply_host_budgets
 cargo_flaky=
 for skipped in $flaky_skip; do cargo_flaky="$cargo_flaky --skip $skipped"; done
 # shellcheck disable=SC2086  # pflag is one or two words
-runner=${GATE_RUNNER:-auto}
-# auto: nextest when it is installed (one process per test, all test binaries side by side, one retry), else cargo test.
-if [ "$runner" = auto ]; then
-    if cargo nextest --version >/dev/null 2>&1 && [ -f .config/nextest.toml ]; then runner=nextest; else runner=cargo; fi
-fi
+runner=$(gate_runner)
 if [ -n "$nextest_part" ]; then
     if [ "$runner" != nextest ]; then
         echo "GATE: shard $shard (partition count:$nextest_part) requires cargo nextest (got runner=$runner)"
@@ -1109,7 +1165,8 @@ case $runner in
         # green. A test that fails twice makes the gate red. The test threads come from GATE_TEST_THREADS (default: the cores, at most 8).
         nthreads=$cores; [ "$nthreads" -le 8 ] || nthreads=8   # a shared computer: remote-gate.sh passes GATE_TEST_THREADS
         nt=${GATE_TEST_THREADS:-${NEXTEST_TEST_THREADS:-$nthreads}}
-        if [ "$brick_parallel" -eq 1 ]; then
+        # Beside the small check, one build and nothing else, the runner keeps all its threads.
+        if [ "$brick_parallel" -eq 1 ] && [ "$brick_small" -eq 0 ]; then
             case $nt in ''|*[!0-9]*) ;; *) [ "$nt" -le 4 ] || nt=$((nt - 2)) ;; esac
         fi
         export NEXTEST_TEST_THREADS=$nt
@@ -1144,10 +1201,6 @@ case $runner in
     *) echo "GATE: unknown GATE_RUNNER (use auto, cargo or nextest)"; exit 2 ;;
 esac
 runner_done=$(date +%s)
-stop_tree() {
-    for _c in $(ps -o pid= --ppid "$1" 2>/dev/null); do stop_tree "$_c"; done
-    kill -TERM "$1" 2>/dev/null || true
-}
 if [ "$nextest_ff" = --fail-fast ] && [ "$trc" -ne 0 ]; then
     : >"$RCD/runner.abort"
     for _bg in "${brick_pid:-}" "${launcher_pid:-}" "${small_pid:-}"; do

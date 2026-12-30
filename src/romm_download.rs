@@ -515,7 +515,8 @@ pub fn run_batch(
                 left = remaining(plan, progress, at);
                 break;
             }
-            Err(f @ (Failure::Unreachable | Failure::SignedOut | Failure::NoAccess | Failure::NoRoom(_) | Failure::CantWrite | Failure::NotRomm)) => {
+            // No answer (whatever the reason) or a refusal: the next game would end the same way.
+            Err(f) if f.no_answer() || matches!(f, Failure::SignedOut | Failure::NoAccess | Failure::NoRoom(_) | Failure::CantWrite | Failure::NotRomm) => {
                 error = Some(f);
                 break;
             }

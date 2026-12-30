@@ -38,6 +38,7 @@ pub mod mode7_hd;
 pub mod dc_widescreen;
 /// Earlier's on/off and its starting value per console, the same on Linux and in Android's player (`timeline` uses it).
 pub mod timeline_policy;
+pub mod romm_moment;
 pub mod frame_clock;
 pub mod frame_dump;
 pub mod frame_pace;
@@ -45,8 +46,12 @@ pub mod video_basics;
 pub mod state_policy;
 /// Pocket-to-Pocket sync, the core: version vectors, matching saves across devices, the plan (docs/SYNC-OWN.md).
 pub mod pocket_sync;
+/// Fallback helpers for `RENAME_NOREPLACE` and `RENAME_EXCHANGE` on filesystems that lack them (such as Linux 4.9 exFAT).
+pub(crate) mod exfat_rename;
 /// Automatic battery-save history (Option A, 0.8.1): isolated versioned copies of in-game saves with crash-safe restore.
 pub mod save_history;
+/// Hosts where pocket-ui is the card's only frontend (`card_host::here`); false outside the `brick` build.
+pub mod card_host;
 pub mod signed_data;
 #[path = "update/channel.rs"]
 pub mod update_channel;
@@ -78,9 +83,14 @@ mod android_pcm;
 mod android_audio_timing;
 pub mod audio_diagnostics;
 pub mod audio_pw_stats;
+#[cfg(all(test, target_os = "linux", feature = "brick"))]
+#[path = "../tests/common/hosts.rs"]
+pub(crate) mod hosts;
 // and the browser demo over its stand-ins (docs/WEB-DEMO.md), and Android's handheld view (android/handheld/Cargo.toml)
 #[cfg(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld")))]
 include!("linux_modules.rs");
+#[cfg(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld")))]
+pub mod romm_pairing;
 #[cfg(all(target_os = "android", not(feature = "handheld")))]
 include!("android_modules.rs");
 
@@ -107,11 +117,20 @@ mod case_knows_more_tests;
 #[cfg(test)]
 mod case_knows_card_tests;
 
+#[cfg(test)]
+mod case_knows_portable_tests;
+
+#[cfg(test)]
+mod case_knows_retro_tests;
+
 #[cfg(all(test, target_os = "linux"))]
 mod pad_axes_tests;
 
+/// Android's render module, once for both Android test suites: they share its process-wide state and its lock.
 #[cfg(all(test, target_os = "linux"))]
-mod input_corpus_tests;
+#[allow(dead_code)]
+#[path = "platform/android_hw_render.rs"]
+mod android_test_hw;
 
 #[cfg(all(test, target_os = "linux"))]
 mod android_gles_tests;
@@ -120,6 +139,8 @@ mod android_gles_tests;
 mod android_video_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod android_speed_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod android_pocket_media_tests;
 
 /// Shared play evidence for film, labels and discovery.
 pub mod play_evidence;

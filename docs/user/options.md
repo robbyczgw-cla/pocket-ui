@@ -361,10 +361,10 @@ Nothing is kept until **Save changes**. Press B with a change still on screen an
 means Leave unchanged.
 
 Save states never cross emulators; switching emulators boots from your in-game save. For Game Boy, Game Boy Color and
-Game Boy Advance you can also pick **pocket-core · armGBA** where it is on your handheld: it keeps its own saved
+Game Boy Advance you can also pick **pocket-core · arqGBA** where it is on your handheld: it keeps its own saved
 moments beside the other cores' (nothing is replaced), and the game's start tells you when the other core has moments
-for it. On the TrimUI Brick and Smart Pro armGBA is the Game Boy Advance default, and a game whose newest Continue (or,
-without one, newest save slot) came from gpSP or mGBA keeps that core ([armGBA](systems.md#armgba)).
+for it. On the TrimUI Brick and Smart Pro arqGBA is the Game Boy Advance default, and a game whose newest Continue (or,
+without one, newest save slot) came from gpSP or mGBA keeps that core ([arqGBA](systems.md#armgba)).
 
 The choice is stored as ROCKNIX's `<console>.emulator` and `<console>.core` lines in `system.cfg`, so ROCKNIX's own menu
 sees it too. If you edit those lines by hand (over Samba or SSH) while pocket-ui runs, it uses them after **Restart

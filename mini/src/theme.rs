@@ -528,7 +528,7 @@ pub(crate) mod tests {
             let base = sd.join(".allium");
             let pak = pak_with_theme(&sd);
             std::fs::create_dir_all(base.join("bin")).unwrap();
-            std::fs::write(base.join("bin/allium-launcher"), b"\x7fELF Allium's own launcher").unwrap();
+            std::fs::write(base.join("bin/allium-launcher"), b"#!/bin/sh\nexec true\n").unwrap();
             if let Some(b) = had {
                 std::fs::create_dir_all(base.join("state")).unwrap();
                 std::fs::write(state(&base), b).unwrap();

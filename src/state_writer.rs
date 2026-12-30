@@ -74,7 +74,12 @@ pub struct Done {
 /// Writes a state and its preview picture; the preview first so a listed state always has one. The preview is put in
 /// place through a new temporary file (never written into a link someone left in the synced states folder, never half
 /// a picture), without `fsync`: a lost preview is harmless. The state is durable (`state_file::write`).
+///
+/// Never a Continue: that has one owner, who doesn't write over what is there (`moments`).
 pub fn write(path: &Path, state: &[u8], preview: Option<&Frame>) -> io::Result<()> {
+    if crate::moments::is_guarded(path) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is moments' alone", path.display())));
+    }
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -84,21 +89,6 @@ pub fn write(path: &Path, state: &[u8], preview: Option<&Frame>) -> io::Result<(
     }
     let written = crate::state_file::write(path, state);
     crate::trace::step("save: state synced to the SD card");
-    written
-}
-
-/// [`write`] with the state read back from the card after it (`state_file::write_checked`): the exit and sleep saves,
-/// whose moment pocket-core confirms (`exit_receipt`).
-pub fn write_checked(path: &Path, state: &[u8], preview: Option<&Frame>) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Some(png) = preview.and_then(crate::timeline::encode_png) {
-        let _ = crate::fsutil::replace_file(&crate::slots::preview_path(path), &png);
-        crate::trace::step("save: preview written");
-    }
-    let written = crate::state_file::write_checked(path, state);
-    crate::trace::step("save: state synced to the SD card and read back");
     written
 }
 
@@ -159,6 +149,19 @@ impl StateWriter {
         Self::start_marked(|job| write(&job.path, &job.state, job.preview.as_ref()), Some(mark))
     }
 
+    /// [`start`](Self::start), and what reaches the card is entered as this session's own moment: the exit watchdog may fall
+    /// back on those (`moments::Rescue::promote`).
+    pub fn start_noting(captures: &crate::moments::Captures) -> StateWriter {
+        let mark = PathBuf::from(PENDING_MARK);
+        let _ = std::fs::remove_file(&mark);
+        let captures = captures.clone();
+        Self::start_marked(move |job| {
+            write(&job.path, &job.state, job.preview.as_ref())?;
+            captures.note(&job.path, &job.state);
+            Ok(())
+        }, Some(mark))
+    }
+
     /// With another way to write (tests: a slow or failing card).
     pub fn start_with(write: impl Fn(&Job) -> io::Result<()> + Send + Sync + 'static) -> StateWriter {
         Self::start_marked(write, None)
@@ -184,7 +187,7 @@ impl StateWriter {
         }
         let mut q = self.shared.lock();
         // The older save of this slot is dropped, the newer one goes to the back: files reach the card in the order
-        // they were taken (the exit watchdog's fallback picks the newest written, `slots::newest_written`).
+        // they were taken (the exit watchdog's fallback picks the newest one written, `moments::Captures`).
         q.jobs.retain(|j| j.path != job.path);
         while q.jobs.len() >= MAX_WAITING {
             q = self.shared.changed.wait(q).unwrap_or_else(|e| e.into_inner());

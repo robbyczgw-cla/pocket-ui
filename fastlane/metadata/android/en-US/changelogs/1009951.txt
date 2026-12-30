@@ -1,0 +1,4 @@
+• In this beta, Lens helps you find games by mood. In Cabinet, it’s on the Continue shelf or in Curator.
+• Covers are bigger in Cabinet, Split and Easy on 4:3 screens.
+• You can pair with RomM 5.0 or later in the web companion on your phone or computer.
+• When a downloaded RomM game shows “Waiting for Wi-Fi”, B skips the save check and uses your local save.

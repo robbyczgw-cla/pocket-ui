@@ -224,7 +224,7 @@ final class EmulatorIntents {
     }
     /**
      * Why the app would get our content URI for `file` although it needs the path (`FileAccess.wantsPath`: no sure path
-     * access, or a game outside shared storage), as `appStartFailed`'s word: "nethersx2" (no disc), "duckstation" (a .cue
+     * access, or a game outside shared storage), as `launchOutcome`'s word: "nethersx2" (no disc), "duckstation" (a .cue
      * or .m3u without its other files). Null: the start goes on.
      */
     static String pathAppWouldGetUri(Context context, String pkg, java.io.File file) {

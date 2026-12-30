@@ -636,6 +636,11 @@ impl Sys {
         self.quiet_game_osd && ctx.game != Game::None
     }
 
+    /// The volume while its display is up, for a film whose window covers it.
+    pub fn volume_shown(&self, now: Instant) -> Option<u8> {
+        self.osd.as_ref().filter(|o| o.data.label == "Volume").and_then(|_| self.volume_now(now))
+    }
+
     pub fn has_visible_content(&self) -> bool {
         self.is_open() || self.osd.is_some() || self.toast.is_some() || self.message.is_some()
     }
@@ -1716,7 +1721,7 @@ impl Sys {
         (self.profiles.cpufreq, self.profiles.fan) = (cpufreq, fan);
     }
 
-    /// Opens the time page (Settings > Time).
+    /// Opens the time page (Settings > System > Advanced > Time).
     /// Opens at once with what is known (the rows say "…" for the rest); the zone list, the zone and its offset come
     /// from the worker (they were read here, and again in every frame).
     pub fn open_time(&mut self, now: Instant) {
@@ -4481,7 +4486,7 @@ mod tests {
         assert_eq!(*spy.on_ui.lock().unwrap(), Vec::<&str>::new(), "looked at the system on the UI thread");
     }
 
-    /// Settings > System > Time listed the zoneinfo tree when it opened, read the zone from
+    /// Settings > System > Advanced > Time listed the zoneinfo tree when it opened, read the zone from
     /// /etc/localtime in every painted frame and in every key press, and read a zone file per listed city on the first
     /// frame of a list. Now the page opens with "…", and the worker reads; this walks every page of it with a spy that
     /// records each look made on the test's thread, before and after the answers are in.

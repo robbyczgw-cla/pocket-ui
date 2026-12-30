@@ -45,7 +45,6 @@ setup:first-look:d
 setup:first-look:dddr
 setup:first-handheld
 setup:first-handheld:d
-setup:first-buttons
 setup:first-done
 setup:look
 setup:look:L
@@ -279,6 +278,27 @@ backup:saves-full
 backup:saves-restore
 backup:saves-done
 backup:3
+media
+media:music
+media:music:plays
+media:plays
+media:menu
+addons
+addons:1
+addons:ask
+addons:none
+addons:none:left
+addons:blocked
+addons:blocked:1
+addons:repair
+addons:unfinished
+addons:looking
+addons:loading
+addons:installing
+addons:offline
+addons:room
+addons:damaged
+addons:ready
 storage
 storage:2
 storage:2:confirm
@@ -655,6 +675,7 @@ notice:twin
 notice:card-full
 notice:card-unwritable
 notice:bios:toast
+notice:core-missing
 notice:update
 notice:card-update
 game-twin-note
@@ -799,6 +820,11 @@ curator:home:split:favorites
 curator:home:shelf:justplay
 curator:home:split:justplay
 curator:home:cabinet:justplay
+# A new Pocket's Home: the Lens by itself, and the game it opens on.
+curator:home:shelf:lens
+curator:home:split:lens
+curator:home:cabinet:lens
+curator:home:shelf:newcontinue
 curator:cabinet:ddr
 curator:hub
 curator:options
@@ -1084,6 +1110,9 @@ romm:pairing
 romm:code
 romm:typing
 romm:error
+romm:notool
+romm:noname
+romm:certificate
 romm:old
 romm:busy
 romm:unpair
@@ -1108,6 +1137,9 @@ romm:batch-done
 romm:card-download
 romm:card-sync
 romm:card-sync-done
+romm:card-conflict
+romm:save-choice
+romm:save-choice-changed
 pockets:what
 pockets:faults
 pockets:syncing

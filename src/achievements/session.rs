@@ -23,10 +23,11 @@ use std::time::{Duration, Instant};
 use super::account::Account;
 use super::ffi::{self, RawAchievement, RcClient, ServerCallback};
 use super::http::{Request, Transport};
-use super::offline::{self, Pending};
+use super::offline::{self, Pending, Saved};
 use super::snapshot::{Entry, Snapshot, State, Summary};
 use crate::image::Image;
 use crate::libretro::AchievementMemory;
+use crate::save_trouble::Trouble;
 
 /// What the session needs to know about the game.
 pub struct Config {
@@ -62,6 +63,9 @@ pub enum Notice {
     Completed { title: String },
     /// The saved token was refused: the account needs a new sign-in.
     SignInAgain,
+    /// An unlock that waits for the server couldn't be written to the card, and why. The session tries again until the game
+    /// ends; until one of those tries works, or the server has the unlock, it would be lost with the game.
+    Unsaved(Trouble),
 }
 
 impl std::fmt::Debug for Notice {
@@ -72,6 +76,7 @@ impl std::fmt::Debug for Notice {
             Notice::Ready { unlocked, total } => write!(f, "Ready({unlocked} of {total})"),
             Notice::Completed { title } => write!(f, "Completed({title:?})"),
             Notice::SignInAgain => f.write_str("SignInAgain"),
+            Notice::Unsaved(why) => write!(f, "Unsaved({why:?})"),
         }
     }
 }
@@ -92,6 +97,8 @@ enum Work {
     MemoryReady,
     /// Signed in: unlocks of earlier sessions can go.
     SendPending,
+    /// The unlocks to send are not on the card as they should be: written again in a while ([`KEEP_AGAIN`]).
+    KeepAgain,
     Badge {
         name: String,
         url: String,
@@ -103,6 +110,9 @@ enum Work {
 pub const UNREADABLE: &str = "Couldn't read the game to identify it";
 /// The same for a CHD disc, which pocket-ui has no reader for.
 pub const CHD_UNREADABLE: &str = "A CHD disc can't be identified. A CUE/BIN, ISO or M3U copy of it can";
+
+/// How long after a refused write of the unlocks to send the next try comes. Not on the game's thread, so it costs no frame.
+const KEEP_AGAIN: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(10) };
 
 /// How far the session got, for the snapshot.
 struct Status {
@@ -124,6 +134,8 @@ struct Shared {
     pending: Mutex<Pending>,
     /// The unlocks earlier sessions left: this session sends them once signed in (rc_client sends only its own).
     earlier: Vec<offline::Unlock>,
+    /// The last write of `pending` left something to do ([`Shared::keep`]).
+    keep_again: AtomicBool,
     status: Mutex<Status>,
     closing: AtomicBool,
 }
@@ -147,6 +159,33 @@ impl Shared {
         let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner());
         s.state = state;
         s.message = message.to_string();
+    }
+
+    /// Writes the unlocks to send as `change` leaves them. What the card refuses is tried again by the worker and at the end of
+    /// the session. The player hears of an unlock that isn't on the card once: when `change` says it is a new one, not each time
+    /// rc_client sends it again.
+    fn keep(&self, change: impl FnOnce(&mut Pending) -> bool) {
+        let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let new = change(&mut p);
+        let saved = p.save_joined(&self.config.data_dir);
+        self.keep_again.store(saved != Saved::Done, Ordering::Release);
+        drop(p);
+        match saved {
+            Saved::Done => return,
+            Saved::Unsaved(why) if new => self.notice(Notice::Unsaved(why)),
+            _ => {}
+        }
+        self.send(Work::KeepAgain);
+    }
+
+    /// The last try at the end of the session, if there is something left to do.
+    fn keep_at_the_end(&self) {
+        if self.keep_again.swap(false, Ordering::AcqRel) {
+            let saved = self.pending.lock().unwrap_or_else(|e| e.into_inner()).save_joined(&self.config.data_dir);
+            if let Saved::Unsaved(why) = saved {
+                eprintln!("achievements: unlocks the server doesn't have could not be kept ({why:?})");
+            }
+        }
     }
 
     fn state(&self) -> State {
@@ -290,19 +329,20 @@ fn net_loop(shared: Arc<Shared>, jobs: Receiver<Job>) {
             .then(|| offline::param(&post, "a").and_then(|a| a.parse::<u32>().ok()))
             .flatten();
         let hash = offline::param(&post, "m").unwrap_or_default().to_string();
-        // An unlock is written down before it is sent: a crash or the end of the game can't lose it.
+        let hardcore = offline::param(&post, "h") == Some("1");
+        // An unlock is written down before it is sent: a crash or the end of the game can't lose it, unless the card refuses
+        // it (`Notice::Unsaved`).
         if let Some(id) = award {
-            let mut p = shared.pending.lock().unwrap_or_else(|e| e.into_inner());
-            p.add(id, &hash, now_secs(), offline::param(&post, "h") == Some("1"));
-            p.save(&shared.config.data_dir);
+            shared.keep(|p| p.add(id, &hash, now_secs(), hardcore));
         }
         let pending = shared.pending.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let resp = offline::exchange(shared.transport.as_ref(), &shared.config.data_dir, &shared.config.account, &pending, &job.req);
-        if let (Some(id), 200) = (award, resp.status) {
-            let mut p = shared.pending.lock().unwrap_or_else(|e| e.into_inner());
-            if p.remove(id) {
-                p.save(&shared.config.data_dir);
-            }
+        // Any other answer leaves it waiting: rc_client may give it up, a later session sends it again.
+        if let Some(id) = award.filter(|&id| super::api::confirms(&resp, id)) {
+            shared.keep(|p| {
+                p.answered(id, hardcore);
+                false
+            });
             shared.send(Work::Dirty);
         }
         unsafe {
@@ -421,15 +461,14 @@ fn send_pending(shared: &Shared) {
         let ago = now_secs().saturating_sub(u.when).min(u32::MAX as u64) as u32;
         match super::api::award(shared.transport.as_ref(), &shared.config.account, u.id, &u.hash, ago, u.hardcore) {
             super::api::Award::Later => break,
-            done => {
-                if let super::api::Award::Refused(why) = done {
-                    eprintln!("achievements: unlock {} refused: {why}", u.id);
-                } else {
-                    println!("achievements: sent unlock {} from an earlier session", u.id);
-                }
-                let mut p = shared.pending.lock().unwrap_or_else(|e| e.into_inner());
-                p.remove(u.id);
-                p.save(&shared.config.data_dir);
+            // Kept, and no reason to hold the others back.
+            super::api::Award::Refused(why) => eprintln!("achievements: unlock {} refused: {why}", u.id),
+            super::api::Award::Done => {
+                println!("achievements: sent unlock {} from an earlier session", u.id);
+                shared.keep(|p| {
+                    p.answered(u.id, u.hardcore);
+                    false
+                });
             }
         }
     }
@@ -467,8 +506,17 @@ fn work_loop(shared: Arc<Shared>, client: Ptr, rx: Receiver<Work>) {
     let mut load_pending = hash.clone();
     let mut memory_ready = false;
     let mut due: Option<Instant> = None;
+    let mut keep_due: Option<Instant> = None;
     loop {
-        let wait = due.map_or(Duration::from_secs(3600), |d| d.saturating_duration_since(Instant::now()));
+        // Before the wait: badges and other work coming in all the time don't hold the next try up.
+        if keep_due.is_some_and(|d| d <= Instant::now()) {
+            keep_due = None;
+            if shared.keep_again.load(Ordering::Acquire) {
+                shared.keep(|_| false);
+            }
+        }
+        let next = due.into_iter().chain(keep_due).min();
+        let wait = next.map_or(Duration::from_secs(3600), |d| d.saturating_duration_since(Instant::now()));
         match rx.recv_timeout(wait) {
             Ok(Work::Dirty) => {
                 due.get_or_insert(Instant::now() + Duration::from_secs(1));
@@ -479,17 +527,23 @@ fn work_loop(shared: Arc<Shared>, client: Ptr, rx: Receiver<Work>) {
             }
             Ok(Work::MemoryReady) => memory_ready = true,
             Ok(Work::SendPending) => send_pending(&shared),
+            Ok(Work::KeepAgain) => {
+                keep_due.get_or_insert(Instant::now() + KEEP_AGAIN);
+            }
             Ok(Work::Badge { name, url }) => {
                 let image = badge(&shared, &name, &url);
                 shared.notice(Notice::Badge { name, image });
             }
             Ok(Work::Stop) | Err(RecvTimeoutError::Disconnected) => {
+                shared.keep_at_the_end();
                 write_files(&shared);
                 return;
             }
             Err(RecvTimeoutError::Timeout) => {
-                write_files(&shared);
-                due = None;
+                if due.is_some_and(|d| d <= Instant::now()) {
+                    write_files(&shared);
+                    due = None;
+                }
             }
         }
         // rc_client reads every address of the set once while loading it: only once the core's memory is there.
@@ -532,6 +586,8 @@ fn finish(mut parts: Parts) {
     if let Some(n) = parts.net.take() {
         let _ = n.join();
     }
+    // An unlock whose write was refused after the worker had stopped.
+    parts.shared.keep_at_the_end();
     if !parts.client.0.is_null() {
         unsafe { ffi::pocket_rc_destroy(parts.client.0) };
     }
@@ -597,6 +653,7 @@ impl Session {
             outstanding: AtomicUsize::new(0),
             pending: Mutex::new(pending),
             earlier,
+            keep_again: AtomicBool::new(false),
             status: Mutex::new(Status {
                 state: State::Loading,
                 message: String::new(),
@@ -737,7 +794,7 @@ impl Session {
     }
 
     /// Ends the session. Waits up to `wait` for requests on their way (an unlock being sent) and the worker; whatever
-    /// isn't done by then is left to the end of the process (unlocks are in `pending.json` already).
+    /// isn't done by then is left to the end of the process (unlocks are in `pending.json` already, where the card took them).
     pub fn close(mut self, wait: Duration) {
         self.shared.closing.store(true, Ordering::Release);
         self.shared.send(Work::Stop);
@@ -848,8 +905,20 @@ mod tests {
     struct Shared2(Arc<Mock>);
     impl Transport for Shared2 {
         fn call(&self, req: &Request) -> Response {
-            self.0.call(req)
+            for_this_one(self.0.call(req), req)
         }
+    }
+
+    /// The server's answer to an unlock names the one that was sent, as the real one does.
+    fn for_this_one(mut resp: Response, req: &Request) -> Response {
+        let post = req.post_data.as_deref().unwrap_or_default();
+        if let (Some("awardachievement"), Ok(mut v)) = (offline::param(post, "r"), serde_json::from_slice::<serde_json::Value>(&resp.body)) {
+            if v["Success"] == true {
+                v["AchievementID"] = offline::param(post, "a").unwrap().parse::<u32>().unwrap().into();
+                resp.body = v.to_string().into_bytes();
+            }
+        }
+        resp
     }
 
     fn start(dir: &std::path::Path, mock: Arc<Mock>) -> Session {
@@ -1402,5 +1471,189 @@ mod tests {
         }).expect("sign-in refusal notice");
         assert_eq!(s.shared.state(), State::SignedOut);
         close_cleanly(s);
+    }
+
+    /// The game's memory from its power-on, then as achievement `id` of `SETS` wants it.
+    fn earn(s: &mut Session, id: u32) -> Vec<Notice> {
+        for v in [[0, 0], if id == 5501 { [3, 7] } else { [2, 9] }] {
+            poke(1, v[0]);
+            poke(2, v[1]);
+            run_frame(s);
+        }
+        let mut notices = Vec::new();
+        until(|| {
+            notices.extend(s.take_notices());
+            notices.iter().any(|n| matches!(n, Notice::Unlocked { id: i, .. } if *i == id)).then_some(())
+        })
+        .expect("earned");
+        s.settle();
+        notices.extend(s.take_notices());
+        notices
+    }
+
+    fn off() -> Arc<Mock> {
+        Arc::new(Mock::new(vec![]))
+    }
+
+    fn on() -> Arc<Mock> {
+        Arc::new(server(SETS, r#"{"Success":true,"Unlocks":[],"HardcoreUnlocks":[]}"#))
+    }
+
+    /// Which achievements were sent to this server, in order.
+    fn sent(mock: &Mock) -> Vec<String> {
+        let mut ids: Vec<String> = mock.asked.lock().unwrap().iter().filter_map(|r| r.post_data.clone()).filter(|p| p.starts_with("r=awardachievement"))
+            .map(|p| offline::param(&p, "a").unwrap().to_string()).collect();
+        ids.sort();
+        ids
+    }
+
+    fn waiting(dir: &std::path::Path) -> Vec<u32> {
+        let mut ids: Vec<u32> = Pending::load(dir, "Alex").unlocks.iter().map(|u| u.id).collect();
+        ids.sort();
+        ids
+    }
+
+    /// A handheld whose set was loaded online once, then `first` earned without network, and another account's unlocks.
+    fn earned_offline(name: &str, first: u32) -> (crate::testutil::TestDir, PathBuf, Vec<u8>) {
+        *RAM.lock().unwrap() = [0; 0x800];
+        let dir = scratch(name);
+        let mut theirs = Pending::load(&dir, "Bravo");
+        theirs.add(7001, "ffff", 5, true);
+        assert_eq!(theirs.save(&dir), Saved::Done);
+        let other = Pending::path_for(&dir, "Bravo");
+        let bytes = std::fs::read(&other).unwrap();
+        let mut s = start(&dir, on());
+        until_ready(&mut s);
+        close_cleanly(s);
+        let mut s = start(&dir, off());
+        until_ready(&mut s);
+        earn(&mut s, first);
+        close_cleanly(s);
+        assert_eq!(waiting(&dir), [first]);
+        (dir, other, bytes)
+    }
+
+    /// One unlock waits for the network. The next session can't read that, and another one is earned: both reach the server
+    /// once it can be reached, each once, and the start after that sends nothing. Another account's are not touched.
+    #[test]
+    fn an_unlock_earned_after_an_unread_start_joins_the_one_from_before() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        for looks in [false, true] {
+            let (dir, other, theirs) = earned_offline("unread", 5501);
+            let file = Pending::path_for(&dir, "Alex");
+            let was = std::fs::read(&file).unwrap();
+            *RAM.lock().unwrap() = [0; 0x800];
+            {
+                let only = [file.clone()];
+                let _fault = if looks { crate::fsutil::no_answer::reads_and_looks(&only) } else { crate::fsutil::no_answer::reads(&only) };
+                let mut s = start(&dir, off());
+                until_ready(&mut s);
+                let notices = earn(&mut s, 5502);
+                assert!(!notices.iter().any(|n| matches!(n, Notice::Unsaved(_))), "it is on the card: {notices:?}");
+                close_cleanly(s);
+                assert_eq!(std::fs::read(&file).unwrap(), was, "the first one's file");
+            }
+            assert_eq!(waiting(&dir), [5501, 5502]);
+            *RAM.lock().unwrap() = [0; 0x800];
+            let mock = on();
+            let mut s = start(&dir, mock.clone());
+            until_ready(&mut s);
+            until(|| waiting(&dir).is_empty().then_some(())).expect("both sent");
+            close_cleanly(s);
+            assert_eq!(sent(&mock), ["5501", "5502"], "each once");
+            let mock = on();
+            let mut s = start(&dir, mock.clone());
+            until_ready(&mut s);
+            s.settle();
+            close_cleanly(s);
+            assert_eq!(sent(&mock), Vec::<String>::new(), "nothing is left to send");
+            assert_eq!(std::fs::read(&other).unwrap(), theirs, "the other account's");
+        }
+    }
+
+    /// The card is full when an unlock is earned without network: the player hears that it isn't saved, once, and it gets there
+    /// by itself when there is room again, during the game or with the last try at its end. What waited before stays.
+    #[test]
+    fn an_unlock_a_full_card_refused_is_told_and_kept_once_there_is_room() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        for at_the_end in [false, true] {
+            let (dir, other, theirs) = earned_offline("full", 5502);
+            *RAM.lock().unwrap() = [0; 0x800];
+            let folder = Pending::path_for(&dir, "Alex").parent().unwrap().to_path_buf();
+            let off = off();
+            let awards = |mock: &Mock| sent(mock).len();
+            let mut s = start(&dir, off.clone());
+            until_ready(&mut s);
+            crate::fsutil::card_refuses(&folder, libc::ENOSPC);
+            let mut notices = earn(&mut s, 5501);
+            // Some more tries, all refused, and rc_client sends it again meanwhile.
+            let asked = Instant::now();
+            until(|| {
+                s.idle();
+                (awards(&off) > 1 && asked.elapsed() > KEEP_AGAIN * 4).then_some(())
+            })
+            .expect("sent again");
+            s.settle();
+            notices.extend(s.take_notices());
+            assert_eq!(notices.iter().filter(|n| matches!(n, Notice::Unsaved(Trouble::Full))).count(), 1, "{notices:?}");
+            assert_eq!(waiting(&dir), [5502], "not on the card, and the one from before is");
+            crate::fsutil::card_works_again(&folder);
+            if !at_the_end {
+                until(|| (waiting(&dir) == [5501, 5502]).then_some(())).expect("kept while the game goes on");
+            }
+            close_cleanly(s);
+            assert_eq!(waiting(&dir), [5501, 5502], "at the end: {at_the_end}");
+            *RAM.lock().unwrap() = [0; 0x800];
+            let mock = on();
+            let mut s = start(&dir, mock.clone());
+            until_ready(&mut s);
+            until(|| waiting(&dir).is_empty().then_some(())).expect("both sent");
+            close_cleanly(s);
+            assert_eq!(sent(&mock), ["5501", "5502"]);
+            assert_eq!(std::fs::read(&other).unwrap(), theirs, "the other account's");
+        }
+    }
+
+    /// The server answers an unlock without confirming it: as an error with HTTP 200, by turning too many requests away, or
+    /// about another achievement. Earned just now or in an earlier session, it goes on waiting until a server says yes.
+    #[test]
+    fn an_unlock_waits_until_the_server_really_has_it() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        struct Says(Arc<Mock>, i32, &'static str);
+        impl Transport for Says {
+            fn call(&self, req: &Request) -> Response {
+                let answer = self.0.call(req);
+                let award = offline::param(req.post_data.as_deref().unwrap_or_default(), "r") == Some("awardachievement");
+                if award { Response { status: self.1, body: self.2.into() } } else { answer }
+            }
+        }
+        for (status, body) in [
+            (200, r#"{"Success":false,"Error":"Something went wrong"}"#),
+            (429, r#"{"Success":false,"Error":"Too many requests"}"#),
+            (200, r#"{"Success":true,"AchievementID":5502}"#),
+        ] {
+            *RAM.lock().unwrap() = [0; 0x800];
+            let dir = scratch("unconfirmed");
+            let mock = on();
+            let mut s = start_with(&dir, Box::new(Says(mock.clone(), status, body)), None);
+            until_ready(&mut s);
+            earn(&mut s, 5501);
+            until(|| (!sent(&mock).is_empty()).then_some(())).expect("sent");
+            close_cleanly(s);
+            assert_eq!(waiting(&dir), [5501], "{status} {body}: earned in this session");
+            *RAM.lock().unwrap() = [0; 0x800];
+            let mock = on();
+            let mut s = start_with(&dir, Box::new(Says(mock.clone(), status, body)), None);
+            until_ready(&mut s);
+            until(|| (!sent(&mock).is_empty()).then_some(())).expect("sent again");
+            close_cleanly(s);
+            assert_eq!(waiting(&dir), [5501], "{status} {body}: from an earlier session");
+            let mock = on();
+            let mut s = start(&dir, mock.clone());
+            until_ready(&mut s);
+            until(|| waiting(&dir).is_empty().then_some(())).expect("confirmed");
+            close_cleanly(s);
+            assert_eq!(sent(&mock), ["5501"], "{status} {body}");
+        }
     }
 }

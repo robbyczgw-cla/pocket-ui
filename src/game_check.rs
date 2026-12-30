@@ -579,9 +579,10 @@ impl Run<'_> {
             let Some(info) = self.info(&id).cloned() else { continue };
             (self.progress)(self.done, self.total, &info.name);
             let line = KNOWN_BIOS.iter().find(|l| l.systems.contains(&id.as_str()));
-            if let Some(line) = line {
-                self.hashes(&id, line)?;
-            }
+            let refused = match line {
+                Some(line) => self.hashes(&id, line)?,
+                None => false,
+            };
             let wanted: Vec<&'static str> = crate::hostsys::find(&id).map_or(Vec::new(), |s| s.bios.iter().flat_map(|b| b.files.iter().copied()).collect());
             // The handheld's own start asks for less (the Brick's PC Engine CD: syscard3.pce only): what it refuses is
             // missing here too, never "fine" for a game that won't start.
@@ -594,6 +595,13 @@ impl Run<'_> {
                 Bios::Needed { missing: Some(message), .. } => {
                     // Not on Android: its player's Saturn core needs the BIOS (`document_library::SATURN_BIOS_MISSING`).
                     let optional = crate::hostsys::find(&id).is_some_and(|s| s.plays_without_bios(crate::device::android_profile()));
+                    // The file is there and named above, only no start takes it: not missing as well.
+                    if refused {
+                        if !optional {
+                            self.blocked_systems.insert(id.clone());
+                        }
+                        continue;
+                    }
                     let message = match line.and_then(|l| l.tip).filter(|_| optional) {
                         Some(tip) => format!("{tip} Put {} into roms/bios.", wanted.first().unwrap_or(&"")),
                         None => message,
@@ -604,7 +612,7 @@ impl Run<'_> {
                     // No file it can't do without. A tip when one helps and none is in the folder.
                     if let Some(tip) = line.and_then(|l| l.tip) {
                         let files: Vec<&str> = line.map_or(Vec::new(), |l| l.files.iter().map(|k| k.name).collect());
-                        if !files.iter().any(|f| dirs.iter().any(|d| d.join(f).is_file())) {
+                        if !files.iter().any(|f| dirs.iter().any(|d| !crate::hostsys::bios_candidates(d, f).is_empty())) {
                             self.absent(&id, &files, format!("{tip} Put {} into roms/bios.", files[0]), true)?;
                         }
                     }
@@ -619,45 +627,59 @@ impl Run<'_> {
         std::iter::once(self.input.bios_dir.clone()).chain(self.input.more_bios.iter().cloned()).collect()
     }
 
-    /// The known files of a system's line that are in the BIOS folders: empty, or not the file the name promises.
-    fn hashes(&mut self, id: &str, line: &SystemBios) -> Option<()> {
-        let found: Vec<_> = line.files.iter().flat_map(|known| self.bios_dirs().into_iter().map(move |d| (known, d.join(known.name)))).collect();
-        for (known, path) in found {
-            let Ok(meta) = std::fs::metadata(&path) else { continue };
-            let system = self.system_name(id);
-            let place = Some(self.shown(&path));
-            if meta.len() == 0 {
-                self.add(Finding {
-                    group: Group::Bios,
-                    name: known.name.to_string(),
-                    system,
-                    what: "This BIOS file is empty.".into(),
-                    todo: format!("Copy {} into roms/bios again.", known.name),
-                    place,
-                    fix: None,
-                });
-                if line.tip.is_none() {
-                    self.blocked_systems.insert(id.to_string());
+    /// The known files of a system's line that are in the BIOS folders: empty, or not the file the name promises. Whether
+    /// one of them is a file no start takes (Android's player: of a wrong size).
+    fn hashes(&mut self, id: &str, line: &SystemBios) -> Option<bool> {
+        let mut refused = false;
+        for known in line.files {
+            let mut found: Vec<PathBuf> = self.bios_dirs().iter().flat_map(|d| crate::hostsys::bios_candidates(d, known.name)).collect();
+            // Android's player passes over a file of a wrong size when a right one is there under another name or in another folder.
+            if let Some(taken) = found.iter().position(|p| crate::hostsys::bios_fits(p, known.name)).filter(|_| found.iter().any(|p| !crate::hostsys::bios_fits(p, known.name))) {
+                found = vec![found.swap_remove(taken)];
+            }
+            for path in found {
+                let Ok(meta) = std::fs::metadata(&path) else { continue };
+                let system = self.system_name(id);
+                let place = Some(self.shown(&path));
+                let name = file_of(&path);
+                let fits = crate::hostsys::bios_fits(&path, known.name);
+                if meta.len() == 0 {
+                    self.add(Finding {
+                        group: Group::Bios,
+                        name,
+                        system,
+                        what: "This BIOS file is empty.".into(),
+                        todo: format!("Copy {} into roms/bios again.", known.name),
+                        place,
+                        fix: None,
+                    });
+                    refused |= !fits;
+                    if fits && line.tip.is_none() {
+                        self.blocked_systems.insert(id.to_string());
+                    }
+                    continue;
                 }
-                continue;
-            }
-            if meta.len() > MAX_BIOS_BYTES {
-                continue;
-            }
-            let good = meta.len() == known.size && crc_of(&path, self.stop)? == Some(known.crc);
-            if !good {
-                self.add(Finding {
-                    group: Group::Bios,
-                    name: known.name.to_string(),
-                    system,
-                    what: "Wrong BIOS: its checksum differs from the file with this name.".into(),
-                    todo: format!("Games may not start or may crash. Copy your own console's {} again.", known.name),
-                    place,
-                    fix: None,
-                });
+                if meta.len() > MAX_BIOS_BYTES {
+                    continue;
+                }
+                // A placeholder has the file's size and none of its bytes: nothing is known against one of the right size.
+                let unread = crate::android_handheld::picked::is_placeholder(&path);
+                let good = meta.len() == known.size && (unread || crc_of(&path, self.stop)? == Some(known.crc));
+                if !good {
+                    self.add(Finding {
+                        group: Group::Bios,
+                        name,
+                        system,
+                        what: "Wrong BIOS: its checksum differs from the file with this name.".into(),
+                        todo: format!("Games may not start or may crash. Copy your own console's {} again.", known.name),
+                        place,
+                        fix: None,
+                    });
+                    refused |= !fits;
+                }
             }
         }
-        Some(())
+        Some(refused)
     }
 
     /// A BIOS file is not where it should be: elsewhere under another folder or spelling, else simply missing.
@@ -2280,6 +2302,69 @@ mod tests {
             }
         }
         assert!(crate::hostsys::find("psx").unwrap().bios.is_empty(), "PlayStation plays without one: a tip, not a missing file");
+    }
+
+    /// Android: Game check says of a BIOS what the player then does with it, for a picked `bios` folder (placeholders) and for
+    /// one the view reads by path. Before, a file of a wrong size stood as a right one, a right one was called "Wrong BIOS"
+    /// for its placeholder's bytes, and other names counted for the player only. The check and the player were tested apart.
+    #[test]
+    fn android_game_check_and_the_player_agree_on_every_bios_file() {
+        use crate::android_handheld::{bios_files, picked};
+        let (tree, id) = ("content://com.android.externalstorage.documents/tree/primary%3Abios", "primary:bios");
+        // The files, whether the player takes one, and the findings' names.
+        type Case = (&'static str, &'static [(&'static str, i64)], bool, &'static [&'static str]);
+        let cases: [Case; 9] = [
+            ("segacd", &[("bios_CD_E.bin", 131072)], true, &[]),
+            ("segacd", &[("us_scd1_9210.bin", 131072)], true, &[]),
+            ("segacd", &[("EU_MCD1_9210.BIN", 131072)], true, &[]),
+            ("segacd", &[("bios_CD_J.bin", 1000), ("jp_mcd1_9112.bin", 131072)], true, &[]),
+            ("segacd", &[("us_scd1_9210.bin", 131073)], false, &["us_scd1_9210.bin"]),
+            ("segacd", &[("bios_CD_U.bin", 0)], false, &["bios_CD_U.bin"]),
+            ("segacd", &[], false, &["Sega CD"]),
+            ("saturn", &[("saturn_bios.bin", 524288)], true, &[]),
+            ("saturn", &[("saturn_bios.bin", 1000)], false, &["saturn_bios.bin"]),
+        ];
+        for (system, files, taken, named) in cases {
+            for by_path in [false, true] {
+                let c = Card::new("android-bios");
+                c.put(&format!("{system}/Game.chd"), b"game");
+                std::fs::remove_dir(c.roms().join("bios")).unwrap();
+                let data = c.dir.join("data");
+                let _data = picked::with_test_data(&data);
+                let mut index = picked::Index::default();
+                if by_path {
+                    std::fs::create_dir_all(c.roms().join("bios")).unwrap();
+                    for (name, size) in files {
+                        // Shared storage finds a name in any case; the disk of this test doesn't.
+                        c.put(&format!("bios/{}", if name.starts_with("EU") { name.to_ascii_lowercase() } else { name.to_string() }), &vec![7; *size as usize]);
+                    }
+                } else {
+                    let list: Vec<_> = files.iter().map(|(name, size)| crate::document_library::Document {
+                        uri: format!("content://x/{name}"), id: format!("{id}/{name}"), authority: crate::android_handheld::STORAGE_AUTHORITY.into(),
+                        relative: name.to_string(), root_name: "bios".into(), sheet: String::new(), size: *size,
+                    }).collect();
+                    picked::sync(&data, &mut index, tree, &list).unwrap();
+                    index.save(&data).unwrap();
+                }
+                let roots: Vec<PathBuf> = std::iter::once(c.roms()).chain(picked::roots(&data, &index)).collect();
+                let r = crate::hostsys::with_test_games_roots(roots.clone(), || {
+                    let mut dirs = crate::hostsys::games_bios_dirs_now().unwrap();
+                    let input = Input { bios_dir: dirs.remove(0), more_bios: dirs, ..c.input(false) };
+                    check(&input, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap()
+                });
+                let what = format!("{system} {files:?}, by path: {by_path}: {:?}", r.findings);
+                assert_eq!(!bios_files(system, &roots).is_empty(), taken, "the player: {what}");
+                let findings: Vec<&Finding> = r.findings.iter().filter(|f| matches!(f.group, Group::Bios | Group::Tips)).collect();
+                if taken && by_path {
+                    // Its bytes can be read here: these are no real BIOS, which is said, and never that it is missing.
+                    assert!(findings.iter().all(|f| f.what.starts_with("Wrong BIOS")) && findings.len() == 1, "{what}");
+                } else {
+                    assert_eq!(findings.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), named, "{what}");
+                }
+                // Saturn's own player without a BIOS is Linux's here (`plays_without_bios`), so only Sega CD's game is held back.
+                assert_eq!(r.ready, usize::from(taken || system == "saturn"), "{what}");
+            }
+        }
     }
 
     #[test]

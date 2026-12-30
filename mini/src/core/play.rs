@@ -1526,7 +1526,8 @@ impl Player {
     }
 
     /// The game ends: its battery save, our own resume point (bound to this game file and core build), the core
-    /// closed, the session mark removed. RetroArch's `.state.auto` is never written.
+    /// closed, the session mark removed. RetroArch's `.state.auto` is never written. Too little memory for the resume
+    /// point is an error like any other: the player is asked (`try_exit`), the one from before stays as it was.
     fn checkpoint(&mut self) -> Result<(), &'static str> {
         if !self.flush() {
             return Err("Battery save failed");
@@ -1534,7 +1535,9 @@ impl Player {
         if self.s.identity.rom_fingerprint.is_empty() || self.s.identity.core_sha256.is_empty() || (!self.prefs.auto_resume && self.target.is_none()) {
             return Ok(());
         }
-        if !crate::memory::room(self.s.core.serialize_size() as u64 + (4 << 20)) { return Ok(()); }
+        if !crate::memory::room(self.s.core.serialize_size() as u64 + (4 << 20)) {
+            return Err("Low memory for resume");
+        }
         let state = self.s.core.serialize().ok_or("No resume state")?;
         let gba = self.prefs.look.for_scope(self.look_scope).gba_lcd_colours_for_system(&self.s.system);
         let preview = host::with(|s| {
@@ -1964,4 +1967,171 @@ fn stats_line(s: &Stats) -> String {
         s.worst.as_secs_f64() * 1000.0,
         s.dropped
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The mock core with a 2 MiB state and no battery memory: the resume point needs more memory than the battery
+    /// save's check asks for.
+    const BIG_STATE_CORE: &str = concat!(
+        "#define retro_serialize_size mock_serialize_size\n",
+        "#define retro_get_memory_size mock_get_memory_size\n",
+        include_str!("testdata/mock_core.c"),
+        "\n#undef retro_serialize_size\n#undef retro_get_memory_size\n",
+        "size_t retro_serialize_size(void) { return 2u << 20; }\n",
+        "size_t retro_get_memory_size(unsigned id) { (void)id; return 0; }\n",
+    );
+
+    /// A card with two games and a core of its own (built onto it, so no other test shares its globals).
+    struct Card {
+        sd: PathBuf,
+        data: PathBuf,
+        core: PathBuf,
+    }
+
+    impl Card {
+        fn new(name: &str) -> Card {
+            let sd = std::env::temp_dir().join(format!("mini-play-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&sd);
+            let core = sd.join("RetroArch/.retroarch/cores/gpsp_libretro.so");
+            let data = sd.join(".pocket-mini");
+            for d in [core.parent().unwrap(), &data, &sd.join("Roms/GBA"), &sd.join("Saves/CurrentProfile")] {
+                std::fs::create_dir_all(d).unwrap();
+            }
+            for game in ["Amber Valley", "Blue Harbour"] {
+                std::fs::write(sd.join(format!("Roms/GBA/{game}.gba")), b"R\0").unwrap();
+            }
+            let src = sd.join("core.c");
+            std::fs::write(&src, BIG_STATE_CORE).unwrap();
+            let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+            assert!(std::process::Command::new(cc).args(["-shared", "-fPIC", "-O1", "-o"]).arg(&core).arg(&src).status().unwrap().success());
+            Card { sd, data, core }
+        }
+
+        fn play(&self, game: &str) -> Player {
+            let rom = self.sd.join(format!("Roms/GBA/{game}.gba"));
+            let req = Request { core: self.core.clone(), rom, title: game.into(), system: "gba".into(), ..Default::default() };
+            let s = open(&req, &self.sd, &self.data).unwrap_or_else(|e| panic!("{e}"));
+            let fb = crate::fb::Framebuffer::file(&self.sd.join("fb"), 640, 480, 3, false).unwrap();
+            let mut p = Player::new(s, fb, 640, 480, Default::default(), game, &self.data);
+            p.sd = Some(self.sd.clone());
+            p
+        }
+
+        /// Every file of the resume points, by name: its size and checksum.
+        fn moments(&self) -> std::collections::BTreeMap<PathBuf, (u64, u32)> {
+            let dir = std::fs::read_dir(auto_resume_store(&self.data).dir()).unwrap();
+            dir.flatten().map(|e| (e.path(), core_rewind::digest(&e.path()).unwrap())).collect()
+        }
+    }
+
+    impl Drop for Card {
+        fn drop(&mut self) {
+            low_memory(false);
+            let _ = std::fs::remove_dir_all(&self.sd);
+        }
+    }
+
+    /// 21 MiB free of 128: enough for the battery save's check (20 MiB), too little for a 2 MiB resume point (22 MiB).
+    fn low_memory(on: bool) {
+        crate::memory::SAMPLE.set(on.then_some((128 << 20, 21 << 20, 32 << 20)));
+    }
+
+    fn counter(p: &mut Player) -> u32 {
+        u32::from_le_bytes(p.s.core.serialize().unwrap()[..4].try_into().unwrap())
+    }
+
+    fn press_a(p: &mut Player, frames: u32) {
+        for _ in 0..frames {
+            p.frame(1 << pad::A);
+        }
+    }
+
+    /// Leaving the game from the pause menu's last row.
+    fn quit(p: &mut Player) -> Option<Exit> {
+        p.open_pause();
+        p.pause_key(Key::Up);
+        p.pause_key(Key::A)
+    }
+
+    /// Too little memory for the resume point: the game stays and asks, the point from before stays as it was. A tries
+    /// again, B goes back to the menu, X leaves without it.
+    #[test]
+    fn leaving_with_too_little_memory_asks_and_keeps_the_last_moment() {
+        let card = Card::new("low-memory");
+        let mut p = card.play("Amber Valley");
+        press_a(&mut p, 3);
+        p.finish();
+
+        let mut p = card.play("Amber Valley");
+        assert!(p.s.resumed);
+        press_a(&mut p, 2);
+        let before = card.moments();
+        assert!(before.values().any(|(size, _)| *size == 2 << 20), "the moment from before");
+        low_memory(true);
+        assert_eq!(quit(&mut p), None, "the game does not end by itself");
+        assert_eq!(p.pause.as_ref().unwrap().note.as_deref(), Some("Low memory for resume"));
+        assert_eq!(p.pause_key(Key::A), None, "still too little");
+        assert_eq!(p.pause_key(Key::B), None);
+        assert!(!p.retry && p.pause.as_ref().unwrap().note.is_none(), "B: the pause menu again");
+        assert_eq!(p.pause_key(Key::A), None);
+        assert_eq!(card.moments(), before);
+        low_memory(false);
+        assert_eq!(p.pause_key(Key::A), Some(Exit::Shelf), "memory is free again");
+        p.abort();
+
+        let mut p = card.play("Amber Valley");
+        assert!(p.s.resumed);
+        assert_eq!(counter(&mut p), 5, "the newest moment");
+        press_a(&mut p, 1);
+        let before = card.moments();
+        low_memory(true);
+        assert_eq!(quit(&mut p), None);
+        assert_eq!(p.pause_key(Key::X), Some(Exit::Shelf), "leaving anyway");
+        p.abort();
+        assert_eq!(card.moments(), before);
+    }
+
+    /// Switching to another game needs the moment even with auto-resume off: too little memory asks and starts nothing.
+    /// Leaving for the shelf with auto-resume off needs none and ends at once, as before.
+    #[test]
+    fn switching_games_with_too_little_memory_asks_even_with_auto_resume_off() {
+        let card = Card::new("low-memory-switch");
+        let mut p = card.play("Amber Valley");
+        press_a(&mut p, 3);
+        p.finish();
+
+        let mut p = card.play("Blue Harbour");
+        p.prefs.auto_resume = false;
+        press_a(&mut p, 7);
+        p.open_pause();
+        let before = card.moments();
+        low_memory(true);
+        for leave in [Key::B, Key::Menu, Key::X] {
+            p.pause_key(Key::Select);
+            assert_eq!(p.pause_key(Key::A), None, "the other game does not start");
+            assert!(p.retry && p.target.is_some());
+            let out = p.pause_key(leave);
+            assert_eq!(out, (leave == Key::X).then_some(Exit::Shelf));
+            assert!(p.target.is_none(), "{leave:?} gives the switch up");
+            p.retry = false;
+        }
+        p.pause_key(Key::Select);
+        assert_eq!(p.pause_key(Key::A), None);
+        assert_eq!(card.moments(), before);
+        low_memory(false);
+        assert_eq!(p.pause_key(Key::A), Some(Exit::Shelf));
+        assert!(p.target.as_ref().unwrap().rom_path.ends_with("Amber Valley.gba"));
+        p.abort();
+
+        let mut p = card.play("Blue Harbour");
+        assert!(p.s.resumed);
+        assert_eq!(counter(&mut p), 7);
+        p.prefs.auto_resume = false;
+        low_memory(true);
+        assert_eq!(quit(&mut p), Some(Exit::Shelf), "nothing to keep: no question");
+        p.abort();
+    }
 }

@@ -929,6 +929,8 @@ struct Server {
     /// Over the game on the Brick (`pocket_overlay`): pocket-core's overlay (the FPS line, toasts, the volume bar) drawn over a game the
     /// renderer draws; its own GL context, made with the first texts. None: nothing over the game.
     hud: Option<(glow::Context, pocket_ui::overlay::Overlay, pocket_ui::overlay::Hud)>,
+    /// Over a film (`pocket_overlay sub=` and `seek=`): its subtitle and the bar, made with the first of them.
+    media: Option<(glow::Context, pocket_ui::pocket_media_host::overlay::Layer)>,
     /// SDL on stock TrimUI draws directly to the display, outside Wayland.
     native_port: Option<(i32, u64, i64)>,
     /// Visible `/dev/fb0` page captured once before CPU-copying the pause menu over a native port,
@@ -1225,6 +1227,9 @@ impl Server {
                 if let (Ok(()), Some((hgl, overlay, hud))) = (&drawn, self.hud.as_mut()) {
                     overlay.draw_without_tint(hgl, hud, self.fb.width, self.fb.height);
                 }
+                if let (Ok(()), Some((mgl, media))) = (&drawn, self.media.as_mut()) {
+                    media.draw(mgl, self.fb.width, self.fb.height);
+                }
                 let shown = drawn.and_then(|()| gl.egl.swap());
                 if let Err(e) = shown {
                     lost = Some(e);
@@ -1274,14 +1279,8 @@ impl Server {
             }
         }
         if let Some(e) = lost {
-            // As `lose_gl`, field by field: the picture is still borrowed from its client.
-            eprintln!("pocket-fb: GL failed: {e}; back to the CPU copy");
-            (self.gl, self.anim, self.picture, self.picture_pid) = (None, None, None, None);
-            self.gl_config = None;
-            self.gl_suspended = false;
-            self.picture_pending = false;
-            self.fb.restore_pan();
-            self.cpu.show(&mut self.fb, pixels, b.width, b.height, b.stride, gain);
+            self.lose_gl(&e);
+            return;
         }
         let took = t.elapsed();
         self.frames += 1;
@@ -1308,14 +1307,11 @@ impl Server {
     /// A GPU that failed: the copy from here on, on the page we found.
     fn lose_gl(&mut self, why: &str) {
         eprintln!("pocket-fb: GL failed: {why}; back to the CPU copy");
-        self.gl = None;
+        self.clear_gl_state(false);
         self.gl_config = None;
-        self.gl_suspended = false;
-        self.anim = None;
-        self.picture_pending = false;
-        self.picture = None;
-        self.picture_pid = None;
+        self.gl = None;
         self.fb.restore_pan();
+        self.paint();
     }
 
     /// Tears down the EGL window surface and GPU state before a native port takes over `/dev/fb0` and `/dev/mali0`.
@@ -1324,13 +1320,13 @@ impl Server {
         if self.gl.is_none() {
             return;
         }
-        self.suspend_gl_state();
+        self.clear_gl_state(true);
         self.gl = None;
         self.fb.restore_pan();
         eprintln!("pocket-fb: GL suspended for native port");
     }
 
-    fn suspend_gl_state(&mut self) {
+    fn clear_gl_state(&mut self, suspended: bool) {
         self.anim = None;
         self.next_page = None;
         self.cross_next = false;
@@ -1339,8 +1335,9 @@ impl Server {
         self.picture_pid = None;
         self.shown_by_picture = false;
         self.hud = None;
+        self.media = None;
         self.gl_to_file = false;
-        self.gl_suspended = true;
+        self.gl_suspended = suspended;
     }
 
     /// Restores fbdev pan and re-opens the EGL context after a native port exits or crashes.
@@ -1410,7 +1407,6 @@ impl Server {
         a.last = now;
         if let Err(e) = gl.compose(look.unwrap_or(Look::STILL)).and_then(|()| gl.egl.swap()) {
             self.lose_gl(&e);
-            self.paint();
             return;
         }
         if self.gl_to_file {
@@ -1453,9 +1449,7 @@ impl Server {
                     if let Some(layer) = self.picture.as_mut() {
                         layer.clear();
                     }
-                    if let Some((_, _, hud)) = self.hud.as_mut() {
-                        hud.show_texts(Default::default());
-                    }
+                    self.nothing_over_the_picture();
                 }
             }
             if self.focus.is_some_and(|(k, _)| k == key) {
@@ -1500,8 +1494,8 @@ impl Server {
         tree_json_with_default_output("FB-0", &records)
     }
 
-    fn outputs_value(&self) -> serde_json::Value {
-        let refresh = pocket_ui::baseos::read_live_panel_mhz().unwrap_or(60000);
+    fn outputs_value(&self, live_panel: impl FnOnce() -> Option<u32>) -> serde_json::Value {
+        let refresh = live_panel().unwrap_or(60000);
         outputs_json(&[OutputRecord {
             name: "FB-0".into(),
             make: String::new(),
@@ -1540,10 +1534,19 @@ impl Server {
         !path.is_empty() && pocket_ui::fsutil::write_atomic(std::path::Path::new(path), &png).is_ok()
     }
 
+    /// Whether a native port has the GPU, or one that waits for the wake may have it then. Who really does is known only there: a port
+    /// may have ended by itself meanwhile, and the next one takes over.
+    fn port_may_have_gpu(&self) -> bool {
+        let is_port = |action: &str| action.split_whitespace().next() == Some("pocket_port");
+        self.gl_suspended || self.quiet.iter().flat_map(|q| &q.later).any(|(_, _, action)| is_port(action))
+    }
+
     fn run_action(&mut self, criteria: Option<&Criteria>, action: &str) -> bool {
         let verb = action.split_whitespace().next().unwrap_or("");
+        // A picture's settings kept for a wake with a port on the GPU would be lost there, after a yes. `off` loses nothing.
+        let no_gpu_then = verb == "pocket_picture" && action.split_whitespace().nth(1) != Some("off") && self.port_may_have_gpu();
         if let (Some(quiet), Some(keep)) = (self.quiet.as_mut(), waits_for_the_wake(verb)) {
-            let keep = keep && quiet.later.len() < QUIET_KEEPS;
+            let keep = keep && !no_gpu_then && quiet.later.len() < QUIET_KEEPS;
             if keep {
                 quiet.later.push((self.ipc_pid, criteria.cloned(), action.to_string()));
             }
@@ -1690,10 +1693,27 @@ impl Server {
     }
 
     /// `pocket_overlay key=hex ...` (`brick_picture::overlay_command`): what pocket-core lays over the game now, drawn over it from its next
-    /// picture on. The first one makes the overlay on the GPU's context. False without the GPU path or when a word does not read.
+    /// picture on. The first one makes the overlay on the GPU's context. False without the GPU path
+    /// or when a word does not read. `pocket_overlay ?key ...` only asks whether those keys are drawn here.
     fn overlay_command(&mut self, words: &str) -> bool {
         let Some(gl) = self.gl.as_ref() else { return false };
-        let Some(texts) = brick_picture::read_overlay(words) else { return false };
+        if let Some(draws) = brick_picture::answer_overlay(words) {
+            return draws;
+        }
+        let (Some(texts), Some(media)) = (brick_picture::read_overlay(words), brick_picture::read_media(words)) else { return false };
+        if self.media.is_none() && media != Default::default() {
+            let mgl = gl.egl.another_gl();
+            match pocket_ui::pocket_media_host::overlay::Layer::new(&mgl) {
+                Ok(layer) => self.media = Some((mgl, layer)),
+                Err(e) => {
+                    eprintln!("pocket-fb: over the film off, the overlay didn't compile: {e}");
+                    return false;
+                }
+            }
+        }
+        if let Some((_, layer)) = self.media.as_mut() {
+            layer.show(media);
+        }
         if self.hud.is_none() {
             let hgl = gl.egl.another_gl();
             match pocket_ui::overlay::Overlay::new(&hgl) {
@@ -1710,6 +1730,16 @@ impl Server {
         true
     }
 
+    /// The game or film the texts belong to is gone, or another one draws now.
+    fn nothing_over_the_picture(&mut self) {
+        if let Some((_, _, hud)) = self.hud.as_mut() {
+            hud.show_texts(Default::default());
+        }
+        if let Some((_, media)) = self.media.as_mut() {
+            media.show(Default::default());
+        }
+    }
+
     /// `pocket_picture off`, or the settings of the sender's pictures. True when the sender's window is drawn with them from now on.
     fn picture_command(&mut self, words: &str) -> bool {
         let (Some(layer), Some(_)) = (self.picture.as_mut(), self.gl.as_ref()) else { return false };
@@ -1723,10 +1753,9 @@ impl Server {
         let Some(request) = brick_picture::Request::read(words) else { return false };
         // Another game: nothing of the last one's overlay over it.
         if self.picture_pid != self.ipc_pid {
-            if let Some((_, _, hud)) = self.hud.as_mut() {
-                hud.show_texts(Default::default());
-            }
+            self.nothing_over_the_picture();
         }
+        let (Some(layer), Some(_)) = (self.picture.as_mut(), self.gl.as_ref()) else { return false };
         eprintln!("pocket-fb: picture for {}: {}", request.system, request.values.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "));
         layer.set(request);
         self.picture_pid = self.ipc_pid;
@@ -1794,7 +1823,7 @@ impl IpcHandler for Server {
     }
 
     fn outputs(&self) -> serde_json::Value {
-        self.outputs_value()
+        self.outputs_value(pocket_ui::baseos::read_live_panel_mhz)
     }
 
     fn tree(&self) -> serde_json::Value {
@@ -1804,6 +1833,14 @@ impl IpcHandler for Server {
     fn run_action(&mut self, criteria: Option<&Criteria>, action: &str, peer_pid: Option<i32>) -> bool {
         self.ipc_pid = peer_pid;
         Server::run_action(self, criteria, action)
+    }
+
+    /// What the quiet refuses is no word about the GPU: it draws again after the wake. Nor is a picture refused while a native port has
+    /// the GPU: `resume_gl` opens it again when the port ends.
+    fn refused_for_now(&self, action: &str) -> bool {
+        let verb = action.split_whitespace().next().unwrap_or("");
+        (self.quiet.is_some() && waits_for_the_wake(verb).is_some())
+            || (self.gl_suspended && (verb == "pocket_shaders" || verb.starts_with("pocket_picture")))
     }
 }
 
@@ -2419,7 +2456,7 @@ fn run() -> Result<(), String> {
     // about it (`Server::ensure_picture`): nothing at the start needs it.
     let picture_pending = gl.is_some();
     let slow_paint = Duration::from_millis(std::env::var("POCKET_FB_SLOW_PAINT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
-    let mut server = Server { fb, clients: HashMap::new(), focus: None, next_con: 100, next_client: 0, frames: 0, copy: Duration::ZERO, worst: Duration::ZERO, upload: Duration::ZERO, present: Duration::ZERO, uploads: 0, uploaded_rows: 0, slow_paint, gl, gl_config, gl_suspended: false, gl_to_file, pace: Pace::default(), anim: None, next_page: None, cross_next: false, picture: None, picture_pending, picture_pid: None, shown_by_picture: false, ipc_pid: None, hud: None, native_port: None, native_port_saved: None, tint: None, cpu: CpuCopy::default(), quiet: None };
+    let mut server = Server { fb, clients: HashMap::new(), focus: None, next_con: 100, next_client: 0, frames: 0, copy: Duration::ZERO, worst: Duration::ZERO, upload: Duration::ZERO, present: Duration::ZERO, uploads: 0, uploaded_rows: 0, slow_paint, gl, gl_config, gl_suspended: false, gl_to_file, pace: Pace::default(), anim: None, next_page: None, cross_next: false, picture: None, picture_pending, picture_pid: None, shown_by_picture: false, ipc_pid: None, hud: None, media: None, native_port: None, native_port_saved: None, tint: None, cpu: CpuCopy::default(), quiet: None };
     let mut ipcs: Vec<IpcConn> = Vec::new();
     while !STOP.load(Ordering::Relaxed) {
         let mut polls = vec![libc::pollfd { fd: wayland.as_raw_fd(), events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: ipc.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
@@ -2912,12 +2949,37 @@ mod compositor_tests {
             shown_by_picture: false,
             ipc_pid: None,
             hud: None,
+            media: None,
             native_port: None,
             native_port_saved: None,
             tint: None,
             cpu: CpuCopy::default(),
             quiet: None,
         }
+    }
+
+    #[test]
+    fn get_outputs_reports_the_live_panel_refresh_and_keeps_the_framebuffer_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = test_server(dir.path());
+        let output = server.outputs_value(|| Some(62950));
+        assert_eq!(output[0]["current_mode"]["refresh"], 62950);
+        let output = server.outputs_value(|| None);
+        assert_eq!(output[0]["current_mode"]["refresh"], 60000);
+    }
+
+    #[test]
+    fn gpu_loss_repaints_the_current_frame_without_waiting_for_a_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = test_server(dir.path());
+        attach_ui_buffer(dir.path(), &mut server, 1, 10, [5, 6, 7, 0]);
+        server.gl_config = Some(("gbm".into(), true));
+        server.anim = Some(Anim::new(Moving::Cross(Instant::now())));
+        server.picture_pending = true;
+        server.lose_gl("page flip failed");
+        assert_eq!(std::fs::read(dir.path().join("fb0")).unwrap()[..4], [5, 6, 7, 255]);
+        assert!(!IpcHandler::run_action(&mut server, None, "pocket_gpu", None));
+        assert!(server.anim.is_none() && !server.picture_pending && server.gl_config.is_none());
     }
 
     #[test]
@@ -3019,6 +3081,86 @@ mod compositor_tests {
         server.focus = Some((key, surface_id));
     }
 
+    /// A film's subtitle and bar on the bridge's own GPU path, read back from the screen: white letters over the film and over its look,
+    /// gone with the next empty texts. In a process of its own, because Mesa's software GPU is asked for by the environment.
+    #[test]
+    fn a_films_texts_are_drawn_over_its_look_and_taken_away() {
+        use pocket_ui::pocket_media_host::overlay::{Bar, State, Texts};
+        const CHILD: &str = "POCKET_FB_TEST_FILM";
+        let texts = Texts {
+            sub: "Where is the harbour?".into(),
+            seek: Bar { pos_us: 75_000_000, dur_us: Some(4_980_000_000), state: State::Plays, volume: None, note: String::new() }.to_wire(),
+            large: false,
+        };
+        let asks = "pocket_overlay ?sub ?seek ?size";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut no_gpu = test_server(dir.path());
+            assert!(!no_gpu.run_action(None, asks) && !no_gpu.run_action(None, &brick_picture::media_command(&texts)), "nothing draws them without a GPU");
+            let test = "compositor_tests::a_films_texts_are_drawn_over_its_look_and_taken_away";
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture"])
+                .envs([(CHILD, "1"), ("EGL_PLATFORM", "surfaceless"), ("LIBGL_ALWAYS_SOFTWARE", "1")])
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        const W: u32 = 640;
+        const H: u32 = 480;
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = test_server(dir.path());
+        let screen = dir.path().join("film");
+        std::fs::write(&screen, vec![0u8; (W * H * 4) as usize]).unwrap();
+        server.fb = Fb::open(screen.to_str().unwrap(), Some((W, H, 32)), false, false, false, false, Turn::None, true).unwrap();
+        server.gl = start_gl(&mut server.fb, "pbuffer", false);
+        if server.gl.is_none() {
+            assert!(std::env::var_os("POCKET_REQUIRE_GL").is_none(), "no software GPU");
+            eprintln!("SKIPPED: no software GPU; POCKET_REQUIRE_GL=1 requires it");
+            return;
+        }
+        (server.gl_to_file, server.picture_pending) = (true, true);
+        let me = std::process::id() as i32;
+        attach_ui_buffer(dir.path(), &mut server, 1, 10, [0, 0, 0xc0, 0]);
+        let film = server.clients.get_mut(&1).unwrap();
+        film.pid = Some(me);
+        film.surfaces.get_mut(&10).unwrap().app_id = "pocket-core".into();
+        // How many pixels are pure white in the upper half and in the lower one.
+        let shown = |server: &mut Server| {
+            server.paint();
+            let px = std::fs::read(&screen).unwrap();
+            let white = |half: &[u8]| half.chunks_exact(4).filter(|p| p[..3] == [255; 3]).count();
+            let (upper, lower) = px.split_at(px.len() / 2);
+            (white(upper), white(lower))
+        };
+        let look = |effect: &str| {
+            let values = [("scaling", "fullscreen"), ("effect", effect), ("frame", "none")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+            brick_picture::Request { system: String::new(), aspect: 0.0, turns: 0, frames_dirs: Vec::new(), values }.with_lines(Some(240)).command()
+        };
+        let run = |server: &mut Server, command: &str| IpcHandler::run_action(server, None, command, Some(me));
+        assert!(run(&mut server, asks));
+        assert!(!run(&mut server, "pocket_overlay ?sub ?hologram"));
+        assert!(run(&mut server, &look("none")));
+        assert_eq!(shown(&mut server), (0, 0), "nothing over the film yet");
+        assert!(run(&mut server, &brick_picture::media_command(&texts)));
+        let plain = shown(&mut server);
+        assert!(plain.0 == 0 && plain.1 > 500, "letters and the bar, in the lower half: {plain:?}");
+        assert!(run(&mut server, &look("phosphor")));
+        assert_eq!(shown(&mut server), plain, "no line of the look goes through a letter");
+        assert!(run(&mut server, &brick_picture::media_command(&Texts { large: true, ..texts.clone() })));
+        let large = shown(&mut server);
+        assert!(large.0 == 0 && large.1 > plain.1, "the same words in Large: {large:?} after {plain:?}");
+        assert!(run(&mut server, &brick_picture::media_command(&texts)));
+        assert_eq!(shown(&mut server), plain, "and back");
+        assert!(run(&mut server, &brick_picture::media_command(&Texts { sub: String::new(), ..texts })));
+        let bar = shown(&mut server);
+        assert!(bar.1 > 0 && bar.1 < plain.1, "the bar alone: {bar:?} of {plain:?}");
+        assert!(run(&mut server, &brick_picture::media_command(&Texts::default())));
+        assert_eq!(shown(&mut server), (0, 0), "both gone");
+        assert!(!run(&mut server, "pocket_overlay sub=zz"));
+    }
+
     /// The client draws the next picture into the buffer it shares with the bridge.
     fn ui_draws(dir: &std::path::Path, bgrx: [u8; 4]) {
         use std::os::unix::fs::FileExt as _;
@@ -3111,6 +3253,9 @@ mod compositor_tests {
         for action in ["pocket_shaders", "pocket_picture_shot 1 16 16", "pocket_grab /nowhere.png"] {
             assert!(!IpcHandler::run_action(&mut server, None, action, Some(me)), "{action}: no picture now");
         }
+        // The refusal says that it is one for the moment, so nobody takes it for a missing GPU.
+        let said = |server: &mut Server| pocket_ui::sway_ipc_server::run_command_line(server, "pocket_shaders", Some(me));
+        assert_eq!(said(&mut server), serde_json::json!([{"success": false, "error": "Not now."}]));
         server.ensure_picture();
         server.drop_dead();
         assert!(server.native_port.is_some() && server.gl_suspended, "the port's end would open the GPU again");
@@ -3120,6 +3265,42 @@ mod compositor_tests {
         assert!(IpcHandler::run_action(&mut server, None, "pocket_quiet off", Some(me)));
         assert!(server.native_port.is_none() && !server.gl_suspended && !server.fb.blanked, "done at the wake");
         assert_eq!(std::fs::read(dir.path().join("fb0")).unwrap()[..4], [0x22, 0x44, 0x88, 0xff], "and pocket-ui is on the screen");
+        assert_eq!(said(&mut server), serde_json::json!([{"success": false, "error": "No matching node."}]), "no GPU here: a no that stays");
+    }
+
+    /// While a port has the GPU, or any port's start or end waits for the wake, settings are refused for the moment. `off` is taken.
+    #[test]
+    fn settings_in_the_quiet_are_refused_while_a_ports_command_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = test_server(dir.path());
+        let mut second = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let (a, b) = (std::process::id(), second.id());
+        let said = |server: &mut Server, action: &str| pocket_ui::sway_ipc_server::run_command_line(server, action, None);
+        let yes = serde_json::json!([{"success": true}]);
+        let not_now = serde_json::json!([{"success": false, "error": "Not now."}]);
+        const SETTINGS: &str = "pocket_picture 67 1 0 2f effect=phosphor";
+        server.gl_config = Some(("fbdev".into(), true));
+        assert_eq!(said(&mut server, &format!("pocket_port begin {a}")), yes);
+        server.gl_suspended = true;
+        assert_eq!(said(&mut server, "pocket_quiet on"), yes);
+        assert_eq!(said(&mut server, SETTINGS), not_now, "the first port has the GPU");
+        // Starts that overlap: with the second port gone before the wake, the third has the GPU then.
+        for port in [format!("end {a}"), format!("begin {b}"), format!("begin {a}"), format!("end {b}")] {
+            assert_eq!(said(&mut server, &format!("pocket_port {port}")), yes);
+            assert_eq!(said(&mut server, SETTINGS), not_now, "after {port}");
+        }
+        assert_eq!(said(&mut server, "pocket_picture off"), yes);
+        second.kill().unwrap();
+        second.wait().unwrap();
+        assert_eq!(said(&mut server, "pocket_quiet off"), yes);
+        assert_eq!(server.native_port.map(|p| p.0), Some(a as i32), "the third port has it");
+        // The next sleep, with no port anywhere: kept for the wake as before. A port that only waits is enough for a no.
+        assert_eq!(said(&mut server, &format!("pocket_port end {a}")), yes);
+        assert_eq!(said(&mut server, "pocket_quiet on"), yes);
+        assert_eq!(said(&mut server, SETTINGS), yes, "no port");
+        assert_eq!(said(&mut server, &format!("pocket_port begin {a}")), yes);
+        assert!(!server.gl_suspended);
+        assert_eq!(said(&mut server, SETTINGS), not_now, "a port waits");
     }
 
     #[test]
@@ -3142,11 +3323,21 @@ mod compositor_tests {
         server.picture_pending = true;
         server.picture_pid = Some(999);
         server.shown_by_picture = true;
-        server.suspend_gl_state();
+        server.clear_gl_state(true);
         assert!(server.gl_suspended);
         assert!(server.anim.is_none() && !server.cross_next && !server.picture_pending && server.picture_pid.is_none() && !server.shown_by_picture);
         assert!(!IpcHandler::run_action(&mut server, None, "pocket_gpu", None));
         assert!(!IpcHandler::run_action(&mut server, None, "pocket_shaders", None));
+        // Refused for the moment, also from a sleep that the port outlasts: taken then, the settings would be lost at the wake.
+        let said = |server: &mut Server, action: &str| pocket_ui::sway_ipc_server::run_command_line(server, action, None);
+        let not_now = serde_json::json!([{"success": false, "error": "Not now."}]);
+        for quiet in ["pocket_quiet off", "pocket_quiet on"] {
+            assert!(IpcHandler::run_action(&mut server, None, quiet, None));
+            for action in ["pocket_shaders", "pocket_picture 67 0 0 2f"] {
+                assert_eq!(said(&mut server, action), not_now, "{action} after {quiet}");
+            }
+        }
+        assert!(IpcHandler::run_action(&mut server, None, "pocket_quiet off", None));
 
         // While the native port owns the GPU, focusing pocket-ui (the pause menu) must still paint via CPU copy into fb0.
         assert!(IpcHandler::run_action(&mut server, Some(&Criteria::AppIdExact("pocket-ui".into())), "focus", None));
@@ -3161,6 +3352,10 @@ mod compositor_tests {
         assert!(server.native_port.is_none());
         assert!(!server.gl_suspended);
         assert_eq!(server.focus, Some((1, 10)));
+        // The GPU didn't come back: now it is a no that stays.
+        for action in ["pocket_shaders", "pocket_picture 67 0 0 2f"] {
+            assert_eq!(said(&mut server, action), serde_json::json!([{"success": false, "error": "No matching node."}]), "{action}");
+        }
     }
 
     #[test]

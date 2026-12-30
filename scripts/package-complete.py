@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Package completeness: every core in a package has the system files it needs to start a game, in that package.
 
-  python3 -I scripts/package-complete.py brick   CARD_DIR | card zip | card-update zip | pocket-ui-brick-*.tar.gz
-  python3 -I scripts/package-complete.py android pocket-ui-android.apk [--lock android/cores.lock.json]
+  python3 -I scripts/package-complete.py brick   CARD_DIR | card zip | card-update zip | pocket-ui-brick-*.tar.gz [--psp-manifest FILE]
+  python3 -I scripts/package-complete.py baseos  CARD_DIR | card zip | pocket-ui-baseos-*.tar.gz [--psp-manifest FILE]
+  python3 -I scripts/package-complete.py android pocket-ui-android.apk [--lock android/cores.lock.json] [--psp-manifest FILE]
   python3 -I scripts/package-complete.py darkos  pocket-ui-darkos-*.zip
   python3 -I scripts/package-complete.py tree    ROOT --cores REL --system REL   (an unpacked image or a device's files)
   python3 -I scripts/package-complete.py rocknix PACKAGE   (install zip, card zip or its pocket-ui-seed.tar.gz, OTA
@@ -33,16 +34,20 @@ rocknix (25.11.2026, AUDIT-071): every ROCKNIX package carries pocket-ui's own e
 was missing from every package from 0.2.1 to 0.7.2 and Xbox went to a crashing xemu without a word; no test looked at
 the real archives.
 """
+import hashlib
 import io
 import json
 import re
+import stat
 import sys
 import tarfile
 import zipfile
 from pathlib import Path
 
-PSP = ['PPSSPP/ppge_atlas.zim', 'PPSSPP/compat.ini', 'PPSSPP/flash0/font/ltn0.pgf', 'PPSSPP/lang/en_US.ini',
-       'PPSSPP/vfpu/vfpu_asin_lut65536.dat']  # scripts/brick-ppsspp-data.py REQUIRED, in the system folder
+PSP = ['PPSSPP/ppge_atlas.zim', 'PPSSPP/compat.ini', 'PPSSPP/flash0/font/ltn0.pgf', 'PPSSPP/lang/en_US.ini']
+PSP_VFPU_1204 = 'PPSSPP/vfpu/vfpu_asin_lut65536.dat'
+FORBIDDEN_ROMS_BIOS_PREFIXES = ('roms/bios/ppsspp/', 'roms/bios/scummvm/')
+FORBIDDEN_ROMS_BIOS_EXACT = {'roms/bios/.pocket-ui-data'}
 NEEDS = {
     'ppsspp': PSP,
     'scummvm': ['scummvm/extra/sky.cpt', 'scummvm/theme/scummmodern.zip'],
@@ -64,15 +69,34 @@ class Package:
 
     def __init__(self, path):
         self.path = Path(path)
+        self.duplicates = []
+        self.symlinks = []
+        self.hashes = {}
         if self.path.is_dir():
-            self.files = {p.relative_to(self.path).as_posix(): p.stat().st_size
-                          for p in self.path.rglob('*') if p.is_file()}
+            self.files = {}
+            for p in sorted(self.path.rglob('*')):
+                rel = p.relative_to(self.path).as_posix()
+                if p.is_symlink():
+                    self.symlinks.append(rel)
+                elif p.is_file():
+                    self.files[rel] = p.stat().st_size
             self._read = lambda name: (self.path / name).read_bytes()
         elif self.path.name.endswith('.tar.gz'):
             self._from_update(self.path.read_bytes())
         else:
             z = zipfile.ZipFile(self.path)
-            self.files = {i.filename: i.file_size for i in z.infolist() if not i.is_dir()}
+            self.files = {}
+            seen = set()
+            for i in z.infolist():
+                if i.is_dir():
+                    continue
+                if i.filename in seen:
+                    self.duplicates.append(i.filename)
+                seen.add(i.filename)
+                if stat.S_ISLNK(i.external_attr >> 16):
+                    self.symlinks.append(i.filename)
+                else:
+                    self.files[i.filename] = i.file_size
             self._read = z.read
             # A card-update zip: the Wi-Fi update inside (pocket-ui-<platform>-<version>.tar.gz) is the package.
             inner = [n for n in self.files if re.fullmatch(r'pocket-ui-[a-z]+-[^/]+\.tar\.gz', n)]
@@ -80,15 +104,37 @@ class Package:
                 self._from_update(z.read(inner[0]))
 
     def _from_update(self, data):
-        """A Wi-Fi update (scripts/brick-update-pack.py): the app tarball, with cores and bios-data as separate
-        packages listed in its asset-packages.json. Both count as the app/ folder they unpack into."""
+        """A Wi-Fi update (scripts/brick-update-pack.py or BaseOS OTA): the app tarball, with optional separate
+        asset packages listed in asset-packages.json. Both count as the app/ folder they unpack into."""
         with tarfile.open(fileobj=io.BytesIO(data)) as t:
-            members = {m.name.removeprefix('./'): m for m in t.getmembers() if m.isfile()}
-            self.files = {'app/' + n: m.size for n, m in members.items()}
-            texts = {'app/' + n: t.extractfile(m).read() for n, m in members.items()
-                     if n in ('asset-packages.json', 'es_systems.cfg')}
+            self.files = {}
+            self.duplicates = []
+            self.symlinks = []
+            self.hashes = {}
+            texts = {}
+            seen = set()
+            for m in t.getmembers():
+                rel = m.name.removeprefix('./')
+                if not rel or m.isdir():
+                    continue
+                if rel in seen:
+                    self.duplicates.append('app/' + rel)
+                seen.add(rel)
+                if m.issym() or m.islnk():
+                    self.symlinks.append('app/' + rel)
+                elif m.isfile():
+                    self.files['app/' + rel] = m.size
+                    if rel in ('asset-packages.json', 'es_systems.cfg', 'licences/cores/CORES.txt') or rel.startswith('bios-data/PPSSPP/'):
+                        extracted = t.extractfile(m)
+                        if extracted is not None:
+                            texts['app/' + rel] = extracted.read()
         for asset in json.loads(texts.get('app/asset-packages.json', b'{}')).get('assets', []):
-            self.files['app/' + asset['path']] = asset['size']
+            full = 'app/' + asset['path']
+            if full in self.files:
+                self.duplicates.append(full)
+            self.files[full] = asset['size']
+            if isinstance(asset.get('sha256'), str):
+                self.hashes[full] = asset['sha256']
         self._read = texts.__getitem__
 
     def read(self, name):
@@ -133,11 +179,95 @@ def bundled_source_tarballs(files, include_brick_network=False):
     return bad
 
 
-def check_brick(pkg):
+def load_psp_manifest(path):
+    entries = {}
+    for raw in Path(path).read_text(encoding='utf-8').splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        rel, size_s, digest = line.split('\t')
+        entries[rel] = (int(size_s), digest)
+    return entries
+
+
+def check_ppsspp_version_and_manifest(pkg, prefix, pin, psp_manifest, problems):
+    """Version-aware vfpu check and optional full-manifest + symlink/duplicate/case-collision check under `prefix`PPSSPP/."""
+    psp_root = prefix + 'PPSSPP/'
+    present = {name[len(psp_root):]: size for name, size in pkg.files.items() if name.startswith(psp_root)}
+    for dup in pkg.duplicates:
+        if dup.startswith(psp_root):
+            problems.append(f'ppsspp: duplicate archive entry {dup}')
+    for sym in pkg.symlinks:
+        if sym.startswith(psp_root):
+            problems.append(f'ppsspp: symlink not allowed in system assets: {sym}')
+    seen_lower = {}
+    for rel in sorted(present):
+        low = rel.casefold()
+        if low in seen_lower and seen_lower[low] != rel:
+            problems.append(f'ppsspp: case-colliding system files: {seen_lower[low]} and {rel}')
+        seen_lower[low] = rel
+    if pin and pin.startswith('fa50bb1'):
+        if pkg.files.get(prefix + PSP_VFPU_1204, 0) <= 0:
+            problems.append(f'ppsspp: 1.20.4 pin ({pin[:7]}) requires {PSP_VFPU_1204} in {prefix}')
+    elif pin and pin.startswith('facf1f4'):
+        vfpu = sorted(rel for rel in present if rel.lower().startswith('vfpu/'))
+        if vfpu:
+            problems.append(f'ppsspp: 2.0.2 pin ({pin[:7]}) must not ship legacy vfpu/ files: {", ".join(vfpu[:5])}')
+    if psp_manifest is not None:
+        manifest = load_psp_manifest(psp_manifest)
+        missing = sorted(set(manifest) - set(present))
+        extra = sorted(set(present) - set(manifest))
+        if missing:
+            problems.append(f'ppsspp: {len(missing)} manifest file(s) missing in {psp_root}: {", ".join(missing[:5])}')
+        if extra:
+            problems.append(f'ppsspp: {len(extra)} unexpected file(s) in {psp_root}: {", ".join(extra[:5])}')
+        for rel, (want_size, want_sha) in sorted(manifest.items()):
+            if rel not in present:
+                continue
+            if present[rel] != want_size:
+                problems.append(f'ppsspp: {psp_root}{rel} size {present[rel]} differs from manifest {want_size}')
+                continue
+            try:
+                got_sha = hashlib.sha256(pkg.read(psp_root + rel)).hexdigest()
+            except KeyError:
+                got_sha = pkg.hashes.get(psp_root + rel)
+                if not got_sha:
+                    problems.append(f'ppsspp: {psp_root}{rel} has no bytes or sha256 in archive to verify against manifest')
+                    continue
+            if got_sha != want_sha:
+                problems.append(f'ppsspp: {psp_root}{rel} sha256 mismatch against manifest')
+
+
+def forbidden_roms_bios(pkg):
+    """Install/card archives must ship PPSSPP and ScummVM data under app/bios-data/, never pre-populated under Roms/bios/."""
+    bad = []
+    for name in sorted(pkg.files):
+        low = name.lower()
+        if low in FORBIDDEN_ROMS_BIOS_EXACT or low.startswith(FORBIDDEN_ROMS_BIOS_PREFIXES):
+            bad.append('archive pre-populates Roms/bios (must live in app/bios-data/ only): ' + name)
+    return bad
+
+
+def brick_ppsspp_pin(pkg, app):
+    cores_txt = app + 'licences/cores/CORES.txt'
+    if cores_txt not in pkg.files:
+        return None
+    try:
+        text = pkg.read(cores_txt).decode('utf-8', 'replace')
+    except KeyError:
+        return None
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == 'ppsspp':
+            return parts[1]
+    return None
+
+
+def check_brick(pkg, psp_manifest=None):
     # Public release cards (BRICK_SOURCES_APART=1) ship network sources in the separate sources zip, never in app/sources/network/.
     sources_apart = any(n.endswith('sources/network/SOURCE-OFFER.txt') for n in pkg.files) or not any(
         'pocket-ui/sources/cores/' in n for n in pkg.files)
-    problems = rocknix_xbox_files(pkg) + bundled_source_tarballs(pkg.files, include_brick_network=sources_apart)
+    problems = rocknix_xbox_files(pkg) + bundled_source_tarballs(pkg.files, include_brick_network=sources_apart) + forbidden_roms_bios(pkg)
     cores = pkg.cores(r'(.*?app/)cores/([^/]+)_libretro\.so')
     if not cores:
         return ['no app/cores/*_libretro.so: not a Brick card or update'], []
@@ -147,6 +277,8 @@ def check_brick(pkg):
     app = prefixes.pop()
     data = app + 'bios-data/'
     need_files(cores, lambda rel: pkg.files.get(data + rel, 0) > 0, data, problems)
+    if 'ppsspp' in cores:
+        check_ppsspp_version_and_manifest(pkg, data, brick_ppsspp_pin(pkg, app), psp_manifest, problems)
     cfg = app + 'es_systems.cfg'
     if cfg in pkg.files:
         named = set(re.findall(r'<core[^>]*>\s*([A-Za-z0-9_]+)\s*</core>', pkg.read(cfg).decode('utf-8', 'replace')))
@@ -155,16 +287,37 @@ def check_brick(pkg):
     return problems, sorted(cores)
 
 
-def check_android(pkg, lock=None):
+def check_baseos(pkg, psp_manifest=None):
+    problems = rocknix_xbox_files(pkg) + bundled_source_tarballs(pkg.files) + forbidden_roms_bios(pkg)
+    cores = pkg.cores(r'(.*?app/)cores/([^/]+)_libretro\.so')
+    if not cores:
+        return ['no app/cores/*_libretro.so: not a BaseOS card or update'], []
+    prefixes = {p for p, _ in cores.values()}
+    if len(prefixes) != 1:
+        return ['cores in more than one app/ folder: ' + ', '.join(sorted(prefixes))], []
+    app = prefixes.pop()
+    data = app + 'bios-data/'
+    need_files(cores, lambda rel: pkg.files.get(data + rel, 0) > 0, data, problems)
+    if 'ppsspp' in cores:
+        check_ppsspp_version_and_manifest(pkg, data, brick_ppsspp_pin(pkg, app), psp_manifest, problems)
+    return problems, sorted(cores)
+
+
+def check_android(pkg, lock=None, psp_manifest=None):
     problems = []
     cores = pkg.cores(r'(lib/[^/]+/)lib([^/]+)_libretro\.so')
     if not cores:
         return ['no lib/*/lib*_libretro.so: not a pocket-ui APK'], []
     need_files(cores, lambda rel: pkg.files.get('assets/system/' + rel, 0) > 0, 'assets/system/', problems)
+    psp_pin = None
     if 'assets/cores.json' in pkg.files:
-        listed = {c['id'] for c in json.loads(pkg.read('assets/cores.json')).get('cores', [])}
+        cores_doc = json.loads(pkg.read('assets/cores.json')).get('cores', [])
+        listed = {c['id'] for c in cores_doc}
         for core in sorted(listed - set(cores)):
             problems.append(f'{core}: assets/cores.json lists it, but the APK has no lib{core}_libretro.so')
+        for c in cores_doc:
+            if c.get('id') == 'ppsspp':
+                psp_pin = c.get('revision')
     if lock is not None:
         # Every core is bundled since 0.5.x (scripts/android/package-cores.py DOWNLOADS is empty): a pinned core must be
         # in lib/<the lock's abi>/, the only folder the app loads from.
@@ -175,6 +328,12 @@ def check_android(pkg, lock=None):
         for core in sorted(expected_bundled - bundled):
             problems.append(f'{core}: {lock} pins it (Runs on offers it), but the APK has no lib/{abi}/lib{core}_libretro.so '
                             f'(core cache without it?)')
+        if psp_pin is None:
+            for c in pinned['cores']:
+                if c.get('id') == 'ppsspp':
+                    psp_pin = c.get('revision')
+    if 'ppsspp' in cores:
+        check_ppsspp_version_and_manifest(pkg, 'assets/system/', psp_pin, psp_manifest, problems)
     return problems, sorted(cores)
 
 
@@ -297,7 +456,7 @@ def check_rocknix(path):
 
 def main(argv):
     args = argv[1:]
-    if len(args) < 2 or args[0] not in ('brick', 'android', 'darkos', 'tree', 'rocknix', 'rocknix-hakux'):
+    if len(args) < 2 or args[0] not in ('brick', 'baseos', 'android', 'darkos', 'tree', 'rocknix', 'rocknix-hakux'):
         print(__doc__.strip(), file=sys.stderr)
         return 2
     kind, path = args[0], args[1]
@@ -326,15 +485,26 @@ def main(argv):
         problems, cores = check_tree(pkg, opts['--cores'], opts['--system'])
     elif kind == 'android':
         opts = dict(zip(args[2::2], args[3::2]))
-        if set(opts) - {'--lock'} or len(args) % 2:
-            print('package-complete: android takes only --lock PATH', file=sys.stderr)
+        if set(opts) - {'--lock', '--psp-manifest'} or len(args) % 2:
+            print('package-complete: android takes only --lock PATH and --psp-manifest FILE', file=sys.stderr)
             return 2
-        if '--lock' in opts and not Path(opts['--lock']).is_file():
-            print(f"package-complete: {opts['--lock']} does not exist", file=sys.stderr)
+        for opt_name in ('--lock', '--psp-manifest'):
+            if opt_name in opts and not Path(opts[opt_name]).is_file():
+                print(f"package-complete: {opts[opt_name]} does not exist", file=sys.stderr)
+                return 2
+        problems, cores = check_android(pkg, opts.get('--lock'), opts.get('--psp-manifest'))
+    elif kind in ('brick', 'baseos'):
+        opts = dict(zip(args[2::2], args[3::2]))
+        if set(opts) - {'--psp-manifest'} or len(args) % 2:
+            print(f'package-complete: {kind} takes only --psp-manifest FILE', file=sys.stderr)
             return 2
-        problems, cores = check_android(pkg, opts.get('--lock'))
+        if '--psp-manifest' in opts and not Path(opts['--psp-manifest']).is_file():
+            print(f"package-complete: {opts['--psp-manifest']} does not exist", file=sys.stderr)
+            return 2
+        checker = check_brick if kind == 'brick' else check_baseos
+        problems, cores = checker(pkg, opts.get('--psp-manifest'))
     else:
-        problems, cores = {'brick': check_brick, 'darkos': check_darkos}[kind](pkg)
+        problems, cores = check_darkos(pkg)
     for line in problems:
         print('MISSING ' + line)
     print(f'{kind} {Path(path).name}: {len(cores)} cores, ' + ('complete' if not problems else f'{len(problems)} gaps'))

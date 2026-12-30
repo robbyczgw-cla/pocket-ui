@@ -1,6 +1,8 @@
 //! Hardware-rendered core negotiation for the private Android player (OpenGL ES 2/3 and Vulkan).
 //! GLES cores own an isolated shared EGL context; Vulkan cores render via `retro_hw_render_interface_vulkan`
 //! and hand frames into the Activity's GLES compositor via zero-copy `AHardwareBuffer` (or CPU staging fallback).
+use crate::libretro::StartError;
+use crate::resume_gate::FirstContext;
 use glow::HasContext;
 use std::{
     cell::Cell,
@@ -14,6 +16,8 @@ use std::{
 
 #[path = "android_vulkan.rs"]
 pub(crate) mod vulkan;
+#[cfg_attr(test, allow(unused_imports))]
+pub use vulkan::{note_start, starting};
 
 pub(crate) type Callback = unsafe extern "C" fn();
 #[repr(C)]
@@ -142,6 +146,35 @@ static GLES_MAX_MINOR_OVERRIDE: Mutex<Option<c_uint>> = Mutex::new(None);
 #[cfg(test)]
 pub(crate) fn set_gles_max_minor_override_for_test(max_minor: Option<c_uint>) {
     *GLES_MAX_MINOR_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()) = max_minor;
+}
+
+/// The turn of a test that uses this module's process-wide state (the request, the frame, the shared-context flag, the
+/// EGL generation, the GLES and Vulkan overrides). It starts from a clean state and leaves one, also when it panics.
+#[cfg(test)]
+pub(crate) struct TestTurn(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+#[cfg(test)]
+pub(crate) fn test_turn() -> TestTurn {
+    static EGL_TEST: Mutex<()> = Mutex::new(());
+    let turn = TestTurn(EGL_TEST.lock().unwrap_or_else(|e| e.into_inner()));
+    clean_test_state();
+    turn
+}
+
+#[cfg(test)]
+fn clean_test_state() {
+    set_gles_max_minor_override_for_test(None);
+    vulkan::set_availability_override_for_test(None);
+    vulkan::clear_failed_start_for_test();
+    reset();
+}
+
+#[cfg(test)]
+impl Drop for TestTurn {
+    // Runs before the lock in it is let go.
+    fn drop(&mut self) {
+        clean_test_state();
+    }
 }
 
 unsafe fn egl_supports_gles_minor(minor: c_uint) -> bool {
@@ -371,12 +404,70 @@ pub(crate) fn created_fence(result: Result<glow::Fence, String>) -> Option<glow:
     result.ok().filter(|fence| !fence.0.is_null())
 }
 
+type LastWord = Box<dyn FnOnce(bool) + Send>;
+
+/// What the player still has to put on the card when the graphics are lost while the game starts (`until_it_shows`).
+static LAST_WORD: Mutex<Option<LastWord>> = Mutex::new(None);
+
+/// From before the core's graphics start until `it_shows`: a loss of them ends the process, and `last_word` runs before that.
+/// It gets whether they were Vulkan's. Any thread may run it.
+pub fn until_it_shows(last_word: impl FnOnce(bool) + Send + 'static) {
+    *LAST_WORD.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(last_word));
+}
+
+/// The game's first picture is there, or its start is over in another way.
+pub fn it_shows() {
+    *LAST_WORD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn say_last_word(vulkan: bool) {
+    let word = LAST_WORD.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(word) = word {
+        word(vulkan);
+    }
+}
+
+type Put = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+/// What has to reach the card before this process may end ([`before_any_end`]).
+static PUT: Mutex<Option<Put>> = Mutex::new(None);
+
+/// For as long as a game is there: whatever ends the process here runs `put` first, on whatever thread that is. It must not call
+/// into the core or its graphics.
+pub fn before_any_end(put: impl Fn() + Send + Sync + 'static) {
+    *PUT.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(put));
+}
+
+/// The game is gone and everything of it on the card.
+pub fn nothing_left() {
+    *PUT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// What [`before_any_end`] was given, for an end that goes past this module.
+pub fn put_on_card() {
+    let put = PUT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(put) = put {
+        put();
+    }
+}
+
+/// This process ends at once: no exit handler, and no destructor of a core or its graphics.
+pub fn end_process() -> ! {
+    put_on_card();
+    #[cfg(target_os = "android")]
+    unsafe { libc::_exit(0) }
+    #[cfg(not(target_os = "android"))]
+    panic!("the player ends its process");
+}
+
 /// The core may have a worker inside its library and its GPU objects are gone.
 /// End the separate :player process without running core or GL destructors.
 /// The launcher can reopen the last successfully saved moment.
 pub fn stop_lost_player() -> ! {
     let error = unsafe { eglGetError() };
     eprintln!("Player EGL context is unavailable ({error:#x})");
+    say_last_word(false);
+    put_on_card();
     #[cfg(target_os = "android")]
     unsafe { libc::_exit(0) }
     #[cfg(not(target_os = "android"))]
@@ -387,6 +478,8 @@ pub fn stop_lost_player() -> ! {
 /// finish, so neither the core nor its GPU objects are torn down.
 pub fn stop_lost_vulkan_device() -> ! {
     eprintln!("Player Vulkan device is lost");
+    say_last_word(true);
+    put_on_card();
     #[cfg(target_os = "android")]
     unsafe { libc::_exit(0) }
     #[cfg(not(target_os = "android"))]
@@ -415,12 +508,13 @@ pub enum Start<T> {
     Ready(T),
     /// The core loaded with Vulkan, but its renderer could not be built. The attempt's core is already torn down.
     VulkanFailed(String),
-    Failed(String),
+    Failed(StartError),
 }
 
 /// Starts a core; when Vulkan passed the probe but the core's real Vulkan start fails, starts a fresh instance of the
 /// core exactly once more with Vulkan switched off for this process, so it negotiates OpenGL ES instead of not starting.
-pub fn start_with_gles_fallback<T>(mut start: impl FnMut() -> Start<T>) -> Result<T, String> {
+/// A core that is still loaded with a thread at work (`StartError::Abandoned`) can't be started again in this process.
+pub fn start_with_gles_fallback<T>(mut start: impl FnMut() -> Start<T>) -> Result<T, StartError> {
     match start() {
         Start::Ready(started) => Ok(started),
         Start::Failed(error) => Err(error),
@@ -430,7 +524,9 @@ pub fn start_with_gles_fallback<T>(mut start: impl FnMut() -> Start<T>) -> Resul
             vulkan::disable_after_failed_start_for(&core_id);
             match start() {
                 Start::Ready(started) => Ok(started),
-                Start::VulkanFailed(again) | Start::Failed(again) => Err(format!("{error}; OpenGL ES start: {again}")),
+                Start::Failed(gone @ StartError::Abandoned { .. }) => Err(gone),
+                Start::VulkanFailed(again) => Err(format!("{error}; OpenGL ES start: {again}").into()),
+                Start::Failed(again) => Err(format!("{error}; OpenGL ES start: {}", again.line()).into()),
             }
         }
     }
@@ -440,19 +536,19 @@ pub fn start_with_gles_fallback<T>(mut start: impl FnMut() -> Start<T>) -> Resul
 /// (Vulkan context creation / `context_reset`) fails, tears down that attempt, disables Vulkan for this process, and
 /// retries once on OpenGL ES.
 pub fn start_core_with_gles_fallback<C, S>(
-    mut load: impl FnMut() -> Result<C, String>,
-    mut init: impl FnMut(C) -> Result<S, String>,
-) -> Result<S, String> {
+    mut load: impl FnMut() -> Result<C, StartError>,
+    mut init: impl FnMut(C) -> Result<S, StartError>,
+) -> Result<S, StartError> {
     start_with_gles_fallback(|| {
         let core = match load() {
             Ok(core) => core,
-            Err(error) if vulkan_requested() => return Start::VulkanFailed(error),
+            Err(StartError::Failed(error)) if vulkan_requested() => return Start::VulkanFailed(error),
             Err(error) => return Start::Failed(error),
         };
         let vulkan = vulkan_requested();
         match init(core) {
             Ok(session) => Start::Ready(session),
-            Err(error) if vulkan => Start::VulkanFailed(error),
+            Err(StartError::Failed(error)) if vulkan => Start::VulkanFailed(error),
             Err(error) => Start::Failed(error),
         }
     })
@@ -779,7 +875,7 @@ impl HwContext {
             cache: false, destroy: None, debug: false,
         };
         assert_eq!(unsafe { environment(14, (&mut cb as *mut CallbackInfo).cast()) }, Some(true));
-        Self::create(width, height).unwrap().unwrap()
+        Self::create(width, height, FirstContext::for_test()).unwrap().unwrap()
     }
 
     pub fn renderer_label(&self) -> &'static str {
@@ -807,7 +903,9 @@ impl HwContext {
         }
     }
 
-    pub fn create(width: u32, height: u32) -> Result<Option<Self>, String> {
+    /// The renderer the core asked for while it loaded; None for one that draws itself. `first`: the right to its first
+    /// `context_reset`. After an error a core with a thread of its own is left as it is, with all that was made for it.
+    pub fn create(width: u32, height: u32, first: FirstContext) -> Result<Option<Self>, String> {
         let Some(request) = *REQUEST.lock().unwrap_or_else(|e| e.into_inner()) else {
             return Ok(None);
         };
@@ -825,12 +923,11 @@ impl HwContext {
                 }
                 let negotiation = *NEGOTIATION.lock().unwrap_or_else(|e| e.into_inner());
                 let vk = vulkan::VulkanContext::create(
-                    width,
-                    height,
                     request.bottom_left,
                     request.reset,
                     request.destroy,
                     negotiation,
+                    first,
                 )?;
                 Ok(Some(Self(Backend::Vulkan(Box::new(vk)))))
             }
@@ -838,7 +935,7 @@ impl HwContext {
                 if width > MAX_FRAMEBUFFER_SIZE || height > MAX_FRAMEBUFFER_SIZE {
                     return Err(format!("Core GLES framebuffer exceeds {MAX_FRAMEBUFFER_SIZE} pixels ({width}x{height})"));
                 }
-                let gles = GlesContext::create(width, height, preferred_minor, min_minor, request)?;
+                let gles = GlesContext::create(width, height, preferred_minor, min_minor, request, first)?;
                 Ok(Some(Self(Backend::Gles(Box::new(gles)))))
             }
         }
@@ -998,7 +1095,7 @@ impl GlesContext {
         self.sync.shared.set(false);
     }
 
-    fn create(width: u32, height: u32, preferred_minor: c_uint, min_minor: c_uint, request: Request) -> Result<Self, String> {
+    fn create(width: u32, height: u32, preferred_minor: c_uint, min_minor: c_uint, request: Request, first: FirstContext) -> Result<Self, String> {
         unsafe {
             let display = eglGetCurrentDisplay();
             let frontend = eglGetCurrentContext();
@@ -1146,8 +1243,17 @@ impl GlesContext {
                 initialized: false,
             };
             FBO.store(fbo.0.get(), Ordering::Relaxed);
-            if let Some(reset) = request.reset {
-                reset();
+            let watched = first.watched();
+            let started = first.start(|| {
+                if let Some(reset) = request.reset {
+                    reset();
+                }
+            });
+            if let Err(e) = started {
+                if watched {
+                    std::mem::forget(result);
+                }
+                return Err(e.to_string());
             }
             result.initialized = true;
             result.frontend_current();
@@ -1737,6 +1843,7 @@ mod shared_tests {
 
     #[test]
     fn after_the_egl_context_is_replaced_its_gl_and_egl_objects_are_left_alone() {
+        let _turn = test_turn();
         let made_in = egl_generation();
         assert_eq!(FrontendCleanup::decide(made_in, egl_generation(), true), FrontendCleanup { gl: true, egl: true });
         assert_eq!(

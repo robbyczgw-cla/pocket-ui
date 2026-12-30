@@ -7,6 +7,8 @@
 //! stylus), and nothing here acts. Touching still counts as activity for the idle timer, and never wakes
 //! the screen.
 
+use std::time::Instant;
+
 use pocket_ui::keyboard::Keyboard;
 use pocket_ui::pad::{Button, PadEvent};
 use pocket_ui::touch::{self, Gesture, TapAction, TouchEvent};
@@ -45,6 +47,11 @@ impl App {
         if let Some(line) = self.ignore_log.ignored(why) {
             println!("{line}");
         }
+    }
+
+    /// When the touch being handled happened: now, or the time a journey gave its finger (`UserEvent::TestFinger`).
+    fn touch_time(&self) -> Instant {
+        self.test_finger_at.unwrap_or_else(Instant::now)
     }
 
     pub(crate) fn touch_event(&mut self, el: &ActiveEventLoop, ev: TouchEvent) {
@@ -95,6 +102,10 @@ impl App {
             && self.inspect_touch(ev.phase, (x, y), (w, h), std::time::Instant::now()) {
             return self.request_redraw();
         }
+        // A finger on Pocket Media's bar moves it (`app_media::media_touch`).
+        if matches!(place, Place::Settings { page: SettingsPage::Media, .. }) && self.media_touch(ev.phase, (x, y)) {
+            return self.request_redraw();
+        }
         // The game's manual swipes sideways by pages (`ManualView::touch`), every other page by its rows.
         let pitch = if place == Place::GameManual { pocket_ui::manual_view::ManualView::swipe_pitch(w) } else { self.hits.pitch() };
         // The 3D box turns with the finger, pixel by pixel (`touch::box_pitch`), only while the box itself is in front.
@@ -104,7 +115,7 @@ impl App {
                     && o.card.boxed.as_ref().is_some_and(|bx| bx.album.is_none() && !bx.zoomed())
             });
         let pitch = if box_drag { touch::box_pitch(pitch) } else { pitch };
-        let gesture = self.touch_rec.feed(ev.phase, x, y, std::time::Instant::now(), pitch);
+        let gesture = self.touch_rec.feed(ev.phase, x, y, self.touch_time(), pitch);
         // The game's manual: its hints are buttons; a swipe or a tap on a half of the page turns the page.
         if place == Place::GameManual {
             if ev.phase == touch::Phase::Down {
@@ -311,7 +322,7 @@ impl App {
         }
         let (w, h) = self.screen_size();
         let (x, y) = touch::to_px((ev.x, ev.y), w, h);
-        match self.touch_rec.feed(ev.phase, x, y, std::time::Instant::now(), self.sys.hits.pitch()) {
+        match self.touch_rec.feed(ev.phase, x, y, self.touch_time(), self.sys.hits.pitch()) {
             Some(Gesture::Tap { x, y }) => match self.sys.hits.tap(x, y) {
                 TapAction::Nothing => {}
                 TapAction::Activate => self.tap_button(el, CONFIRM),

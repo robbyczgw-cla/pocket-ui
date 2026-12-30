@@ -3,7 +3,8 @@
 //! its size: a JPEG through the decoder's own DCT scaling (1/2, 1/4, 1/8), a PNG row by row into a box average, so
 //! only one row of the original is ever in memory. A 1500 x 2100 cover from a scraper took ~25 MiB for a moment
 //! (decoder buffer + pixels); read this way it takes well under 1 MiB. Covers of Allium's usual 250 px and the
-//! libretro thumbnails' 512 px are read as before, pixel for pixel.
+//! libretro thumbnails' 512 px are read as before, pixel for pixel. An interlaced (Adam7) PNG comes in seven passes of
+//! part rows, so it has no whole rows to average: a big one has no picture here (the game keeps its placeholder).
 
 use std::path::Path;
 
@@ -73,11 +74,19 @@ fn load_png(path: &Path, max_edge: u32) -> Option<Image> {
 }
 
 /// A PNG from `source`, its long side at most `max_edge` (an integer fraction, box averaged; 1: pixel for pixel).
+/// None unless every row arrives whole: an interlaced picture (its passes are part rows, and putting them together
+/// takes the full raster), one cut short, or a damaged one.
 fn read_png<R: std::io::Read>(source: R, max_edge: u32) -> Option<Image> {
     let mut reader = pocket_ui::image::png_reader(source)?;
     let (w, h) = (reader.info().width, reader.info().height);
+    if reader.info().interlaced {
+        return None;
+    }
     let k = step_for_max(w, h, max_edge);
-    let (ct, _) = reader.output_color_type();
+    let (ct, depth) = reader.output_color_type();
+    if depth != png::BitDepth::Eight {
+        return None;
+    }
     let ch = match ct {
         png::ColorType::Rgb => 3,
         png::ColorType::Rgba => 4,
@@ -92,10 +101,13 @@ fn read_png<R: std::io::Read>(source: R, max_edge: u32) -> Option<Image> {
     // One output row's sums (r, g, b, count), filled by k source rows, then written out.
     let mut acc = vec![[0u32; 4]; ow as usize];
     let mut px = Vec::with_capacity((ow * oh) as usize);
-    let mut y = 0u32;
-    while let Ok(Some(row)) = reader.next_row() {
+    for y in 0..h {
+        let row = reader.next_row().ok()??;
+        let data = row.data();
+        if data.len() != w as usize * ch {
+            return None;
+        }
         if y / k < oh {
-            let data = row.data();
             for (ox, a) in acc.iter_mut().enumerate() {
                 for sx in ox as u32 * k..(ox as u32 + 1) * k {
                     let p = &data[sx as usize * ch..sx as usize * ch + ch];
@@ -123,8 +135,7 @@ fn read_png<R: std::io::Read>(source: R, max_edge: u32) -> Option<Image> {
                 }
             }
         }
-        y += 1;
-        if y % k == 0 && y / k <= oh {
+        if (y + 1) % k == 0 {
             for a in acc.iter_mut() {
                 let n = a[3].max(1);
                 px.push((a[0] / n) << 16 | (a[1] / n) << 8 | a[2] / n);
@@ -197,6 +208,113 @@ mod tests {
         let a = load(&small).unwrap();
         let b = pocket_ui::image::load_png(&small).unwrap();
         assert_eq!((a.w, a.h, a.px == b.px), (250, 350, true), "a 250 px cover pixel for pixel");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The test picture's colour at (x, y): a gradient both ways, so a part row in the wrong place shows.
+    fn pattern(x: u32, y: u32) -> [u8; 3] {
+        [(x * 255 / 800) as u8, (y * 255 / 800) as u8, 64]
+    }
+
+    /// An RGB PNG of [`pattern`], plain or interlaced (the encoder writes no interlaced ones), its image data cut to
+    /// `keep` percent of its rows (100: whole).
+    fn pattern_png(path: &Path, w: u32, h: u32, interlaced: bool, keep: usize) {
+        // Adam7's passes: first column and row, then the steps between them.
+        let passes: &[(u32, u32, u32, u32)] = if interlaced {
+            &[(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
+        } else {
+            &[(0, 0, 1, 1)]
+        };
+        let mut raw = Vec::new();
+        for &(x0, y0, dx, dy) in passes {
+            if x0 >= w {
+                continue;
+            }
+            for y in (y0..h).step_by(dy as usize) {
+                raw.push(0);
+                raw.extend((x0..w).step_by(dx as usize).flat_map(|x| pattern(x, y)));
+            }
+        }
+        raw.truncate(raw.len() * keep / 100);
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut chunk = |kind: &[u8; 4], data: &[u8]| {
+            out.extend((data.len() as u32).to_be_bytes());
+            let body = [&kind[..], data].concat();
+            out.extend(&body);
+            out.extend(crc32fast::hash(&body).to_be_bytes());
+        };
+        let mut head = [w.to_be_bytes(), h.to_be_bytes()].concat();
+        head.extend([8, 2, 0, 0, interlaced as u8]);
+        chunk(b"IHDR", &head);
+        chunk(b"IDAT", &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6));
+        chunk(b"IEND", &[]);
+        std::fs::write(path, out).unwrap();
+    }
+
+    fn neighbour(cover: &Path) -> crate::preload::Job {
+        let item = crate::art::Item {
+            system: "gba".into(),
+            title: "Game".into(),
+            path: cover.with_extension("gba"),
+            cover: Some(cover.to_path_buf()),
+            spine: None,
+            sealed: false,
+            stickers: Default::default(),
+            patina: Default::default(),
+        };
+        crate::preload::Job { item, front_k: 1.0, spine_k: 1.0, label_w: 100, label_h: 100, need_front: true, need_spine: false, need_colours: false }
+    }
+
+    /// Covers and pictures the player put on the card, as a shelf's neighbours: an interlaced or cut-off one is a
+    /// placeholder, time after time, and the covers after it still arrive.
+    #[test]
+    fn an_interlaced_or_cut_off_png_is_a_placeholder_and_the_next_cover_still_loads() {
+        let dir = std::env::temp_dir().join(format!("mini-interlaced-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, side: u32, interlaced: bool, keep: usize| {
+            let p = dir.join(name);
+            pattern_png(&p, side, side, interlaced, keep);
+            p
+        };
+        let plain = file("plain.png", 800, false, 100);
+        let adam7 = file("adam7.png", 800, true, 100);
+        let cut = file("cut.png", 800, false, 60);
+        let small_adam7 = file("small.png", 200, true, 100);
+        for p in [&adam7, &small_adam7] {
+            // A real interlaced picture: the full decoder puts it together.
+            let img = pocket_ui::image::load_png(p).unwrap();
+            let want = |x: u32, y: u32| pattern(x, y).iter().fold(0, |v, c| v << 8 | *c as u32);
+            assert!((0..img.h).all(|y| (0..img.w).all(|x| img.px[(y * img.w + x) as usize] == want(x, y))));
+        }
+
+        let mut preloader = crate::preload::Preloader::new();
+        let mut shown = |cover: &Path| {
+            preloader.set_targets(vec![neighbour(cover)]);
+            preloader.settle(10_000);
+            let mut ready = preloader.drain();
+            assert_eq!(ready.len(), 1, "{}: the neighbour is answered", cover.display());
+            ready.remove(0).fitted
+        };
+        for _ in 0..2 {
+            assert!(shown(&adam7).is_none(), "an interlaced cover: the placeholder");
+            assert!(shown(&cut).is_none(), "a cut-off cover: the placeholder");
+        }
+        let img = shown(&plain).expect("a plain cover after them");
+        assert_eq!((img.w, img.h), (100, 100));
+        for (x, y) in [(2u32, 2u32), (97, 2), (2, 97), (97, 97), (50, 25)] {
+            let (got, want) = (img.px[(y * 100 + x) as usize], pattern(x * 8 + 4, y * 8 + 4));
+            for (i, w) in want.into_iter().enumerate() {
+                let g = (got >> (16 - 8 * i)) as u8;
+                assert!(g.abs_diff(w) <= 4, "({x}, {y}): {got:06x}, wanted {want:?}");
+            }
+        }
+
+        // A small interlaced cover still reads whole; as a game's picture it is a placeholder like the big one.
+        assert!(load(&small_adam7).is_some_and(|i| (i.w, i.h) == (200, 200)));
+        assert!(load_preview(&small_adam7).is_none());
+        assert!(load_preview(&adam7).is_none());
+        assert!(load_preview(&cut).is_none());
+        assert!(load_preview(&plain).is_some_and(|i| (i.w, i.h) == (400, 400)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

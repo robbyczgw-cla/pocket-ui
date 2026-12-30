@@ -6,6 +6,14 @@ use crate::game_pictures::{Fetched as Got, Kind, Remote};
 use crate::testutil::TestDir;
 use std::cell::RefCell;
 
+// One function pointer type for every call: `rom_id::run_until` is generic over `stop`, and each closure of its own would
+// be compiled as another copy of it.
+fn never_stop() -> bool {
+    false
+}
+
+const NEVER_STOP: fn() -> bool = never_stop;
+
 /// A few sets as libretro-database's `metadat/fbneo-split/FBNeo - Arcade Games.dat` writes them (tabs, one rom line).
 pub(crate) const FBNEO_DAT: &str = "clrmamepro (\n\tname \"FBNeo - Arcade Games\"\n\tdescription \"FBNeo v1.0.0.03 Arcade Games\"\n\tversion 1.0.0.03\n)\n\n\
 game (\n\tname \"Street Fighter II': Champion Edition (World 920513)\"\n\treleaseyear \"1992\"\n\tpublisher \"Capcom\"\n\tset_fp1 AE78EF37\n\trom ( name sf2ce.zip size 3584791 crc 60FF7935 md5 aa8ff96df0efef0048162d279343f37e sha1 5cc0d010df0557bba181d74eccdbc82968b6faec )\n)\n\n\
@@ -109,10 +117,10 @@ fn an_fbneo_rompack_gets_its_covers_under_the_sets_titles() {
         fetched.set(fetched.get() + 1);
         Some(FBNEO_DAT.to_string())
     };
-    let run = crate::rom_id::run_until(&data, &games, &fetch, true, || false);
+    let run = crate::rom_id::run_until(&data, &games, &fetch, true, NEVER_STOP);
     assert!(!run.lists_missing);
     assert_eq!(fetched.get(), 1);
-    crate::rom_id::run_until(&data, &games, &fetch, true, || false);
+    crate::rom_id::run_until(&data, &games, &fetch, true, NEVER_STOP);
     assert_eq!(fetched.get(), 1, "fetched again only when old");
     assert!(run.names.is_empty(), "the checksum names are cartridges' only (the shelf reads the arcade list itself, `library::load_with`): {:?}", run.names);
 
@@ -145,8 +153,8 @@ fn offline_the_list_is_missing_and_asked_for_again_next_time() {
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(&p, b"PK").unwrap();
     let games = [("fbneo".to_string(), p)];
-    assert!(crate::rom_id::run_until(&data, &games, &|_| None, true, || false).lists_missing);
-    assert!(!crate::rom_id::run_until(&data, &games, &|_| Some(FBNEO_DAT.into()), true, || false).lists_missing);
+    assert!(crate::rom_id::run_until(&data, &games, &|_| None, true, NEVER_STOP).lists_missing);
+    assert!(!crate::rom_id::run_until(&data, &games, &|_| Some(FBNEO_DAT.into()), true, NEVER_STOP).lists_missing);
     // A library without arcade games never asks for it.
     let gba = [("gba".to_string(), d.join("roms/gba/x.gba"))];
     let d2 = TestDir::new("arcade-none");
@@ -173,7 +181,7 @@ fn a_stop_while_the_list_comes_in_keeps_nothing_and_the_next_run_does_it_all() {
     let r = run_until(&data, &games, &fetch, || stopping.get());
     assert!(r.stopped);
     assert!(load_table(&data).is_none(), "not kept");
-    let r = crate::rom_id::run_until(&data, &games, &|_| Some(FBNEO_DAT.to_string()), true, || false);
+    let r = crate::rom_id::run_until(&data, &games, &|_| Some(FBNEO_DAT.to_string()), true, NEVER_STOP);
     assert!(!r.stopped && !r.lists_missing);
     assert!(load_table(&data).is_some());
     assert_eq!(std::fs::read_to_string(data.join("covers/fbneo/.missing")).unwrap(), "", "off the list");
@@ -224,9 +232,9 @@ fn a_new_list_renames_the_shelf_once() {
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(&p, b"PK").unwrap();
     let games = [("fbneo".to_string(), p)];
-    assert!(!crate::rom_id::run_until(&data, &games, &|_| None, true, || false).arcade_titles_new, "offline: nothing new");
-    assert!(crate::rom_id::run_until(&data, &games, &|_| Some(FBNEO_DAT.into()), true, || false).arcade_titles_new);
-    assert!(!crate::rom_id::run_until(&data, &games, &|_| panic!("not due again"), true, || false).arcade_titles_new);
+    assert!(!crate::rom_id::run_until(&data, &games, &|_| None, true, NEVER_STOP).arcade_titles_new, "offline: nothing new");
+    assert!(crate::rom_id::run_until(&data, &games, &|_| Some(FBNEO_DAT.into()), true, NEVER_STOP).arcade_titles_new);
+    assert!(!crate::rom_id::run_until(&data, &games, &|_| panic!("not due again"), true, NEVER_STOP).arcade_titles_new);
 }
 
 /// libretro-database's `dat/Atomiswave.dat` as it writes its games: the set in an `id` line, the chips in `rom` lines.
@@ -284,7 +292,7 @@ fn an_atomiswave_set_gets_its_box_under_its_title_and_keeps_its_folder() {
         fetched.borrow_mut().push(dat.to_string());
         (dat == "Atomiswave").then(|| ATOMISWAVE_DAT.to_string())
     };
-    let run = crate::rom_id::run_until(&data, &games, &fetch, true, || false);
+    let run = crate::rom_id::run_until(&data, &games, &fetch, true, NEVER_STOP);
     assert!(!run.lists_missing);
     assert_eq!(*fetched.borrow(), ["Atomiswave"], "only the board on the card, NAOMI has no list");
     assert_eq!(list_url("Atomiswave").as_deref(), Some("https://raw.githubusercontent.com/libretro/libretro-database/master/dat/Atomiswave.dat"));

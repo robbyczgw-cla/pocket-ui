@@ -382,10 +382,9 @@ impl App {
             }
         }
         self.conflicts_refresh();
-        if done {
-            let prefs = self.sync.get().prefs.clone();
-            self.sync_conflicts_look(&prefs, false);
-        }
+        // Also after a choice that didn't count: what is listed isn't what lies there.
+        let prefs = self.sync.get().prefs.clone();
+        self.sync_conflicts_look(&prefs, false);
     }
 
     /// On the shelf, once: "A save has two versions: <game>" for what was found since the last time. Not while a game
@@ -647,11 +646,12 @@ fn demo_group(system: &str, game: &Path) -> Group {
     // 24 October 2026, 18:02 and 15:40 UTC.
     let (mine, theirs) = (1_792_864_920, 1_792_856_400);
     Group {
-        current: Some(Version { path: original.clone(), mtime: mine, size }),
-        others: vec![Version { path: copy, mtime: theirs, size }],
+        current: Some(Version { path: original.clone(), mtime: mine, size, held: None }),
+        others: vec![Version { path: copy, mtime: theirs, size, held: None }],
         original,
         kind,
         previews: Vec::new(),
+        seen: None,
     }
 }
 

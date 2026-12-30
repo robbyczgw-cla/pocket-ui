@@ -383,7 +383,10 @@ transaction, component hashes, unchanged-file moves, recovery markers and first-
 firmware files, user ROMs, native emulator saves or system services are installed by this updater.
 
 `deploy/darkos/prepare-update.sh APP OUT RELEASE_BASE_URL` prepares the existing component format and signs/verifies a
-separate local channel using store-tool (`CHANNEL=darkos` or `darkos-test`, `APP_BASE_URL` for the app tarball). It performs no upload. Stable is untouched. `scripts/brick-update-pack.py --platform darkos` puts immutable port data in separate content-addressed packages; only missing/changed components
+separate local channel using store-tool (`CHANNEL=darkos` or `darkos-test`, `APP_BASE_URL` for the app tarball). The app and its
+components name GitHub only; `SITE_MIRROR=1` is for an emergency, when the app comes from the website and the components have a
+website copy after GitHub ([UPDATE-CHANNEL.md](UPDATE-CHANNEL.md#when-github-cannot-serve-the-files)). It performs no upload. Stable is untouched.
+`scripts/brick-update-pack.py --platform darkos` puts immutable port data in separate content-addressed packages; only missing/changed components
 are fetched. The core app archive is downloaded when its signed release changes; this is component reuse, not a binary
 diff protocol. `port-data/` extends the existing safe asset path list and is restored by the same boot recovery.
 

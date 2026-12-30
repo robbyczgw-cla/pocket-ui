@@ -548,9 +548,13 @@ pub struct Paths {
     pub root: PathBuf,
     pub proc: PathBuf,
     pub restore: PathBuf,
+    /// pocket-core's note: a GPU floor it left open is the port's to put back (`power::Power::start_after`).
+    pub game_restore: PathBuf,
     pub pgid: PathBuf,
     /// The CPU's lease (`power::Lease`): held from before the note until everything is back.
     pub lease: PathBuf,
+    /// How long the session's thread waits for the ports' settings to be read ([`Wanted::Later`]).
+    pub settings_wait: Duration,
 }
 
 impl Paths {
@@ -559,8 +563,10 @@ impl Paths {
             root: "/".into(),
             proc: "/proc".into(),
             restore: RESTORE_FILE.into(),
+            game_restore: crate::power::RESTORE_FILE.into(),
             pgid: PGID_FILE.into(),
             lease: crate::power::LEASE_FILE.into(),
+            settings_wait: START_WAIT,
         }
     }
 }
@@ -710,8 +716,13 @@ fn run_for_host(
     }
     let mode = match wanted {
         Wanted::Mode(m) => m,
-        Wanted::Later(p, f) => match with_when_loaded(store, START_WAIT, || end.is_set(), |s| s.choice(rom, (p, f)).performance) {
+        Wanted::Later(p, f) => match with_when_loaded(store, paths.settings_wait, || end.is_set(), |s| s.choice(rom, (p, f)).performance) {
             Some(m) => m,
+            // Battery for every game is known without them, and saving is what it asks for: Auto would lift the clocks on BaseOS.
+            None if p == Performance::Battery => {
+                println!("ports: {}: the ports' settings weren't read in time; Battery as for every game", rom.display());
+                p
+            }
             None => {
                 println!("ports: {}: the ports' settings weren't read in time; performance not applied", rom.display());
                 Performance::Auto
@@ -733,7 +744,7 @@ fn run_for_host(
                 v.rest
             );
             // Read for minutes by now; never a reason to hold the CPU after the port ended.
-            if with_when_loaded(store, START_WAIT, || end.is_set(), |s| s.keep(rom, v)).is_none() {
+            if with_when_loaded(store, paths.settings_wait, || end.is_set(), |s| s.keep(rom, v)).is_none() {
                 eprintln!("ports: the ports' settings weren't read; the verdict for {} isn't kept", rom.display());
             }
         }
@@ -746,9 +757,10 @@ fn run_for_host(
 }
 
 /// Takes the CPU's lease (after the game before has put everything back), checks the session is still the running
-/// one, then notes the group and applies `mode` (the restore note first, `Power::set_port_for_host`). None when nothing was
-/// changed.
+/// one, then notes the group and applies `mode` (the restore note first, `Power::set_port_for_host`). None when there is nothing
+/// to put back at the port's end, neither its own nor what an earlier game left open.
 fn apply_for_host(end: &End, pgid: i32, rom: &Path, mode: Performance, paths: &Paths, is_baseos: bool) -> Option<(Power, Lease)> {
+    // Without it nothing is written for this port, at its start or its end: the clocks and notes are another game's (`power::Lease`).
     let Some(lease) = Lease::take(&paths.lease, crate::power::LEASE_WAIT, || end.is_set()) else {
         if !end.is_set() {
             println!("ports: the CPU is still another game's; performance {} not applied for {}", mode.value(), rom.display());
@@ -760,20 +772,22 @@ fn apply_for_host(end: &End, pgid: i32, rom: &Path, mode: Performance, paths: &P
     if end.is_set() {
         return None;
     }
-    // A note left by a crashed pocket-ui is undone first: this session's note goes in its place.
-    if paths.restore.exists() && Power::with_root(&paths.root, &paths.restore).recover() {
-        println!("ports: performance profile of an earlier port undone");
+    // A note left by a crashed pocket-ui is undone first: this session's note goes in its place. So is a GPU floor that the
+    // pocket-core game before couldn't put back, or it goes on into this session's note.
+    let mut p = Power::with_root(&paths.root, &paths.restore);
+    if p.start_after(Some(&lease), &[&paths.game_restore]) {
+        println!("ports: performance profile of an earlier game undone");
     }
     // The group goes first: with it the note is only undone (`recover_now`) once this port no longer runs.
-    if let Err(e) = crate::fsutil::write_atomic(&paths.pgid, format!("{pgid}\n").as_bytes()) {
-        eprintln!("ports: can't note the port's group in {} ({e}); performance {} not applied", paths.pgid.display(), mode.value());
-        return None;
+    match crate::fsutil::write_atomic(&paths.pgid, format!("{pgid}\n").as_bytes()) {
+        Ok(()) => {
+            let ok = p.set_port_for_host(mode, is_baseos);
+            println!("ports: performance {}: {}", mode.value(), if ok { "set" } else { "not possible here" });
+        }
+        Err(e) => eprintln!("ports: can't note the port's group in {} ({e}); performance {} not applied", paths.pgid.display(), mode.value()),
     }
-    let mut p = Power::with_root(&paths.root, &paths.restore);
-    let ok = p.set_port_for_host(mode, is_baseos);
-    println!("ports: performance {}: {}", mode.value(), if ok { "set" } else { "not possible here" });
-    if !paths.restore.exists() {
-        // Nothing noted, so nothing was written (`Power::set_port_for_host` said why).
+    if !paths.restore.exists() && !p.floor_waits() {
+        // Nothing noted, so nothing was written (`Power::set_port_for_host` said why), and nothing to try again at the port's end.
         let _ = std::fs::remove_file(&paths.pgid);
         return None;
     }
@@ -1142,8 +1156,10 @@ mod tests {
             root: f.0.to_path_buf(),
             proc: f.0.join("proc"),
             restore: f.0.join("port.restore"),
+            game_restore: f.0.join("core.restore"),
             pgid: f.0.join("port.pgid"),
             lease: f.0.join("perf.lock"),
+            settings_wait: START_WAIT,
         };
         (f, paths)
     }
@@ -1263,6 +1279,420 @@ mod tests {
         assert_eq!(f.cpu("policy4", "scaling_max_freq"), "2419200");
     }
 
+    #[test]
+    fn a_port_whose_settings_never_come_keeps_battery_for_every_game() {
+        // BaseOS H700: Auto would lift the CPU and hold the GPU at its top clock for a native game.
+        for (wanted, floor, cap) in [(Performance::Battery, "0", "1286400"), (Performance::Auto, "648000000", "2419200")] {
+            let (f, mut paths) = system(&format!("never-{}", wanted.value()));
+            paths.settings_wait = Duration::from_millis(200);
+            port_runs(&paths, &[100]);
+            let gpu = f.0.join("sys/class/devfreq/gpu");
+            std::fs::create_dir_all(&gpu).unwrap();
+            for (file, value) in [("available_frequencies", "648000000 420000000"), ("min_freq", "0"), ("max_freq", "0")] {
+                std::fs::write(gpu.join(file), value).unwrap();
+            }
+            let min = || std::fs::read_to_string(gpu.join("min_freq")).unwrap();
+            // Still being read, for longer than the session waits, with the port running.
+            let store = Shared::default();
+            let end = Arc::new(End::default());
+            let w = spawn_session_for_host(end.clone(), 100, Path::new(ROM), Wanted::Later(wanted, Fan::Auto), &store, paths.clone(), false, true).unwrap();
+            // The GPU comes last: Battery is through with the last cluster's cap, a turbo with its floor.
+            until("a profile", || f.cpu("policy7", "scaling_max_freq") == "1516800" || min() == "648000000");
+            assert_eq!((min().as_str(), f.cpu("policy4", "scaling_max_freq").as_str()), (floor, cap), "{}", wanted.value());
+            // Read at last: the running port keeps what it has.
+            *store.lock().unwrap() = Some(Store::default());
+            end.set();
+            w.join().unwrap();
+            assert_eq!((min().as_str(), f.cpu("policy4", "scaling_max_freq").as_str()), ("0", "2419200"), "back after the port");
+        }
+    }
+
+    /// BaseOS H700's GPU in the fake system, its floor at 456 MHz.
+    fn h700_gpu(f: &crate::power::fake::Fake) -> PathBuf {
+        let gpu = f.0.join("sys/class/devfreq/gpu");
+        std::fs::create_dir_all(&gpu).unwrap();
+        for (file, value) in [("available_frequencies", "648000000 600000000 456000000 420000000"), ("min_freq", "456000000"), ("max_freq", "0")] {
+            std::fs::write(gpu.join(file), value).unwrap();
+        }
+        gpu
+    }
+
+    fn min_freq(gpu: &Path) -> String {
+        std::fs::read_to_string(gpu.join("min_freq")).unwrap()
+    }
+
+    /// pocket-core's start on BaseOS, as its `main` does it.
+    fn core_starts(f: &crate::power::fake::Fake, paths: &Paths, system: &str, mode: Performance) -> (Power, Lease) {
+        let lease = Lease::take(&paths.lease, crate::power::LEASE_WAIT, || false).expect("the port let go");
+        let mut power = Power::with_root(&f.0, &paths.game_restore).with_system(system);
+        power.start_after(Some(&lease), &[&paths.restore]);
+        assert!(power.set_performance_baseos(mode));
+        (power, lease)
+    }
+
+    /// `pocket-core --restore-system`, once nothing of the port runs any more.
+    fn restore_system(f: &crate::power::fake::Fake, paths: &Paths) {
+        let _ = std::fs::remove_dir_all(&paths.proc);
+        recover_with(paths, Duration::ZERO);
+        Power::with_root(&f.0, &paths.game_restore).recover();
+    }
+
+    /// One look at the floor fails, just when the port or the game puts it back.
+    fn unreadable_while(gpu: &Path, end: impl FnOnce()) {
+        crate::power::fake::unreadable(gpu);
+        end();
+        crate::power::fake::readable(gpu);
+    }
+
+    #[test]
+    fn a_gpu_floor_a_port_left_open_is_put_back_by_the_next_game() {
+        const TOP: &str = "648000000";
+        for (system_id, mode, during) in [("psp", Performance::Battery, "456000000"), ("gba", Performance::Auto, "456000000"), ("n64", Performance::Auto, TOP)] {
+            for (still, killed) in [(false, false), (false, true), (true, false), (true, true)] {
+                let what = format!("{system_id} {}, unreadable at its start too: {still}, killed: {killed}", mode.value());
+                let (f, paths) = system(&format!("floor-to-game-{system_id}-{still}-{killed}"));
+                let gpu = h700_gpu(&f);
+                // The system allows 600 MHz during the port and 648 during the game.
+                std::fs::write(gpu.join("max_freq"), "600000000").unwrap();
+                port_runs(&paths, &[100]);
+                let end = Arc::new(End::default());
+                let port = spawn_session_for_host(end.clone(), 100, Path::new(ROM), Wanted::Mode(Performance::Auto), &loaded_store(), paths.clone(), false, true).unwrap();
+                until("the port's turbo", || min_freq(&gpu) == "600000000");
+                unreadable_while(&gpu, || {
+                    end.set();
+                    port.join().unwrap();
+                });
+                assert_eq!(min_freq(&gpu), "600000000", "{what}: left as it was");
+                std::fs::write(gpu.join("max_freq"), "0").unwrap();
+                if still {
+                    crate::power::fake::unreadable(&gpu);
+                }
+                let (mut core, lease) = core_starts(&f, &paths, system_id, mode);
+                if still {
+                    crate::power::fake::readable(&gpu);
+                    assert!(core.set_performance_baseos(mode), "chosen again in the pause menu");
+                }
+                assert_eq!(min_freq(&gpu), during, "{what}: during the game");
+                if !killed {
+                    core.restore();
+                }
+                drop((core, lease));
+                restore_system(&f, &paths);
+                assert_eq!(min_freq(&gpu), "456000000", "{what}: the floor before the port");
+                assert!(!paths.restore.exists() && !paths.game_restore.exists(), "{what}: nothing is open");
+            }
+        }
+    }
+
+    #[test]
+    fn a_gpu_floor_a_game_left_open_is_put_back_by_the_next_port() {
+        const TOP: &str = "648000000";
+        for (mode, during) in [(Performance::Battery, "456000000"), (Performance::Auto, TOP)] {
+            for (still, killed) in [(false, false), (false, true), (true, false), (true, true)] {
+                let what = format!("{}, unreadable at its start too: {still}, killed: {killed}", mode.value());
+                let (f, paths) = system(&format!("floor-to-port-{}-{still}-{killed}", mode.value()));
+                let gpu = h700_gpu(&f);
+                std::fs::write(gpu.join("max_freq"), "600000000").unwrap();
+                let (mut core, lease) = core_starts(&f, &paths, "n64", Performance::Auto);
+                assert_eq!(min_freq(&gpu), "600000000");
+                unreadable_while(&gpu, || {
+                    core.restore();
+                });
+                drop((core, lease));
+                assert_eq!(min_freq(&gpu), "600000000", "{what}: left as it was");
+                std::fs::write(gpu.join("max_freq"), "0").unwrap();
+                port_runs(&paths, &[100]);
+                if still {
+                    crate::power::fake::unreadable(&gpu);
+                }
+                let (mut port, lease) = apply_for_host(&End::default(), 100, Path::new(ROM), mode, &paths, true).expect("applied");
+                if still {
+                    crate::power::fake::readable(&gpu);
+                    assert!(port.set_port_for_host(mode, true));
+                }
+                assert_eq!(min_freq(&gpu), during, "{what}: during the port");
+                if killed {
+                    drop((port, lease));
+                } else {
+                    put_back(port, lease, &paths);
+                }
+                restore_system(&f, &paths);
+                assert_eq!(min_freq(&gpu), "456000000", "{what}: the floor before the game");
+                assert!(!paths.restore.exists() && !paths.game_restore.exists(), "{what}: nothing is open");
+            }
+        }
+    }
+
+    /// What goes wrong with the other start path's note when the next one takes over.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Fault {
+        /// Its first read fails.
+        ReadOnce,
+        /// The first write of the move into the own note fails.
+        WriteOnce,
+        /// It can't be read during the whole start; then the profile is chosen again.
+        Start,
+        /// It can't be read until just before the end.
+        UntilTheEnd,
+        /// It can't be read until everything has ended and a first clean-up has run.
+        Throughout,
+    }
+
+    /// `first` was killed at 600 MHz over the system's 456 and left its note; `next` starts with `fault` on it. `next` gets the profile
+    /// and gives back (choose the profile again, end normally); dropping what it gave back is a kill. All that went wrong, not just the
+    /// first.
+    fn after_a_killed_one<P>(
+        name: &str,
+        first: impl Fn(&crate::power::fake::Fake, &Paths),
+        note: impl Fn(&Paths) -> PathBuf,
+        next: impl Fn(&crate::power::fake::Fake, &Paths, Performance) -> P,
+        again: impl Fn(&mut P, Performance),
+        end: impl Fn(P, &Paths),
+    ) {
+        const TOP: &str = "648000000";
+        let mut wrong = Vec::new();
+        for fault in [Fault::ReadOnce, Fault::WriteOnce, Fault::Start, Fault::UntilTheEnd, Fault::Throughout] {
+            for (mode, during) in [(Performance::Battery, "456000000"), (Performance::Auto, TOP)] {
+                for killed in [false, true] {
+                    let what = format!("{fault:?}, {}, killed: {killed}", mode.value());
+                    let (f, paths) = system(&format!("{name}-{fault:?}-{}-{killed}", mode.value()));
+                    let gpu = h700_gpu(&f);
+                    std::fs::write(gpu.join("max_freq"), "600000000").unwrap();
+                    port_runs(&paths, &[100]);
+                    first(&f, &paths);
+                    assert_eq!(min_freq(&gpu), "600000000", "{what}: left by the killed one");
+                    std::fs::write(gpu.join("max_freq"), "0").unwrap();
+                    let note = note(&paths);
+                    let readable = || crate::power::fake::note_readable(&note);
+                    match fault {
+                        Fault::ReadOnce => crate::power::fake::fail_next_read(&note),
+                        Fault::WriteOnce => crate::fsutil::fail_next_write(),
+                        _ => crate::power::fake::note_unreadable(&note),
+                    }
+                    let mut p = next(&f, &paths, mode);
+                    let mut expect = |now: String, want: &str, when: &str| {
+                        if now != want {
+                            wrong.push(format!("{what}: {now} instead of {want} {when}"));
+                        }
+                    };
+                    if matches!(fault, Fault::Start | Fault::UntilTheEnd | Fault::Throughout) {
+                        expect(min_freq(&gpu), "600000000", "while nobody knows whose it is");
+                    }
+                    if fault == Fault::Start {
+                        readable();
+                        again(&mut p, mode);
+                    }
+                    if !matches!(fault, Fault::UntilTheEnd | Fault::Throughout) {
+                        expect(min_freq(&gpu), during, "while it runs");
+                    }
+                    if fault == Fault::UntilTheEnd {
+                        readable();
+                    }
+                    if killed {
+                        drop(p);
+                    } else {
+                        end(p, &paths);
+                        if fault != Fault::Throughout {
+                            expect(min_freq(&gpu), "456000000", "at its end");
+                        }
+                    }
+                    if fault == Fault::Throughout {
+                        restore_system(&f, &paths);
+                        expect(note.exists().to_string(), "true", "for the note being there after a clean-up that couldn't read it");
+                        readable();
+                    }
+                    restore_system(&f, &paths);
+                    expect(min_freq(&gpu), "456000000", "after everything");
+                    if paths.restore.exists() || paths.game_restore.exists() {
+                        wrong.push(format!("{what}: a note is still there"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_ports_note_that_fails_to_read_or_move_never_costs_the_next_game_the_floor_before() {
+        after_a_killed_one(
+            "note-to-game",
+            |_, paths| drop(apply_for_host(&End::default(), 100, Path::new(ROM), Performance::Auto, paths, true).expect("applied")),
+            |paths| paths.restore.clone(),
+            |f, paths, mode| core_starts(f, paths, "n64", mode),
+            |(core, _), mode| assert!(core.set_performance_baseos(mode)),
+            |(mut core, _lease), _| {
+                core.restore();
+            },
+        );
+    }
+
+    #[test]
+    fn a_games_note_that_fails_to_read_or_move_never_costs_the_next_port_the_floor_before() {
+        after_a_killed_one(
+            "note-to-port",
+            |f, paths| drop(core_starts(f, paths, "n64", Performance::Auto)),
+            |paths| paths.game_restore.clone(),
+            |_, paths, mode| apply_for_host(&End::default(), 100, Path::new(ROM), mode, paths, true).expect("applied"),
+            |(port, _), mode| assert!(port.set_port_for_host(mode, true)),
+            |(port, lease), paths| put_back(port, lease, paths),
+        );
+    }
+
+    /// The port's own note can't be written the whole time it starts: the floor a killed game left is tried again at its end.
+    #[test]
+    fn a_games_floor_that_cant_move_while_the_port_starts_goes_back_at_its_end() {
+        for group_too in [false, true] {
+            for mode in [Performance::Battery, Performance::Auto] {
+                let what = format!("{}, the group's file neither: {group_too}", mode.value());
+                let (f, paths) = system(&format!("floor-no-writes-{}-{group_too}", mode.value()));
+                let gpu = h700_gpu(&f);
+                std::fs::write(gpu.join("max_freq"), "600000000").unwrap();
+                port_runs(&paths, &[100]);
+                drop(core_starts(&f, &paths, "n64", Performance::Auto));
+                std::fs::write(gpu.join("max_freq"), "0").unwrap();
+                let refused: Vec<&PathBuf> = if group_too { vec![&paths.restore, &paths.pgid] } else { vec![&paths.restore] };
+                refused.iter().for_each(|f| crate::fsutil::card_refuses(f, libc::ENOSPC));
+                let applied = apply_for_host(&End::default(), 100, Path::new(ROM), mode, &paths, true);
+                assert_eq!(min_freq(&gpu), "600000000", "{what}: nobody could note whose it is");
+                refused.iter().for_each(|f| crate::fsutil::card_works_again(f));
+                let (port, lease) = applied.unwrap_or_else(|| panic!("{what}: nobody is left to put the floor back"));
+                assert!(Lease::take(&paths.lease, Duration::ZERO, || false).is_none(), "{what}: under the port's lease");
+                put_back(port, lease, &paths);
+                assert_eq!(min_freq(&gpu), "456000000", "{what}: at the port's end, without a clean-up");
+                assert!(!paths.restore.exists() && !paths.pgid.exists(), "{what}: nothing is open");
+            }
+        }
+    }
+
+    /// Who still has the lease and 600 MHz over the system's 456 when the next one's start has waited long enough.
+    #[derive(Clone, Copy, Debug)]
+    enum Holder {
+        Port,
+        Game,
+    }
+
+    impl Holder {
+        fn starts(self, f: &crate::power::fake::Fake, paths: &Paths) -> (Power, Lease) {
+            let gpu = h700_gpu(f);
+            std::fs::write(gpu.join("max_freq"), "600000000").unwrap();
+            let held = match self {
+                Holder::Port => apply_for_host(&End::default(), 100, Path::new(ROM), Performance::Auto, paths, true).expect("applied"),
+                Holder::Game => core_starts(f, paths, "n64", Performance::Auto),
+            };
+            assert_eq!(min_freq(&gpu), "600000000");
+            // From here on the system allows 648.
+            std::fs::write(gpu.join("max_freq"), "0").unwrap();
+            held
+        }
+
+        fn ends(self, (mut power, lease): (Power, Lease), paths: &Paths) {
+            match self {
+                Holder::Port => put_back(power, lease, paths),
+                Holder::Game => {
+                    power.restore();
+                }
+            }
+        }
+    }
+
+    /// The clocks, the notes and the port's group: everything that is the holder's.
+    fn shared(f: &crate::power::fake::Fake, paths: &Paths) -> Vec<Option<String>> {
+        let cpu = ["policy0", "policy4", "policy7"].into_iter().flat_map(|p| ["scaling_governor", "scaling_max_freq"].map(|file| Some(f.cpu(p, file))));
+        let files = [&f.0.join("sys/class/devfreq/gpu/min_freq"), &paths.restore, &paths.game_restore, &paths.pgid].map(|p| std::fs::read_to_string(p).ok());
+        cpu.chain(files).collect()
+    }
+
+    #[test]
+    fn a_game_that_starts_without_the_lease_never_costs_the_floor_before() {
+        let mut wrong = Vec::new();
+        for holder in [Holder::Port, Holder::Game] {
+            for (system_id, mode, later) in [("n64", "auto", "battery"), ("n64", "battery", "performance"), ("gba", "performance", "auto")] {
+                for holder_first in [true, false] {
+                    let what = format!("{holder:?} before, {system_id} {mode}, holder ends first: {holder_first}");
+                    let (f, paths) = system(&format!("no-lease-game-{holder:?}-{system_id}-{mode}-{holder_first}"));
+                    port_runs(&paths, &[100]);
+                    let held = holder.starts(&f, &paths);
+                    let gpu = f.0.join("sys/class/devfreq/gpu");
+                    let there = shared(&f, &paths);
+                    // pocket-core's start, as its `main` does it, with the wait over.
+                    let lease = Lease::take(&paths.lease, Duration::ZERO, || false);
+                    assert!(lease.is_none());
+                    let mut power = Power::with_root(&f.0, &paths.game_restore).with_system(system_id);
+                    power.start_after(lease.as_ref(), &[&paths.restore]);
+                    let values = BTreeMap::from([("performance".to_string(), mode.to_string())]);
+                    let mut game = crate::extras::Extras::new_for_host(&values, power, true);
+                    let mut look = |when: &str, there: &[Option<String>]| {
+                        if shared(&f, &paths) != there {
+                            wrong.push(format!("{what}: written {when}, now {}", min_freq(&gpu)));
+                        }
+                    };
+                    look("at its start", &there);
+                    if holder_first {
+                        holder.ends(held, &paths);
+                        let back = shared(&f, &paths);
+                        game.set_for_host("performance", later, true);
+                        look("in the pause menu after the holder's end", &back);
+                        game.power.restore();
+                    } else {
+                        game.set_for_host("performance", later, true);
+                        look("in the pause menu", &there);
+                        game.power.restore();
+                        look("at its end", &there);
+                        holder.ends(held, &paths);
+                    }
+                    if min_freq(&gpu) != "456000000" {
+                        wrong.push(format!("{what}: {} instead of 456000000 after both", min_freq(&gpu)));
+                    }
+                    restore_system(&f, &paths);
+                    if min_freq(&gpu) != "456000000" {
+                        wrong.push(format!("{what}: {} instead of 456000000 after the clean-up", min_freq(&gpu)));
+                    }
+                    if paths.restore.exists() || paths.game_restore.exists() {
+                        wrong.push(format!("{what}: a note is still there"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// The other way round, through the port's own thread and its real wait.
+    #[test]
+    fn a_port_that_starts_without_the_lease_never_costs_the_floor_before() {
+        let cases = [Holder::Game, Holder::Port].into_iter().flat_map(|h| [Performance::Auto, Performance::Performance, Performance::Battery].map(|m| (h, m)));
+        let mut running = Vec::new();
+        for (holder, mode) in cases {
+            let what = format!("{holder:?} before, {}", mode.value());
+            let (f, paths) = system(&format!("no-lease-port-{holder:?}-{}", mode.value()));
+            port_runs(&paths, &[100, 200]);
+            let held = holder.starts(&f, &paths);
+            let there = shared(&f, &paths);
+            let end = Arc::new(End::default());
+            let port = spawn_session_for_host(end.clone(), 200, Path::new(ROM), Wanted::Mode(mode), &loaded_store(), paths.clone(), false, true).unwrap();
+            running.push((what, f, paths, holder, held, there, end, port));
+        }
+        let mut wrong = Vec::new();
+        for (what, f, paths, holder, held, there, end, port) in running {
+            let gpu = f.0.join("sys/class/devfreq/gpu");
+            // Its wait is over: it has given up, or gone on without the lease.
+            until("the port's decision", || port.is_finished() || shared(&f, &paths) != there);
+            if shared(&f, &paths) != there {
+                wrong.push(format!("{what}: written without the lease, now {}", min_freq(&gpu)));
+            }
+            holder.ends(held, &paths);
+            end.set();
+            port.join().unwrap();
+            restore_system(&f, &paths);
+            if min_freq(&gpu) != "456000000" {
+                wrong.push(format!("{what}: {} instead of 456000000 after both", min_freq(&gpu)));
+            }
+            if paths.restore.exists() || paths.game_restore.exists() {
+                wrong.push(format!("{what}: a note is still there"));
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
     fn meter(windows: &[(f32, f32)]) -> Option<Note> {
         let mut m = Meter::default();
         for (top, total) in windows {
@@ -1367,8 +1797,10 @@ mod tests {
                 root: root.to_path_buf(),
                 proc: root.join("proc"),
                 restore: root.join("port.restore"),
+                game_restore: root.join("core.restore"),
                 pgid: root.join("port.pgid"),
                 lease: root.join("perf.lock"),
+                settings_wait: START_WAIT,
             };
             (root, paths)
         };

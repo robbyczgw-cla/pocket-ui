@@ -202,8 +202,8 @@ shows your whole library on the shelf.
 - **Home** adds a **Crate** entry before your consoles ("12 games in the crate, the shelf is full"; appears as a
   cardboard box on the shelf in the Shelf layout). Console rows show only shelved games and hide consoles whose games
   are all boxed up; Search still finds every game.
-- **Opening the crate:** browse boxes with Left/Right as each highlighted case rises out with its cover. Press **A** to
-  pull it onto the shelf. If the shelf is full, it lifts into view with your least-recently-played game selected to swap
+- **Opening the crate:** browse boxes with Left/Right as each highlighted case rises out with its cover. **R1** jumps to
+  the next console, **L1** to the start of this one and then to the one before. Press **A** to pull it onto the shelf. If the shelf is full, it lifts into view with your least-recently-played game selected to swap
   out (Left/Right picks another, **A** swaps them into the box and onto the shelf, **B** cancels).
 - **Lots of boxes:** the cases get a little smaller so every box fits on the screen. With too many consoles for that,
   the row moves on one box at a time, and when there's room the next box peeks in from the right edge to show
@@ -224,7 +224,7 @@ changes apply live):
 
 | Row | Default | What it does |
 |---|---|---|
-| **Lens & smart shelves** | Off | Adds Curator (with Lens and pinned smart shelves) to Home. Starts On in Enthusiast or on upgraded pre-switch setups |
+| **Lens & smart shelves** | On | Puts [Lens](curator.md#lens) on Home, as **Find a game · Lens** on a new Pocket or inside the Curator row with your smart shelves. Stays Off after an update if you had it off |
 | **Just Play on Home** | On | Puts Just Play on Home: A launches a smart pick immediately, X previews it with a reason ([Just Play](curator.md#just-play)). Stays Off after upgrading only if Lens was previously Off |
 | **Similar games on the game card** | Off | Shows "More like this" recommendations on every game card |
 | **Merge versions in mixed lists** | Off | Combines multi-console copies of the same game into one entry in Favourites, smart shelves and Similar games, launching your preferred version |

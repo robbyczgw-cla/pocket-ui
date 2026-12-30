@@ -9,14 +9,15 @@
 //! text, Barlow and Retro, and in the Android handheld view (1240x1080, `POCKETUI_ANDROID_PROFILE`). The lines painted
 //! (`POCKETUI_META_LINES`), put together, are the whole line in the interface's language, word for word.
 //! `POCKETUI_TEST_QUICK` (the merge gate's sample): 1024x768 and the Android view, German and French, both fonts and looks.
-//! `META_LINE_SHOTS=<dir>` keeps the pictures of the faults there (`META_LINE_SHOTS_ALL=1`: every picture;
-//! `META_LINE_ONLY=<a>|<b>`: only the pictures whose label has one of these).
+//! The checks read only the painter's records, so a snapshot encodes no picture (`POCKETUI_SNAPSHOT_PNG=0`); one with a
+//! fault is painted once more with it. `META_LINE_SHOTS=<dir>` keeps those there, not in a new folder of the temp folder
+//! (`META_LINE_SHOTS_ALL=1`: every picture; `META_LINE_ONLY=<a>|<b>`: only the pictures whose label has one of these).
 //!
 //! Needs python3 (and, on Linux without a compositor, scripts/wayland-stub.py), as tests/long_titles.rs.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 include!("common/root.rs");
 
@@ -135,6 +136,11 @@ impl Job {
             if extra.is_empty() { String::new() } else { format!(" ({})", extra.join(" ")) }
         )
     }
+
+    /// Its picture's file name.
+    fn file(&self) -> String {
+        format!("{}.png", self.label().replace([' ', '/', ':', '=', ','], "_").replace("__", "_"))
+    }
 }
 
 /// The states of a look: every row of the Favourites, of the Super Nintendo and the PlayStation Portable shelves (a
@@ -166,7 +172,10 @@ struct Shot {
     faults: Vec<String>,
 }
 
-fn shoot(tmp: &Path, lib: &Path, stub: &Option<PathBuf>, id: usize, j: &Job, keep: Option<&Path>) -> Result<Shot, String> {
+/// The picture's records, from a data folder of its own made afresh. `picture`: where its PNG goes; None: painted and
+/// recorded the same, no PNG.
+fn shoot(tmp: &Path, lib: &Path, stub: &Option<PathBuf>, id: usize, j: &Job, picture: Option<&Path>) -> Result<Shot, String> {
+    let id = format!("{id}{}", if picture.is_some() { "-picture" } else { "" });
     let data = tmp.join(format!("data-{id}"));
     let status = Command::new("cp").args(["-r", lib.join("data").to_str().unwrap(), data.to_str().unwrap()]).status().unwrap();
     assert!(status.success());
@@ -176,7 +185,10 @@ fn shoot(tmp: &Path, lib: &Path, stub: &Option<PathBuf>, id: usize, j: &Job, kee
     json["onboarded"] = serde_json::json!(true);
     json["motion"] = serde_json::json!("off");
     std::fs::write(&settings, json.to_string()).unwrap();
-    let (png, boxes, metas) = (tmp.join(format!("{id}.png")), tmp.join(format!("{id}.box")), tmp.join(format!("{id}.meta")));
+    let png = picture.map_or_else(|| tmp.join(format!("{id}.png")), Path::to_path_buf);
+    let (boxes, metas) = (tmp.join(format!("{id}.box")), tmp.join(format!("{id}.meta")));
+    // An older run's in the folder of `META_LINE_SHOTS`: it must not pass for this one.
+    let _ = std::fs::remove_file(&png);
     let bin = std::env::var_os("POCKETUI_NAV_BINARY").map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui")), PathBuf::from);
     let mut cmd = Command::new(bin);
     if let Some(s) = stub {
@@ -201,16 +213,16 @@ fn shoot(tmp: &Path, lib: &Path, stub: &Option<PathBuf>, id: usize, j: &Job, kee
         .env("POCKETUI_FONT", if j.retro { "retro" } else { "barlow" })
         .env("POCKETUI_TEXT_BOXES", &boxes)
         .env("POCKETUI_META_LINES", &metas)
+        .env("POCKETUI_SNAPSHOT_PNG", if picture.is_some() { "1" } else { "0" })
         .env("POCKETUI_ES_SYSTEMS", lib.join("es_systems.cfg"))
         .env("POCKETUI_DATA", &data)
         .output()
         .expect("run pocket-ui");
     let _ = std::fs::remove_dir_all(&data);
-    if !out.status.success() || !png.exists() {
-        return Err(format!("didn't render: {}", String::from_utf8_lossy(&out.stderr)));
-    }
-    let metas = std::fs::read_to_string(&metas)
-        .unwrap_or_default()
+    painted(&out, &png, picture.is_some())?;
+    // Home's rows without a game have no meta line: an empty record, but a record.
+    let lines = std::fs::read_to_string(&metas).map_err(|e| format!("no record of the meta lines: {e}"))?;
+    let lines = lines
         .lines()
         .filter(|l| !l.is_empty())
         .map(|l| {
@@ -218,13 +230,79 @@ fn shoot(tmp: &Path, lib: &Path, stub: &Option<PathBuf>, id: usize, j: &Job, kee
             (p.next().unwrap_or_default(), p.collect())
         })
         .collect();
-    let faults = std::fs::read_to_string(&boxes).unwrap_or_default().lines().filter(|l| !l.is_empty()).map(str::to_string).collect();
-    if let Some(dir) = keep {
-        let name = j.label().replace([' ', '/', ':', '=', ','], "_").replace("__", "_");
-        let _ = std::fs::copy(&png, dir.join(format!("{name}.png")));
+    let faults = text_faults(&boxes)?;
+    for done in [&boxes, &metas] {
+        let _ = std::fs::remove_file(done);
     }
-    let _ = std::fs::remove_file(&png);
-    Ok(Shot { metas, faults })
+    Ok(Shot { metas: lines, faults })
+}
+
+/// Whether the snapshot painted its page: it says exactly once where the picture went (`wrote <png>`), or that it left it
+/// out (`no png <png>`), and the file is there or not accordingly.
+fn painted(out: &std::process::Output, png: &Path, with_png: bool) -> Result<(), String> {
+    if !out.status.success() {
+        return Err(format!("didn't render: {}", String::from_utf8_lossy(&out.stderr)));
+    }
+    let want = format!("{} {}", if with_png { "wrote" } else { "no png" }, png.display());
+    let said = String::from_utf8_lossy(&out.stdout).lines().filter(|l| *l == want).count();
+    if said != 1 || png.exists() != with_png {
+        return Err(format!("said {want:?} {said} times, its file is {}", if png.exists() { "there" } else { "not there" }));
+    }
+    Ok(())
+}
+
+/// The record of the text's faults (`POCKETUI_TEXT_BOXES`): none is an empty file. A missing or torn one is a fault itself:
+/// it would pass as a page without any.
+fn text_faults(boxes: &Path) -> Result<Vec<String>, String> {
+    let text = std::fs::read_to_string(boxes).map_err(|e| format!("no record of the text's faults: {e}"))?;
+    let whole = |l: &str| matches!(l.split_once('\t'), Some(("O" | "T", two)) if two.contains('\t')) || matches!(l.split_once('\t'), Some(("E" | "V" | "W", _)));
+    if !(text.is_empty() || text.ends_with('\n')) || !text.lines().all(whole) {
+        return Err(format!("a torn record of the text's faults: {text:?}"));
+    }
+    Ok(text.lines().map(str::to_string).collect())
+}
+
+/// The faults as the red run says them. Each case among them is painted exactly once more, now with its picture (`take`
+/// renders it into the path it gets), and the words name it. The fault stays, whatever the second take shows.
+/// `kept`: the folder of `META_LINE_SHOTS`; with `all` it has the first take's picture already.
+fn with_pictures(faults: &[(usize, String)], jobs: &[Job], kept: Option<&Path>, all: bool, take: impl Fn(usize, &Path) -> Result<(), String> + Sync) -> Vec<String> {
+    // Said before the pictures are taken: a run stopped at its time limit has them.
+    for (id, what) in faults {
+        eprintln!("{}: {what}", jobs[*id].label());
+    }
+    let ids: Vec<usize> = faults.iter().map(|f| f.0).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let dir = kept.map_or_else(
+        || tempfile::Builder::new().prefix("pui-meta-line-red-").tempdir().unwrap().keep(), // test-tmp-ok: a red run's pictures
+        Path::to_path_buf,
+    );
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let words = Mutex::new(std::collections::BTreeMap::new());
+    std::thread::scope(|s| {
+        for _ in 0..workers().min(ids.len()) {
+            s.spawn(|| {
+                while let Some(&id) = ids.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let png = dir.join(jobs[id].file());
+                    let taken = if all && png.exists() { Ok(()) } else { take(id, &png) };
+                    let said = match (pocket_ui::image::load_image(&png), taken) {
+                        (Some(_), Ok(())) => format!("[picture: {}]", png.display()),
+                        (Some(_), Err(e)) => format!("[picture: {}; again: {e}]", png.display()),
+                        (None, taken) => format!("[no picture: {}]", taken.err().unwrap_or_else(|| "it can't be read".into())),
+                    };
+                    words.lock().unwrap().insert(id, said);
+                }
+            });
+        }
+    });
+    let words = words.into_inner().unwrap();
+    faults.iter().map(|(id, what)| format!("{}: {what} {}", jobs[*id].label(), words[id])).collect()
+}
+
+/// How many snapshots run side by side.
+fn workers() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get().min(6))
 }
 
 /// What is wrong with a meta line: cut with "…", left off, or its lines not the whole line word for word.
@@ -297,20 +375,21 @@ fn the_meta_line_under_a_games_name_is_whole_in_every_state_look_and_language() 
     let jobs: Vec<Job> = jobs(quick).into_iter().filter(|j| only.as_deref().is_none_or(|o| o.split('|').any(|p| j.label().contains(p)))).collect();
     let n = jobs.len();
     let stub_path = stub.as_ref().map(|s| s.1.clone());
-    let work = Arc::new(Mutex::new(jobs.into_iter().enumerate().collect::<Vec<_>>()));
-    let wrong = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
-    let threads: Vec<_> = (0..std::thread::available_parallelism().map_or(4, |n| n.get().min(6)))
-        .map(|_| {
-            let (work, wrong, seen, tmp, lib, stub, keep) = (work.clone(), wrong.clone(), seen.clone(), tmp.clone(), lib.clone(), stub_path.clone(), keep.clone());
-            std::thread::spawn(move || loop {
-                let Some((id, j)) = work.lock().unwrap().pop() else { break };
-                let label = j.label();
-                let first = shoot(&tmp, &lib, &stub, id, &j, keep.as_deref().filter(|_| keep_all));
-                let shot = match first {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    // (the picture's number in `jobs`, what is wrong with it)
+    let faults: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
+    let seen = Mutex::new(std::collections::BTreeSet::new());
+    std::thread::scope(|s| {
+        for _ in 0..workers() {
+            s.spawn(|| loop {
+                // The last of the list first, as ever: Android's.
+                let Some(id) = n.checked_sub(1 + next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) else { break };
+                let j = &jobs[id];
+                let all = keep.as_deref().filter(|_| keep_all).map(|dir| dir.join(j.file()));
+                let shot = match shoot(&tmp, &lib, &stub_path, id, j, all.as_deref()) {
                     Ok(s) => s,
                     Err(e) => {
-                        wrong.lock().unwrap().push(format!("{label}: {e}"));
+                        faults.lock().unwrap().push((id, e));
                         continue;
                     }
                 };
@@ -337,23 +416,14 @@ fn the_meta_line_under_a_games_name_is_whole_in_every_state_look_and_language() 
                 if shot.metas.is_empty() && !j.state.starts_with("home:") {
                     bad.push("no meta line painted".into());
                 }
-                if !bad.is_empty() {
-                    if let Some(dir) = keep.as_deref().filter(|_| !keep_all) {
-                        let _ = shoot(&tmp, &lib, &stub, id, &j, Some(dir));
-                    }
-                    let mut w = wrong.lock().unwrap();
-                    for b in bad {
-                        w.push(format!("{label}: {b}"));
-                    }
-                }
-            })
-        })
-        .collect();
-    for t in threads {
-        t.join().unwrap();
-    }
-    let seen = seen.lock().unwrap();
-    let mut wrong = wrong.lock().unwrap();
+                faults.lock().unwrap().extend(bad.into_iter().map(|b| (id, b)));
+            });
+        }
+    });
+    let mut wrong = with_pictures(&faults.into_inner().unwrap(), &jobs, keep.as_deref(), keep_all, |id, png| {
+        shoot(&tmp, &lib, &stub_path, id, &jobs[id], Some(png)).map(|_| ())
+    });
+    let seen = seen.into_inner().unwrap();
     // The test looked at what it means to: each state's line was on one of the pictures (in English where the matrix has it).
     let en = !quick;
     for (what, part) in [

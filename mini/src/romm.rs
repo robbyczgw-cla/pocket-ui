@@ -71,6 +71,9 @@ pub struct Config {
     /// The server's origin (`pocket_ui::romm::normalize_server`).
     pub server: String,
     pub auth: Auth,
+    /// RomM's id of this device, from the big pocket-ui's pairing: uploads name it, so RomM refuses one over a save not
+    /// seen here. `romm.json` has none.
+    pub device_id: Option<String>,
 }
 
 /// Base64 (RFC 4648, with padding) for the Basic sign-in.
@@ -110,10 +113,10 @@ pub fn config(data_dir: &Path) -> Option<Config> {
         } else {
             return None;
         };
-        return Some(Config { server, auth });
+        return Some(Config { server, auth, device_id: None });
     }
     let a = pocket_ui::romm::account(data_dir)?;
-    Some(Config { server: a.server, auth: Auth::Token(pocket_ui::romm::token(data_dir)?) })
+    Some(Config { server: a.server, auth: Auth::Token(pocket_ui::romm::token(data_dir)?), device_id: a.device_id })
 }
 
 // ---- the way to the server ----------------------------------------------------------------------------------------
@@ -123,6 +126,15 @@ pub fn config(data_dir: &Path) -> Option<Config> {
 pub struct Https {
     agent: ureq::Agent,
     auth: String,
+}
+
+/// Why no answer came, as the big pocket-ui's ways to the server say it (`pocket_ui::romm_net`). rustls' error lies
+/// inside ureq's and is known by its text: rustls is no dependency of the mini's own.
+fn why(e: &ureq::Transport) -> Failure {
+    if e.kind() == ureq::ErrorKind::Dns {
+        return pocket_ui::romm_net::name_not_found(pocket_ui::romm_net::has_route());
+    }
+    if e.to_string().contains("invalid peer certificate") { Failure::Untrusted } else { Failure::Unreachable }
 }
 
 impl Https {
@@ -140,7 +152,7 @@ impl Https {
             Ok(r) => r,
             Err(ureq::Error::Status(_, r)) => r,
             // The address may carry ids: never logged, only that there was no answer.
-            Err(_) => return Answer::none(),
+            Err(ureq::Error::Transport(e)) => return Answer::without(why(&e)),
         };
         let status = resp.status();
         let mut body = Vec::new();
@@ -169,7 +181,7 @@ impl Net for Https {
         let resp = match req.call() {
             Ok(r) => r,
             Err(ureq::Error::Status(code, _)) => return Fetched::Status(code),
-            Err(_) => return Fetched::Unreachable,
+            Err(ureq::Error::Transport(e)) => return Fetched::without(why(&e)),
         };
         let status = resp.status();
         if status != 200 && status != 206 {
@@ -319,10 +331,7 @@ fn plain_name(n: &str) -> bool {
 }
 
 fn status_failure(a: &Answer) -> Option<Failure> {
-    if a.status == 0 {
-        return Some(Failure::Unreachable);
-    }
-    Failure::of_status(a.status)
+    a.failure()
 }
 
 /// Reads the server's games of the systems in `systems` (the mini's ids the card has a folder for). `stop`: given up
@@ -472,7 +481,7 @@ impl Place for MiniPlace {
         }
     }
 
-    fn install(&self, bytes: &[u8], still: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+    fn install(&self, bytes: &[u8], at: u64, still: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
         still()?;
         if let Some((old, _)) = self.read().map_err(|e| e.to_string())? {
             crate::core::saves::write_atomic(&self.bak(), &old).map_err(|e| format!("the backup {}: {e}", self.bak().display()))?;
@@ -482,7 +491,13 @@ impl Place for MiniPlace {
         }
         still()?;
         if !crate::core::saves::vacant(&self.save.with_extension("rtc")) { return Err("Clock file needs paired sync".into()); }
-        crate::core::saves::write_atomic(&self.save, bytes).map_err(|e| e.to_string())
+        crate::core::saves::write_atomic(&self.save, bytes).map_err(|e| e.to_string())?;
+        if at >= saves::CLOCK_SET {
+            if let Ok(f) = std::fs::File::options().write(true).open(&self.save) {
+                let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at));
+            }
+        }
+        Ok(())
     }
 
     fn keep(&self, bytes: &[u8]) -> Result<(), String> {
@@ -501,14 +516,6 @@ impl Place for MiniPlace {
         let want = format!("{}.state.auto", self.stem());
         std::fs::metadata(self.states.join(want)).ok().map(|m| file_time(&m))
     }
-
-    fn set_time(&self, t: u64) {
-        if t >= saves::CLOCK_SET {
-            if let Ok(f) = std::fs::File::options().write(true).open(&self.save) {
-                let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(t));
-            }
-        }
-    }
 }
 
 // A shelf start may wait for a local read or rename, never a request.
@@ -523,8 +530,8 @@ fn local_guard(sd: &Path, data: &Path, wanted: &dyn Fn() -> bool) -> Result<Loca
 }
 
 /// Keep the cross-process player lock strictly around card operations. The
-/// sync engine calls read again inside install, then sets the time immediately
-/// after a successful install. Both belong to the same locked write.
+/// sync engine calls read again inside install, and the save's time belongs to
+/// the same locked write.
 struct CardPlace<'a> {
     local: MiniPlace,
     sd: &'a Path,
@@ -557,15 +564,11 @@ impl Place for CardPlace<'_> {
         self.local.read()
     }
 
-    fn install(&self, bytes: &[u8], still: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+    fn install(&self, bytes: &[u8], at: u64, still: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
         self.installing.replace(Some(self.acquire()?));
-        let result = self.local.install(bytes, still);
-        if result.is_err() { self.installing.take(); }
+        let result = self.local.install(bytes, at, still);
+        self.installing.take();
         result
-    }
-
-    fn set_time(&self, t: u64) {
-        if let Some(_lock) = self.installing.take() { self.local.set_time(t); }
     }
 
     fn keep(&self, bytes: &[u8]) -> Result<(), String> {
@@ -657,7 +660,7 @@ pub fn sync_saves(
             net,
             server: &cfg.server,
             token: "",
-            device_id: None,
+            device_id: cfg.device_id.as_deref(),
             data_dir,
             emulator: "pocket-ui-mini",
             wanted,
@@ -1139,6 +1142,24 @@ mod tests {
     }
 
     #[test]
+    fn no_answer_keeps_its_reason() {
+        let transport = |e: ureq::Error| match e {
+            ureq::Error::Transport(t) => t,
+            e => panic!("{e:?}"),
+        };
+        // As rustls hands it to ureq.
+        let untrusted = std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid peer certificate: UnknownIssuer");
+        assert_eq!(why(&transport(untrusted.into())), Failure::Untrusted);
+        assert_eq!(why(&transport(std::io::Error::from(std::io::ErrorKind::TimedOut).into())), Failure::Unreachable);
+        // RFC 6761: `.invalid` never has an address. Without a network around the test it is the network that is missing.
+        let nobody = transport(ureq::get("http://romm.invalid/").call().unwrap_err());
+        assert_eq!(why(&nobody), pocket_ui::romm_net::name_not_found(pocket_ui::romm_net::has_route()));
+        let net = Https::new(&Config { server: String::new(), auth: Auth::Token("t".into()), device_id: None });
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert_eq!(fetch_list(&net, &format!("http://127.0.0.1:{port}"), &["gba"], &|| false), Err(Failure::Unreachable));
+    }
+
+    #[test]
     fn the_config_takes_a_token_or_a_user_and_never_shows_either() {
         let d = temp("config");
         assert_eq!(config(&d), None, "nothing set up: nothing goes online");
@@ -1155,6 +1176,11 @@ mod tests {
         assert!(!shown.contains("pässword") && !shown.contains("cGxheWVy"), "{shown}");
         std::fs::write(d.join(CONFIG_FILE), r#"{"server": "x.example", "user": "player"}"#).unwrap();
         assert_eq!(config(&d), None, "a user without a password is no sign-in");
+        // The big pocket-ui's pairing brings the device it is on RomM.
+        std::fs::remove_file(d.join(CONFIG_FILE)).unwrap();
+        let paired = pocket_ui::romm::Account { server: "http://nas:8080".into(), user: "sam".into(), device_id: Some("d-1".into()), saves: true };
+        pocket_ui::romm::save_account(&d, &paired, "example_token_0123456789abcdef").unwrap();
+        assert_eq!(config(&d).unwrap().device_id.as_deref(), Some("d-1"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1162,7 +1188,7 @@ mod tests {
     fn the_list_is_read_signed_in_and_says_which_games_are_not_on_the_card() {
         let sd = temp("list");
         let local = gba(&sd, &[("Golden Sun.gba", b"GOLDEN-SUN-ROM")]);
-        let cfg = Config { server: String::new(), auth: Auth::Basic(base64(b"player:pw")) };
+        let cfg = Config { server: String::new(), auth: Auth::Basic(base64(b"player:pw")), device_id: None };
         // What RomM gets for user player, password pw (RFC 7617), written out: not made by the code under test.
         let srv = server("Basic cGxheWVyOnB3");
         let cfg = Config { server: srv.url.clone(), ..cfg };
@@ -1173,7 +1199,7 @@ mod tests {
         assert_eq!(missing(&list, &local).iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Mother 3"]);
         assert_eq!(matched(&list, &local).len(), 1);
         // Signed in wrong: RomM says no, and that is what the page says.
-        let bad = Https::new(&Config { server: srv.url.clone(), auth: Auth::Token("wrong".into()) });
+        let bad = Https::new(&Config { server: srv.url.clone(), auth: Auth::Token("wrong".into()), device_id: None });
         assert_eq!(fetch_list(&bad, &srv.url, &["gba"], &|| false), Err(Failure::SignedOut));
         std::fs::remove_dir_all(&sd).unwrap();
     }
@@ -1210,7 +1236,7 @@ mod tests {
         let local = gba(&sd, &[("Golden Sun.gba", b"GOLDEN-SUN-ROM")]);
         let auth = Auth::Token("tok".into());
         let srv = server(&auth.header());
-        let cfg = Config { server: srv.url.clone(), auth };
+        let cfg = Config { server: srv.url.clone(), auth, device_id: None };
         let list = fetch_list(&Https::new(&cfg), &cfg.server, &["gba"], &|| false).unwrap();
         let games = matched(&list, &local);
         let save = save_dir(&sd, "Golden Sun.gba").join("Golden Sun.srm");
@@ -1224,9 +1250,38 @@ mod tests {
             sd: &sd, data: &data, rom: &games[0].1, system: "gba", resolver: &resolver,
             wanted: &|| true, installing: Default::default(),
         };
-        assert!(place.install(b"SERVER", &|| Ok(())).is_err());
+        assert!(place.install(b"SERVER", 0, &|| Ok(())).is_err());
         assert!(!place.local.bak().exists());
         assert_eq!(std::fs::read(save).unwrap(), b"ORIGINAL");
+        std::fs::remove_dir_all(sd).unwrap();
+    }
+
+    #[test]
+    fn a_save_and_its_time_are_one_locked_write() {
+        let sd = temp("save-time");
+        let data = sd.join(".pocket-mini");
+        gba(&sd, &[("Golden Sun.gba", b"GOLDEN-SUN-ROM")]);
+        let rom = sd.join("Roms/GBA/Golden Sun.gba");
+        let save = save_dir(&sd, "Golden Sun.gba").join("Golden Sun.srm");
+        let resolver = crate::core::resolver::Resolver::new(&sd, &data).unwrap();
+        std::fs::write(&save, b"ORIGINAL").unwrap();
+        set_time(&save, 1_700_000_000);
+        let place = CardPlace {
+            local: MiniPlace { save: save.clone(), states: sd.join("states") },
+            sd: &sd, data: &data, rom: &rom, system: "gba", resolver: &resolver,
+            wanted: &|| true, installing: Default::default(),
+        };
+        let in_use = || {
+            assert!(crate::savecare::ready(&sd, &data).is_err(), "a game could start during the write");
+            assert!(place.read().unwrap().is_some(), "the sync reads the save again under the same lock");
+        };
+        assert!(place.install(b"SERVER", 1_800_000_000, &|| { in_use(); Err("stop".into()) }).is_err());
+        assert_eq!(place.read().unwrap(), Some((b"ORIGINAL".to_vec(), 1_700_000_000)));
+        drop(crate::savecare::ready(&sd, &data).expect("the refused write lets go of the card"));
+
+        place.install(b"SERVER", 1_800_000_000, &|| { in_use(); Ok(()) }).unwrap();
+        assert_eq!(place.read().unwrap(), Some((b"SERVER".to_vec(), 1_800_000_000)));
+        drop(crate::savecare::ready(&sd, &data).expect("the write lets go of the card"));
         std::fs::remove_dir_all(sd).unwrap();
     }
 
@@ -1237,7 +1292,7 @@ mod tests {
         let local = gba(&sd, &[("Golden Sun.gba", b"GOLDEN-SUN-ROM")]);
         let auth = Auth::Token("tok".into());
         let srv = server(&auth.header());
-        let cfg = Config { server: srv.url.clone(), auth };
+        let cfg = Config { server: srv.url.clone(), auth, device_id: None };
         let net = Https::new(&cfg);
         let list = fetch_list(&net, &cfg.server, &["gba"], &|| false).unwrap();
         let games = matched(&list, &local);
@@ -1259,7 +1314,7 @@ mod tests {
         let sd = temp("saves");
         let data = sd.join(".pocket-mini");
         let local = gba(&sd, &[("Golden Sun.gba", b"GOLDEN-SUN-ROM")]);
-        let cfg = Config { server: String::new(), auth: Auth::Token("tok".into()) };
+        let cfg = Config { server: String::new(), auth: Auth::Token("tok".into()), device_id: Some("d-mini".into()) };
         let srv = server(&cfg.auth.header());
         let cfg = Config { server: srv.url.clone(), ..cfg };
         let net = Https::new(&cfg);
@@ -1287,6 +1342,7 @@ mod tests {
         set_time(&other, 2_000_000_000);
         assert_eq!(run().sent, 1);
         assert_eq!(srv.state.lock().unwrap().saves.last().unwrap().2, b"SAVE-ONE");
+        assert!(srv.state.lock().unwrap().seen.iter().any(|l| l.starts_with("POST /api/saves?") && l.contains("device_id=d-mini")), "RomM can refuse an upload over a save this device hasn't seen");
         assert_eq!(run().same, 1, "the same on both sides: nothing moves");
 
         // 2. Played on another handheld: RomM's comes down, ours first copied to .romm-local.bak.
@@ -1318,7 +1374,7 @@ mod tests {
         let sd = temp("gate");
         let data = sd.join(".pocket-mini");
         let local = gba(&sd, &[("Golden Sun.gba", b"GOLDEN-SUN-ROM"), ("Mother 3.gba", b"A FAN TRANSLATION")]);
-        let cfg = Config { server: String::new(), auth: Auth::Token("tok".into()) };
+        let cfg = Config { server: String::new(), auth: Auth::Token("tok".into()), device_id: None };
         let srv = server(&cfg.auth.header());
         let cfg = Config { server: srv.url.clone(), ..cfg };
         let net = Https::new(&cfg);
@@ -1341,7 +1397,7 @@ mod tests {
     fn a_game_comes_down_whole_or_not_at_all_and_goes_on_after_wi_fi_came_back() {
         let sd = temp("download");
         let local = gba(&sd, &[("Golden Sun.gba", b"GOLDEN-SUN-ROM")]);
-        let cfg = Config { server: String::new(), auth: Auth::Token("tok".into()) };
+        let cfg = Config { server: String::new(), auth: Auth::Token("tok".into()), device_id: None };
         let srv = server(&cfg.auth.header());
         let cfg = Config { server: srv.url.clone(), ..cfg };
         let mut r = Romm { config: Some(cfg.clone()), ..Romm::default() };

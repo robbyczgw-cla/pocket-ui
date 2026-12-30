@@ -511,7 +511,7 @@ impl App {
             }
             Action::Star(hit) => {
                 let Some((system, name, path)) = self.hit_game(hit) else { return };
-                let starred = self.favorites.toggle(&system, &name, &path);
+                let Some(starred) = self.star_or_say(&system, &name, &path) else { return };
                 self.toast = Some((if starred { "Added to Favourites" } else { "Removed from Favourites" }.to_string(), Instant::now()));
                 // Home's Favorites row comes or goes with it, and console shelves may reorder.
                 self.rebuild_after_favorites_change();

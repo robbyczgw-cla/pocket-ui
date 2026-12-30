@@ -109,6 +109,7 @@ fn the_diagnosis_zip_only_contains_version_model_and_safe_events() {
     let status = get("/api/diagnostics/status").json();
     assert_eq!(status["version"], crate::update::app_version());
     assert_eq!(status["hasLog"], true);
+    assert!(status.as_object().unwrap().contains_key("device"));
     let answer = get("/api/diagnostics");
     assert_eq!(answer.status, 200);
     assert_eq!(answer.header("content-disposition").as_deref(), Some("attachment; filename=\"pocket-diagnostics.zip\""));
@@ -122,6 +123,9 @@ fn the_diagnosis_zip_only_contains_version_model_and_safe_events() {
     } else {
         assert!(system.contains("Not available"));
     }
+    assert!(system.lines().any(|line| line.starts_with("System: ")));
+    assert!(system.lines().any(|line| line.starts_with("Kernel: ")));
+    assert!(system.lines().any(|line| line.starts_with("Filesystem: ")));
     let log = std::str::from_utf8(&files[1].1).unwrap();
     assert_eq!(log, "ui.first_frame\nlibrary.read\ngame.started\naudio.stream_failed\nprocess.panic\n");
     for forbidden in ["fictional-", "246810", "/home/", "/Users/", &cookie] {
@@ -133,10 +137,192 @@ fn the_diagnosis_zip_only_contains_version_model_and_safe_events() {
 fn diagnostic_empty_states_include_explanations_instead_of_blank_files() {
     let root = tmp("empty-diagnosis");
     assert!(super::super::diagnostics::log_events(&root, &root.join("not-present.log")).is_empty());
-    let entries = super::super::diagnostics::entries("0.7.0", None, &[], crate::i18n::Lang::De);
-    assert_eq!(entries[0].1, "App-Version: 0.7.0\nGerätemodell: Nicht verfügbar\n".as_bytes());
+    let facts = super::super::diagnostics::SystemFacts {
+        version: "0.7.0",
+        device: None,
+        system: None,
+        kernel: None,
+        filesystem: None,
+    };
+    let entries = super::super::diagnostics::entries(&facts, &[], crate::i18n::Lang::De);
+    assert_eq!(
+        entries[0].1,
+        "App-Version: 0.7.0\nGerätemodell: Nicht verfügbar\nSystem: Nicht verfügbar\nKernel: Nicht verfügbar\nDateisystem: Nicht verfügbar\n".as_bytes()
+    );
     assert_eq!(entries[1].1, "Noch keine Logeinträge zum Teilen.\n".as_bytes());
     assert!(super::super::assets::COVER_DIAGNOSTICS_JS.contains("No shareable log entries yet."));
+}
+
+#[test]
+fn diagnostics_system_kernel_and_filesystem_detection_are_privacy_safe() {
+    use super::super::diagnostics::{filesystem_of, fs_type_name, kernel_at, os_info_at};
+
+    // BaseOS release takes precedence; 3-group version stays, 4-group numbers (including IPv4) are dropped.
+    let baseos = tmp("diag-baseos");
+    std::fs::create_dir_all(baseos.join("etc")).unwrap();
+    std::fs::write(
+        baseos.join("etc/baseos-release"),
+        "BASEOS_PLATFORM=h700\nBASEOS_TARGET=rg40xxv\nBASEOS_VERSION=1.7.2\nBASEOS_BUILD=v1.7.2-pocket.1\n",
+    ).unwrap();
+    std::fs::write(baseos.join("etc/os-release"), "OS_NAME=\"ROCKNIX\"\nOS_VERSION=\"20261001\"\n").unwrap();
+    assert_eq!(os_info_at(&baseos).as_deref(), Some("BaseOS 1.7.2"));
+
+    for four_part in ["1.7.2.1", "8.8.8.8", "192.168.1.42"] {
+        std::fs::write(
+            baseos.join("etc/baseos-release"),
+            format!("BASEOS_PLATFORM=h700\nBASEOS_TARGET=rg40xxv\nBASEOS_VERSION={four_part}\nBASEOS_BUILD=v1.7.2-pocket.1\n"),
+        ).unwrap();
+        assert_eq!(os_info_at(&baseos).as_deref(), Some("BaseOS"));
+    }
+    std::fs::remove_file(baseos.join("etc/baseos-release")).unwrap();
+    assert_eq!(os_info_at(&baseos).as_deref(), Some("ROCKNIX 20261001"));
+
+    // Allowlisted OS names + safe version forms (X.Y, X.Y.Z, YYYYMMDD); free text, host.local, 8.8.8.8 and secrets never pass.
+    let dirty = tmp("diag-dirty-os");
+    std::fs::create_dir_all(dirty.join("etc")).unwrap();
+    for (content, want) in [
+        ("NAME=\"Ubuntu\"\nVERSION=\"24.04.4 LTS (Noble Numbat)\"\n", Some("Ubuntu 24.04.4")),
+        ("NAME=\"Debian GNU/Linux\"\nVERSION=\"12 (bookworm)\"\n", Some("Debian")),
+        ("NAME=\"dArkOS\"\nVERSION=\"2.0 (04242024)\"\n", Some("dArkOS 2.0")),
+        ("NAME=\"Tina Linux\"\nVERSION=\"1.2.3-secret-token\"\n", Some("TinaLinux 1.2.3")),
+        ("NAME=\"ROCKNIX host.local super-secret-canary\"\nOS_VERSION=\"8.8.8.8\"\n", Some("ROCKNIX")),
+        ("NAME=\"TrimUI super-secret-canary\"\nVERSION=\"host.local\"\n", Some("TrimUI")),
+        ("NAME=\"CustomHost host.local super-secret-canary\"\nVERSION=\"2026.1\"\n", None),
+        (concat!("NAME=\"/home", "/fictional-user/os\"\nVERSION=\"8.8.8.8\"\n"), None),
+        ("NAME=\"my-archival-host.local\"\nVERSION=\"1.2.3\"\n", None),
+    ] {
+        std::fs::write(dirty.join("etc/os-release"), content).unwrap();
+        let got = os_info_at(&dirty);
+        assert_eq!(got.as_deref(), want, "for os-release:\n{content}");
+        if let Some(ref value) = got {
+            for forbidden in ["host.local", "8.8.8.8", "secret", "canary", "/home", "fictional-user"] {
+                assert!(!value.contains(forbidden), "{value} leaked {forbidden}");
+            }
+        }
+    }
+
+    // Missing os-release yields None.
+    let empty = tmp("diag-empty");
+    assert_eq!(os_info_at(&empty), None);
+
+    // Kernel: only numeric head <major>.<minor>[.<patch>]; suffixes like -host.local or secrets are stripped, 8.8.8.8 rejected.
+    std::fs::create_dir_all(empty.join("proc/sys/kernel")).unwrap();
+    for (raw, want) in [
+        ("4.9.170-sun50iw9\n", Some("4.9.170")),
+        ("6.12.14-rockchip #1 SMP\n", Some("6.12.14")),
+        ("6.12-host.local-super-secret\n", Some("6.12")),
+        ("5.15.148+host.local-secret-canary\n", Some("5.15.148")),
+        (concat!("6.12.5-fictional", "@host.local #1 SMP /home", "/fictional-user\n"), Some("6.12.5")),
+        ("8.8.8.8\n", None),
+        ("8.8.8.8-rockchip\n", None),
+        ("192.168.1.42\n", None),
+        ("host.local\n", None),
+        ("super-secret-canary\n", None),
+        ("/boot/vmlinuz-6.8.0\n", None),
+        (concat!("6.8.0/home", "/fictional-user\n"), None),
+        ("../etc/passwd\n", None),
+        ("  \n", None),
+    ] {
+        std::fs::write(empty.join("proc/sys/kernel/osrelease"), raw).unwrap();
+        let got = kernel_at(&empty);
+        assert_eq!(got.as_deref(), want, "kernel parsed {raw:?} unexpectedly");
+        if let Some(ref value) = got {
+            for forbidden in ["host.local", "8.8.8.8", "secret", "canary", "sun50iw9", "rockchip", "/home"] {
+                assert!(!value.contains(forbidden), "{value} leaked {forbidden}");
+            }
+        }
+    }
+
+    // Filesystem type mapping covers all named filesystems, 32-bit sign-extended magics, and fallback.
+    for (magic, want) in [
+        (0x0000_ef53_u64, "ext4"),
+        (0x0000_4d44_u64, "vfat"),
+        (0x2011_bab0_u64, "exfat"),
+        (0xf2f5_2010_u64, "f2fs"),
+        (0xffff_ffff_f2f5_2010_u64, "f2fs"),
+        (0x9123_683e_u64, "btrfs"),
+        (0xffff_ffff_9123_683e_u64, "btrfs"),
+        (0x6573_5546_u64, "fuse"),
+        (0x0102_1994_u64, "tmpfs"),
+        (0x5346_544e_u64, "ntfs"),
+        (0x7366_746e_u64, "ntfs"),
+        (0x794c_7630_u64, "overlay"),
+        (0x1234_5678_u64, "other"),
+    ] {
+        assert_eq!(fs_type_name(magic), want);
+    }
+    let known = ["ext4", "vfat", "exfat", "f2fs", "btrfs", "fuse", "tmpfs", "ntfs", "overlay", "other"];
+    let live_fs = filesystem_of(&empty).expect("existing directory should report filesystem type");
+    assert!(known.contains(&live_fs), "unexpected filesystem name {live_fs}");
+    assert_eq!(filesystem_of(&empty.join("does-not-exist")), None);
+}
+
+#[test]
+fn diagnostics_events_classify_real_error_lines_without_leaking_raw_text() {
+    let root = tmp("diag-events");
+    let log_path = root.join("logs/pocket-ui.log");
+    std::fs::create_dir_all(log_path.parent().unwrap()).unwrap();
+    std::fs::write(&log_path, concat!(
+        "[   10.500] fsutil: /storage/.config/pocket-ui/secret-file.json not saved: No space left on device\n",
+        "[   11.000] fsutil: /storage/.config/pocket-ui/secret-file.json is damaged; kept as /storage/secret.bad\n",
+        "fsutil: the SD card refused a save of pocket-ui's own files, told on the shelf\n",
+        "settings: can't save settings.json: Read-only file system (secret-canary)\n",
+        "library: status not saved: permission denied for secret-canary\n",
+        "battery save: not on the card as written (another file there): EIO secret-canary\n",
+        "exit save not confirmed (Missing): the game stays\n",
+        "not saved /storage/roms/gba/SecretGame.state: ENOSPC\n",
+        "web: upload in pieces refused at the end (413)\n",
+        "web: upload in pieces stopped at 4096 of 8192 bytes (507)\n",
+        "web: upload in pieces cancelled\n",
+        "phone upload: refused (403)\n",
+        "web: saves can't be restored here: /storage/secret-canary is read-only\n",
+        "web: can't listen on wlan0: address in use 192.168.1.42\n",
+        "update: source 1/2 failed: https://secret-canary.example/release.tar\n",
+        "update: system 1.8.0 refused: secret-canary\n",
+        "update: no frame within 15s, exiting so that the previous version comes back\n",
+        "update hint: curl failed for https://secret-canary.example\n",
+        "sync: can't save sync.json: secret-canary\n",
+        "sync: could not resume folders after restore: secret-canary\n",
+        "library sync: not saved: /storage/secret-canary\n",
+        "pocket-sync: record not written: secret-canary\n",
+        "launch: no process: /storage/roms/gba/SecretGame.gba\n",
+        "sleep: not suspended, the screen bridge didn't confirm that it stopped drawing; secret-canary\n",
+        "wifi: connection failed: HomeSecretSSID\n",
+        "unrelated line with secret-canary and /home", "/fictional-user\n",
+    )).unwrap();
+
+    let got = super::super::diagnostics::log_events(&root, &root.join("missing.log"));
+    assert_eq!(got, vec![
+        "storage.write_failed",
+        "storage.file_damaged",
+        "storage.write_failed",
+        "storage.write_failed",
+        "storage.write_failed",
+        "save.battery_failed",
+        "save.exit_unconfirmed",
+        "save.state_failed",
+        "upload.refused",
+        "upload.failed",
+        "upload.cancelled",
+        "upload.refused",
+        "web.restore_failed",
+        "web.listen_failed",
+        "update.source_failed",
+        "update.system_refused",
+        "update.rollback",
+        "update.check_failed",
+        "sync.save_failed",
+        "sync.resume_failed",
+        "sync.library_save_failed",
+        "sync.write_failed",
+        "game.launch_failed",
+        "sleep.suspend_failed",
+        "wifi.connect_failed",
+    ]);
+    let joined = got.join("\n");
+    for forbidden in ["secret", "SecretGame", "/storage", "/home", "192.168.1.42", "HomeSecretSSID", "wlan0"] {
+        assert!(!joined.contains(forbidden), "event list leaked {forbidden}");
+    }
 }
 
 #[test]

@@ -7,6 +7,9 @@
 //!   whenever no game runs; it starts pocket-ui mini through the app's own `launch.sh`.
 //! * **Off:** the kept launcher goes back in its place under its own name; nothing of ours is left in `.allium`. An
 //!   Allium update that brings its own launcher switches the home screen off by itself (Settings then says Allium).
+//!   Neither way touches a file before both are read and known: a launcher that cannot be read, is empty, damaged or
+//!   cut off is an error, never "Allium's own", so the kept launcher is not lost to a card that failed for a moment
+//!   or to an Allium update that stopped halfway.
 //! * **Never stuck:** the wrapper starts Allium's own launcher when pocket-ui mini asks for Allium's list (MENU on Home,
 //!   or MENU held while it starts: a note in /tmp used once, [`ask_for_allium`]), when it did not come up twice in a
 //!   row, when the app or its program is gone, or when the card has `pocket-mini-off.txt` in its top folder (from any
@@ -31,8 +34,135 @@ pub fn launcher(allium_base: &Path) -> (PathBuf, PathBuf) {
     (bin.join("allium-launcher"), bin.join("allium-launcher.allium"))
 }
 
+/// A launcher's bytes. Tests make one read fail, as a card does for a moment.
+fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+    #[cfg(test)]
+    if tests::read_fails(path) {
+        return Err(std::io::Error::from_raw_os_error(libc::EIO));
+    }
+    std::fs::read(path)
+}
+
+fn has_mark(bytes: &[u8]) -> bool {
+    bytes.windows(crate::launch::WRAPPER_MARK.len()).any(|w| w == crate::launch::WRAPPER_MARK.as_bytes())
+}
+
+/// Whose launcher these bytes are: `Ok(true)` our wrapper, `Ok(false)` a program or script of Allium's. Err: neither
+/// for sure (empty, the start of our wrapper cut off, or no whole program or script the system could start).
+fn is_ours(bytes: &[u8]) -> Result<bool, &'static str> {
+    if bytes.is_empty() {
+        return Err("it is empty");
+    }
+    if has_mark(bytes) {
+        return Ok(true);
+    }
+    if !(whole_program(bytes) || whole_script(bytes)) || WRAPPER.as_bytes().starts_with(bytes) {
+        return Err("it is damaged");
+    }
+    Ok(false)
+}
+
+/// A whole ELF program, 32 or 64 bit: its header makes sense, and the program headers, the section headers (when it
+/// has them, they are the end of the file) and everything it loads lie inside the file. A file cut off anywhere fails.
+fn whole_program(b: &[u8]) -> bool {
+    elf_fits(b).unwrap_or(false)
+}
+
+/// `whole_program`'s checks. None: a field or a table lies outside the file.
+fn elf_fits(b: &[u8]) -> Option<bool> {
+    if !b.starts_with(b"\x7fELF") {
+        return Some(false);
+    }
+    let wide = match b.get(4)? {
+        1 => false,
+        2 => true,
+        _ => return Some(false),
+    };
+    let big = match b.get(5)? {
+        1 => false,
+        2 => true,
+        _ => return Some(false),
+    };
+    // A number of `n` bytes at `at`, in the file's byte order.
+    let num = |at: usize, n: usize| -> Option<u64> {
+        let field = b.get(at..at.checked_add(n)?)?;
+        let push = |v: u64, x: &u8| v << 8 | u64::from(*x);
+        Some(if big { field.iter().fold(0, push) } else { field.iter().rev().fold(0, push) })
+    };
+    // An offset or a size: 4 bytes in a 32 bit file, 8 in a 64 bit one.
+    let word = |at: usize| num(at, if wide { 8 } else { 4 });
+    let inside = |at: u64, len: u64| at.checked_add(len).is_some_and(|end| end <= b.len() as u64);
+
+    let (header, ph_size, sh_size) = if wide { (64, 56, 64) } else { (52, 32, 40) };
+    if b.len() < header {
+        return None;
+    }
+    let version = b[6] == 1 && num(20, 4)? == 1;
+    // A program, or one the system may load anywhere (a library has the same type).
+    let kind = matches!(num(16, 2)?, 2 | 3);
+    let (ph_at, sh_at) = if wide { (word(32)?, word(40)?) } else { (word(28)?, word(32)?) };
+    let counts = if wide { 54 } else { 42 };
+    let (ph_each, ph_count) = (num(counts, 2)?, num(counts + 2, 2)?);
+    let (sh_each, sh_count) = (num(counts + 4, 2)?, num(counts + 6, 2)?);
+    if !version || !kind || ph_each != ph_size || ph_count == 0 || ph_at < header as u64 || !inside(ph_at, ph_count * ph_size) {
+        return Some(false);
+    }
+    let sections = if sh_at == 0 {
+        sh_count == 0
+    } else {
+        // No count means that it stands in the first section header.
+        sh_each == sh_size && inside(sh_at, sh_count.max(1) * sh_size)
+    };
+    if !sections {
+        return Some(false);
+    }
+    let mut loads = false;
+    for i in 0..ph_count {
+        let ph = usize::try_from(ph_at + i * ph_size).ok()?;
+        if num(ph, 4)? != 1 {
+            continue; // Not PT_LOAD.
+        }
+        let (at, len) = if wide { (word(ph + 8)?, word(ph + 32)?) } else { (word(ph + 4)?, word(ph + 16)?) };
+        if !inside(at, len) {
+            return Some(false);
+        }
+        loads = true;
+    }
+    Some(loads)
+}
+
+/// A whole script: text without zero bytes, a first line that names its interpreter by its full path, and at least
+/// one line after it that does something.
+fn whole_script(b: &[u8]) -> bool {
+    let Some(text) = std::str::from_utf8(b).ok().and_then(|t| t.strip_prefix("#!")) else { return false };
+    let Some((first, body)) = text.split_once('\n') else { return false };
+    let interpreter = first.split_ascii_whitespace().next().unwrap_or_default();
+    !text.contains('\0')
+        && interpreter.len() > 1
+        && interpreter.starts_with('/')
+        && !interpreter.ends_with('/')
+        && body.lines().map(str::trim).any(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
 fn is_wrapper(path: &Path) -> bool {
-    std::fs::read(path).is_ok_and(|b| b.windows(crate::launch::WRAPPER_MARK.len()).any(|w| w == crate::launch::WRAPPER_MARK.as_bytes()))
+    read(path).is_ok_and(|b| has_mark(&b))
+}
+
+/// The launcher in Allium's place: its bytes and whether they are our wrapper.
+fn placed(l: &Path) -> Result<(Vec<u8>, bool), String> {
+    let bytes = read(l).map_err(|e| format!("Allium's launcher: {e}"))?;
+    let ours = is_ours(&bytes).map_err(|e| format!("Allium's launcher: {e}"))?;
+    Ok((bytes, ours))
+}
+
+/// Allium's own launcher as it was kept, checked to be one. Err: it is not there, not readable or not Allium's.
+fn kept_launcher(k: &Path) -> Result<Vec<u8>, String> {
+    let bytes = read(k).map_err(|e| format!("Allium's own launcher was not kept: {e}"))?;
+    match is_ours(&bytes) {
+        Ok(false) => Ok(bytes),
+        Ok(true) => Err("the kept launcher is not Allium's".into()),
+        Err(e) => Err(format!("the kept launcher is not Allium's: {e}")),
+    }
 }
 
 /// The home screen is pocket-ui mini: the wrapper is in the launcher's place and Allium's own is kept beside it.
@@ -80,19 +210,18 @@ pub fn sync_dir(p: &Path) {
 /// pocket-ui mini as the home screen. Err: nothing changed, the line says why.
 pub fn switch_on(allium_base: &Path) -> Result<(), String> {
     let (l, k) = launcher(allium_base);
-    let own = std::fs::read(&l).map_err(|e| format!("Allium's launcher: {e}"))?;
-    if is_wrapper(&l) {
-        if !k.is_file() {
-            return Err("Allium's own launcher was not kept".into());
-        }
+    let (placed, ours) = placed(&l)?;
+    let own = if ours {
+        kept_launcher(&k)?
     } else {
         // Allium's own (the first time, or brought back by an Allium update): kept first, and checked.
-        put(&k, &own).map_err(|e| format!("could not keep Allium's launcher: {e}"))?;
-        if std::fs::read(&k).ok().as_deref() != Some(&own[..]) {
+        put(&k, &placed).map_err(|e| format!("could not keep Allium's launcher: {e}"))?;
+        if read(&k).ok().as_deref() != Some(&placed[..]) {
             let _ = std::fs::remove_file(&k);
             return Err("the copy of Allium's launcher differs".into());
         }
-    }
+        placed
+    };
     put(&l, WRAPPER.as_bytes()).map_err(|e| format!("could not put the wrapper in place: {e}"))?;
     if !is_on(allium_base) {
         return Err("the wrapper did not arrive".into());
@@ -105,15 +234,13 @@ pub fn switch_on(allium_base: &Path) -> Result<(), String> {
 /// Allium's list as the home screen again: its own launcher back in its place. Err: nothing changed.
 pub fn switch_off(allium_base: &Path) -> Result<(), String> {
     let (l, k) = launcher(allium_base);
-    if !is_wrapper(&l) {
+    let (_, ours) = placed(&l)?;
+    if !ours {
         // Allium's own is in place already (an Allium update brought it): a stale copy goes.
         let _ = std::fs::remove_file(&k);
         return Ok(());
     }
-    let kept = std::fs::read(&k).map_err(|e| format!("Allium's own launcher was not kept: {e}"))?;
-    if kept.is_empty() || is_wrapper(&k) {
-        return Err("the kept launcher is not Allium's".into());
-    }
+    let kept = kept_launcher(&k)?;
     std::fs::rename(&k, &l).map_err(|e| format!("could not put Allium's launcher back: {e}"))?;
     sync_dir(&l);
     let _ = std::fs::remove_file(note_path());
@@ -131,7 +258,21 @@ pub fn ask_for_allium() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
     use std::process::Command;
+
+    thread_local! {
+        static READ_FAILS: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    }
+
+    /// Whether this read of `path` fails: the next one of the path set in `READ_FAILS`, once.
+    pub(super) fn read_fails(path: &Path) -> bool {
+        READ_FAILS.with_borrow_mut(|f| f.take_if(|p| p.as_path() == path).is_some())
+    }
+
+    fn fail_next_read(path: &Path) {
+        READ_FAILS.set(Some(path.to_path_buf()));
+    }
 
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("mini-home-{name}-{}", std::process::id()));
@@ -227,6 +368,195 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&l).unwrap(), WRAPPER, "the wrapper stays: it still starts something");
         assert!(switch_on(&base).is_err());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The card fails one read of the launcher just as the home screen is switched off: an error, both files as they
+    /// were, and the next try gives Allium its launcher back.
+    #[test]
+    fn a_failed_read_while_switching_never_costs_allium_s_launcher() {
+        let d = dir("read-fails");
+        let (base, _) = card(&d);
+        let (l, k) = launcher(&base);
+        let own = std::fs::read(&l).unwrap();
+        let files = || (std::fs::read(&l).ok(), std::fs::read(&k).ok());
+
+        // On: the launcher cannot be read, so nothing is kept or replaced.
+        fail_next_read(&l);
+        assert!(switch_on(&base).unwrap_err().contains("os error 5"));
+        assert_eq!(files(), (Some(own.clone()), None));
+        switch_on(&base).unwrap();
+        let on = files();
+        assert_eq!(on, (Some(WRAPPER.into()), Some(own.clone())));
+
+        // Off: either file unreadable for a moment.
+        for f in [&l, &k] {
+            assert!(is_on(&base));
+            fail_next_read(f);
+            let e = switch_off(&base).expect_err("the failed read is told");
+            assert!(e.contains("os error 5"), "{e}");
+            assert_eq!(files(), on, "both files as they were");
+        }
+        // On again over our own wrapper, the kept launcher unreadable: nothing changes either.
+        fail_next_read(&k);
+        assert!(switch_on(&base).is_err());
+        assert_eq!(files(), on);
+
+        switch_off(&base).unwrap();
+        assert_eq!(files(), (Some(own), None));
+        for shell in shells() {
+            assert_eq!(alliumd_starts(&d, &base, shell, 0), ["allium"], "{shell}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A launcher or a kept copy that is empty, cut off, zeroed or our own wrapper is an error both ways, and neither
+    /// file is touched. Only a whole launcher of Allium's own clears the old copy.
+    #[test]
+    fn a_damaged_launcher_is_never_taken_for_allium_s_own() {
+        let d = dir("damaged");
+        let (base, _) = card(&d);
+        let (l, k) = launcher(&base);
+        let own = std::fs::read(&l).unwrap();
+        let bad: [&[u8]; 3] = [b"", &WRAPPER.as_bytes()[..14], &[0; 64]];
+        for b in bad {
+            std::fs::write(&l, b).unwrap();
+            std::fs::write(&k, &own).unwrap();
+            assert!(switch_on(&base).is_err() && switch_off(&base).is_err(), "{b:?} in the launcher's place");
+            assert_eq!((std::fs::read(&l).unwrap(), std::fs::read(&k).unwrap()), (b.to_vec(), own.clone()));
+        }
+        for b in bad.into_iter().chain([WRAPPER.as_bytes()]) {
+            std::fs::write(&l, WRAPPER).unwrap();
+            std::fs::write(&k, b).unwrap();
+            assert!(switch_on(&base).is_err() && switch_off(&base).is_err(), "{b:?} kept");
+            assert_eq!((std::fs::read(&l).unwrap(), std::fs::read(&k).unwrap()), (WRAPPER.into(), b.to_vec()));
+        }
+        // An Allium update brought its launcher back: it stays, the old copy goes.
+        let update = elf(false, false);
+        std::fs::write(&l, &update).unwrap();
+        std::fs::write(&k, &own).unwrap();
+        switch_off(&base).unwrap();
+        assert_eq!((std::fs::read(&l).unwrap(), k.exists()), (update, false));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A small whole ELF program (32 bit little endian is the Miyoo's kind): header, one PT_LOAD header, the 16 bytes
+    /// it loads, and one section header at the end, as a linker lays them out.
+    fn elf(wide: bool, big: bool) -> Vec<u8> {
+        let (header, ph, sh): (u64, u64, u64) = if wide { (64, 56, 64) } else { (52, 32, 40) };
+        let num = |v: u64, n: usize| if big { v.to_be_bytes()[8 - n..].to_vec() } else { v.to_le_bytes()[..n].to_vec() };
+        let word = |v: u64| num(v, if wide { 8 } else { 4 });
+        let code = header + ph;
+        let mut b = b"\x7fELF".to_vec();
+        b.extend([1 + wide as u8, 1 + big as u8, 1]);
+        b.resize(16, 0);
+        b.extend([num(2, 2), num(if wide { 183 } else { 40 }, 2), num(1, 4)].concat());
+        b.extend([word(0x10000 + code), word(header), word(code + 16), num(0, 4)].concat());
+        b.extend([header, ph, 1, sh, 1, 0].map(|v| num(v, 2)).concat());
+        assert_eq!(b.len() as u64, header);
+        b.extend(num(1, 4));
+        if wide {
+            b.extend(num(5, 4));
+        }
+        b.extend([word(code), word(0x10000 + code), word(0x10000 + code), word(16), word(16)].concat());
+        if !wide {
+            b.extend(num(5, 4));
+        }
+        b.extend(word(0x1000));
+        assert_eq!(b.len() as u64, code);
+        b.extend([0xAA; 16]);
+        b.resize(b.len() + sh as usize, 0);
+        b
+    }
+
+    /// `bytes` as an Allium update left them in the launcher's place, with the launcher kept from before: both
+    /// switches refuse, and both files stay as they are, byte for byte.
+    fn refused_and_the_kept_launcher_stays(name: &str, updates: &[(&str, Vec<u8>)]) {
+        let d = dir(name);
+        let (base, _) = card(&d);
+        let (l, k) = launcher(&base);
+        let own = std::fs::read(&l).unwrap();
+        for (what, bytes) in updates {
+            for (way, switch) in [("off", switch_off as fn(&Path) -> Result<(), String>), ("on", switch_on)] {
+                std::fs::write(&l, bytes).unwrap();
+                std::fs::write(&k, &own).unwrap();
+                let r = switch(&base);
+                let kept = std::fs::read(&k).ok();
+                assert!(kept.as_ref() == Some(&own), "{what}, switched {way} ({r:?}): the kept launcher is now {kept:?}");
+                assert!(std::fs::read(&l).unwrap() == *bytes, "{what}, switched {way}: the launcher's place changed");
+                assert!(r.as_ref().is_err_and(|e| e.contains("it is damaged")), "{what}, switched {way}: {r:?}");
+            }
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_cut_off_program_never_replaces_the_kept_launcher() {
+        let whole = elf(false, false);
+        // Fields of the 32 bit file: byte order at 5, type at 16, the program header's p_type at 52, p_filesz at 68.
+        let with = |at: usize, v: u8| {
+            let mut b = whole.clone();
+            b[at] = v;
+            b
+        };
+        refused_and_the_kept_launcher_stays(
+            "cut-program",
+            &[
+                ("only the first four bytes", b"\x7fELF".to_vec()),
+                ("text after the first four bytes", b"\x7fELF Allium's next launcher".to_vec()),
+                ("cut in the header", whole[..51].to_vec()),
+                ("cut after the header", whole[..52].to_vec()),
+                ("cut in what it loads", whole[..90].to_vec()),
+                ("cut in the section headers", whole[..whole.len() - 1].to_vec()),
+                ("loads more than the file has", with(69, 1)),
+                ("zeroed after the header", [&whole[..52], &vec![0; whole.len() - 52][..]].concat()),
+                ("no byte order", with(5, 0)),
+                ("an object file", with(16, 1)),
+                ("loads nothing", with(52, 6)),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_cut_off_script_never_replaces_the_kept_launcher() {
+        let s = |t: &str| t.as_bytes().to_vec();
+        refused_and_the_kept_launcher_stays(
+            "cut-script",
+            &[
+                ("only the first two bytes", s("#!")),
+                ("no interpreter", s("#!\necho allium\n")),
+                ("an interpreter without its path", s("#!sh\necho allium\n")),
+                ("cut in the first line", s("#!/bin/s")),
+                ("nothing after the first line", s("#!/bin/sh\n")),
+                ("only comments and empty lines", s("#!/bin/sh\n\n# Allium\n  \n")),
+                ("zeros after the start", s("#!\0\0\0\0\0\0")),
+                ("zeros at the end", s("#!/bin/sh\necho allium\n\0\0\0\0")),
+                ("not text", b"#!/bin/sh\necho \xff\xfe\n".to_vec()),
+            ],
+        );
+    }
+
+    /// Whole programs and scripts of every usual kind are Allium's own; a program cut off at any byte is not.
+    #[test]
+    fn whole_launchers_are_taken_for_allium_s_own() {
+        for (wide, big) in [(false, false), (false, true), (true, false), (true, true)] {
+            let b = elf(wide, big);
+            assert_eq!(is_ours(&b), Ok(false), "wide {wide}, big {big}");
+            for n in 0..b.len() {
+                assert!(is_ours(&b[..n]).is_err(), "wide {wide}, big {big}: the first {n} bytes");
+            }
+        }
+        // Without section headers, as some tools strip them.
+        let mut b = elf(false, false);
+        b.truncate(100);
+        b[32..36].fill(0);
+        b[46..50].fill(0);
+        assert_eq!(is_ours(&b), Ok(false));
+        // A program a real linker made: this test itself (it has the wrapper's mark in it, so only its shape is asked).
+        #[cfg(target_os = "linux")]
+        assert!(whole_program(&std::fs::read(std::env::current_exe().unwrap()).unwrap()));
+        for s in ["#!/bin/sh\nexec ./launcher", "#! /bin/sh -e\n# Allium\n\nexec ./launcher\n", "#!/usr/bin/env bash\necho 'Größe'\n"] {
+            assert_eq!(is_ours(s.as_bytes()), Ok(false), "{s}");
+        }
     }
 
     #[test]

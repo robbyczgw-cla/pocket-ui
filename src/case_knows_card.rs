@@ -112,21 +112,6 @@ impl ProgressCard {
 
     /// Generic compact card derived from any `Progress` (used by games without a custom rich extractor).
     pub fn from_progress(progress: &Progress) -> ProgressCard {
-        let clock = match *progress {
-            Progress::Pokemon { hours, minutes, .. }
-            | Progress::Items { hours, minutes, .. }
-            | Progress::StarSpirits { hours, minutes, .. }
-            | Progress::Hero { hours, minutes, .. }
-            | Progress::Chapter { hours, minutes, .. }
-            | Progress::Jiggies { hours, minutes, .. }
-            | Progress::Castle { hours, minutes, .. }
-            | Progress::DiscRpg { hours, minutes, .. }
-            | Progress::Squad { hours, minutes, .. }
-            | Progress::Stealth { hours, minutes, .. } => Some((hours, minutes)),
-            Progress::Survival { hours, minutes, .. } if hours > 0 || minutes > 0 => Some((hours, minutes)),
-            Progress::Complete { clock, .. } => clock,
-            _ => None,
-        };
         let mut sections = Vec::new();
         match progress.meter() {
             Some(Meter::Share { done, of }) if of > 0 => {
@@ -153,7 +138,7 @@ impl ProgressCard {
             }
             _ => {}
         }
-        ProgressCard::new(None, progress.parts(), clock, sections)
+        ProgressCard::new(None, progress.parts(), progress.clock(), sections)
     }
 
     /// Headline localized in the current interface language, joined with " · ".

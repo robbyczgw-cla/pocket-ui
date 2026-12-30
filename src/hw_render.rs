@@ -258,6 +258,11 @@ pub fn requested() -> Option<Request> {
     REQUEST.get()
 }
 
+/// Vulkan is Android's (`platform/android_vulkan.rs`); here a core that asks for it is refused and goes on with OpenGL.
+pub fn vulkan_requested() -> bool {
+    false
+}
+
 /// Forgets a previous core's request (one process runs one core, but tests load several).
 pub fn reset() {
     REQUEST.set(None);
@@ -286,7 +291,7 @@ pub struct HwContext {
 
 impl HwContext {
     /// Creates the core's context next to `share` (ours), makes it current on `surface`, builds the
-    /// framebuffer at the core's maximum frame size and calls the core's `context_reset`.
+    /// framebuffer at the core's maximum frame size and calls the core's `context_reset`, for which `first` is the right.
     /// Leaves the core's context current.
     pub fn new(
         display: &Display,
@@ -295,6 +300,7 @@ impl HwContext {
         surface: &Surface<WindowSurface>,
         window: Option<RawWindowHandle>,
         max: (u32, u32),
+        first: crate::resume_gate::FirstContext,
     ) -> Result<Self, String> {
         let request = requested().ok_or("no hardware render request")?;
         let attrs = request.api.attributes(Some(share), window);
@@ -318,9 +324,20 @@ impl HwContext {
                 if SHARED_CONTEXT.get() { ", shared context" } else { "" }
             );
             hw.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(hw.fbo));
+        }
+        let watched = first.watched();
+        let reset = || {
             if let Some(reset) = request.context_reset {
-                reset();
+                // SAFETY: the core's context is current.
+                unsafe { reset() };
             }
+        };
+        if let Err(e) = first.start(reset) {
+            if watched {
+                // A thread of the core may be at work with it: it stays as it is until the process ends.
+                std::mem::forget(hw);
+            }
+            return Err(e.to_string());
         }
         Ok(hw)
     }
@@ -428,14 +445,14 @@ impl HwContext {
 
     /// Drains pending GPU work on the core's context (e.g. after `retro_unload_game` /
     /// `retro_deinit` and immediately before EGL teardown), unless the context was already lost.
-    pub fn finish(&self, surface: &Surface<WindowSurface>) {
+    pub fn finish(&self, surface: &Surface<WindowSurface>) -> bool {
         if self.context_lost {
-            return;
+            return false;
         }
         finish_context(
             || self.context.make_current(surface).map_err(|e| e.to_string()),
             &self.gl,
-        );
+        )
     }
 }
 
@@ -470,13 +487,14 @@ fn teardown_context(
     true
 }
 
-fn finish_context(make_current: impl FnOnce() -> Result<(), String>, gl: &glow::Context) {
+fn finish_context(make_current: impl FnOnce() -> Result<(), String>, gl: &glow::Context) -> bool {
     if let Err(e) = make_current() {
         eprintln!("[hw] core context: {e}");
-        return;
+        return false;
     }
     // SAFETY: `make_current` succeeded, so the core's GL context is current on this thread.
     unsafe { gl.finish() };
+    true
 }
 
 /// Reads the core options RetroArch would use for this core, so pocket-core runs it with the same
@@ -836,9 +854,9 @@ mod tests {
             assert!(take().is_empty(), "{label}: a second teardown call must be a no-op");
 
             // Post-unload final drain before EGL teardown.
-            finish_context(|| { record("make_current"); Ok(()) }, &gl);
+            assert!(finish_context(|| { record("make_current"); Ok(()) }, &gl));
             assert_eq!(take(), ["make_current", "glFinish"], "{label}");
-            finish_context(|| { record("make_current"); Err("context lost".into()) }, &gl);
+            assert!(!finish_context(|| { record("make_current"); Err("context lost".into()) }, &gl));
             assert_eq!(take(), ["make_current"], "{label}");
 
             // Core without `context_destroy`: GPU work is still drained before unloading/closing DRM.

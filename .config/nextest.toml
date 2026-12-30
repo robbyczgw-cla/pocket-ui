@@ -5,6 +5,7 @@
 test-threads = 4
 fail-fast = false
 retries = 1
+slow-timeout = { period = "60s", terminate-after = 6, grace-period = "10s" }
 
 [profile.default.junit]
 path = "junit.xml"
@@ -22,6 +23,11 @@ threads-required = "num-test-threads"
 [[profile.default.overrides]]
 filter = 'test(=fifo::game_start_rule_every_look_reaches_audio_pause_save_and_continue) | test(=fifo::dsperate_rule_reaches_our_pause_menu_save_quit_and_continue)'
 threads-required = "num-test-threads"
+
+# 12,432 snapshots in one test: about two minutes alone, past the general limit beside the rest of a full run on a slower host.
+[[profile.default.overrides]]
+filter = 'binary(=meta_line)'
+slow-timeout = { period = "60s", terminate-after = 15, grace-period = "10s" }
 
 # Real scheduling/deadline scenarios are ignored here and run once in the
 # mandatory serial tier: scripts/test-timing.sh (cargo, no retry).

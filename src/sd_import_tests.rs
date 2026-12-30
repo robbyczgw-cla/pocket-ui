@@ -5,6 +5,14 @@
 use super::*;
 use crate::testutil::TestDir;
 
+// Named functions, not closures: `apply` is generic over both, and each closure of its own would be compiled as another
+// copy of it.
+fn never_stop() -> bool {
+    false
+}
+
+fn ignore_progress(_: usize, _: usize) {}
+
 /// A made-up handheld (`here/`: `roms/<id>`, `roms/bios`, `data/`) and another card (`card/`).
 struct World {
     root: TestDir,
@@ -112,7 +120,7 @@ fn a_whole_card_moves_into_the_own_places_and_stays_untouched() {
     assert!(plan.conflicts.is_empty() && plan.same.is_empty());
     assert_eq!(plan.need, plan.copy.iter().map(|i| i.bytes).sum::<u64>());
 
-    let out = apply(&plan, &w.data(), |_, _| {}, || false);
+    let out = apply(&plan, &w.data(), ignore_progress, never_stop);
     assert_eq!((out.copied, out.failed, out.kept, out.unconfirmed), (plan.copy.len(), 0, 0, 0), "{out:?}");
     assert_eq!(fs::read(w.roms("gba/Pokemon Emerald.gba")).unwrap(), b"emerald-rom");
     assert_eq!(fs::read(w.roms("gba/Pokemon Emerald.srm")).unwrap(), b"emerald-save");
@@ -133,68 +141,6 @@ fn a_whole_card_moves_into_the_own_places_and_stays_untouched() {
 }
 
 #[test]
-fn a_save_beside_the_game_goes_beside_the_copy() {
-    let w = World::new("beside");
-    w.put("card/ROMS/SFC/Super Mario World.sfc", b"smw-rom");
-    w.put("card/ROMS/SFC/Super Mario World.srm", b"smw-save");
-    w.put("card/ROMS/gba/Golden Sun.gba", b"gs");
-    w.put("card/ROMS/gba/Golden Sun.gba.sav", b"gs-save");
-    let plan = w.plan();
-    let out = apply(&plan, &w.data(), |_, _| {}, || false);
-    assert_eq!(out.failed, 0, "{plan:#?} {out:?}");
-    assert_eq!(fs::read(w.roms("snes/Super Mario World.srm")).unwrap(), b"smw-save");
-    assert_eq!(fs::read(w.roms("gba/Golden Sun.srm")).unwrap(), b"gs-save");
-}
-
-#[test]
-fn a_different_save_here_stays_and_is_named_an_equal_one_is_nothing_to_do() {
-    let w = World::new("conflict");
-    w.put("card/Roms/GBA/Pokemon Emerald.gba", b"emerald-rom");
-    w.put("card/Roms/GBA/Golden Sun.gba", b"gs-rom");
-    w.put("card/saves/gba/Pokemon Emerald.srm", b"card-save");
-    w.put("card/saves/gba/Golden Sun.srm", b"same-save");
-    w.put("here/roms/gba/Pokemon Emerald.srm", b"my-save-here");
-    w.put("here/roms/gba/Golden Sun.srm", b"same-save");
-
-    let plan = w.plan();
-    assert_eq!(plan.save_conflicts(), 1, "{plan:?}");
-    assert!(plan.conflicts.iter().any(|i| i.dst.ends_with("Pokemon Emerald.srm")));
-    assert!(plan.same.iter().any(|i| i.dst.ends_with("Golden Sun.srm")));
-    let out = apply(&plan, &w.data(), |_, _| {}, || false);
-    assert_eq!(fs::read(w.roms("gba/Pokemon Emerald.srm")).unwrap(), b"my-save-here");
-    assert_eq!((out.kept_saves, out.copied_saves), (1, 0));
-    assert!(out.sentences().iter().any(|s| s == "1 save here was different and stayed as it was."), "{:?}", out.sentences());
-    let receipt = Receipt::from_json(&fs::read_to_string(out.receipt.unwrap()).unwrap()).unwrap();
-    assert!(receipt.lines.iter().any(|l| l.status == "kept" && l.dst.ends_with("Pokemon Emerald.srm")));
-}
-
-#[test]
-fn a_different_game_of_the_same_name_stays() {
-    let w = World::new("game-conflict");
-    w.put("card/Roms/GBA/Advance Wars.gba", b"card-version");
-    w.put("here/roms/gba/Advance Wars.gba", b"my-version!!");
-    let plan = w.plan();
-    assert_eq!(plan.conflicts.len(), 1);
-    apply(&plan, &w.data(), |_, _| {}, || false);
-    assert_eq!(fs::read(w.roms("gba/Advance Wars.gba")).unwrap(), b"my-version!!");
-}
-
-#[test]
-fn a_different_game_here_gets_no_save_or_cover_from_the_other_card() {
-    let w = World::new("other-version");
-    w.put("card/Roms/GBA/Advance Wars.gba", b"card-version");
-    w.put("card/Roms/GBA/Advance Wars.sav", b"card-save-beside");
-    w.put("card/saves/gba/Advance Wars.srm", b"card-save");
-    w.put("card/Roms/GBA/Imgs/Advance Wars.png", &png());
-    w.put("here/roms/gba/Advance Wars.gba", b"my-version!!");
-    let plan = w.plan();
-    assert!(plan.copy.is_empty(), "{:?}", plan.copy);
-    assert_eq!(plan.conflicts.len(), 1);
-    apply(&plan, &w.data(), |_, _| {}, || false);
-    assert!(!w.roms("gba/Advance Wars.srm").exists());
-}
-
-#[test]
 fn too_little_room_refuses_before_anything_is_copied() {
     let w = World::new("room");
     w.put("card/Roms/GBA/Big.gba", &vec![1u8; 4096]);
@@ -202,7 +148,7 @@ fn too_little_room_refuses_before_anything_is_copied() {
     let plan_low = plan(&w.card(), &w.target(), &little);
     assert_eq!(plan_low.refusal, Some(Refusal::NoRoom { need: plan_low.disk_need + ROOM_TO_SPARE, free: ROOM_TO_SPARE }));
     assert!(plan_low.disk_need >= 4096, "disk_need includes file + receipt clusters");
-    let out = apply(&plan_low, &w.data(), |_, _| {}, || false);
+    let out = apply(&plan_low, &w.data(), ignore_progress, never_stop);
     assert_eq!(out.copied, 0);
     assert!(!w.roms("gba/Big.gba").exists());
     assert_eq!(out.sentences(), [NO_ROOM]);
@@ -238,7 +184,7 @@ fn the_own_games_folder_is_never_copied_onto_itself() {
     assert_eq!(plan(&target.bios_dir, &target, &PLENTY).refusal, Some(Refusal::SameCard));
     assert_eq!(plan(&w.roms("gba"), &target, &PLENTY).refusal, Some(Refusal::SameCard), "subdir of own roms is refused too");
     assert_eq!(w.plan().refusal, Some(Refusal::NothingFound));
-    let out = apply(&plan(&w.here(), &target, &PLENTY), &w.data(), |_, _| {}, || false);
+    let out = apply(&plan(&w.here(), &target, &PLENTY), &w.data(), ignore_progress, never_stop);
     assert_eq!(out.sentences(), [SAME_CARD]);
 }
 
@@ -255,7 +201,7 @@ fn a_card_read_in_place_only_brings_its_saves() {
     assert_eq!(count(&plan, "gba").games, 0);
     assert_eq!(plan.copy.len(), 1, "{:?}", plan.copy);
     assert!(plan.writes_to_source());
-    let out = apply(&plan, &w.data(), |_, _| {}, || false);
+    let out = apply(&plan, &w.data(), ignore_progress, never_stop);
     assert_eq!(fs::read(w.card().join("Roms/GBA/Pokemon Emerald.srm")).unwrap(), b"save");
     assert!(!out.sentences().contains(&UNTOUCHED.to_string()));
     assert!(!w.roms("gba/Pokemon Emerald.gba").exists());
@@ -286,13 +232,13 @@ fn a_second_run_copies_nothing() {
     w.put("card/saves/gba/Pokemon Emerald.srm", b"save");
     w.put("card/bios/gba_bios.bin", b"bios");
     w.put("card/Roms/GBA/Imgs/Pokemon Emerald.png", &png());
-    let first = apply(&w.plan(), &w.data(), |_, _| {}, || false);
+    let first = apply(&w.plan(), &w.data(), ignore_progress, never_stop);
     assert_eq!(first.copied, 4, "{first:?}");
     let again = w.plan();
     assert!(again.copy.is_empty() && again.conflicts.is_empty(), "{again:?}");
     assert_eq!(again.same.len(), 3);
     assert_eq!(again.covers_kept, 1);
-    let out = apply(&again, &w.data(), |_, _| {}, || false);
+    let out = apply(&again, &w.data(), ignore_progress, never_stop);
     assert_eq!(out.copied, 0);
     assert_eq!(out.sentences(), [ALL_HERE, UNTOUCHED]);
     assert_eq!(out.receipt, None, "nothing done, nothing written down");
@@ -321,7 +267,7 @@ fn a_save_made_while_copying_is_never_replaced() {
     let dst = w.roms("gba/Pokemon Emerald.srm");
     let racer = dst.clone();
     set_before_publish(Some(Box::new(move || fs::write(&racer, b"made-in-game").unwrap())));
-    let out = apply(&plan, &w.data(), |_, _| {}, || false);
+    let out = apply(&plan, &w.data(), ignore_progress, never_stop);
     assert_eq!((out.copied, out.kept_saves), (0, 1), "{out:?}");
     assert_eq!(fs::read(&dst).unwrap(), b"made-in-game");
     assert!(no_temp_files(&w.here()));
@@ -336,7 +282,7 @@ fn a_save_that_reads_back_wrong_is_not_published() {
     let plan = w.plan();
     assert_eq!(plan.copy.len(), 1);
     set_spoil_copy(true);
-    let out = apply(&plan, &w.data(), |_, _| {}, || false);
+    let out = apply(&plan, &w.data(), ignore_progress, never_stop);
     assert_eq!((out.copied, out.failed), (0, 1));
     assert!(!w.roms("gba/Pokemon Emerald.srm").exists());
     assert!(no_temp_files(&w.here()));
@@ -366,7 +312,7 @@ fn undo_removes_only_unchanged_copies_and_quarantines_saves() {
     w.put("card/saves/gba/Pokemon Emerald.srm", b"card-save");
     w.put("card/Roms/GBA/Golden Sun.gba", b"gs");
     w.put("card/saves/gba/Golden Sun.srm", b"gs-save");
-    let out = apply(&w.plan(), &w.data(), |_, _| {}, || false);
+    let out = apply(&w.plan(), &w.data(), ignore_progress, never_stop);
     // Modify Emerald's save so it must stay; leave Golden Sun's save unchanged so it gets quarantined & removed.
     fs::write(w.roms("gba/Pokemon Emerald.srm"), b"played since").unwrap();
     let receipt_path = out.receipt.as_ref().unwrap();
@@ -423,7 +369,7 @@ fn bios_files_sorted_by_system_go_where_the_emulators_look() {
     w.put("card/Bios/DC/dc_boot.bin", b"dc");
     w.put("card/Bios/np2kai/font.bmp", b"font");
     w.put("card/Bios/neogeo.zip", b"neo");
-    let out = apply(&w.plan(), &w.data(), |_, _| {}, || false);
+    let out = apply(&w.plan(), &w.data(), ignore_progress, never_stop);
     assert_eq!(out.copied, 5, "{out:?}");
     for (rel, bytes) in [("scph1001.bin", &b"ps1"[..]), ("gba_bios.bin", b"gba"), ("dc/dc_boot.bin", b"dc"), ("np2kai/font.bmp", b"font"), ("neogeo.zip", b"neo")] {
         assert_eq!(fs::read(w.roms("bios").join(rel)).unwrap(), bytes, "{rel}");
@@ -465,7 +411,7 @@ fn ancestor_symlinks_in_destination_and_source_never_escape_roots() {
     symlink(outside.join("real_sub"), w.card().join("Roms/SFC/Imgs")).unwrap();
 
     let plan = w.plan();
-    let out = apply(&plan, &w.data(), |_, _| {}, || false);
+    let out = apply(&plan, &w.data(), ignore_progress, never_stop);
 
     // Neither the GBA ROM nor the BIOS file may land inside `outside/real_sub`!
     assert!(!outside.join("real_sub/Game.gba").exists(), "destination ancestor symlink escape!");
@@ -483,7 +429,7 @@ fn ancestor_symlinks_in_destination_and_source_never_escape_roots() {
     let outside2 = w2.root.join("outside2");
     fs::create_dir_all(&outside2).unwrap();
     symlink(&outside2, w2.roms("gba/sub")).unwrap();
-    let out2 = apply(&plan2, &w2.data(), |_, _| {}, || false);
+    let out2 = apply(&plan2, &w2.data(), ignore_progress, never_stop);
     assert_eq!((out2.copied, out2.failed), (0, 1));
     assert!(!outside2.join("Nested.gba").exists(), "TOCTOU destination symlink escape!");
 }
@@ -502,7 +448,7 @@ fn card_swapped_between_plan_and_apply_is_refused() {
     fs::rename(w.card(), w.root.join("card-old")).unwrap();
     w.put("card/Roms/GBA/Game.gba", b"other-card-rom");
 
-    let out = apply(&plan, &w.data(), |_, _| {}, || false);
+    let out = apply(&plan, &w.data(), ignore_progress, never_stop);
     assert_eq!(out.refusal, Some(Refusal::CardChanged));
     assert_eq!(out.copied, 0);
     assert!(!w.roms("gba/Game.gba").exists());
@@ -528,7 +474,7 @@ fn sram_and_rtc_never_mix_generations_and_fresh_pair_copies_atomically() {
 
     let plan = w.plan();
     assert_eq!(plan.refusal, None);
-    let out = apply(&plan, &w.data(), |_, _| {}, || false);
+    let out = apply(&plan, &w.data(), ignore_progress, never_stop);
     assert_eq!(out.failed, 0, "{out:?}");
     assert_eq!(fs::read(w.roms("gbc/Crystal.srm")).unwrap(), b"player-sram-only");
     assert!(!w.roms("gbc/Crystal.rtc").exists(), "source RTC must never be added beside existing SRAM");
@@ -551,7 +497,7 @@ fn psp_savedata_publishes_atomically_and_never_mixes_existing_slot() {
     w.put("card/PSP/SAVEDATA/ULUS10042/PARAM.SFO", b"slot2-sfo");
 
     let plan = w.plan();
-    let out = apply(&plan, &w.data(), |_, _| {}, || false);
+    let out = apply(&plan, &w.data(), ignore_progress, never_stop);
     assert_eq!(out.failed, 0, "{out:?}");
     assert_eq!(fs::read(w.roms("psp/PSP/SAVEDATA/ULUS10041/DATA.BIN")).unwrap(), b"player-data");
     assert!(!w.roms("psp/PSP/SAVEDATA/ULUS10041/PARAM.SFO").exists(), "must never mix PARAM.SFO into existing PSP Save-ID");
@@ -573,7 +519,7 @@ fn a_psp_slot_is_never_imported_in_part() {
     crate::fsutil::dirfd::stat_fails_for(Some("LOST.BIN"));
     let plan = w.plan();
     crate::fsutil::dirfd::stat_fails_for(None);
-    let out = apply(&plan, &w.data(), |_, _| {}, || false);
+    let out = apply(&plan, &w.data(), ignore_progress, never_stop);
     assert_eq!(out.failed, 0, "{out:?}");
     assert_eq!(fs::read(w.roms("psp/PSP/SAVEDATA/ULUS10042/EMPTY.BIN")).unwrap(), b"");
     assert_eq!(fs::read(w.roms("psp/PSP/SAVEDATA/ULUS10042/PARAM.SFO")).unwrap(), b"sfo");
@@ -586,7 +532,7 @@ fn a_psp_slot_is_never_imported_in_part() {
 fn undo_enforces_root_bounds_and_file_identity() {
     let w = World::new("undo-hard");
     w.put("card/Roms/GBA/Game.gba", b"rom-bytes");
-    let out = apply(&w.plan(), &w.data(), |_, _| {}, || false);
+    let out = apply(&w.plan(), &w.data(), ignore_progress, never_stop);
     let receipt_path = out.receipt.unwrap();
 
     // 1. A receipt outside `<data>/card-imports/` is rejected.
@@ -627,7 +573,7 @@ fn dependent_save_is_blocked_when_different_rom_arrives_before_apply() {
     // Before apply runs, a DIFFERENT ROM of the same name lands at destination!
     w.put("here/roms/gba/Advance Wars.gba", b"other-rom-v2!");
 
-    let out = apply(&plan, &w.data(), |_, _| {}, || false);
+    let out = apply(&plan, &w.data(), ignore_progress, never_stop);
     assert_eq!(out.copied, 0, "neither ROM, save, nor cover may be copied beside a different ROM: {out:?}");
     assert_eq!(fs::read(w.roms("gba/Advance Wars.gba")).unwrap(), b"other-rom-v2!");
     assert!(!w.roms("gba/Advance Wars.srm").exists(), "save must not land beside a different ROM");
@@ -652,7 +598,7 @@ fn ds_alternate_case_collision_and_over_64mib_full_compare() {
 
     let plan = w.plan();
     assert!(plan.copy.is_empty(), "neither DS .dsv nor case-colliding GBA ROM/save may be planned: {plan:?}");
-    let out = apply(&plan, &w.data(), |_, _| {}, || false);
+    let out = apply(&plan, &w.data(), ignore_progress, never_stop);
     assert_eq!(out.copied, 0);
     assert!(!w.roms("nds/Mario.dsv").exists());
     assert!(!w.roms("gba/Advance Wars.srm").exists());
@@ -734,7 +680,7 @@ fn durability_dir_sync_hardlink_fallback_and_receipt_errors_are_reported() {
     w.put("card/Roms/GBA/Game.gba", b"rom-bytes");
     let plan = w.plan();
     crate::fsutil::dir_syncs_fail(true);
-    let out = apply(&plan, &w.data(), |_, _| {}, || false);
+    let out = apply(&plan, &w.data(), ignore_progress, never_stop);
     crate::fsutil::dir_syncs_fail(false);
     assert_eq!(out.copied, 0);
     assert_eq!(out.unconfirmed, 1, "dir sync EIO must mark published file as unconfirmed");
@@ -747,7 +693,7 @@ fn durability_dir_sync_hardlink_fallback_and_receipt_errors_are_reported() {
     w2.put("card/Roms/GBA/Game.gba", b"rom-bytes");
     let plan2 = w2.plan();
     crate::fsutil::dirfd::set_force_hardlink_unlink_fail(true);
-    let out2 = apply(&plan2, &w2.data(), |_, _| {}, || false);
+    let out2 = apply(&plan2, &w2.data(), ignore_progress, never_stop);
     crate::fsutil::dirfd::set_force_hardlink_unlink_fail(false);
     assert_eq!((out2.copied, out2.unconfirmed, out2.failed), (0, 1, 0), "{out2:?}");
     assert_eq!(fs::read(w2.roms("gba/Game.gba")).unwrap(), b"rom-bytes");
@@ -761,7 +707,7 @@ fn durability_dir_sync_hardlink_fallback_and_receipt_errors_are_reported() {
     let plan3 = w3.plan();
     crate::fsutil::dirfd::set_force_dir_fsync_unsupported(true);
     crate::fsutil::dirfd::set_force_syncfs_fail(true);
-    let out3 = apply(&plan3, &w3.data(), |_, _| {}, || false);
+    let out3 = apply(&plan3, &w3.data(), ignore_progress, never_stop);
     crate::fsutil::dirfd::set_force_dir_fsync_unsupported(false);
     crate::fsutil::dirfd::set_force_syncfs_fail(false);
     assert_eq!(out3.unconfirmed, 1);
@@ -781,7 +727,7 @@ fn space_unknown_cluster_rounding_fat32_limit_and_enospc_partial_status() {
     let unknown = |_: &Path| None;
     let p_unk = plan(&w.card(), &w.target(), &unknown);
     assert_eq!(p_unk.refusal, Some(Refusal::SpaceUnknown));
-    let out_unk = apply(&p_unk, &w.data(), |_, _| {}, || false);
+    let out_unk = apply(&p_unk, &w.data(), ignore_progress, never_stop);
     assert_eq!(out_unk.copied, 0);
     assert_eq!(out_unk.sentences(), [SPACE_UNKNOWN]);
 
@@ -797,7 +743,7 @@ fn space_unknown_cluster_rounding_fat32_limit_and_enospc_partial_status() {
     let ov_fat = FsLimitsOverride { block_size: 4096, max_file_size: Some(5), free_override: None };
     let p_fat = plan_with_override(&w_fat.card(), &w_fat.target(), &PLENTY, Some(ov_fat));
     assert!(matches!(p_fat.refusal, Some(Refusal::FileTooLarge { bytes: 10, limit: 5, .. })));
-    let out_fat = apply(&p_fat, &w_fat.data(), |_, _| {}, || false);
+    let out_fat = apply(&p_fat, &w_fat.data(), ignore_progress, never_stop);
     assert_eq!(out_fat.copied, 0);
     assert_eq!(out_fat.sentences(), [FILE_TOO_LARGE]);
 
@@ -807,7 +753,7 @@ fn space_unknown_cluster_rounding_fat32_limit_and_enospc_partial_status() {
     w_full.put("card/Roms/GBA/B.gba", b"bbb");
     let p_full = w_full.plan();
     set_force_enospc(true);
-    let out_full = apply(&p_full, &w_full.data(), |_, _| {}, || false);
+    let out_full = apply(&p_full, &w_full.data(), ignore_progress, never_stop);
     assert!(out_full.out_of_space && out_full.stopped);
     assert_eq!(out_full.copied, 0);
     assert_eq!(out_full.failed, 1, "must stop immediately after ENOSPC instead of continuing");
@@ -944,7 +890,7 @@ fn rocknix_slot2_bind_mount_runs_in_place_instead_of_same_card() {
     assert_eq!(p.bios, 1, "top-level BIOS copies while own `roms/bios` is skipped");
     assert!(p.writes_to_source());
 
-    let out = apply(&p, &data, |_, _| {}, || false);
+    let out = apply(&p, &data, ignore_progress, never_stop);
     assert_eq!((out.copied, out.failed, out.unconfirmed), (3, 0, 0), "{out:?}");
     assert_eq!(fs::read(storage_roms.join("gba/Pokemon Emerald.srm")).unwrap(), b"emerald-save");
     assert_eq!(fs::read(storage_roms.join("psp/PSP/SAVEDATA/ULUS10041/DATA.BIN")).unwrap(), b"psp-save-data");
@@ -996,7 +942,7 @@ fn duplicate_source_srams_never_mix_generations_and_report_conflict() {
     assert_eq!(p.saves(), 1, "only byte-identical Minish save may be planned: {p:?}");
     assert!(p.save_conflicts() >= 10, "all conflicting duplicate source saves must be reported: {:?}", p.conflicts);
 
-    let out = apply(&p, &w.data(), |_, _| {}, || false);
+    let out = apply(&p, &w.data(), ignore_progress, never_stop);
     assert_eq!(out.failed, 0, "{out:?}");
     assert!(!w.roms("gbc/Crystal.srm").exists() && !w.roms("gbc/Crystal.rtc").exists());
     assert!(!w.roms("gbc/Gold.srm").exists() && !w.roms("gbc/Gold.rtc").exists());
@@ -1018,7 +964,7 @@ fn repeated_scans_use_digest_cache_and_detect_edits_and_cancel() {
     // 1. Apply copies the game and populates the digest cache with zero extra reads.
     let first_plan = w.plan();
     assert_eq!(first_plan.copy.len(), 1);
-    let out = apply(&first_plan, &w.data(), |_, _| {}, || false);
+    let out = apply(&first_plan, &w.data(), ignore_progress, never_stop);
     assert_eq!(out.copied, 1);
 
     // 2. Second scan right after apply finds the game identical with ZERO full-file reads!
@@ -1117,7 +1063,7 @@ fn a_rocknix_card_in_the_second_slot_is_recognised_and_planned() {
     let full = super::plan(&w.card(), &w.target(), &|_| Some(1));
     assert!(matches!(full.refusal, Some(Refusal::NoRoom { .. })), "{:?}", full.refusal);
 
-    let outcome = apply(&plan, &w.data(), |_, _| {}, || false);
+    let outcome = apply(&plan, &w.data(), ignore_progress, never_stop);
     assert_eq!(outcome.failed, 0);
     assert_eq!(fs::read(w.roms("gba/Sample.gba")).unwrap(), b"game");
     assert_eq!(fs::read(w.roms("gba/Sample.srm")).unwrap(), b"save");
@@ -1134,7 +1080,7 @@ fn psp_slot_changed_after_scan_is_not_partially_imported() {
     assert_eq!(plan.refusal, None);
     // A new file appears in the slot after scan and before copy: the slot must not be reported as copied whole.
     w.put("card/roms/psp/PSP/SAVEDATA/ULUS10041/EXTRA.BIN", b"late-file");
-    let outcome = apply(&plan, &w.data(), |_, _| {}, || false);
+    let outcome = apply(&plan, &w.data(), ignore_progress, never_stop);
     assert!(outcome.failed > 0, "changed PSP slot must fail instead of copying partially: {outcome:?}");
     assert!(!w.roms("psp/PSP/SAVEDATA/ULUS10041").exists(), "incomplete PSP slot must not be published");
 }

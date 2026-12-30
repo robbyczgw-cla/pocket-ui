@@ -210,7 +210,7 @@ pub trait Hw: Send + Sync {
     fn ntp(&self) -> NtpState;
     /// Asks the time service to ask a server again.
     fn sync_time(&self);
-    /// Sets the system clock and the hardware clock to `unix` (UTC), chosen by hand (Settings › System › Time › Date
+    /// Sets the system clock and the hardware clock to `unix` (UTC), chosen by hand (Settings › System › Advanced › Time › Date
     /// and time). Network time is left as it is. A syscall and an ioctl: call it from a worker.
     fn set_clock(&self, unix: i64) -> Result<ClockSet, String>;
     /// ROCKNIX was started from RAM (`fastboot boot`): a reboot goes back to Android.
@@ -369,20 +369,13 @@ pub fn radio_or_stick(board_has_radio: bool, controller: bool) -> bool {
     board_has_radio || controller
 }
 
-/// pocket-ui runs on BaseOS (`baseos::host`; only a `--features brick` build knows it).
-fn baseos_host() -> bool {
-    #[cfg(feature = "brick")]
-    return crate::baseos::host();
-    #[cfg(not(feature = "brick"))]
-    false
-}
-
 /// Whether the Wi-Fi pages say "no radio" (`Radio::Absent`) instead of the mock's pretend radio. A board without a chip,
-/// a board that needs a USB stick that is not there, and on BaseOS any handheld whose radio is not there right now: one
-/// image serves the RG35XX Plus and the radio-less RG35XX 2024 and says Wi-Fi for both (`BASEOS_WIFI=1`). The check is
-/// live (`wifi_is_real` looks again every time), so a Plus whose chip comes up a few seconds after pocket-ui turns real.
-pub fn wifi_absent_for(real: bool, board_has_wifi: bool, needs_adapter: bool, forced_mock: bool, baseos: bool) -> bool {
-    !real && (!board_has_wifi || (needs_adapter || baseos) && !forced_mock)
+/// a board that needs a USB stick that is not there, and on BaseOS (`card_host`) any handheld whose radio
+/// is not there right now: one BaseOS image serves the RG35XX Plus and the radio-less RG35XX 2024 and says Wi-Fi for both
+/// (`BASEOS_WIFI=1`). The check is live (`wifi_is_real` looks again every time), so a Plus whose chip comes up a few
+/// seconds after pocket-ui turns real.
+pub fn wifi_absent_for(real: bool, board_has_wifi: bool, needs_adapter: bool, forced_mock: bool, card_host: bool) -> bool {
+    !real && (!board_has_wifi || (needs_adapter || card_host) && !forced_mock)
 }
 
 /// No Bluetooth on this handheld: a board without a radio chip and no controller at the start (read once; `POCKETUI_MOCK`
@@ -393,7 +386,7 @@ pub fn no_bluetooth() -> bool {
         let mocked = std::env::var_os("POCKETUI_MOCK").is_some() || cfg!(not(target_os = "linux"));
         // BaseOS: the card's Bluetooth service is linked into the stand-in root only on boards with a radio (start.sh),
         // so the RG28XX and the RG35XX 2024 get no pretend radio and no row.
-        if baseos_host() && !mocked {
+        if crate::card_host::here() && !mocked {
             return !RealHw::system().has_bluetooth();
         }
         !radio_or_stick(!crate::device::current().needs_wifi_adapter(), !mocked && RealHw::system().bluetooth_controller())
@@ -1513,7 +1506,7 @@ impl AutoHw {
     /// pretend radio and networks, but "no radio" (`Radio::Absent`), which the Wi-Fi pages say in words.
     fn wifi_absent(&self) -> bool {
         let d = crate::device::current();
-        wifi_absent_for(self.wifi_is_real(), d.has_wifi(), d.needs_wifi_adapter(), self.forced_mock, baseos_host())
+        wifi_absent_for(self.wifi_is_real(), d.has_wifi(), d.needs_wifi_adapter(), self.forced_mock, crate::card_host::here())
     }
 }
 
@@ -2234,6 +2227,36 @@ mod tests {
         put(&r, "sys/class/rfkill/rfkill0/hard", "0");
         assert!(hw.has_wifi(), "late chip found");
         assert!(!wifi_absent_for(hw.has_wifi(), true, false, false, true), "BaseOS Plus with its chip: real Wi-Fi");
+    }
+
+    /// BaseOS's start script links the Bluetooth helpers only on boards with a radio: the rows follow them, and a missing
+    /// radio is never the mock's pretend one.
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn radio_rows_follow_the_helpers() {
+        for radio in [true, false] {
+            let r = fake_root("radio-image");
+            put(&r, "usr/bin/wifictl", "#!/bin/sh\n");
+            if radio {
+                for helper in ["brick-bluetooth", "brick-bluetoothctl"] {
+                    put(&r, &format!("usr/bin/{helper}"), "#!/bin/sh\n");
+                }
+                for (file, text) in [("type", "wlan"), ("soft", "0"), ("hard", "0")] {
+                    put(&r, &format!("sys/class/rfkill/rfkill0/{file}"), text);
+                }
+            }
+            crate::hosts::check_hosts_with(|cmd, _| {
+                cmd.env("POCKETUI_HW_ROOT", &*r);
+            }, |h| {
+                let radio = Path::new(&std::env::var_os("POCKETUI_HW_ROOT").unwrap()).join("usr/bin/brick-bluetooth").exists();
+                let card = h == "baseos";
+                if card { assert_eq!(no_bluetooth(), !radio); }
+                let hw = AutoHw::detect();
+                if card { assert_eq!(hw.bluetooth().is_none(), !radio); }
+                assert_eq!(hw.wifi_radio() == Radio::Absent, card && !radio);
+                assert_eq!(hw.set_wifi(true).is_err_and(|e| e == "This device has no Wi-Fi."), card && !radio);
+            });
+        }
     }
 
     #[test]

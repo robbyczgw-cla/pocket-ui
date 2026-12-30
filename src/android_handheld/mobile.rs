@@ -73,11 +73,13 @@ pub fn carry(view_data: &Path, files: &Path, es_systems: &str) -> Carried {
             let Some((system, name, path)) = place(key) else { continue };
             // A star the handheld view gave already stays (toggling it would take it off).
             if !list.contains(&path) {
-                list.toggle(&system, &name, &path);
+                if let Err(e) = list.toggle(&system, &name, &path) {
+                    eprintln!("mobile view: favourite not carried: {e}");
+                }
             }
             placed.push((key, path));
         }
-        // Noted only what the file holds now (`toggle` saves; a failed write is tried again next start).
+        // Noted only what the file holds now (a refused star is none; it is tried again next start).
         let saved = crate::favorites::Favorites::load(view_data);
         for (key, path) in placed.into_iter().filter(|(_, p)| saved.contains(p)) {
             let _ = path;

@@ -9,7 +9,7 @@
 //! the row whose explanation is the tallest the space between the window and that explanation's first line is less than a
 //! row (and `MARGIN`): the room kept under a list is never more than its tallest explanation takes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 include!("common/root.rs");
@@ -41,29 +41,149 @@ fn groups() -> usize {
 /// One painted string or mark: its box and the string.
 type Placed = ((i32, i32, i32, i32), String);
 
-fn paint(dir: &Path, wl: Option<&Path>, state: &str, env: &[(&str, &str)]) -> Vec<Placed> {
-    let (png, probe) = (dir.join("shot.png"), dir.join("probe.tsv"));
-    let _ = std::fs::remove_file(&probe);
-    let bin = std::env::var_os("POCKETUI_NAV_BINARY").unwrap_or_else(|| env!("CARGO_BIN_EXE_pocket-ui").into());
-    let mut cmd = Command::new(bin);
-    cmd.args(["--snapshot", state, png.to_str().unwrap()])
-        .env("POCKETUI_MOCK", "1").env("POCKETUI_SOUND_QUANTUM", "0")
-        .env("POCKETUI_DATA", dir.join("data")).env("POCKETUI_ES_SYSTEMS", dir.join("es_systems.cfg"))
-        .env("POCKETUI_NAV_PROBE", &probe);
-    for (k, v) in env {
-        cmd.env(k, v);
+/// One page: a combination of screen, language, style and text size in words (`what`), its environment, and the state.
+#[derive(Clone)]
+struct Page {
+    what: String,
+    env: Vec<(&'static str, String)>,
+    /// `:device=…` of Android's handheld view.
+    suffix: &'static str,
+    state: String,
+}
+
+impl Page {
+    /// The combination's pages have its environment; `screen` None: Android's handheld view.
+    fn of(screen: Option<&str>, lang: &str, (retro, font): (&str, &str), size: &str) -> Page {
+        let mut env = vec![("POCKETUI_LANG", lang), ("POCKETUI_RETRO", retro), ("POCKETUI_FONT", font), ("POCKETUI_TEXT_SIZE", size), ("POCKETUI_MOCK_NOW", FIXTURE_NOW)];
+        env.push(screen.map_or(("POCKETUI_ANDROID_PROFILE", "1"), |s| ("POCKETUI_SNAPSHOT_SIZE", s)));
+        Page {
+            what: format!("{} {lang} {font} {size}", screen.unwrap_or("android")),
+            env: env.into_iter().map(|(k, v)| (k, v.to_string())).collect(),
+            suffix: if screen.is_some() { "" } else { ":device=odin2mini" },
+            state: String::new(),
+        }
     }
-    if let Some(wl) = wl {
-        cmd.env("WAYLAND_DISPLAY", wl);
+
+    fn at(&self, state: &str) -> Page {
+        Page { state: state.to_string(), ..self.clone() }
     }
-    let out = cmd.output().unwrap();
-    assert!(out.status.success(), "{state} {env:?}: {}", String::from_utf8_lossy(&out.stderr));
-    std::fs::read_to_string(&probe).unwrap_or_default().lines().filter_map(|l| {
+
+    fn name(&self) -> String {
+        format!("{} {}", self.what, self.state)
+    }
+
+    /// The page's navigation record, in a file of its own. `picture`: where its PNG goes; None: painted and recorded the same,
+    /// no PNG.
+    fn paint(&self, card: &Card, picture: Option<&Path>) -> Result<Vec<Placed>, String> {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let (dir, n) = (card.dir.path(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let (png, probe) = (picture.map_or_else(|| dir.join(format!("page-{n}.png")), Path::to_path_buf), dir.join(format!("page-{n}.tsv")));
+        let bin = std::env::var_os("POCKETUI_NAV_BINARY").unwrap_or_else(|| env!("CARGO_BIN_EXE_pocket-ui").into());
+        let mut cmd = Command::new(bin);
+        cmd.args(["--snapshot", &format!("{}{}", self.state, self.suffix), png.to_str().unwrap()])
+            .env("POCKETUI_MOCK", "1").env("POCKETUI_SOUND_QUANTUM", "0")
+            .env("POCKETUI_DATA", dir.join("data")).env("POCKETUI_ES_SYSTEMS", dir.join("es_systems.cfg"))
+            .env("POCKETUI_NAV_PROBE", &probe)
+            .env("POCKETUI_SNAPSHOT_PNG", if picture.is_some() { "1" } else { "0" })
+            .envs(self.env.iter().map(|(k, v)| (*k, v)));
+        if let Some(wl) = card.wl() {
+            cmd.env("WAYLAND_DISPLAY", wl);
+        }
+        painted(&cmd.output().unwrap(), &png, picture.is_some())?;
+        let placed = nav_record(&probe)?;
+        let _ = std::fs::remove_file(&probe);
+        Ok(placed)
+    }
+}
+
+/// One thing wrong: the page, what its message begins with, the words.
+struct Fault {
+    page: Page,
+    begins: String,
+    words: String,
+}
+
+impl Fault {
+    fn on(page: &Page, words: String) -> Fault {
+        Fault { begins: page.name(), page: page.clone(), words }
+    }
+
+    fn message(&self) -> String {
+        format!("{}: {}", self.begins, self.words)
+    }
+}
+
+/// Whether the snapshot painted its page: it says exactly once where the picture went (`wrote <png>`), or that it left it
+/// out (`no png <png>`), and the file is there or not accordingly.
+fn painted(out: &std::process::Output, png: &Path, with_png: bool) -> Result<(), String> {
+    if !out.status.success() {
+        return Err(format!("didn't render: {}", String::from_utf8_lossy(&out.stderr)));
+    }
+    let want = format!("{} {}", if with_png { "wrote" } else { "no png" }, png.display());
+    let said = String::from_utf8_lossy(&out.stdout).lines().filter(|l| *l == want).count();
+    if said != 1 || png.exists() != with_png {
+        return Err(format!("said {want:?} {said} times, its file is {}", if png.exists() { "there" } else { "not there" }));
+    }
+    Ok(())
+}
+
+/// Every string and mark of the navigation record (`POCKETUI_NAV_PROBE`) with its place: left, top, right, bottom. A
+/// missing, empty or torn one is a fault: it would pass as a page with nothing on it.
+fn nav_record(probe: &Path) -> Result<Vec<Placed>, String> {
+    let text = std::fs::read_to_string(probe).map_err(|e| format!("no navigation record: {e}"))?;
+    if text.trim().is_empty() || !text.ends_with('\n') {
+        return Err(format!("the navigation record is {}", if text.trim().is_empty() { "empty" } else { "torn" }));
+    }
+    text.lines().map(|l| {
+        // Five fields: a hint's own text has a tab too.
         let mut p = l.splitn(5, '\t');
         let mut n = || p.next()?.parse::<i32>().ok();
-        let r = (n()?, n()?, n()?, n()?);
-        Some((r, p.next().unwrap_or("").to_string()))
+        let r = (|| Some((n()?, n()?, n()?, n()?)))();
+        r.zip(p.next()).map(|(r, s)| (r, s.to_string())).ok_or_else(|| format!("a torn line in the navigation record: {l:?}"))
     }).collect()
+}
+
+/// The faults (the case, the message) as the red run says them. The checks read only the painter's records, so a snapshot
+/// encodes no picture (`POCKETUI_SNAPSHOT_PNG=0`); each case with a fault is painted exactly once more with it (`take`
+/// renders it into the path it gets), into a folder that outlives the test, and the message names it. The fault stays,
+/// whatever the second take shows.
+fn with_pictures(faults: Vec<(&Page, String)>, name: impl Fn(&Page) -> String, take: impl Fn(&Page, &Path) -> Result<(), String> + Sync) -> Vec<String> {
+    if faults.is_empty() {
+        return Vec::new();
+    }
+    // Said before the pictures are taken: a run stopped at its time limit has them.
+    for (_, message) in &faults {
+        eprintln!("{message}");
+    }
+    let dir = tempfile::Builder::new().prefix("pui-listspace-red-").tempdir().unwrap().keep(); // test-tmp-ok: a red run's pictures
+    let mut cases: Vec<(String, &Page, PathBuf)> = Vec::new();
+    for (case, _) in &faults {
+        let name = name(case);
+        if !cases.iter().any(|c| c.0 == name) {
+            let file: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+            let png = dir.join(format!("{:02}-{file}.png", cases.len()));
+            cases.push((name, case, png));
+        }
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let words = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    std::thread::scope(|s| {
+        for _ in 0..4.min(cases.len()) {
+            s.spawn(|| {
+                while let Some((name, case, png)) = cases.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let taken = take(case, png);
+                    let said = match (pocket_ui::image::load_image(png), taken) {
+                        (Some(_), Ok(())) => format!("[picture: {}]", png.display()),
+                        (Some(_), Err(e)) => format!("[picture: {}; again: {e}]", png.display()),
+                        (None, taken) => format!("[no picture: {}]", taken.err().unwrap_or_else(|| "it can't be read".into())),
+                    };
+                    words.lock().unwrap().insert(name.clone(), said);
+                }
+            });
+        }
+    });
+    let words = words.into_inner().unwrap();
+    faults.iter().map(|(case, message)| format!("{message} {}", words[&name(case)])).collect()
 }
 
 /// The gap a page leaves under its rows may be this much more than a row: the space kept clear above the explanation.
@@ -107,31 +227,15 @@ impl Card {
         Card { dir, _stub: stub }
     }
 
-    fn wl(&self) -> Option<std::path::PathBuf> {
+    fn wl(&self) -> Option<PathBuf> {
         let wl = self.dir.path().join("wl");
         wl.exists().then_some(wl)
     }
 }
 
 /// The pages of one screen, language, style and text size. `screen` None: Android's handheld view.
-fn check(card: &Card, screen: Option<&str>, lang: &str, (retro, font): (&str, &str), size: &str) -> Vec<String> {
-    let mut env = vec![("POCKETUI_LANG", lang), ("POCKETUI_RETRO", retro), ("POCKETUI_FONT", font), ("POCKETUI_TEXT_SIZE", size), ("POCKETUI_MOCK_NOW", FIXTURE_NOW)];
-    let suffix = match screen {
-        Some(s) => {
-            env.push(("POCKETUI_SNAPSHOT_SIZE", s));
-            ""
-        }
-        None => {
-            env.push(("POCKETUI_ANDROID_PROFILE", "1"));
-            ":device=odin2mini"
-        }
-    };
-    let what = format!("{} {lang} {font} {size}", screen.unwrap_or("android"));
-    let wl = card.wl();
-    let dir = tempfile::Builder::new().prefix("run-").tempdir_in(card.dir.path()).unwrap();
-    for name in ["data", "es_systems.cfg"] {
-        std::os::unix::fs::symlink(card.dir.path().join(name), dir.path().join(name)).unwrap();
-    }
+fn check(card: &Card, screen: Option<&str>, lang: &str, style: (&str, &str), size: &str) -> Vec<Fault> {
+    let combo = Page::of(screen, lang, style, size);
     // Each page with the selection on every row in turn (the room under the rows is the tallest explanation's, kept for
     // every row so the list doesn't move): the pause menu's Options, Speed, rumble, fan (Earlier states' three lines), a
     // core's options, every category of Settings. A state past the last row shows the last row again.
@@ -145,29 +249,37 @@ fn check(card: &Card, screen: Option<&str>, lang: &str, (retro, font): (&str, &s
     }
     let mut failures = Vec::new();
     for (page, states) in pages {
-        let mut tightest: Option<(i32, i32, String)> = None;
+        let mut tightest: Option<(i32, Page, String)> = None;
         let mut before: Option<Vec<Placed>> = None;
         for state in states {
-            let placed = paint(dir.path(), wl.as_deref(), &format!("{state}{suffix}"), &env);
+            let shown = combo.at(&state);
+            // A page that can't be read says nothing about the list's end: the next row is looked at.
+            let placed = match shown.paint(card, None) {
+                Ok(placed) => placed,
+                Err(e) => {
+                    failures.push(Fault::on(&shown, e));
+                    continue;
+                }
+            };
             // Past the last row (the same picture again, or no selection): the page is done.
             if before.as_ref() == Some(&placed) || !placed.iter().any(|(_, s)| s == "‹nav:focus›") {
                 break;
             }
             match under_list(&placed) {
-                Some(Err(bad)) => failures.push(format!("{what} {state}: {bad}")),
+                Some(Err(bad)) => failures.push(Fault::on(&shown, bad)),
                 Some(Ok((bottom, row, next, name))) => {
                     let gap = next - bottom - row;
                     if tightest.as_ref().is_none_or(|t| gap < t.0) {
-                        tightest = Some((gap, row, format!("{state}: {} px between the last row (ends at {bottom}) and \"{name}\" at {next}, a row is {row}", next - bottom)));
+                        tightest = Some((gap, shown, format!("{state}: {} px between the last row (ends at {bottom}) and \"{name}\" at {next}, a row is {row}", next - bottom)));
                     }
                 }
                 None => {}
             }
             before = Some(placed);
         }
-        if let Some((gap, _, how)) = tightest {
+        if let Some((gap, shown, how)) = tightest {
             if gap >= MARGIN {
-                failures.push(format!("{what} {page}: room for another row under the list on every row; at its closest {how}"));
+                failures.push(Fault { begins: format!("{} {page}", combo.what), page: shown, words: format!("room for another row under the list on every row; at its closest {how}") });
             }
         }
     }
@@ -178,18 +290,8 @@ fn check(card: &Card, screen: Option<&str>, lang: &str, (retro, font): (&str, &s
 /// at least, flatter than the old bar (since 18.11.2026: 62 px, keys of 44, 10 over the edge, where it was 90, 60 and 30), and nothing runs into it: no
 /// row, no focus mark, no string but its own keys and words. `screen` None: Android's handheld view (no canvas size to
 /// check the gap against there, only the overlaps).
-fn check_hint_bar(card: &Card, screen: Option<&str>, lang: &str, (retro, font): (&str, &str), size: &str) -> Vec<String> {
-    let mut env = vec![("POCKETUI_LANG", lang), ("POCKETUI_RETRO", retro), ("POCKETUI_FONT", font), ("POCKETUI_TEXT_SIZE", size), ("POCKETUI_MOCK_NOW", FIXTURE_NOW)];
-    let suffix = match screen {
-        Some(s) => {
-            env.push(("POCKETUI_SNAPSHOT_SIZE", s));
-            ""
-        }
-        None => {
-            env.push(("POCKETUI_ANDROID_PROFILE", "1"));
-            ":device=odin2mini"
-        }
-    };
+fn check_hint_bar(card: &Card, screen: Option<&str>, lang: &str, style: (&str, &str), size: &str) -> Vec<Fault> {
+    let combo = Page::of(screen, lang, style, size);
     // The canvas the page is laid out on (640x480 and 720x720 at their double, `scaled_layout`).
     let canvas_h = screen.map(|s| {
         let (w, h) = s.split_once('x').map(|(w, h)| (w.parse().unwrap(), h.parse().unwrap())).unwrap();
@@ -203,31 +305,32 @@ fn check_hint_bar(card: &Card, screen: Option<&str>, lang: &str, (retro, font): 
     // On the page's canvas: under 960 lines (the Brick's 768) the bar keeps 960's share (`kit::chrome`).
     let bar_h = pocket_ui::kit::hint_h(canvas_h.unwrap_or(1080));
     pocket_ui::type_scale::set(pocket_ui::type_scale::TextSize::Normal);
-    let what = format!("{} {lang} {font} {size}", screen.unwrap_or("android"));
-    let wl = card.wl();
-    let dir = tempfile::Builder::new().prefix("bar-").tempdir_in(card.dir.path()).unwrap();
-    for name in ["data", "es_systems.cfg"] {
-        std::os::unix::fs::symlink(card.dir.path().join(name), dir.path().join(name)).unwrap();
-    }
     let mut states: Vec<String> = ["home", "shelf:snes:shelf:games:0", "shelf:snes:cabinet:games:0", "info:split:gb:link", "options:0", "extras:2", "emulator"].iter().map(|s| s.to_string()).collect();
     states.extend((0..groups()).map(|g| format!("settings:{g}:0")));
     let mut failures = Vec::new();
     for state in states {
-        let placed = paint(dir.path(), wl.as_deref(), &format!("{state}{suffix}"), &env);
+        let shown = combo.at(&state);
+        let placed = match shown.paint(card, None) {
+            Ok(placed) => placed,
+            Err(e) => {
+                failures.push(Fault::on(&shown, e));
+                continue;
+            }
+        };
         let Some(bar) = placed.iter().find(|(_, s)| s.starts_with("‹hints")).map(|(r, _)| *r) else {
-            failures.push(format!("{what} {state}: no hint bar"));
+            failures.push(Fault::on(&shown, "no hint bar".into()));
             continue;
         };
         if let Some(ch) = canvas_h {
             let gap = pocket_ui::kit::chrome(pocket_ui::kit::HINT_GAP, ch);
             if ch - bar.3 != gap {
-                failures.push(format!("{what} {state}: the hint bar ends {} px over the bottom edge, not {gap}", ch - bar.3));
+                failures.push(Fault::on(&shown, format!("the hint bar ends {} px over the bottom edge, not {gap}", ch - bar.3)));
             }
         }
         // At least `hint_h` at the text size, and flatter than the old bar (`kit::PILL`) on every panel; wide panels scale
         // the page and its bar with it (`type_scale::wide_page`), so no exact height.
         if bar.3 - bar.1 < bar_h || bar.3 - bar.1 >= pocket_ui::kit::PILL {
-            failures.push(format!("{what} {state}: the hint bar is {} px high: under {bar_h} or not flatter than {}", bar.3 - bar.1, pocket_ui::kit::PILL));
+            failures.push(Fault::on(&shown, format!("the hint bar is {} px high: under {bar_h} or not flatter than {}", bar.3 - bar.1, pocket_ui::kit::PILL)));
         }
         let inside = |r: &(i32, i32, i32, i32)| r.0 >= bar.0 && r.2 <= bar.2 && r.1 >= bar.1 && r.3 <= bar.3;
         let meets = |r: &(i32, i32, i32, i32)| r.0 < bar.2 && r.2 > bar.0 && r.1 < bar.3 && r.3 > bar.1;
@@ -235,7 +338,7 @@ fn check_hint_bar(card: &Card, screen: Option<&str>, lang: &str, (retro, font): 
             let mark = s.starts_with('‹');
             let counts = s == "‹nav:row›" || s == "‹nav:focus›" || (!mark && !s.trim().is_empty() && r.3 > r.1);
             if counts && meets(r) && !inside(r) {
-                failures.push(format!("{what} {state}: \"{s}\" at {r:?} runs into the hint bar at {bar:?}"));
+                failures.push(Fault::on(&shown, format!("\"{s}\" at {r:?} runs into the hint bar at {bar:?}")));
             }
         }
     }
@@ -257,7 +360,7 @@ fn check_all(card: &Card, combos: Vec<(Option<&'static str>, &'static str, (&'st
     check_all_with(card, combos, check)
 }
 
-type Check = fn(&Card, Option<&str>, &str, (&str, &str), &str) -> Vec<String>;
+type Check = fn(&Card, Option<&str>, &str, (&str, &str), &str) -> Vec<Fault>;
 
 /// `check` (or another check of one combination) for every combination, four at a time.
 fn check_all_with(card: &Card, mut combos: Vec<(Option<&'static str>, &'static str, (&'static str, &'static str), &'static str)>, check: Check) {
@@ -274,7 +377,8 @@ fn check_all_with(card: &Card, mut combos: Vec<(Option<&'static str>, &'static s
             });
         }
     });
-    let failures = failures.into_inner().unwrap();
+    let failures: Vec<Fault> = failures.into_inner().unwrap();
+    let failures = with_pictures(failures.iter().map(|f| (&f.page, f.message())).collect(), Page::name, |page, png| page.paint(card, Some(png)).map(|_| ()));
     assert!(failures.is_empty(), "{} faults:\n{}", failures.len(), failures.join("\n"));
 }
 

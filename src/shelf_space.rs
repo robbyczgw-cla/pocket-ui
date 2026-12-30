@@ -7,7 +7,8 @@
 //! folder). A game the list doesn't know is in the crate: games copied onto the card later go into the crate, and the
 //! shelf keeps what the player put on it. A game gone from the card leaves a free place.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 
 const FILE: &str = "shelf_space.json";
@@ -24,6 +25,8 @@ pub enum Fill {
     Recent,
     /// The favourites, then the games played last, then by name.
     Favourites,
+    /// Favourites and recently played interleaved without duplicates, then by name.
+    Both,
     /// None: the shelf starts empty and the player takes games out of the crate one by one.
     Pick,
 }
@@ -64,12 +67,32 @@ impl ShelfSpace {
         self.index = self.shelf.iter().cloned().collect();
     }
 
-    pub fn save(&self, data_dir: &Path) {
+    /// Writes the shelf; the file is the old one, whole, when this fails.
+    pub fn save(&self, data_dir: &Path) -> io::Result<()> {
         let v = serde_json::json!({
             "limit": self.limit,
             "shelf": self.shelf.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
         });
-        let _ = crate::fsutil::write_atomic(&data_dir.join(FILE), v.to_string().as_bytes());
+        crate::fsutil::write_atomic(&data_dir.join(FILE), v.to_string().as_bytes())
+    }
+
+    /// The games that moved (`remap`: old path to new, for example when an Android folder goes from placeholders to its
+    /// real paths) keep their places on the shelf, saved in `data_dir`; a game twice after it stands once, at its first
+    /// place. True when something changed. When the write fails the shelf is as before.
+    pub fn remap_paths(&mut self, data_dir: &Path, remap: &HashMap<PathBuf, PathBuf>) -> io::Result<bool> {
+        let mut next = ShelfSpace { limit: self.limit, ..Default::default() };
+        for p in &self.shelf {
+            let p = remap.get(p).unwrap_or(p);
+            if next.index.insert(p.clone()) {
+                next.shelf.push(p.clone());
+            }
+        }
+        if next == *self {
+            return Ok(false);
+        }
+        next.save(data_dir)?;
+        *self = next;
+        Ok(true)
     }
 
     pub fn on(&self) -> bool {
@@ -158,19 +181,41 @@ impl ShelfSpace {
     }
 }
 
-/// The games in the order a `Fill` puts them on the shelf: `recent` (last played first), `favourites`, then `all` by
-/// name; each game once.
+/// The games in the order a `Fill` puts them on the shelf: `recent` (last played first), `favourites`, or both
+/// interleaved without duplicates, then `all` by name; each game once.
 pub fn order(fill: Fill, recent: &[PathBuf], favourites: &[PathBuf], all: &[PathBuf]) -> Vec<PathBuf> {
-    let firsts: [&[PathBuf]; 2] = match fill {
-        Fill::Recent => [recent, favourites],
-        Fill::Favourites => [favourites, recent],
-        Fill::Pick => return Vec::new(),
-    };
     // Each game once, by a set: `out.contains` against the whole list was quadratic, 178 s on a desktop for the R36S
     // card's 63,000 games (15–30 minutes of a still picture on the handheld).
     let mut seen: std::collections::HashSet<&PathBuf> = std::collections::HashSet::new();
     let mut out: Vec<PathBuf> = Vec::new();
-    for p in firsts.into_iter().flatten().chain(all) {
+    match fill {
+        Fill::Pick => return out,
+        Fill::Recent | Fill::Favourites => {
+            let firsts = if fill == Fill::Recent { [recent, favourites] } else { [favourites, recent] };
+            for p in firsts.into_iter().flatten() {
+                if seen.insert(p) {
+                    out.push(p.clone());
+                }
+            }
+        }
+        Fill::Both => {
+            let (mut favs, mut recs) = (favourites.iter(), recent.iter());
+            loop {
+                let a = favs.find(|p| seen.insert(p));
+                if let Some(p) = a {
+                    out.push(p.clone());
+                }
+                let b = recs.find(|p| seen.insert(p));
+                if let Some(p) = b {
+                    out.push(p.clone());
+                }
+                if a.is_none() && b.is_none() {
+                    break;
+                }
+            }
+        }
+    }
+    for p in all {
         if seen.insert(p) {
             out.push(p.clone());
         }
@@ -230,6 +275,33 @@ mod tests {
         assert_eq!(order(Fill::Recent, &[p("c")], &[p("d"), p("c")], &all), [p("c"), p("d"), p("a"), p("b")]);
         assert_eq!(order(Fill::Favourites, &[p("c")], &[p("d")], &all), [p("d"), p("c"), p("a"), p("b")]);
         assert!(order(Fill::Pick, &[p("c")], &[], &all).is_empty());
+    }
+
+    #[test]
+    fn fill_both_interleaves_favourites_and_recent_without_duplicates() {
+        let all = [p("a"), p("b"), p("f1"), p("f2"), p("f3"), p("r1"), p("r2")];
+        // Overlap (`f1` in both): skips duplicates while alternating so any shelf limit stays balanced.
+        let got = order(Fill::Both, &[p("f1"), p("r1"), p("r2"), p("f2")], &[p("f1"), p("f2"), p("f3")], &all);
+        assert_eq!(got, [p("f1"), p("r1"), p("f2"), p("r2"), p("f3"), p("a"), p("b")]);
+        assert_eq!(got.iter().collect::<HashSet<_>>().len(), got.len(), "no duplicates");
+
+        // Empty favourites or empty recents falls through cleanly to the other list, then `all`.
+        assert_eq!(order(Fill::Both, &[p("r2"), p("r1")], &[], &all), [p("r2"), p("r1"), p("a"), p("b"), p("f1"), p("f2"), p("f3")]);
+        assert_eq!(order(Fill::Both, &[], &[p("f2"), p("f1")], &all), [p("f2"), p("f1"), p("a"), p("b"), p("f3"), p("r1"), p("r2")]);
+        assert_eq!(order(Fill::Both, &[], &[], &all), all);
+    }
+
+    #[test]
+    fn ordering_fill_both_on_a_big_card_is_linear_not_quadratic() {
+        let all: Vec<PathBuf> = (0..60_000).map(|i| PathBuf::from(format!("/storage/roms/snes/Game {i:05} (USA).zip"))).collect();
+        let favourites: Vec<PathBuf> = all.iter().rev().take(300).cloned().collect();
+        let recent: Vec<PathBuf> = all.iter().take(200).cloned().collect();
+        let t = thread_cpu();
+        let out = order(Fill::Both, &recent, &favourites, &all);
+        let took = thread_cpu() - t;
+        assert_eq!(out.len(), all.len(), "each game once");
+        assert_eq!((&out[0], &out[1], &out[2], &out[3]), (&favourites[0], &recent[0], &favourites[1], &recent[1]));
+        assert!(took < std::time::Duration::from_millis(1500), "ordering 60,000 games with Fill::Both took {took:?} of CPU");
     }
 
     fn thread_cpu() -> std::time::Duration {
@@ -320,7 +392,7 @@ mod tests {
         let d = crate::testutil::TestDir::new("shelf-space-faults");
         let mut s = ShelfSpace::default();
         s.switch_on(10, [p("a"), p("b")]);
-        s.save(&d);
+        s.save(&d).unwrap();
         let seed = std::fs::read(d.join(FILE)).unwrap();
         for (label, bytes) in crate::file_faults::faults(&seed) {
             let _ = std::fs::remove_file(d.join(FILE));
@@ -340,9 +412,42 @@ mod tests {
         let d = crate::testutil::TestDir::new("shelf-space");
         let mut s = ShelfSpace::default();
         s.switch_on(20, [p("a")]);
-        s.save(&d);
+        s.save(&d).unwrap();
         assert_eq!(ShelfSpace::load(&d), s);
         std::fs::write(d.join(FILE), b"{oops").unwrap();
         assert_eq!(ShelfSpace::load(&d), ShelfSpace::default());
+    }
+
+    /// A folder whose games get new paths: each keeps its place on the shelf and the limit stays, also after a restart.
+    #[test]
+    fn games_that_moved_keep_their_places_on_the_shelf() {
+        let d = crate::testutil::TestDir::new("shelf-space-moved");
+        let mut s = ShelfSpace::default();
+        s.switch_on(5, [p("old/a"), p("other/b"), p("old/c"), p("new/a")]);
+        s.save(&d).unwrap();
+        let remap = HashMap::from([(p("old/a"), p("new/a")), (p("old/c"), p("new/c")), (p("old/x"), p("new/x"))]);
+        assert!(s.remap_paths(&d, &remap).unwrap());
+        assert_eq!(s.shelf, [p("new/a"), p("other/b"), p("new/c")]);
+        assert!(s.on_shelf(&p("new/c")) && !s.on_shelf(&p("old/c")));
+        assert_eq!(s.free(), 2);
+        assert_eq!(ShelfSpace::load(&d), s);
+        assert!(!s.remap_paths(&d, &remap).unwrap(), "nothing left to move");
+    }
+
+    /// The card is full or read-only: the caller hears it, and the shelf in memory and on the card are the old ones.
+    #[test]
+    fn a_refused_write_is_told_and_changes_nothing() {
+        let d = crate::testutil::TestDir::new("shelf-space-refused");
+        let mut s = ShelfSpace::default();
+        s.switch_on(5, [p("old/a")]);
+        s.save(&d).unwrap();
+        let before = s.clone();
+        // A file where the data folder should be: nothing can be written there.
+        let refused = d.join(FILE);
+        assert!(s.save(&refused).is_err());
+        assert!(s.remap_paths(&refused, &HashMap::from([(p("old/a"), p("new/a"))])).is_err());
+        assert_eq!(s, before);
+        assert!(s.on_shelf(&p("old/a")));
+        assert_eq!(ShelfSpace::load(&d), before);
     }
 }

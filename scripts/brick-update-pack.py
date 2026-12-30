@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Prepare a small app tar and immutable asset packages. Never uploads or signs anything."""
+"""Prepare a small app tar and immutable asset packages. Never uploads or signs anything.
+
+Every package names GitHub only. --site-mirror (emergency only) also names the website copy as a mirror; the addresses are
+inside the app archive, so going back to GitHub only needs a new archive and a new list."""
 import argparse
 import gzip
 import hashlib
@@ -84,7 +87,7 @@ def optional_cheats(app, release, channel, optional=None):
     return info
 
 
-def prepare(app, release, channel, github, version, optional=None, platform='brick', mirror=None):
+def prepare(app, release, channel, github, version, optional=None, platform='brick', mirror=None, site_mirror=False):
     if app.resolve() in release.resolve().parents or app.resolve() in channel.resolve().parents:
         raise ValueError('output must be outside the input app')
     paths = sorted(app.rglob('*'))
@@ -93,6 +96,7 @@ def prepare(app, release, channel, github, version, optional=None, platform='bri
     release.mkdir(parents=True, exist_ok=True)
     (channel / 'assets').mkdir(parents=True, exist_ok=True)
     cheats = optional_cheats(app, release, channel, optional)
+    website = f'https://pocketui.xyz/updates/{mirror or ("darkos-test" if platform == "darkos" else "brick")}/assets'
     assets, regular = [], []
     for path in paths:
         relative = path.relative_to(app)
@@ -117,7 +121,7 @@ def prepare(app, release, channel, github, version, optional=None, platform='bri
             shutil.copyfile(target, channel / 'assets' / name)
             assets.append({'path': str(relative), 'size': path.stat().st_size, 'sha256': sha(path),
                            'package': {'version': version, 'url': f'{github}/{name}',
-                                       'mirrors': [f'https://pocketui.xyz/updates/{mirror or ("darkos-test" if platform == "darkos" else "brick")}/assets/{name}'], 'size': target.stat().st_size, 'sha256': digest}})
+                                       'mirrors': [f'{website}/{name}'] if site_mirror else [], 'size': target.stat().st_size, 'sha256': digest}})
         else:
             if relative.as_posix() == 'asset-packages.json':
                 raise ValueError('input already contains asset-packages.json')
@@ -143,6 +147,7 @@ if __name__ == '__main__':
     p.add_argument('github')
     p.add_argument('version')
     p.add_argument('--optional', type=Path)
-    p.add_argument('--mirror-channel', help='the website folder under updates/ that mirrors the packages (default: brick, darkos-test for darkos)')
+    p.add_argument('--site-mirror', action='store_true', help='emergency only: also name the website copy of every package as its mirror')
+    p.add_argument('--mirror-channel', help='with --site-mirror: the website folder under updates/ (default: brick, darkos-test for darkos)')
     a = p.parse_args()
-    prepare(a.app, a.release, a.channel, a.github.rstrip('/'), a.version, a.optional, a.platform, a.mirror_channel)
+    prepare(a.app, a.release, a.channel, a.github.rstrip('/'), a.version, a.optional, a.platform, a.mirror_channel, a.site_mirror)

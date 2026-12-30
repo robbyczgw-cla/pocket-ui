@@ -1783,3 +1783,26 @@ fn android_and_linux_v2_conflict_survives_mixed_version_refusals_and_resolves_cl
     assert_eq!(linux.read("gba/Metroid.srm").as_deref(), Some(&b"linux-branch"[..]));
     assert!(android.store.copies("GBA/Metroid Fusion.srm").is_empty());
 }
+
+/// A game that plays, or an import that isn't done with it, has its save for itself: nothing comes in and nothing is put aside,
+/// and the next sync brings it.
+#[test]
+fn a_save_from_another_pocket_waits_for_the_games_lock() {
+    use crate::moments::tests::locks::waits;
+    let (a, b) = (Pocket::android("lock-a"), Pocket::android("lock-b"));
+    for p in [&a, &b] {
+        p.write("gba/Golden Sun.gba", b"rom of golden sun");
+    }
+    paired(&a, &b);
+    a.write("gba/Golden Sun.srm", b"played on a");
+    let key = std::fs::read_dir(b.dir_saves()).ok().and_then(|mut d| d.next()).map(|e| e.unwrap().path());
+    let at = key.unwrap_or_else(|| b.store.layout.file("gba/Golden Sun.srm").unwrap().parent().unwrap().to_path_buf());
+    let files = b.dir_saves().parent().unwrap().to_path_buf();
+    let base = files.join("states").join(at.file_name().unwrap()).join("Golden Sun");
+    // The other Pocket brings it, then this one fetches it.
+    waits("Pocket Sync", &files, &base, &[&files.join("saves"), &files.join("sync-backups")], &mut || {
+        let _ = a.sync(&b);
+        let _ = b.sync(&a);
+        b.read("gba/Golden Sun.srm").as_deref() == Some(b"played on a")
+    });
+}

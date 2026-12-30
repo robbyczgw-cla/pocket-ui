@@ -14,12 +14,17 @@
 //!   logs give way first, the newest lines stay.
 //! - **Missing data** is said in words ("No game has been started on this phone yet."), never left blank.
 
-use crate::report_redact::{GameName, Redactor};
+use crate::report_redact::{own_version_shape, GameName, Redactor};
 
 /// The whole report, at most: under GitHub's 65,536 characters for an issue.
 pub const MOST_BYTES: usize = 60_000;
 /// A log line is cut here (a stack trace line or a dumped list can be very long).
 const LINE_BYTES: usize = 400;
+/// Markers emitted by `ReportSupport.log` on Android 11+ around `ApplicationExitInfo` summaries and ANR traces.
+const EXITS_BEGIN: &str = "--- pocket-ui:exits ---";
+const EXITS_END: &str = "--- pocket-ui:exits-end ---";
+/// Fixed byte budget for `== Recent exits ==` so exit traces stay compact and never crowd out log sections.
+const EXITS_BUDGET: usize = 8_000;
 
 // ---- what the player sees ------------------------------------------------------------------------------------
 
@@ -72,6 +77,10 @@ fn or_unknown(v: &str) -> &str {
     if v.is_empty() { "unknown" } else { v }
 }
 
+fn is_known_system_id(id: &str) -> bool {
+    crate::systems::SYSTEMS.iter().any(|sys| sys.id.eq_ignore_ascii_case(id))
+}
+
 /// The report: cleaned, in order, at most [`MOST_BYTES`].
 pub fn build(facts: &Facts, games: &[GameName]) -> String {
     let redactor = Redactor::new(Vec::new(), games);
@@ -83,7 +92,9 @@ pub fn build(facts: &Facts, games: &[GameName]) -> String {
     head.push_str(&format!("{LEFT_OUT}\n\n"));
 
     head.push_str("== App ==\n");
-    head.push_str(&format!("pocket-ui {} (build {})\n", or_unknown(d("app")), or_unknown(d("build"))));
+    let app = format!("pocket-ui {} (build {})", or_unknown(d("app")), or_unknown(d("build")));
+    head.push_str(&app);
+    head.push('\n');
     head.push_str(&format!("Package: {}\nUpdate channel: {}\n", or_unknown(d("package")), or_unknown(d("channel"))));
     for (k, v) in &facts.settings {
         head.push_str(&format!("{k}: {v}\n"));
@@ -97,39 +108,78 @@ pub fn build(facts: &Facts, games: &[GameName]) -> String {
     head.push_str(&format!("Game controllers: {}\n", if d("gamepads").is_empty() { "none connected" } else { d("gamepads") }));
     head.push_str(&format!("Battery saver: {}\nFree space for the app: {}\n", or_unknown(d("batterysaver")), or_unknown(d("free"))));
 
-    head.push_str("\n== Games and cores ==\n");
+    // The app's own version, as Android has it from the package: a test build's four numbers are no address in this one line.
+    let own = own_version_shape(d("app")) && !d("build").is_empty() && d("build").bytes().all(|b| b.is_ascii_digit());
+    let mut out = redactor.clean_phone_around(&head, if own { std::slice::from_ref(&app) } else { &[] });
+
+    out.push_str("\n== Games and cores ==\n");
     if facts.systems.is_empty() {
-        head.push_str("No games were found yet: no folder is chosen, or it holds no games.\n");
+        out.push_str("No games were found yet: no folder is chosen, or it holds no games.\n");
     }
     for s in &facts.systems {
-        head.push_str(&format!("{}: {} game{}, {}\n", s.system, s.games, if s.games == 1 { "" } else { "s" }, s.core));
+        // Known system ids in `Games and cores` stay readable even if another system holds a game with the same word,
+        // while core/error text and unknown system strings still go through the Redactor.
+        let sys = if is_known_system_id(&s.system) {
+            s.system.clone()
+        } else {
+            redactor.clean_phone(&s.system)
+        };
+        let core = redactor.clean_phone(&s.core);
+        out.push_str(&format!("{sys}: {} game{}, {core}\n", s.games, if s.games == 1 { "" } else { "s" }));
     }
     if facts.downloads.is_empty() && !facts.downloads_unknown {
-        head.push_str("No optional cores chosen for download.\n");
+        out.push_str("No optional cores chosen for download.\n");
     }
     for (core, installed) in &facts.downloads {
-        head.push_str(&format!("Optional core {core}: {}\n", if *installed { "installed" } else { "chosen, not installed" }));
+        let line = format!("Optional core {core}: {}\n", if *installed { "installed" } else { "chosen, not installed" });
+        out.push_str(&redactor.clean_phone(&line));
     }
 
-    let (ui_lines, player_lines, earlier_lines) = split_log(&facts.log);
+    let (ui_lines, player_lines, earlier_lines, exit_lines) = split_log(&facts.log);
     let (ui_lines, player_lines, earlier_lines) = (collapse(&ui_lines), collapse(&player_lines), collapse(&earlier_lines));
-    head.push_str("\n== Sound ==\n");
+    out.push_str("\n== Sound ==\n");
     let audio: Vec<&str> = player_lines.iter().chain(earlier_lines.iter()).chain(ui_lines.iter()).map(String::as_str).filter(|l| l.contains("player audio:")).collect();
     match audio.last() {
         Some(last) => {
-            head.push_str(&format!("The player's last audio line (frames, underruns, queue, dropped frames, resampler, AAudio xruns), {} such lines in the log:\n", audio.len()));
-            head.push_str(&clip(last));
-            head.push('\n');
+            out.push_str(&format!("The player's last audio line (frames, underruns, queue, dropped frames, resampler, AAudio xruns), {} such lines in the log:\n", audio.len()));
+            out.push_str(&clip(&redactor.clean_phone(last)));
+            out.push('\n');
         }
-        None if facts.log.trim().is_empty() => head.push_str("No sound counters: the log is empty.\n"),
-        None => head.push_str("No sound counters yet: no game has played sound since Android last cleared the log.\n"),
+        None if facts.log.trim().is_empty() => out.push_str("No sound counters: the log is empty.\n"),
+        None => out.push_str("No sound counters yet: no game has played sound since Android last cleared the log.\n"),
     }
-    let head = redactor.clean_phone(&head);
+
+    if let Some(exit_lines) = exit_lines {
+        out.push_str("\n== Recent exits ==\n");
+        if exit_lines.is_empty() {
+            out.push_str("No lines.\n");
+        } else {
+            // Redact the full exit block before clipping or budgeting so names, paths and tokens spanning a cut
+            // boundary are completely replaced first.
+            let cleaned = redactor.clean_phone(&exit_lines.join("\n"));
+            let cleaned_lines: Vec<&str> = cleaned.lines().collect();
+            let budget = EXITS_BUDGET.min(MOST_BYTES.saturating_sub(out.len() + 2_000));
+            let mut used = 0;
+            let mut kept = 0;
+            for line in &cleaned_lines {
+                let line = clip(line);
+                if used + line.len() + 1 > budget {
+                    break;
+                }
+                used += line.len() + 1;
+                kept += 1;
+                out.push_str(&line);
+                out.push('\n');
+            }
+            if kept < cleaned_lines.len() {
+                out.push_str(&format!("(the last {} of {} lines)\n", kept, cleaned_lines.len()));
+            }
+        }
+    }
 
     // The logs share what is left, the newest lines of each; the player's get the most.
-    let room = MOST_BYTES.saturating_sub(head.len() + 400);
+    let room = MOST_BYTES.saturating_sub(out.len() + 400);
     let sections = [("pocket-ui", &ui_lines, room * 3 / 10), ("player", &player_lines, room * 5 / 10), ("earlier runs of either", &earlier_lines, room * 2 / 10)];
-    let mut out = head;
     for (name, lines, budget) in sections {
         out.push_str(&format!("\n== Log: {name} ==\n"));
         if lines.is_empty() {
@@ -139,7 +189,7 @@ pub fn build(facts: &Facts, games: &[GameName]) -> String {
         let mut chosen: Vec<String> = Vec::new();
         let mut used = 0;
         for line in lines.iter().rev() {
-            let line = redactor.clean_phone(&clip(line));
+            let line = clip(&redactor.clean_phone(line));
             if used + line.len() + 1 > budget {
                 break;
             }
@@ -205,16 +255,39 @@ fn floor_boundary(s: &str, at: usize) -> usize {
     i
 }
 
-/// The log by process: pocket-ui's, the player's, and other lines of ours (earlier runs). logcat's `threadtime` lines
-/// read `date time pid tid level tag: message`; the first line of `log` names the two process ids.
-fn split_log(log: &str) -> (Vec<&str>, Vec<&str>, Vec<&str>) {
+/// The log by process: pocket-ui's, the player's, other lines of ours (earlier runs), and optional Android 11+
+/// historical process exits between `EXITS_BEGIN` and `EXITS_END`. logcat's `threadtime` lines read
+/// `date time pid tid level tag: message`; the first line of `log` names the two process ids.
+fn split_log(log: &str) -> (Vec<&str>, Vec<&str>, Vec<&str>, Option<Vec<&str>>) {
     let mut lines = log.lines();
     let first = lines.next().unwrap_or("");
-    let pid = |key: &str| first.split_whitespace().find_map(|w| w.strip_prefix(key).and_then(|r| r.strip_prefix('='))).map(str::to_string);
-    let (main, player) = (pid("main"), pid("player"));
+    let mut exits: Option<Vec<&str>> = None;
+    let mut in_exits = false;
+    let (main, player) = if first.trim() == EXITS_BEGIN {
+        in_exits = true;
+        exits = Some(Vec::new());
+        (None, None)
+    } else {
+        let pid = |key: &str| first.split_whitespace().find_map(|w| w.strip_prefix(key).and_then(|r| r.strip_prefix('='))).map(str::to_string);
+        (pid("main"), pid("player"))
+    };
     let (mut ui, mut pl, mut earlier) = (Vec::new(), Vec::new(), Vec::new());
     for l in lines {
-        if l.trim().is_empty() {
+        let trimmed = l.trim();
+        if trimmed == EXITS_BEGIN {
+            in_exits = true;
+            exits.get_or_insert_with(Vec::new);
+            continue;
+        }
+        if trimmed == EXITS_END {
+            in_exits = false;
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if in_exits {
+            exits.get_or_insert_with(Vec::new).push(l);
             continue;
         }
         let p = l.split_whitespace().nth(2);
@@ -224,7 +297,7 @@ fn split_log(log: &str) -> (Vec<&str>, Vec<&str>, Vec<&str>) {
             _ => earlier.push(l),
         }
     }
-    (ui, pl, earlier)
+    (ui, pl, earlier, exits)
 }
 
 #[cfg(test)]
@@ -374,6 +447,25 @@ mod tests {
         assert!(!r.contains("Alex's Pocket") && !r.contains("owner"), "{r}");
     }
 
+    /// The app's version stays in its own line, a test build's four numbers too. The log is no place of ours, and an address in the
+    /// version's place is an address.
+    #[test]
+    fn the_apps_own_version_stays_and_the_same_numbers_in_the_log_go() {
+        let own = |app: &str| {
+            let mut f = facts();
+            f.device = f.device.lines().map(|l| if l.starts_with("app=") { format!("app={app}") } else if l.starts_with("build=") { "build=1234".into() } else { l.to_string() }).collect::<Vec<_>>().join("\n");
+            f.log = format!("main=100 player=200\n{}\n", log_line(100, 'I', "PocketMvp", &format!("pocket-ui {app} (build 1234) peer192.0.2.44")));
+            build(&f, &[])
+        };
+        for app in ["1.0.2", "1.1.0-android.1", "1.1.0.1", "1.1.0.1-android.1"] {
+            let r = own(app);
+            assert!(r.lines().any(|l| l == format!("pocket-ui {app} (build 1234)")), "{app}: {r}");
+            assert!(r.contains("peer[ip]"), "{r}");
+            assert_eq!(r.matches(app).count(), if app.matches('.').count() == 2 || app == "1.1.0-android.1" { 2 } else { 1 }, "{app}: {r}");
+        }
+        assert!(own("192.0.2.45").lines().any(|l| l == "pocket-ui [ip] (build 1234)"));
+    }
+
     /// A very long log still gives a report that pastes into an issue: under the limit, newest lines kept, said so.
     #[test]
     fn a_huge_log_is_cut_to_the_limit_and_keeps_the_newest_lines() {
@@ -423,6 +515,164 @@ mod tests {
             for text in [ROW, ABOUT, WRITING, SHARED, COPIED, NO_SHARE, NO_COPY, FAILED, LEFT_OUT, "Share the report", "Copy the report"] {
                 assert!(table.lines().any(|l| l.split('\t').next() == Some(text) && l.split('\t').nth(1).is_some_and(|t| !t.trim().is_empty())), "{lang}: no line for {text:?}");
             }
+        }
+    }
+
+    /// Android 11+ historical process exits (especially ANR with a main-thread trace) appear in their own section,
+    /// run through the Redactor, stay within a fixed budget, and never leak into earlier logcat lines; logs without
+    /// the exits block remain backward compatible.
+    #[test]
+    fn recent_exits_show_anr_trace_redacted_and_within_budget() {
+        let games = vec![
+            GameName { system: "neogeo".into(), name: "neogeo".into(), path: PathBuf::from("neogeo/neogeo.zip") },
+            GameName { system: "snes".into(), name: "Chrono Trigger".into(), path: PathBuf::from("snes/Chrono Trigger (USA).sfc") },
+        ];
+        // Backward compatibility: without an exits marker, no Recent exits section is emitted.
+        let plain = build(&facts(), &games);
+        assert!(!plain.contains("== Recent exits =="), "{plain}");
+
+        let mut f = facts();
+        f.systems.push(SystemLine { system: "neogeo".into(), games: 152, core: "FBNeo".into() });
+        f.log.push_str("--- pocket-ui:exits ---\n");
+        f.log.push_str(&fill(
+            "2026-12-28 19:42:11 UTC  :handheld (pid 28419)  ANR (status 0): Input dispatching timed out from {ip} {token} opening /storage/emulated/0/Alex Games/snes/Chrono Trigger (USA).sfc\n",
+        ));
+        f.log.push_str("  \"main\" prio=5 tid=1 Blocked\n");
+        f.log.push_str("    at xyz.pocketui.app.HandheldActivity.load(HandheldActivity.java:142)\n");
+        f.log.push_str(&fill("    - waiting on {home}/roms/snes/Chrono Trigger (USA).sfc ({mail}, {secret})\n"));
+        f.log.push_str("2026-12-28 19:40:00 UTC  :player (pid 28300)  USER_REQUESTED (status 0)\n");
+        f.log.push_str("--- pocket-ui:exits-end ---\n");
+
+        let r = build(&f, &games);
+        assert!(r.len() <= MOST_BYTES);
+        for want in [
+            "neogeo: 152 games, FBNeo",
+            "== Recent exits ==",
+            "2026-12-28 19:42:11 UTC  :handheld (pid 28419)  ANR (status 0):",
+            "\"main\" prio=5 tid=1 Blocked",
+            "at xyz.pocketui.app.HandheldActivity.load(HandheldActivity.java:142)",
+            "2026-12-28 19:40:00 UTC  :player (pid 28300)  USER_REQUESTED (status 0)",
+        ] {
+            assert!(r.contains(want), "missing {want:?} in\n{r}");
+        }
+        // Exit lines stay in Recent exits and do not spill into earlier logcat lines.
+        let earlier = r.split("== Log: earlier runs of either ==").nth(1).unwrap();
+        assert!(!earlier.contains("HandheldActivity.load") && !earlier.contains("USER_REQUESTED"), "{earlier}");
+        // Every private value in exit descriptions and ANR traces is redacted.
+        for private in ["Chrono Trigger", "Chrono", "Alex Games", "192.0.2.44", "Zx81RaToken", "jdoe", "alex@", "hunter2"] {
+            assert!(!r.contains(private), "{private:?} leaked into report:\n{r}");
+        }
+        for marker in ["/storage/emulated/0/[removed]", "[ip]", "token=[removed]", "/home/[user]", "[email]", "password=[removed]"] {
+            assert!(r.contains(marker), "missing {marker:?} in\n{r}");
+        }
+
+        // An empty exits block on Android 11+ says so in words (never blank).
+        let mut empty = facts();
+        empty.log.push_str("--- pocket-ui:exits ---\n--- pocket-ui:exits-end ---\n");
+        let r_empty = build(&empty, &games);
+        assert!(r_empty.contains("== Recent exits ==\nNo lines.\n"), "{r_empty}");
+
+        // A huge exit block is capped to its own budget so it cannot crowd out the log sections.
+        let mut huge = facts();
+        huge.log.push_str("--- pocket-ui:exits ---\n");
+        for i in 0..200 {
+            huge.log.push_str(&format!("  at xyz.pocketui.app.Frame{i}.run(Frame.java:{i}) {}\n", "z".repeat(120)));
+        }
+        huge.log.push_str("--- pocket-ui:exits-end ---\n");
+        let r_huge = build(&huge, &games);
+        assert!(r_huge.len() <= MOST_BYTES);
+        assert!(r_huge.contains("(the last ") && r_huge.contains(" of 200 lines)"), "{r_huge}");
+        assert!(r_huge.contains("library: 4 games from SAF") && r_huge.contains("player audio: frames=48000"), "logs kept:\n{r_huge}");
+    }
+
+    /// A BIOS file named after its own system (`neogeo/neogeo.zip`) must keep `neogeo` readable in `Games and cores`
+    /// and logs, while real games on other systems whose titles match another system's name (`Moonlight`, `Genesis`,
+    /// `Saturn`) still redact completely across logs, ANR exits and core text.
+    #[test]
+    fn games_named_after_other_systems_still_redact_while_system_ids_stay_readable() {
+        let games = vec![
+            GameName { system: "neogeo".into(), name: "neogeo".into(), path: PathBuf::from("neogeo/neogeo.zip") },
+            GameName { system: "snes".into(), name: "Moonlight".into(), path: PathBuf::from("snes/Moonlight.sfc") },
+            GameName { system: "nes".into(), name: "Genesis".into(), path: PathBuf::from("nes/Genesis.nes") },
+            GameName { system: "psx".into(), name: "Saturn".into(), path: PathBuf::from("psx/Saturn.bin") },
+        ];
+        let mut f = facts();
+        f.systems.push(SystemLine { system: "neogeo".into(), games: 152, core: "FBNeo".into() });
+        f.systems.push(SystemLine {
+            system: "moonlight".into(),
+            games: 2,
+            core: "Moonlight error on /storage/emulated/0/Alex Games/snes/Moonlight.sfc".into(),
+        });
+        f.log.push_str(&log_line(100, 'I', "PocketMvp", "launch Moonlight on snes; also Genesis and Saturn"));
+        f.log.push('\n');
+        f.log.push_str("--- pocket-ui:exits ---\n");
+        f.log.push_str("2026-12-28 22:10:00 UTC  :handheld (pid 1234)  ANR (status 0): stuck loading Moonlight on neogeo core\n");
+        f.log.push_str("--- pocket-ui:exits-end ---\n");
+
+        let r = build(&f, &games);
+        assert!(r.contains("neogeo: 152 games, FBNeo"), "neogeo system line redacted:\n{r}");
+        assert!(r.contains("moonlight: 2 games, "), "moonlight system id redacted:\n{r}");
+        assert!(r.contains("on neogeo core"), "neogeo in ANR line redacted:\n{r}");
+        assert!(r.contains(&crate::report_redact::game_code("snes", "Moonlight")), "Moonlight not replaced with game code:\n{r}");
+        assert!(r.contains(&crate::report_redact::game_code("nes", "Genesis")), "Genesis not replaced with game code:\n{r}");
+        assert!(r.contains(&crate::report_redact::game_code("psx", "Saturn")), "Saturn not replaced with game code:\n{r}");
+        for leaked in ["Moonlight", "Genesis", "Saturn", "Alex Games"] {
+            assert!(!r.contains(leaked), "{leaked:?} leaked into report:\n{r}");
+        }
+    }
+
+    /// Exit/ANR traces and log lines are redacted in full before any line-length or budget truncation, so a game name
+    /// straddling the cut boundary becomes its `[game ...]` code first and never leaves a partial prefix behind.
+    #[test]
+    fn exit_trace_is_redacted_before_line_and_budget_truncation() {
+        let games = vec![
+            GameName { system: "gba".into(), name: "Metroid Fusion Deluxe Edition".into(), path: PathBuf::from("gba/Metroid Fusion Deluxe Edition.gba") },
+            GameName { system: "snes".into(), name: "Chrono Trigger".into(), path: PathBuf::from("snes/Chrono Trigger (USA).sfc") },
+        ];
+        let mut f = facts();
+        // Straddling LINE_BYTES (400): raw line is 407 bytes; after redacting the 29-byte name to a 19-byte code it
+        // fits within 400 bytes intact.
+        let prefix_a = format!("  at xyz.pocketui.app.Loader.open(Loader.java:99) {} ", "a".repeat(327));
+        assert_eq!(prefix_a.len(), 378);
+        // Straddling LINE_BYTES (400) even after replacement: raw starts at byte 394, so clipping first would leak "Chrono".
+        let prefix_b = format!("  at xyz.pocketui.app.Loader.load(Loader.java:100) {} ", "b".repeat(342));
+        assert_eq!(prefix_b.len(), 394);
+        // Same boundary in a regular logcat line.
+        let log_prefix = format!("pad {} ", "c".repeat(349));
+
+        f.log.push_str(&log_line(100, 'I', "PocketMvp", &format!("{log_prefix}Chrono Trigger")));
+        f.log.push('\n');
+        f.log.push_str("--- pocket-ui:exits ---\n");
+        f.log.push_str(&format!("{prefix_a}Metroid Fusion Deluxe Edition\n"));
+        f.log.push_str(&format!("{prefix_b}Chrono Trigger\n"));
+        f.log.push_str("--- pocket-ui:exits-end ---\n");
+
+        let r = build(&f, &games);
+        assert!(r.contains("== Recent exits =="), "{r}");
+        assert!(
+            r.contains(&crate::report_redact::game_code("gba", "Metroid Fusion Deluxe Edition")),
+            "expected full game code after pre-clip redaction:\n{r}"
+        );
+        for leaked in ["Metroid", "Fusion", "Deluxe", "Chrono", "Chron", "Trigger"] {
+            assert!(!r.contains(leaked), "truncated game prefix {leaked:?} leaked into report:\n{r}");
+        }
+
+        // Near the EXITS_BUDGET (8,000 byte) boundary: a line with a real game name right at the budget edge either
+        // lands fully redacted or is omitted whole, never leaving a partial name behind.
+        let mut f_budget = facts();
+        f_budget.log.push_str("--- pocket-ui:exits ---\n");
+        for i in 0..80 {
+            f_budget.log.push_str(&format!("  at xyz.pocketui.app.Frame{i:02}.run(Frame.java:{i:02}) {}\n", "z".repeat(48)));
+        }
+        f_budget.log.push_str("  - waiting on Metroid Fusion Deluxe Edition while saving Chrono Trigger\n");
+        for i in 80..120 {
+            f_budget.log.push_str(&format!("  at xyz.pocketui.app.Frame{i:03}.run(Frame.java:{i:03}) {}\n", "z".repeat(48)));
+        }
+        f_budget.log.push_str("--- pocket-ui:exits-end ---\n");
+        let r_budget = build(&f_budget, &games);
+        assert!(r_budget.len() <= MOST_BYTES);
+        for leaked in ["Metroid", "Fusion", "Deluxe", "Chrono", "Chron", "Trigger"] {
+            assert!(!r_budget.contains(leaked), "budget-edge prefix {leaked:?} leaked into report:\n{r_budget}");
         }
     }
 }

@@ -32,6 +32,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::libretro::Frame;
+use crate::moments::{outside, Captures};
 
 pub use crate::timeline_policy::KEY;
 /// Play between two states of the ring.
@@ -393,6 +394,7 @@ pub struct Timeline {
     size: Option<Option<usize>>,
     caps: Caps,
     writer: Option<Writer>,
+    captures: Option<Captures>,
     pub stats: Stats,
 }
 
@@ -404,7 +406,13 @@ impl Default for Timeline {
 
 impl Timeline {
     pub fn new(caps: Caps) -> Timeline {
-        Timeline { clock: Clock::default(), measured_ms: None, size: None, caps, writer: None, stats: Stats::default() }
+        Timeline { clock: Clock::default(), measured_ms: None, size: None, caps, writer: None, captures: None, stats: Stats::default() }
+    }
+
+    /// States taken from the running core are entered here once they are on the card, for the exit watchdog
+    /// (`moments::Rescue::promote`). Never a copy of a moment that was there before.
+    pub fn noting(captures: &Captures) -> Timeline {
+        Timeline { captures: Some(captures.clone()), ..Timeline::default() }
     }
 
     /// A refresh of play.
@@ -474,8 +482,8 @@ impl Timeline {
     }
 
     fn writer(&mut self) -> &Writer {
-        let caps = self.caps;
-        self.writer.get_or_insert_with(|| Writer::start(caps))
+        let (caps, captures) = (self.caps, &self.captures);
+        self.writer.get_or_insert_with(|| Writer::start(caps, captures.clone()))
     }
 
     /// Waits until the writer has done what it was given (tests, tools).
@@ -595,10 +603,10 @@ pub struct Writer {
 }
 
 impl Writer {
-    pub fn start(caps: Caps) -> Writer {
+    pub fn start(caps: Caps, captures: Option<Captures>) -> Writer {
         let shared = Arc::new(Shared { queue: Mutex::new(Queue::default()), changed: Condvar::new() });
         let s = shared.clone();
-        let thread = std::thread::Builder::new().name("earlier-writer".into()).spawn(move || worker(&s, caps)).ok();
+        let thread = std::thread::Builder::new().name("earlier-writer".into()).spawn(move || worker(&s, caps, captures)).ok();
         Writer { shared, thread }
     }
 
@@ -646,7 +654,7 @@ impl Drop for Writer {
     }
 }
 
-fn worker(s: &Shared, caps: Caps) {
+fn worker(s: &Shared, caps: Caps, captures: Option<Captures>) {
     let mut q = s.lock();
     loop {
         if q.quit {
@@ -659,7 +667,7 @@ fn worker(s: &Shared, caps: Caps) {
         q.busy = true;
         drop(q);
         let t0 = Instant::now();
-        let r = write(&job, caps);
+        let r = write(&job, caps, captures.as_ref());
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         q = s.lock();
         q.busy = false;
@@ -688,7 +696,7 @@ enum Skip {
 }
 
 /// Writes one job: the state, then its picture, then the caps. Returns how many files the caps removed.
-fn write(job: &Job, caps: Caps) -> Result<u32, Skip> {
+fn write(job: &Job, caps: Caps, captures: Option<&Captures>) -> Result<u32, Skip> {
     let dir = job.base.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let _ = std::fs::create_dir_all(dir);
     let copied;
@@ -714,6 +722,9 @@ fn write(job: &Job, caps: Caps) -> Result<u32, Skip> {
     // The old picture goes first: a state is never listed with the picture of the moment it replaced.
     let _ = std::fs::remove_file(&picture);
     crate::fsutil::replace_file(&target, data).map_err(|e| Skip::Failed(format!("{}: {e}", target.display())))?;
+    if let (Some(captures), Source::State(state)) = (captures, &job.source) {
+        captures.note(&target, state);
+    }
     let png = match &job.picture {
         Picture::Frame(f) => encode_png(f),
         Picture::File(p) => std::fs::read(crate::state_file::resolve(p)).ok(),
@@ -738,6 +749,7 @@ pub fn encode_png(frame: &Frame) -> Option<Vec<u8>> {
 }
 
 /// An earlier state on the card, with its picture, for the caps.
+#[derive(PartialEq)]
 struct OnCard {
     state: PathBuf,
     at: SystemTime,
@@ -750,8 +762,11 @@ fn on_card(state: PathBuf) -> Option<OnCard> {
     Some(OnCard { at: m.modified().unwrap_or(UNIX_EPOCH), bytes: m.len() + picture, state })
 }
 
-/// Removes the oldest of `files` until they add up to `cap` at most; `keep` (the one just written) stays.
-fn trim(mut files: Vec<OnCard>, cap: u64, keep: &Path) -> u32 {
+/// Removes the oldest of `files` until they add up to `cap` at most; `keep` (the one just written) stays. The caller holds the
+/// lock of its own game, `base`. Another game's go only under theirs: one that is in use keeps its files, and so does one whose
+/// file isn't the one that was listed any more.
+fn trim(mut files: Vec<OnCard>, cap: u64, keep: &Path, base: &Path) -> u32 {
+    let own = outside::lock_key(base);
     files.sort_by_key(|f| f.at);
     let mut total: u64 = files.iter().map(|f| f.bytes).sum();
     let mut removed = 0;
@@ -760,6 +775,17 @@ fn trim(mut files: Vec<OnCard>, cap: u64, keep: &Path) -> u32 {
             break;
         }
         if f.state == keep {
+            continue;
+        }
+        let Some(game) = outside::game_of(&f.state) else { continue };
+        let _lock = match outside::lock_key(&game) == own {
+            true => None,
+            false => match outside::lock(&outside::data_dir(), &game) {
+                Ok(Some(lock)) => Some(lock),
+                Ok(None) | Err(_) => continue,
+            },
+        };
+        if on_card(f.state.clone()).as_ref() != Some(&f) {
             continue;
         }
         if std::fs::remove_file(&f.state).is_ok() {
@@ -776,7 +802,7 @@ fn trim(mut files: Vec<OnCard>, cap: u64, keep: &Path) -> u32 {
 /// many states were removed.
 pub fn enforce(root: &Path, base: &Path, caps: Caps, keep: &Path) -> u32 {
     let mine: Vec<OnCard> = Name::all().filter_map(|n| on_card(path(base, n))).collect();
-    let mut removed = trim(mine, caps.game, keep);
+    let mut removed = trim(mine, caps.game, keep, base);
     let mut all = Vec::new();
     for system in std::fs::read_dir(root).into_iter().flatten().flatten() {
         if !system.file_type().is_ok_and(|t| t.is_dir()) {
@@ -790,7 +816,7 @@ pub fn enforce(root: &Path, base: &Path, caps: Caps, keep: &Path) -> u32 {
             }
         }
     }
-    removed += trim(all, caps.all, keep);
+    removed += trim(all, caps.all, keep, base);
     removed
 }
 
@@ -890,7 +916,7 @@ mod tests {
         let d = Dir::new("ring");
         let base = d.base("gba", "Game");
         for i in 0..KEEP {
-            write(&Job { base: base.clone(), kind: Kind::Every, source: Source::State(vec![i; 10]), picture: Picture::None }, roomy()).ok().unwrap();
+            write(&Job { base: base.clone(), kind: Kind::Every, source: Source::State(vec![i; 10]), picture: Picture::None }, roomy(), None).ok().unwrap();
             // A second apart, as minutes are on the device.
             set_age(&path(&base, Name { kind: Kind::Every, n: i + 1 }), 1000 - u64::from(i) * 10);
         }
@@ -899,7 +925,7 @@ mod tests {
         assert_eq!(e[0].name.n, KEEP, "newest first");
         assert_eq!(std::fs::read(&e[0].path).unwrap(), vec![KEEP - 1; 10]);
         // The seventh goes where the first was.
-        write(&Job { base: base.clone(), kind: Kind::Every, source: Source::State(vec![99; 10]), picture: Picture::Frame(frame()) }, roomy()).ok().unwrap();
+        write(&Job { base: base.clone(), kind: Kind::Every, source: Source::State(vec![99; 10]), picture: Picture::Frame(frame()) }, roomy(), None).ok().unwrap();
         let e = entries(&base);
         assert_eq!(e.len(), KEEP as usize, "still six");
         assert_eq!(e[0].name, Name { kind: Kind::Every, n: 1 });
@@ -908,7 +934,7 @@ mod tests {
         assert_eq!(e[1].name.n, KEEP, "the one before is next");
         set_age(&e[0].path, 5);
         // Then the second-oldest.
-        write(&Job { base: base.clone(), kind: Kind::Every, source: Source::State(vec![100; 10]), picture: Picture::None }, roomy()).ok().unwrap();
+        write(&Job { base: base.clone(), kind: Kind::Every, source: Source::State(vec![100; 10]), picture: Picture::None }, roomy(), None).ok().unwrap();
         assert_eq!(entries(&base)[0].name.n, 2);
         assert!(!crate::slots::preview_path(&path(&base, Name { kind: Kind::Every, n: 2 })).exists(), "no picture of the moment it replaced");
     }
@@ -918,7 +944,7 @@ mod tests {
         let d = Dir::new("start");
         let base = d.base("gba", "Game");
         let taken = crate::slots::taken_auto_path(&crate::slots::auto_path(&base));
-        crate::state_file::write(&taken, b"resumed").unwrap();
+        crate::state_file::lay_out(&taken, b"resumed").unwrap();
         std::fs::write(crate::slots::preview_path(&crate::slots::auto_path(&base)), b"png").unwrap();
         set_age(&taken, 86_400);
         let job = Job { base: base.clone(), kind: Kind::Started, source: Source::Copy(taken.clone()), picture: Picture::File(crate::slots::preview_path(&crate::slots::auto_path(&base))) };
@@ -927,7 +953,7 @@ mod tests {
         let marker = d.0.join("copy-clock");
         std::fs::write(&marker, b"before").unwrap();
         let before_copy = std::fs::metadata(&marker).unwrap().modified().unwrap();
-        write(&job, roomy()).ok().unwrap();
+        write(&job, roomy(), None).ok().unwrap();
         std::fs::write(&marker, b"after").unwrap();
         let after_copy = std::fs::metadata(&marker).unwrap().modified().unwrap();
         let e = entries(&base);
@@ -939,7 +965,7 @@ mod tests {
         assert!(taken.exists(), "the taken state stays for the start's own use");
         // A copy whose file has gone is skipped, quietly.
         std::fs::remove_file(&taken).unwrap();
-        assert!(matches!(write(&job, roomy()), Err(Skip::Skipped(_))));
+        assert!(matches!(write(&job, roomy(), None), Err(Skip::Skipped(_))));
     }
 
     #[test]
@@ -965,23 +991,23 @@ mod tests {
         old(&alpha, 3, 300, 1000);
         // A game's cap of 700: its oldest goes (with its picture), not another game's.
         let caps = Caps { game: 700, all: u64::MAX, min_free: 0 };
-        write(&Job { base: alpha.clone(), kind: Kind::Every, source: Source::State(vec![2; 300]), picture: Picture::None }, caps).ok().unwrap();
+        write(&Job { base: alpha.clone(), kind: Kind::Every, source: Source::State(vec![2; 300]), picture: Picture::None }, caps, None).ok().unwrap();
         let names: Vec<u8> = entries(&alpha).iter().map(|e| e.name.n).collect();
         assert_eq!(names, [4, 3], "Alpha keeps its two newest: 600 of 700 bytes");
         assert!(!crate::slots::preview_path(&a1).exists());
         assert_eq!(entries(&beta).len(), 3);
         // The card's cap of 1000 in all: the oldest of any game go first, the one just written always stays.
         let caps = Caps { game: u64::MAX, all: 1000, min_free: 0 };
-        write(&Job { base: alpha.clone(), kind: Kind::Every, source: Source::State(vec![3; 300]), picture: Picture::None }, caps).ok().unwrap();
+        write(&Job { base: alpha.clone(), kind: Kind::Every, source: Source::State(vec![3; 300]), picture: Picture::None }, caps, None).ok().unwrap();
         let total: u64 = entries(&alpha).iter().chain(entries(&beta).iter()).map(|e| e.bytes).sum();
         assert!(total <= 1000, "{total}");
         assert!(entries(&beta).is_empty(), "Beta's were the oldest");
         assert_eq!(entries(&alpha).len(), 3);
         // A state bigger than a game's cap isn't kept at all, and a nearly full card keeps none.
         let tiny = Caps { game: 100, all: u64::MAX, min_free: 0 };
-        assert!(matches!(write(&Job { base: alpha.clone(), kind: Kind::Every, source: Source::State(vec![4; 300]), picture: Picture::None }, tiny), Err(Skip::Skipped(_))));
+        assert!(matches!(write(&Job { base: alpha.clone(), kind: Kind::Every, source: Source::State(vec![4; 300]), picture: Picture::None }, tiny, None), Err(Skip::Skipped(_))));
         let full = Caps { game: u64::MAX, all: u64::MAX, min_free: u64::MAX / 2 };
-        assert!(matches!(write(&Job { base: alpha.clone(), kind: Kind::Every, source: Source::State(vec![4; 300]), picture: Picture::None }, full), Err(Skip::Skipped(_))));
+        assert!(matches!(write(&Job { base: alpha.clone(), kind: Kind::Every, source: Source::State(vec![4; 300]), picture: Picture::None }, full, None), Err(Skip::Skipped(_))));
         assert_eq!(entries(&alpha).len(), 3, "nothing was replaced by them");
         assert!(d.root().join("gba").is_dir());
     }
@@ -1202,7 +1228,7 @@ mod tests {
         let base = dir.join("game");
         let auto = crate::slots::auto_path(&base);
         let payload = vec![0x5au8; 256 * 1024];
-        crate::state_file::write(&auto, &payload).unwrap();
+        crate::state_file::lay_out(&auto, &payload).unwrap();
         let preview = crate::slots::preview_path(&auto);
         let mut timeline = Timeline::default();
         let t0 = Instant::now();
@@ -1215,5 +1241,33 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name, Name { kind: Kind::Started, n: 1 });
         assert_eq!(crate::state_file::read(&found[0].path).unwrap(), payload);
+    }
+
+
+    /// The cap for the whole card takes the oldest, but never from a game somebody else is at.
+    #[test]
+    fn the_cap_leaves_a_game_in_use_alone() {
+        let d = Dir::new("cap-lock");
+        let (mine, other) = (d.base("gba", "Mine"), d.base("snes", "Other"));
+        let earlier = |base: &Path, n: u8, at: u64| {
+            let p = path(base, Name::all().nth(n as usize).unwrap());
+            std::fs::write(&p, vec![n; 1000]).unwrap();
+            std::fs::write(crate::slots::preview_path(&p), b"picture").unwrap();
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(at)).unwrap();
+            p
+        };
+        let theirs = [earlier(&other, 0, 100), earlier(&other, 1, 200)];
+        let old = earlier(&mine, 0, 300);
+        let keep = earlier(&mine, 1, 400);
+        let caps = Caps { game: 10_000, all: 2100, min_free: 0, ..roomy() };
+        // The writer has its own game's lock, as the player does.
+        let _own = outside::lock(&outside::data_dir(), &mine).unwrap().unwrap();
+        let playing = outside::lock(&outside::data_dir(), &other).unwrap().unwrap();
+        assert_eq!(enforce(&d.root(), &mine, caps, &keep), 1);
+        assert!(theirs.iter().all(|p| p.exists() && crate::slots::preview_path(p).exists()), "taken from a game in use");
+        assert!(!old.exists() && keep.exists(), "its own go as before");
+        drop(playing);
+        assert_eq!(enforce(&d.root(), &mine, caps, &keep), 1);
+        assert!(!theirs[0].exists() && !crate::slots::preview_path(&theirs[0]).exists() && theirs[1].exists());
     }
 }

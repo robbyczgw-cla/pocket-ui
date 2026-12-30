@@ -23,9 +23,9 @@ The 3D cores (`mupen64plus_next`, `ppsspp`, `flycast`, `nodosumi`; GLES 3, no Vu
 Khronos API headers; `nodosumi` (v1.4.0, GPL-3.0-or-later, with stability patches `scripts/nodosumi/pr-3.patch` to `pr-7.patch`) loads GLES 3 at
 runtime through libretro's `get_proc_address`. All four run through the GLES context of `src/brick_gles.rs`.
 Dreamcast defaults to Flycast. Runs on offers Nodosumi when installed. Each core keeps separate states and memory cards.
-`ppsspp` applies upstream PowerVR GE8300 fixes (`scripts/ppsspp/powervr-copy-image.patch` from `33a9c97ff1` and `gles3-init-fallback.patch` from
-`2b9d556772`, GPL-2.0-or-later) before archiving its corresponding source, preventing null `glCopyImageSubDataOES` crashes on PowerVR GE8300.
-The last patch, `scripts/ppsspp/no-xbrz-linux-aarch64.patch`, removes xBRZ and replaces cpu_features with Linux HWCAP detection.
+`ppsspp` (2.0.2) has the PowerVR GE8300 fixes upstream. Before its source is archived it gets three patches from `scripts/ppsspp/`:
+`no-xbrz-aarch64.patch` removes xBRZ and replaces cpu_features with Linux HWCAP detection, `skip-buffer-effects-backbuffer.patch` binds the
+backbuffer before emulation with Skip Buffer Effects, and `no-case-probe-write.patch` looks at a folder's case sensitivity without writing to it.
 Flycast uses the PowerVR defaults in `BRICK_FLYCAST` in `src/core_options.rs`.
 mupen64plus_next uses its `arm64_cortex_a53_gles3` target (aarch64 dynarec), PPSSPP its libretro CMake target (`USING_GLES2`, ARM64
 JIT, bundled ffmpeg for linux/aarch64), Flycast `-DLIBRETRO=ON -DUSE_GLES=ON`, and Nodosumi `-DBUILD_LIBRETRO=ON -DA64_JIT=ON`. See `NOTICE.md` for the licence of each core.
@@ -162,12 +162,11 @@ measured. In particular DS and Saturn are not presented as confirmed playable on
 
 ## armGBA (2026-12-01)
 
-armGBA v2.1.1 (`a70182a`, MagnominusGit, GPL-2.0-or-later with mGBA-derived MPL-2.0 and SameBoy-derived MIT parts) is an
+arqGBA v2.6.1, formerly armGBA (`06ce1ec`, Magnominus, GPL-2.0-or-later with mGBA-derived MPL-2.0 and SameBoy-derived MIT parts) is an
 optional GBA, Game Boy and Game Boy Color core of pocket-ui's own player. `scripts/build-armgba.sh` builds it through
-`brick-build-cores.sh` (CMake target `armgba_libretro`, `-DARMGBA_JIT=ON -DARMGBA_SDL=OFF`, without the Armulators submodule)
+`brick-build-cores.sh` (CMake target `arq_gba_libretro`, `-DARQ_GBA_JIT=ON -DARQ_GBA_SDL=OFF`, with Arqulators `ff0bf48`)
 for glibc 2.17, so the one build serves ROCKNIX, this card and dArkOS; zlib 1.3.1 (pinned) is linked in statically, and its
-source sits in the core's source archive. The recompiler's `__builtin___clear_cache` goes to `brick-clear-cache.h`, as for
-PicoDrive and DSperate. Two builds in fresh work folders gave the same bytes (sha256 `b2e0d452…`, 1.45 MB, highest symbol
+source and Arqulators' sit in the core's source archive. The recompiler's `__builtin___clear_cache` goes to `brick-clear-cache.h`, as for
+PicoDrive and DSperate. Two builds in fresh work folders gave the same bytes (sha256 `1a1b3cf8…`, 1.61 MB, highest symbol
 GLIBC_2.17, needs only libc, libm and libpthread, 47 `retro_*` exports). `brick-make-card.sh` requires it in the core kit
 (`armgba-files.sh --verify`) when the card's pocket-ui offers it; its licences and source travel with the other cores'.
-Not yet started on a Brick.

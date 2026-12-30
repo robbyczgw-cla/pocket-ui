@@ -332,11 +332,15 @@ pub(crate) fn state_lock(path: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
 }
 
 /// Serialized read-modify-write of one game's table state: takes the game's lock, loads the latest
-/// state from disk, lets `change` edit it, saves atomically and returns what is on disk.
+/// state from disk, lets `change` edit it, saves atomically and returns what is on disk. An error leaves both
+/// copies as they are: note and pages share the file, so a state the card can't give now must not be taken for
+/// an empty one ([`fsutil::read_to_change`](crate::fsutil::read_to_change)).
 pub fn update_state(data_dir: &Path, system: &str, rom: &Path, change: impl FnOnce(&mut TableState)) -> io::Result<TableState> {
-    let lock = state_lock(&state_path(data_dir, system, rom));
+    let path = state_path(data_dir, system, rom);
+    let lock = state_lock(&path);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let mut state = load_state(data_dir, system, rom);
+    let mut state = crate::fsutil::read_to_change::<TableState>(&path)?.unwrap_or_default();
+    state.normalize();
     change(&mut state);
     state.version = STATE_VERSION;
     state.normalize();
@@ -447,4 +451,71 @@ pub fn apply_bookmark_json(data_dir: &Path, system: &str, rom: &Path, json: &str
         return Ok(None);
     };
     apply_session_update(data_dir, system, rom, &update).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fsutil::{no_answer, take_write_trouble};
+    use crate::save_trouble::Trouble;
+
+    const NOTE: &str = "Ice arrows for the third boss";
+
+    fn rom() -> &'static Path {
+        Path::new("/storage/roms/snes/Zelda (USA).sfc")
+    }
+
+    /// A game with a note, read up to page 3, and its two files.
+    fn read_up_to_page_3(name: &str) -> (crate::testutil::TestDir, [PathBuf; 2]) {
+        let d = crate::testutil::TestDir::new(&format!("bookmark-{name}"));
+        let at_3 = SessionUpdate { note: Some(NOTE.into()), manual_page: Some(3), ..Default::default() };
+        apply_session_update(&d, "snes", rom(), &at_3).unwrap();
+        let file = state_path(&d, "snes", rom());
+        let copy = crate::fsutil::backup_path(&file);
+        (d, [file, copy])
+    }
+
+    fn turn_to(d: &Path, page: usize) -> io::Result<TableState> {
+        apply_session_update(d, "snes", rom(), &SessionUpdate { manual_page: Some(page), ..Default::default() })
+    }
+
+    fn note_and_page(d: &Path) -> (String, usize) {
+        let s = load_state(d, "snes", rom());
+        (s.note, s.manual_page)
+    }
+
+    /// The note is typed once and the page turns all the time, in one file. While the card gives no answer about it, a turned
+    /// page is refused and told, and the file and its copy stay as they are; afterwards the page is saved and the note is there.
+    #[test]
+    fn a_page_turned_while_the_card_gives_no_answer_never_costs_the_note() {
+        type Fault = fn(&[PathBuf]) -> no_answer::Fault;
+        let (reads, looks): (Fault, Fault) = (no_answer::reads, no_answer::reads_and_looks);
+        for (case, fault, both) in [("both unread", reads, true), ("both not found out", looks, true), ("the file unread", reads, false), ("the file not found out", looks, false)] {
+            let (d, files) = read_up_to_page_3("no-answer");
+            let was = files.each_ref().map(|f| std::fs::read(f).unwrap());
+            {
+                let _fault = fault(if both { &files } else { &files[..1] });
+                let turned = turn_to(&d, 4);
+                let now = files.each_ref().map(|f| std::fs::read_to_string(f).unwrap());
+                assert!(now.iter().all(|f| f.contains(NOTE)), "{case}: the note is gone from the card: {now:?}");
+                assert!(turned.is_err(), "{case}");
+                assert_eq!(files.each_ref().map(|f| std::fs::read(f).unwrap()), was, "{case}: both as they were");
+                assert_eq!(take_write_trouble(&d), Some(Trouble::Unwritable), "{case}: the player hears of it");
+            }
+            assert_eq!(note_and_page(&d), (NOTE.to_string(), 3), "{case}: the next start");
+            turn_to(&d, 4).unwrap();
+            assert_eq!(note_and_page(&d), (NOTE.to_string(), 4), "{case}: the card answers again");
+        }
+    }
+
+    /// A file that was cut off, with a good copy: the page goes on from the copy, and what was cut off is kept.
+    #[test]
+    fn a_page_turned_after_a_cut_off_file_goes_on_from_its_good_copy() {
+        let (d, [file, _]) = read_up_to_page_3("cut-off");
+        std::fs::write(&file, "{\"note\": \"Ice").unwrap();
+        turn_to(&d, 4).unwrap();
+        assert_eq!(note_and_page(&d), (NOTE.to_string(), 4));
+        assert_eq!(std::fs::read_to_string(crate::fsutil::with_suffix(&file, ".damaged")).unwrap(), "{\"note\": \"Ice");
+        assert_eq!(take_write_trouble(&d), None);
+    }
 }

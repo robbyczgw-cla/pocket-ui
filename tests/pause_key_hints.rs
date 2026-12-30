@@ -1,7 +1,7 @@
-//! The pause key by the name printed on the handheld, wherever a page names it (on an RG35XX the "Your 4 buttons" card
-//! said MENU and the shelf's hint bar under it "HOME Quick settings"). Painted by the real program
+//! The pause key by the name printed on the handheld, wherever a page names it (on an RG35XX the shelf's
+//! hint bar said "HOME Quick settings" where the key says MENU). Painted by the real program
 //! for each device family: the shelf in the Shelf, Cabinet and Easy looks, Settings › Help & tools › Shortcuts and the
-//! pause menu's Shortcuts, in English and German. The word comes from `device::pause_key_for`, as on the card.
+//! pause menu's Shortcuts, in English and German. The word comes from `device::pause_key_for`.
 //!
 //! Needs python3 for the made-up library and, on Linux without a compositor, for scripts/wayland-stub.py.
 use std::path::PathBuf;

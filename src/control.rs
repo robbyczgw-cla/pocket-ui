@@ -1,8 +1,14 @@
 //! Talking to the running game: RetroArch network commands and sway window focus.
 
 use std::net::{Ipv4Addr, UdpSocket};
+use std::num::NonZeroU64;
 use std::process::Command;
 use std::time::Duration;
+
+use crate::core_command::{Order, Quit};
+use crate::exit_receipt::ReceiptFor;
+use crate::fast_switch::PocketCoreGroup;
+use crate::quit::Signal;
 
 pub const RETROARCH_APP_ID: &str = "com.libretro.RetroArch";
 pub const OWN_APP_ID: &str = "pocket-ui";
@@ -29,16 +35,92 @@ pub fn quit_retroarch() -> bool {
     sent && swaymsg(&format!(r#"[app_id="{RETROARCH_APP_ID}"] focus"#))
 }
 
-/// pocket-core's command for the pause menu's Quit with Settings > Continue where I quit off: the battery save, no
-/// new auto-resume state.
+/// pocket-core's command, by hand and without a number, for the pause menu's Quit with Settings > Continue where I quit off:
+/// the battery save, no new auto-resume state. It ends the game only once that save is on the card.
 pub const QUIT_WITHOUT_SAVING: &str = "quit nosave";
 
-/// pocket-core's command before the same game starts again with other core options (`core_reload`): the exit save, confirmed,
-/// or the game stays.
-pub const QUIT_TO_RELAUNCH: &str = "quit relaunch";
+/// Asks the running pocket-core to end. The number is registered by the caller before this goes out, so an answer always
+/// finds its question. False: it can't be reached; that says nothing about its saves and allows nothing.
+pub fn ask_to_quit(kind: Quit, token: NonZeroU64) -> bool {
+    pocket_core(&Order::line(kind, token))
+}
+
+/// Why a pocket-core game may be ended by a signal. Time that went by is no reason: each of these says who allowed it, for
+/// one game and one order, and there is no other way to make one.
+///
+/// ```compile_fail,E0308
+/// pocket_ui::control::terminate_game(1234, true);
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Consent {
+    Player(DiscardConfirmed),
+    Saved(ReceiptFor),
+    Forced(ForcedEnd),
+}
+
+impl Consent {
+    fn is_for(&self, group: &PocketCoreGroup) -> bool {
+        match self {
+            Consent::Player(c) => c.group == *group,
+            Consent::Saved(r) => r.is_for(group),
+            Consent::Forced(f) => f.group == *group,
+        }
+    }
+}
+
+/// The player chose "Quit without saving" for this game.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscardConfirmed {
+    group: PocketCoreGroup,
+    token: NonZeroU64,
+}
+
+impl DiscardConfirmed {
+    /// Only where that row was chosen; `token` is the order it sends.
+    pub fn by_player(group: &PocketCoreGroup, token: NonZeroU64) -> DiscardConfirmed {
+        DiscardConfirmed { group: group.clone(), token }
+    }
+
+    pub fn token(&self) -> NonZeroU64 {
+        self.token
+    }
+}
+
+/// What can't wait for a game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Emergency {
+    EmptyBattery,
+    Heat,
+    /// The player was told that the game isn't saved, and switches the device off anyway.
+    OffAnyway,
+    /// The system ends pocket-ui itself.
+    Sigterm,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForcedEnd {
+    group: PocketCoreGroup,
+    why: Emergency,
+}
+
+impl ForcedEnd {
+    pub fn because(group: &PocketCoreGroup, why: Emergency) -> ForcedEnd {
+        ForcedEnd { group: group.clone(), why }
+    }
+}
 
 /// Sends a command line ("save 3", "load 3", "slot 3", "set <key> <value>", "reload", "quit") to the running pocket-core.
 pub fn pocket_core(cmd: &str) -> bool {
+    pocket_core_at(&core_pipe(), cmd)
+}
+
+/// The FIFO pocket-core reads; host test runs (`POCKET_CORE_TEST`) keep theirs in their own temporary folder.
+pub fn core_pipe() -> std::path::PathBuf {
+    if std::env::var_os("POCKET_CORE_TEST").is_some() { std::env::temp_dir().join("pocket-core.cmd") } else { "/tmp/pocket-core.cmd".into() }
+}
+
+/// [`pocket_core`] through the FIFO `pipe`.
+pub fn pocket_core_at(pipe: &std::path::Path, cmd: &str) -> bool {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     // pocket-core holds the FIFO open for as long as it lives, even while frozen. Non-blocking, so
@@ -46,7 +128,7 @@ pub fn pocket_core(cmd: &str) -> bool {
     std::fs::OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open(if std::env::var_os("POCKET_CORE_TEST").is_some() { std::env::temp_dir().join("pocket-core.cmd") } else { std::path::PathBuf::from("/tmp/pocket-core.cmd") })
+        .open(pipe)
         .and_then(|mut f| writeln!(f, "{cmd}"))
         .is_ok()
 }
@@ -271,6 +353,9 @@ pub mod ipc {
         matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused | io::ErrorKind::PermissionDenied)
     }
 
+    /// The error in our own bridge's answer when it refuses only for the moment: it says nothing about the next time.
+    pub const NOT_NOW: &str = "Not now.";
+
     /// `swaymsg`'s exit status for a RUN_COMMAND answer: every command of the line succeeded.
     pub fn all_succeeded(reply: &[u8]) -> bool {
         serde_json::from_slice::<Vec<serde_json::Value>>(reply).is_ok_and(|v| !v.is_empty() && v.iter().all(|r| r["success"].as_bool() == Some(true)))
@@ -445,10 +530,30 @@ pub fn resume_game(pgid: i32) -> bool {
     signal_group(pgid, libc::SIGCONT)
 }
 
-/// Last resort when a game ignores the close request: SIGTERM (`hard`: SIGKILL) to its emulators, after a
+/// Ends a pocket-core game that was asked to and doesn't, with the reason that allows it. False: not this game's reason, or
+/// nobody is left.
+pub fn terminate_game(group: &PocketCoreGroup, why: &Consent, sig: Signal) -> bool {
+    if !why.is_for(group) || !group.is_there() {
+        eprintln!("no {sig:?} to game {}: {why:?} isn't for it", group.pgid());
+        return false;
+    }
+    end_group(group.pgid(), sig == Signal::Kill)
+}
+
+/// Last resort when an external emulator ignores the close request. pocket-core answers for its saves, so it is never ended by
+/// a deadline ([`terminate_game`]).
+pub fn terminate_emulator(pgid: i32, hard: bool) -> bool {
+    if std::fs::read_to_string(format!("/proc/{pgid}/comm")).is_ok_and(|c| c.trim_end() == "pocket-core") {
+        eprintln!("no signal to game {pgid}: it hasn't answered for its save");
+        return false;
+    }
+    end_group(pgid, hard)
+}
+
+/// SIGTERM (`hard`: SIGKILL) to a game's processes, after a
 /// SIGCONT in case it is frozen. A group led by ROCKNIX's runemu.sh keeps its leader: once its emulator has
 /// ended, runemu.sh puts the CPU governor, GPU level and CPU cores back, which a signal to it would cut short.
-pub fn terminate_game(pgid: i32, hard: bool) -> bool {
+fn end_group(pgid: i32, hard: bool) -> bool {
     resume_game(pgid);
     let sig = if hard { libc::SIGKILL } else { libc::SIGTERM };
     #[cfg(target_os = "linux")]
@@ -828,7 +933,7 @@ mod linux_tests {
     fn quitting_a_frozen_game_spares_runemu_so_it_cleans_up() {
         let mut game = FakeGame::start("runemu.sh", "exit 0");
         assert!(pause_game(game.pgid));
-        assert!(terminate_game(game.pgid, false));
+        assert!(terminate_emulator(game.pgid, false));
         let status = game.wait(Duration::from_secs(5)).expect("the game didn't end");
         assert_eq!(status.signal(), None, "runemu.sh itself was signalled: {status:?}");
         assert_eq!(game.cleanup().as_deref(), Some("cleanup after exit 0"));
@@ -838,21 +943,30 @@ mod linux_tests {
     #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
     fn timing_sigkill_reaches_an_emulator_that_ignores_sigterm_but_not_runemu() {
         let mut game = FakeGame::start("runemu.sh", "");
-        terminate_game(game.pgid, false);
+        terminate_emulator(game.pgid, false);
         assert!(game.wait_unscaled(Duration::from_millis(500)).is_none(), "the emulator ignores SIGTERM");
-        terminate_game(game.pgid, true);
+        terminate_emulator(game.pgid, true);
         let status = game.wait(Duration::from_secs(5)).expect("the game didn't end");
         assert_eq!(status.signal(), None, "runemu.sh itself was killed: {status:?}");
         assert_eq!(game.cleanup().as_deref(), Some("cleanup after exit 137"));
     }
 
+    /// pocket-core leads its own group. No deadline ends it, only a reason of its own does.
     #[test]
-    fn a_game_without_runemu_is_signalled_whole() {
-        // pocket-core leads its own group: it is the one to end.
+    fn a_pocket_core_game_is_ended_only_for_a_reason_of_its_own() {
         let mut game = FakeGame::start("pocket-core", "exit 0");
-        terminate_game(game.pgid, false);
+        let other = FakeGame::start("pocket-core", "exit 0");
+        let (group, others) = (PocketCoreGroup::of(game.pgid).unwrap(), PocketCoreGroup::of(other.pgid).unwrap());
+        let token = crate::exit_receipt::new_token();
+        assert!(!terminate_emulator(game.pgid, false) && !terminate_emulator(game.pgid, true));
+        for foreign in [Consent::Player(DiscardConfirmed::by_player(&others, token)), Consent::Forced(ForcedEnd::because(&others, Emergency::EmptyBattery))] {
+            assert!(!terminate_game(&group, &foreign, Signal::Kill), "{foreign:?}");
+        }
+        assert_eq!(game.wait(Duration::from_millis(300)), None, "signalled without a reason");
+        assert!(terminate_game(&group, &Consent::Player(DiscardConfirmed::by_player(&group, token)), Signal::Term));
         let status = game.wait(Duration::from_secs(5)).expect("pocket-core didn't end");
         assert_eq!(status.signal(), Some(libc::SIGTERM));
+        assert!(group_alive(other.pgid));
     }
 
     // This record belongs only to the mapper fixture, never to the game launch path.

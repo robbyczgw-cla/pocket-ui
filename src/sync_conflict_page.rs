@@ -257,7 +257,7 @@ mod tests {
 
     fn entry(name: &str, kind: Kind, others: usize) -> Entry {
         let original = PathBuf::from(format!("/storage/roms/gba/{name}.srm"));
-        let v = |path: PathBuf, mtime| Version { path, mtime, size: 32 * 1024 };
+        let v = |path: PathBuf, mtime| Version { path, mtime, size: 32 * 1024, held: None };
         Entry {
             group: Group {
                 current: Some(v(original.clone(), 2_000_000_000)),
@@ -265,6 +265,7 @@ mod tests {
                 original,
                 kind,
                 previews: Vec::new(),
+                seen: None,
             },
             owner: Owner::Nobody,
             title: name.to_string(),

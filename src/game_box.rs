@@ -2252,6 +2252,16 @@ mod tests {
     /// always ends on a face at rest, the one the presses turned it to.
     #[test]
     fn on_a_slow_screen_the_turn_always_ends_on_a_face_at_rest() {
+        // Front, back, front again; the front doesn't scroll.
+        {
+            let mut b = BoxView::new();
+            assert!(!b.back);
+            b.flip();
+            assert!(b.back);
+            b.flip();
+            assert!(!b.back);
+            assert!(!b.scroll_by(40), "the front doesn't scroll");
+        }
         let wants = |s: &crate::frame_pace::Settle, moving: bool| s.wants(moving);
         for medium in [Medium::SegaDisc, Medium::Snes, Medium::Umd] {
             for cost in [16, 45, 150, 260].map(Duration::from_millis) {
@@ -2400,17 +2410,6 @@ mod tests {
         assert_eq!(card.press(Button::South), Out::Details { boxed: false });
         assert!(card.on_grid());
         assert_eq!(card.press(Button::South), Out::Back);
-    }
-
-    #[test]
-    fn turning_over_and_back_ends_where_it_started() {
-        let mut b = BoxView::new();
-        assert!(!b.back);
-        b.flip();
-        assert!(b.back);
-        b.flip();
-        assert!(!b.back);
-        assert!(!b.scroll_by(40), "the front doesn't scroll");
     }
 
     /// Thread CPU time (a bench on a device doesn't count the other programs' time).

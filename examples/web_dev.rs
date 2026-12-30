@@ -118,7 +118,7 @@ fn setup(dir: &Path, empty: bool) -> (PathBuf, PathBuf, PathBuf) {
                     r.last_played = now - (i as u64 * 86_400 + g as u64 * 5_000);
                 }
                 if g == 0 {
-                    favs.toggle(id, &display, &path);
+                    favs.toggle(id, &display, &path).unwrap();
                 }
             }
             match (i + g) % 5 {
@@ -242,15 +242,11 @@ fn demo_saves(roms: &Path, data: &Path, now: u64) {
 }
 
 /// Writes what the browser asks for into the made-up data folder, as the App would.
-fn apply(data: &Path, shots: &Path, shared: &Arc<Shared>, e: Edit) -> Result<(), String> {
+fn apply(data: &Path, shots: &Path, shared: &Arc<Shared>, desk: &std::sync::Mutex<pocket_ui::web::lens::Desk>, e: Edit) -> Result<(), String> {
     let mut meta = LibraryMeta::load(data);
     match e {
         Edit::Favorite { system, name, path, on } => {
-            let mut f = pocket_ui::favorites::Favorites::load(data);
-            if f.contains(&path) != on {
-                f.toggle(&system, &name, &path);
-            }
-            Ok(())
+            pocket_ui::favorites::Favorites::load(data).set_saved(&system, &name, &path, on).map(|_| ()).map_err(|e| e.to_string())
         }
         Edit::Status { path, status } => meta.set_status(&path, status).map_err(|e| e.to_string()),
         Edit::Note { path, note } => meta.set_note(&path, &note).map_err(|e| e.to_string()),
@@ -263,6 +259,12 @@ fn apply(data: &Path, shots: &Path, shared: &Arc<Shared>, e: Edit) -> Result<(),
         | Edit::ThemeChanged { .. }
         | Edit::FramesChanged
         | Edit::MigrationBundleRestored => Ok(()),
+        Edit::Lens(ask) => {
+            let mut prefs = pocket_ui::curator::prefs::Prefs::load(data);
+            let (outcome, _) = desk.lock().unwrap().answer(&ask.question, shared, &mut prefs, data);
+            ask.answer(outcome);
+            Ok(())
+        }
         Edit::DeleteAlbumPhoto { system, rom, file } => pocket_ui::web::media::apply_delete_photo(data, &system, &rom, &file).map(|_| ()),
         Edit::DeleteScreenshot { system, game, at } => pocket_ui::web::media::apply_delete_shot(shots, &system, &game, &at),
         // The made-up card's game goes as on the Pocket (files, pictures, gamelist entry); no states folder here.
@@ -298,10 +300,12 @@ fn main() {
     let dir = PathBuf::from(arg("--dir").unwrap_or_else(|| std::env::temp_dir().join("pocketui-web-dev").to_string_lossy().into_owned()));
     let (roms, data, es) = setup(&dir, args.iter().any(|a| a == "--empty"));
     let shared = Shared::new(data.clone(), es.clone(), Prefs { enabled: true, ..Prefs::default() });
+    let desk = Arc::new(std::sync::Mutex::new(pocket_ui::web::lens::Desk::default()));
     let edit_data = data.clone();
     let edit_shots = roms.join("screenshots");
     let edit_shared = shared.clone();
-    *shared.edits.lock().unwrap() = Some(Box::new(move |e, tx| tx.send(apply(&edit_data, &edit_shots, &edit_shared, e)).is_ok()));
+    let edit_desk = desk.clone();
+    *shared.edits.lock().unwrap() = Some(Box::new(move |e, tx| tx.send(apply(&edit_data, &edit_shots, &edit_shared, &edit_desk, e)).is_ok()));
     if let Some(ver) = arg("--update") {
         let mut u = shared.update.lock().unwrap();
         u.current = arg("--current").unwrap_or_else(|| "0.6.0".into());
@@ -336,7 +340,15 @@ fn main() {
     let catalog = Arc::new(pocket_ui::curator::build_catalog(&games, names, &mut db, &pocket_ui::curator::CuratorDbFeel));
     let player = pocket_ui::curator::Player { meta: LibraryMeta::load(&data).games(), ..Default::default() };
     let user = pocket_ui::curator::user_state(&catalog, &player);
-    *shared.curator.lock().unwrap() = Some(Arc::new(pocket_ui::curator::Index::build(catalog, user)));
+    let index = Arc::new(pocket_ui::curator::Index::build(catalog, user));
+    let curator_prefs = pocket_ui::curator::prefs::Prefs::load(&data);
+    desk.lock().unwrap().publish(&shared, &pocket_ui::web::lens::Now {
+        index: Some(&index),
+        prefs: &curator_prefs,
+        playing: args.iter().any(|a| a == "--playing"),
+        waiting: false,
+        restoring: false,
+    });
 
     let screen = || {
         let (w, h) = (1240u32, 1080u32);

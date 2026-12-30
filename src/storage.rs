@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::game_files::is_save;
+use crate::moments::outside;
 
 /// Under this many bytes free, the card counts as nearly full.
 pub use crate::storage_space::LOW;
@@ -371,7 +372,7 @@ fn walk(dir: &Path, u: &mut Usage, f: &mut dyn FnMut(&mut Usage, &Path, u64, u64
                     todo.push((e.path(), depth + 1));
                 }
             } else if m.is_file() {
-                let modified = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+                let modified = seconds(&m);
                 f(u, &e.path(), m.len(), modified);
             }
         }
@@ -441,6 +442,8 @@ pub enum Cleanup {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Selection {
     pub paths: Vec<PathBuf>,
+    /// The states among them as they were measured (OldStates): only these very ones go.
+    pub states: Vec<AutoState>,
     pub bytes: u64,
     /// Games whose states go (OldStates), starts whose logs go (OldLogs), backups that go (OldBackups).
     pub count: usize,
@@ -481,6 +484,7 @@ pub fn selection(u: &Usage, cleanup: Cleanup, played: &[Played], now: u64, roots
             for (_, (_, files)) in old {
                 for a in files {
                     s.paths.push(a.path.clone());
+                    s.states.push(a.clone());
                     s.bytes += a.bytes;
                 }
             }
@@ -522,14 +526,80 @@ pub fn clean(cleanup: Cleanup, sel: &Selection, roots: &Roots) -> Result<u64, St
     clean_inner(cleanup, sel, roots)
 }
 
+fn seconds(m: &fs::Metadata) -> u64 {
+    m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
+}
+
+/// Whether the file is still the one that was measured.
+fn as_measured(a: &AutoState) -> bool {
+    fs::symlink_metadata(&a.path).is_ok_and(|m| m.is_file() && m.len() == a.bytes && seconds(&m) == a.modified)
+}
+
+/// The states of the games that were chosen, each game's all together and under its lock. A game whose states aren't the ones
+/// that were measured has been played since, and keeps them all.
+fn clean_states(sel: &Selection, roots: &Roots) -> Result<u64, String> {
+    let folder = roots.states();
+    let allowed = |a: &AutoState| {
+        let name = a.path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        a.path.starts_with(&folder) && auto_state_base(name).is_some() && !is_save(&a.path)
+    };
+    let mut games: std::collections::BTreeMap<(&str, &str), Vec<&AutoState>> = std::collections::BTreeMap::new();
+    for a in &sel.states {
+        if allowed(a) {
+            games.entry((a.system.as_str(), a.base.as_str())).or_default().push(a);
+        } else {
+            eprintln!("storage: not deleted, not part of the clean-up: {}", a.path.display());
+        }
+    }
+    let (mut freed, mut failed, mut in_use) = (0, 0, false);
+    for ((system, base), states) in games {
+        let _lock = match outside::lock_soon(&roots.data, &folder.join(system).join(base)) {
+            Ok(Some(lock)) => lock,
+            Ok(None) => {
+                in_use = true;
+                continue;
+            }
+            Err(e) => {
+                eprintln!("storage: {system}/{base} not deleted: {e}");
+                failed += states.len();
+                continue;
+            }
+        };
+        let gone = |a: &AutoState| matches!(fs::symlink_metadata(&a.path), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        if !states.iter().all(|a| as_measured(a) || gone(a)) {
+            eprintln!("storage: {system}/{base} has other states now, they stay");
+            continue;
+        }
+        for a in states {
+            match fs::remove_file(&a.path) {
+                Ok(()) => freed += a.bytes,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    eprintln!("storage: {} not deleted: {e}", a.path.display());
+                    failed += 1;
+                }
+            }
+        }
+    }
+    if failed > 0 {
+        return Err(format!("{failed} could not be deleted. Is the SD card read-only?"));
+    }
+    if in_use {
+        return Err(crate::i18n::tr(crate::save_copy::SAVES_IN_USE).into());
+    }
+    Ok(freed)
+}
+
 fn clean_inner(cleanup: Cleanup, sel: &Selection, roots: &Roots) -> Result<u64, String> {
-    let states = roots.states();
+    if matches!(cleanup, Cleanup::OldStates(_)) {
+        return clean_states(sel, roots);
+    }
     let logs = roots.data.join(crate::logs::DIR_NAME);
     let mut failed = 0;
     for p in &sel.paths {
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         let allowed = match cleanup {
-            Cleanup::OldStates(_) => p.starts_with(&states) && auto_state_base(name).is_some() && !is_save(p) && p.is_file(),
+            Cleanup::OldStates(_) => false,
             Cleanup::Pictures => ["covers", "snaps", "titles"].iter().any(|f| *p == roots.data.join(f)),
             Cleanup::OldLogs => p.parent() == Some(logs.as_path()) && name.starts_with("boot-") && p.is_dir(),
             Cleanup::OldBackups => p.parent() == Some(roots.backups.as_path()) && p.join(crate::backup::MANIFEST).is_file(),
@@ -834,10 +904,11 @@ mod tests {
         let game = t.put("roms/gba/Alpha.pstate.auto", 32);
         let current_log = t.put("data/logs/pocket-ui.log", 5);
         let not_backup = t.put("roms/backup/pocket-ui/notes/x.txt", 5);
-        let sneaky = Selection { paths: vec![save.clone(), slot.clone(), game.clone()], bytes: 96, count: 1 };
+        let state = |p: &PathBuf| AutoState { path: p.clone(), system: "gba".into(), base: "Alpha".into(), bytes: 32, modified: seconds(&fs::metadata(p).unwrap()) };
+        let sneaky = Selection { paths: vec![save.clone(), slot.clone(), game.clone()], states: [&save, &slot, &game].map(state).into(), bytes: 96, count: 1 };
         clean(Cleanup::OldStates(6), &sneaky, &roots).unwrap();
         assert!(save.exists() && slot.exists() && game.exists(), "a save, a slot, a file outside the states folder");
-        let sneaky = Selection { paths: vec![current_log.clone(), not_backup.parent().unwrap().to_path_buf(), t.0.join("roms")], bytes: 0, count: 0 };
+        let sneaky = Selection { paths: vec![current_log.clone(), not_backup.parent().unwrap().to_path_buf(), t.0.join("roms")], ..Default::default() };
         for c in [Cleanup::OldLogs, Cleanup::OldBackups, Cleanup::Pictures] {
             clean(c, &sneaky, &roots).unwrap();
         }
@@ -947,8 +1018,59 @@ mod tests {
         // OldStates cleanup is refused while a save-history restore journal is pending.
         let st = t.put("roms/savestates/gba/Hero.pstate.auto.z", 64);
         fs::write(ext_roots.history.join(".restore-tx.json"), b"{}").unwrap();
-        let sel = Selection { paths: vec![st.clone()], bytes: 64, count: 1 };
+        let chosen = AutoState { path: st.clone(), system: "gba".into(), base: "Hero".into(), bytes: 64, modified: seconds(&fs::metadata(&st).unwrap()) };
+        let sel = Selection { paths: vec![st.clone()], states: vec![chosen], bytes: 64, count: 1 };
         assert!(clean(Cleanup::OldStates(0), &sel, &ext_roots).is_err());
         assert!(st.exists(), "auto-state must not be deleted while restore journal is pending");
+    }
+
+    /// The states of a game go only while it doesn't run, and only those that were chosen.
+    #[test]
+    fn a_delete_takes_only_what_was_chosen() {
+        let t = Tree::new("chosen");
+        let year = 365 * DAY;
+        for name in ["Alpha.pstate.auto.z", "Alpha.pstate.auto.z.prev", "Alpha.pstate", "Beta.pstate.auto.z"] {
+            t.aged(&format!("roms/savestates/gba/{name}"), 300, year);
+        }
+        for name in ["Alpha.pstate.auto.z.held", "Alpha.pstate.auto.z.kept", ".pui-0123456789abcdef-1.out"] {
+            t.aged(&format!("roms/savestates/gba/{name}"), 300, year);
+        }
+        let roots = t.roots();
+        let dir = t.0.join("roms/savestates/gba");
+        let names = || {
+            let mut all: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            all.sort();
+            all
+        };
+        let all = names();
+        let sel = selection(&measure(&roots, &t.systems()), Cleanup::OldStates(6), &[], now(), &roots);
+        let chosen: Vec<String> = sel.paths.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert!(chosen.contains(&"Alpha.pstate.auto.z".into()) && chosen.contains(&"Beta.pstate.auto.z".into()));
+        let playing = outside::lock(&roots.data, &dir.join("Alpha")).unwrap().unwrap();
+        assert_eq!(clean(Cleanup::OldStates(6), &sel, &roots), Err(crate::i18n::tr(crate::save_copy::SAVES_IN_USE).into()));
+        let left: Vec<String> = all.iter().filter(|n| !(chosen.contains(n) && n.starts_with("Beta"))).cloned().collect();
+        assert_eq!(names(), left, "a game that runs keeps every state");
+        drop(playing);
+        clean(Cleanup::OldStates(6), &sel, &roots).unwrap();
+        assert_eq!(names(), all.into_iter().filter(|n| !chosen.contains(n)).collect::<Vec<_>>());
+    }
+
+
+    /// A game that was played between the look and the yes keeps all of its states: what lies under the old names is new.
+    #[test]
+    fn a_game_played_since_the_look_keeps_its_states() {
+        let t = Tree::new("played-since");
+        for name in ["Alpha.pstate.auto.z", "Alpha.pstate.auto.z.png", "Beta.pstate.auto.z", "Beta.pstate.auto.z.png"] {
+            t.aged(&format!("roms/savestates/gba/{name}"), 300, 365 * DAY);
+        }
+        let roots = t.roots();
+        let sel = selection(&measure(&roots, &t.systems()), Cleanup::OldStates(6), &[], now(), &roots);
+        assert_eq!((sel.count, sel.paths.len()), (2, 4));
+        // As long as before.
+        fs::write(t.0.join("roms/savestates/gba/Alpha.pstate.auto.z"), vec![7; 300]).unwrap();
+        assert_eq!(clean(Cleanup::OldStates(6), &sel, &roots), Ok(600), "Beta's alone");
+        assert_eq!(fs::read(t.0.join("roms/savestates/gba/Alpha.pstate.auto.z")).unwrap(), vec![7; 300], "the new state is gone");
+        assert!(t.has("roms/savestates/gba/Alpha.pstate.auto.z.png"));
+        assert!(!t.has("roms/savestates/gba/Beta.pstate.auto.z") && !t.has("roms/savestates/gba/Beta.pstate.auto.z.png"));
     }
 }

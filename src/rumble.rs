@@ -454,6 +454,13 @@ pub fn motor_found() -> Option<bool> {
     }
 }
 
+/// Hosts where the Haptics rows are there only with a motor: dArkOS and BaseOS run on handhelds that have
+/// none. pocket-ui looks for it at the start (`look_for_motor`).
+#[cfg(feature = "brick")]
+pub fn motor_decides() -> bool {
+    crate::darkos::host() || crate::card_host::here()
+}
+
 /// Looks once, on a thread of its own, for the device the menu ticks and port 0 would rumble (`Haptics::open`, the
 /// worker's choice). For a handheld whose kernel may have no motor at all (the dArkOS port: `darkos::hides` leaves out
 /// Haptics then). Opening and closing the event nodes takes the kernel up to 45 ms each: never on the UI thread.
@@ -1027,6 +1034,24 @@ pub fn selftest(args: &[String]) -> i32 {
 mod tests {
     use super::*;
     use crate::testutil::TestDir;
+
+    /// The Haptics rows go where the look at the start found nothing to vibrate, and stay until it has looked.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn haptics_need_a_motor() {
+        crate::hosts::check_hosts_with(|cmd, _| { cmd.env("POCKET_RUMBLE_DEVICE", "/nonexistent/motor"); }, |h| {
+            let hidden = || ["haptics", "game_rumble"].map(|k| crate::device::hides(k, true, false));
+            assert_eq!(hidden(), [false; 2], "not looked yet");
+            let decides = crate::rumble::motor_decides();
+            if decides { crate::rumble::look_for_motor(); }
+            let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while decides && crate::rumble::motor_found().is_none() {
+                assert!(std::time::Instant::now() < limit, "the look for a motor never ended");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(hidden(), [matches!(h, "baseos" | "darkos"); 2]);
+        });
+    }
 
     /// A dArkOS player with an RG353M (0.6.0, 21.11.2026): Haptics on, and the menus never shook. dArkOS's RK3566 pad
     /// (`singleadcjoy.c`) offers FF_RUMBLE and sets its motor's PWM from the strong channel alone; the tick was the Mini V2's,

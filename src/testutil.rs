@@ -19,6 +19,14 @@ impl TestDir {
         let dir = tempfile::Builder::new().prefix(&format!("pocketui-{label}-")).tempdir().expect("a scratch folder in the temp dir");
         TestDir(dir)
     }
+
+    /// In memory where the machine has a place for that: for tests with thousands of syncs. The steps are the same.
+    pub(crate) fn in_memory(label: &str) -> TestDir {
+        match tempfile::Builder::new().prefix(&format!("pocketui-{label}-")).tempdir_in("/dev/shm") {
+            Ok(dir) => TestDir(dir),
+            Err(_) => TestDir::new(label),
+        }
+    }
 }
 
 impl Drop for TestDir {

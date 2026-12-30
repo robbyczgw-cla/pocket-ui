@@ -9,7 +9,8 @@ use pocket_ui::{
     core_options::FileOption,
     gfx::Canvas,
     image::Image,
-    libretro::Core,
+    frozen_phone::StartTurn,
+    libretro::{Calm, Core, Resume, StartError, VulkanNote},
     palette::{self, pal},
     pause_head::{self, EDGE, GAP, TARGET_MIN},
     pause_list,
@@ -28,9 +29,16 @@ use std::{
 mod picture;
 #[path = "player_speed.rs"]
 mod player_speed;
+use pocket_ui::fsutil;
+/// PPSSPP's system files, by the same rules as on Linux (there `hostsys::psp_system`, which isn't part of this library).
+#[allow(dead_code)]
+#[path = "../../../src/psp_system.rs"]
+mod psp_system;
 /// The low-battery guard (`low_battery` as on Linux): 5 % warns, 2 % saves and goes back to the shelf.
 #[path = "player_battery.rs"]
 mod player_battery;
+#[path = "menu_pad.rs"]
+mod menu_pad;
 #[path = "play_cards.rs"]
 mod play_cards;
 thread_local! {static PLAYER:RefCell<Option<Player>>=const{RefCell::new(None)};}
@@ -40,12 +48,16 @@ use player_live::LiveFlag;
 use pocket_ui::rewind::{Captured, Rewind};
 use pocket_ui::rewind_pace::{frame_ms, Load};
 use pocket_ui::rewind_recorder::{frame_hash, Back, Machine, Played};
+use pocket_ui::hw_render;
+#[path = "core_session.rs"]
+mod core_session;
+use core_session::{CoreSession, DeliveredPicture, CORE_LEFT};
 #[path = "player_graphics.rs"]
 mod player_graphics;
 use player_graphics::{GamePicture, Graphics};
 #[path = "player_video.rs"]
 mod player_video;
-use player_video::png;
+use player_video::{encode, png};
 #[path = "player_touch.rs"]
 mod player_touch;
 /// A dual-screen handheld's lower display during the game (black, the paused deck, its Continue).
@@ -77,80 +89,6 @@ mod player_achievements;
 #[cfg(feature = "ra-replay")]
 #[path = "ra_replay.rs"]
 mod ra_replay;
-// Dereferencing the core makes its isolated context current for every entry point,
-// including save/load, options and destruction; composition explicitly restores the Activity.
-enum DeliveredPicture {
-    Shared(pocket_ui::hw_render::Picture),
-    Cpu(pocket_ui::libretro::Frame),
-}
-
-struct CoreSession {
-    core: std::mem::ManuallyDrop<Core>,
-    hw: Option<pocket_ui::hw_render::HwContext>,
-}
-impl CoreSession {
-    /// Loads and starts the core. When its Vulkan load or renderer fails after Vulkan was requested, the attempt is
-    /// torn down and a fresh instance of the core starts once more on OpenGL ES (`hw_render::start_core_with_gles_fallback`).
-    fn start(load: impl Fn() -> Result<Core, String>) -> Result<Self, String> {
-        pocket_ui::hw_render::start_core_with_gles_fallback(load, Self::new)
-    }
-
-    fn new(core: Core) -> Result<Self, String> {
-        let g = core.av.geometry;
-        let (init_w, init_h) = pocket_ui::hw_render::initial_dimensions(g.base_width, g.base_height, g.max_width, g.max_height);
-        let hw = pocket_ui::hw_render::HwContext::create(init_w, init_h)?;
-        log::info!(
-            "Android core renderer: {}",
-            hw.as_ref().map_or("software", |h| h.renderer_label())
-        );
-        let mut session = Self {
-            core: std::mem::ManuallyDrop::new(core),
-            hw,
-        };
-        let (av, geometry) = session.core.take_av_changes();
-        session.apply_geometry_changes(av, geometry);
-        Ok(session)
-    }
-    fn apply_geometry_changes(&mut self, av: Option<pocket_ui::libretro::AvInfo>, geometry: Option<pocket_ui::libretro::Geometry>) {
-        let extent = |g: pocket_ui::libretro::Geometry| (g.max_width.max(g.base_width), g.max_height.max(g.base_height));
-        let (mut req_w, mut req_h) = (0u32, 0u32);
-        if let Some(av) = av {
-            let (w, h) = extent(av.geometry);
-            req_w = req_w.max(w);
-            req_h = req_h.max(h);
-            self.core.av = av;
-        }
-        if let Some(mut geometry) = geometry {
-            let (w, h) = extent(geometry);
-            req_w = req_w.max(w);
-            req_h = req_h.max(h);
-            geometry.max_width = geometry.max_width.max(self.core.av.geometry.max_width);
-            geometry.max_height = geometry.max_height.max(self.core.av.geometry.max_height);
-            self.core.av.geometry = geometry;
-        }
-        if req_w > 0 && req_h > 0 {
-            if let Some(hw) = &self.hw {
-                if let Err(error) = hw.resize(req_w, req_h) {
-                    log::warn!("Android core GLES 3 framebuffer resize to {req_w}x{req_h} failed: {error}");
-                }
-            }
-        }
-    }
-    fn delivered(&self, software: Option<pocket_ui::libretro::Frame>) -> Option<DeliveredPicture> {
-        if let Some(hw) = &self.hw {
-            if let Some(picture) = hw.picture() {
-                return Some(if hw.shared() { DeliveredPicture::Shared(picture) } else { DeliveredPicture::Cpu(hw.capture(picture)) });
-            }
-        }
-        software.map(DeliveredPicture::Cpu)
-    }
-
-    fn frontend_current(&self) {
-        if let Some(hw) = &self.hw {
-            hw.frontend_current();
-        }
-    }
-}
 /// Rewind only touches the core's context in the refreshes that take a state or step back, and leaves the window's current
 /// after a state: the picture is swapped next.
 impl Machine for CoreSession {
@@ -167,41 +105,14 @@ impl Machine for CoreSession {
         self.rewind_frame(history)
     }
 }
-impl std::ops::Deref for CoreSession {
-    type Target = Core;
-    fn deref(&self) -> &Core {
-        if let Some(hw) = &self.hw {
-            hw.core_current();
-        }
-        &self.core
-    }
-}
-impl std::ops::DerefMut for CoreSession {
-    fn deref_mut(&mut self) -> &mut Core {
-        if let Some(hw) = &self.hw {
-            hw.core_current();
-        }
-        &mut self.core
-    }
-}
 impl moments::States for CoreSession {
     fn snapshot(&mut self) -> Option<Vec<u8>> { self.save_state() }
     fn restore(&mut self, bytes: &[u8]) -> Result<(), (bool, String)> { self.load_state_reached(bytes) }
     fn block_saves(&mut self, blocked: bool) { std::ops::DerefMut::deref_mut(self).block_saves(blocked); }
 }
-impl Drop for CoreSession {
-    fn drop(&mut self) {
-        if let Some(hw) = &mut self.hw {
-            if !hw.activate_for_cleanup() {
-                pocket_ui::hw_render::stop_lost_player();
-            }
-            hw.destroy_callback();
-        }
-        unsafe {
-            std::mem::ManuallyDrop::drop(&mut self.core);
-        }
-    }
-}
+/// How the game's core is loaded, for the start and for a new start of the same game (`Player::start_again`).
+type Loader = Box<dyn Fn() -> Result<Core, StartError>>;
+
 struct Player {
     // First, so it is dropped (its session closed) before the core, whose memory it reads, goes.
     ra: Option<player_achievements::Achievements>,
@@ -338,7 +249,8 @@ struct Player {
     arrangement: pocket_ui::pad::android::Arrangement,
     /// The buttons the core was given last (a change is logged: what the pads did, as the game saw it).
     last_given: [u16; 4],
-    stick_direction: i32,
+    /// Each pad's D-pad, as keys and as a hat or stick: one step a press in the pause menu.
+    menu_pad: menu_pad::MenuPad,
     /// A direction held on a hat or stick in the pause menu repeats like a held key (`pad::android::DirectionRepeat`);
     /// `clock` is its time.
     hat_repeat: pocket_ui::pad::android::DirectionRepeat,
@@ -405,6 +317,19 @@ struct Player {
     timeline_paused: Option<Instant>,
     cheats: Option<pocket_ui::cheats::CheatMenu>,
     recovery_required: bool,
+    /// The game's file as its core opened it.
+    game_path: PathBuf,
+    /// The game's core by name (`frozen_phone::core_of`).
+    core_id: String,
+    /// Loads it again for a start of the same game that needs a new instance (`start_again`).
+    load: Loader,
+    /// This start has a moment to go on from that the core hasn't been given yet: it says itself when it can have it
+    /// (`boot_turn`). Until that is decided nothing of the game is anyone's progress.
+    moment_due: bool,
+    /// The card of a game continued after a long break, shown once the moment is in it.
+    reminder_due: Option<pocket_ui::where_was_i::Card>,
+    /// Save & quit couldn't save, at this time: until the menu closes its row is Quit without saving.
+    quit_unsaved: Option<Instant>,
     /// Kids Mode disables manual save-slot changes in the player as well.
     kids_mode: bool,
     /// Pending confirmation before loading or overwriting a filled save slot.
@@ -481,8 +406,9 @@ struct Player {
     psp_memstick: Option<pocket_ui::android_psp_memstick::PspMemstickBridge>,
     /// This game's lock (`save_copy::lock_game`) while it plays: a restore of its saves waits until it ends. Last, so it
     /// goes after the core has written its save.
-    _save_lock: pocket_ui::save_copy::GameLock,
-    /// Drops after `_save_lock` so `PLAYER_ALIVE` flips false only once the `flock` is released.
+    /// The only way to this game's Continue (`pocket_ui::moments`). It holds the game's save lock.
+    session: pocket_ui::moments::Session,
+    /// Drops after `session` and its lock so `PLAYER_ALIVE` flips false only once the `flock` is released.
     _live: LiveFlag,
 }
 
@@ -506,8 +432,46 @@ enum OptTarget {
     /// Row `n` of the Controls page (`controls::ControlsPage::rows`).
     Control(usize),
 }
+/// Where a pad's hat stands, else its left stick.
+fn hat_or_stick(axes: [f32; 4], hat: [f32; 2]) -> (f32, f32) {
+    let one = |i: usize| if hat[i].abs() > 0.5 { hat[i] } else { axes[i] };
+    (one(0), one(1))
+}
+/// PPSSPP's system files for the core in the APK, at every PSP start: after an update of the app the files of the version
+/// before make way, and the player's own stay. The APK is only unpacked when the folder isn't of this app's version, or lacks
+/// a file no game should start without. Only when there is still nothing under such a name after that, the game doesn't start:
+/// an empty file is the player's, and a warning in the log.
+fn prepare_psp_files(bios: &Path) -> Result<(), StartError> {
+    let set = pocket_ui::platform::android::strings("pspAssetSet", &[]).unwrap_or_default();
+    if !set.is_empty() && psp_system::holds(bios, &set) {
+        return Ok(());
+    }
+    let missing = match pocket_ui::platform::android::strings("preparePspAssets", &[]) {
+        Ok(folder) if folder.starts_with('/') => {
+            let folder = Path::new(&folder);
+            let id = if set.is_empty() { psp_system::set_id(folder) } else { set };
+            let report = psp_system::install(folder, bios, &id, psp_system::Mode::Update);
+            if let Err(e) = std::fs::remove_dir_all(folder) {
+                log::warn!("PPSSPP system files: {} not removed: {e}", folder.display());
+            }
+            log::info!("PPSSPP system files: {} new, {} updated, {} of the player's, {} failed", report.added, report.replaced, report.kept.len(), report.failed.len());
+            report.missing
+        }
+        error => {
+            log::warn!("PPSSPP system files not unpacked: {error:?}");
+            psp_system::missing_in(bios)
+        }
+    };
+    if !missing.is_empty() {
+        log::warn!("PPSSPP system files missing or empty: {}", missing.join(", "));
+    }
+    if psp_system::gone_in(bios).is_empty() {
+        return Ok(());
+    }
+    Err("The emulator's files could not be prepared.".into())
+}
 impl Player {
-    fn new(core_path: &str, rom: &str, system: String, key: String, title: String, light: bool, frozen: bool) -> Result<Self, String> {
+    fn new(core_path: &str, rom: &str, system: String, key: String, title: String, light: bool, frozen: bool) -> Result<Self, StartError> {
         if key.len() != 16 || !key.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err("Invalid game identity".into());
         }
@@ -520,6 +484,8 @@ impl Player {
         let save_lock = match pocket_ui::save_copy::lock_game(&data, &key, RESTORE_WAIT) {
             Ok(Some(lock)) => lock,
             Ok(None) => return Err(pocket_ui::save_copy::RESTORE_RUNNING.into()),
+            // An import isn't finished with this game. The shelf finishes it, or asks (`App::import_first`).
+            Err(e) if pocket_ui::save_import::ImportPending::of(&e).is_some() => return Err(e.to_string().into()),
             Err(e) => {
                 log::warn!("player: no save lock for {key}: {e}");
                 return Err(pocket_ui::save_trouble::START_FAILED.into());
@@ -538,14 +504,9 @@ impl Player {
         for path in [&saves, &states, &bios] {
             std::fs::create_dir_all(path).map_err(|e| e.to_string())?;
         }
-        if system == "psp" && !bios.join("PPSSPP").is_dir() {
-            match pocket_ui::platform::android::strings("preparePspAssets", &[]) {
-                Ok(error) if error.is_empty() => {}
-                error => {
-                    log::warn!("PPSSPP system assets unavailable: {error:?}");
-                    return Err("The emulator's files could not be prepared.".into());
-                }
-            }
+        // Not beside a downloaded core that brings files of its own.
+        if system == "psp" && bios == data.join("bios") {
+            prepare_psp_files(&bios)?;
         }
         let descriptor = pocket_ui::platform::android::string("gameDocumentFd");
         let document = if descriptor.is_empty() { None } else {
@@ -558,7 +519,7 @@ impl Player {
         let shelf_rom = PathBuf::from(rom);
         let rom = document.as_ref().map_or(Path::new(rom), |d| d.path());
         let rom = rom.to_str().ok_or("Invalid ROM path")?;
-        // DSperate, armGBA and GBA DS keep their moments apart from the other cores' (`frozen_phone::namespace`).
+        // DSperate, arqGBA and GBA DS keep their moments apart from the other cores' (`frozen_phone::namespace`).
         let base = pocket_ui::frozen_phone::namespace(&states.join(Path::new(rom).file_stem().unwrap_or_default()), &pocket_ui::frozen_phone::core_of(Path::new(core_path)));
         // A crashed session's Before load is gone at the next start, as in Linux's resume_moment.
         let undo = pocket_ui::slots::undo::Undo::new(&base);
@@ -663,7 +624,7 @@ impl Player {
         let legacy_patches = pocket_ui::softpatch::legacy_stack(patch_rom);
         if !legacy_patches.is_empty() {
             let hack_base = pocket_ui::slots::apply_patch_key(legacy_base.clone(), &legacy_patches);
-            let migrated = pocket_ui::softpatch::migrate_legacy(patch_data, patch_rom, &core_name, &legacy_patches, Some(&saves), Some((&legacy_base, &hack_base)), None);
+            let migrated = pocket_ui::softpatch::migrate_legacy_holding(patch_data, patch_rom, &core_name, &legacy_patches, Some(&saves), Some((&legacy_base, &hack_base)), None, Some(&save_lock));
             if migrated.saves_copied > 0 || migrated.states_copied > 0 {
                 log::info!("softpatch: migrated {} saves and {} state files from pre-0.10 layout", migrated.saves_copied, migrated.states_copied);
             }
@@ -698,24 +659,41 @@ impl Player {
         if core_name == "ppsspp" && placement.fast().is_some_and(|cpus| cpus.len() == 1) {
             placement = pocket_ui::core_pacing::Placement::new(&[]);
         }
-        let mut core = CoreSession::start(|| Core::load_with_layers(Path::new(core_path), Path::new(rom), &bios, &saves, &option_layers, &active_patches))?;
+        // Some starts end this process, and the next one has to know why (`CoreSession::new`).
+        pocket_ui::hw_render::starting(&data.join(VULKAN_NOTES), Path::new(core_path), &core_name, &key);
+        if pocket_ui::state_policy::core_boots_on_its_own_thread(&core_name) {
+            let (data, key) = (data.clone(), key.clone());
+            pocket_ui::hw_render::until_it_shows(move |vulkan| {
+                note_failed_start(&data, &key, pocket_ui::save_trouble::START_FAILED, if vulkan { VulkanNote::ThisCore } else { VulkanNote::None });
+            });
+        }
+        let load: Loader = {
+            let (core_path, rom, bios, saves, patches) = (PathBuf::from(core_path), PathBuf::from(rom), bios.clone(), saves.clone(), active_patches.clone());
+            Box::new(move || Core::start(&core_path, &rom, &bios, &saves, &option_layers, &patches))
+        };
+        let mut core = CoreSession::start(&load)?;
+        // What an import may replace here later: only what this player wrote, by its own notes (`save_import`).
+        core.note_battery_saves(data.join(pocket_ui::save_import::NOTES).join(&key));
         if core_name == "ppsspp" && placement.fast().is_some_and(|cpus| cpus.len() > 1) {
             placement.keep(Instant::now());
         }
         log::info!("player placement: fast_cpus={}", placement.label());
         core.input_probe(pocket_ui::platform::android::string("diagnosticAudio") == "true");
+        // This player keeps no Previous quit, so there is nothing to read of one before the first frame.
+        let mut session = pocket_ui::moments::open(&base, &data, pocket_ui::moments::Rotates::in_player(true)).begin(pocket_ui::moments::PREV_WAIT).locked(save_lock);
+        // Before the first resume: a core whose states are unsafe never sees one (`state_policy::core_no_states`). Only
+        // length-bounded parsers may receive shorter raw states as they are. The pinned PPSSPP adapter ignores the
+        // supplied length and reports a 128 MiB placeholder until its renderer is up: its states are padded to the size
+        // asked now instead (`state_policy`). Before the first run, which already counts for a core that says itself when it
+        // can have its moment.
+        let core_id = pocket_ui::frozen_phone::core_of(Path::new(core_path));
+        core.apply_state_policy(&core_id);
         let (initial_frame, _, av, geometry) = core.run(0);
         let initial_frame = core.delivered(initial_frame);
         core.apply_geometry_changes(av, geometry);
         // Frozen games: the file just copied decides, before the core sees a state. A moment for another file or core
         // isn't loaded and goes where it can't be lost; the start says so.
-        let core_id = pocket_ui::frozen_phone::core_of(Path::new(core_path));
-        let start = pocket_ui::frozen_phone::at_start_for_patches(&base, Path::new(rom), &core_id, frozen, &active_patches);
-        // Before the first resume: a core whose states are unsafe never sees one (`state_policy::core_no_states`). Only
-        // length-bounded parsers may receive shorter raw states as they are. The pinned PPSSPP adapter ignores the
-        // supplied length and reports a 128 MiB placeholder until its renderer is up: its states are padded to the size
-        // asked now instead (`state_policy`).
-        core.apply_state_policy(&core_id);
+        let start = pocket_ui::frozen_phone::at_start_for_patches(&mut session, &base, Path::new(rom), &core_id, frozen, &active_patches);
         // Players 2 to 4 get a pad in the ports the core lists (couch co-op); a core with one port hears every pad as player 1.
         let mut pads = pocket_ui::android_pads::Pads::default();
         let plugged = core.plug_other_players(false); // plain pads, as player 1 has them here (no DualShock plugged on Android)
@@ -723,7 +701,27 @@ impl Player {
         for line in &plugged { log::info!("player {line}"); }
         // RetroAchievements' Hardcore: the game starts from its in-game save, never from a state (`achievements::hardcore`).
         let hardcore = pocket_ui::achievements::hardcore::at_start(&data, &system, Path::new(rom));
-        let resume = if start.resume && !hardcore { core.resume(&pocket_ui::slots::auto_path(&base)) } else { pocket_ui::libretro::Resume::NoState };
+        // The core has run its first frame, so it takes a state from here on, or says later that it does (`boot_turn`).
+        let boot = core.boot(session.epochs());
+        let without = launch["without_continue"].as_bool().unwrap_or(false);
+        let moment_due = start.resume && !hardcore && !without && core.watched();
+        let resume = if moment_due {
+            Resume::Handed
+        } else if start.resume && !hardcore && !without {
+            core.resume(&mut session, &boot)
+        } else {
+            // The moment stays where it is until the next Quit: Hardcore, or the player chose to play without the
+            // Continue that can't be protected now.
+            if without { session.without() } else if start.resume { session.leave() }
+            pocket_ui::libretro::Resume::NoState
+        };
+        // The shelf's look was fine and the card says no now. Whether the game goes on without the moment is the player's to
+        // say, on the shelf: nothing of this start has been shown yet.
+        if launch["pause_menu"].as_str() == Some("handheld") {
+            if let Some(question) = pocket_ui::frozen::ask(resume, session.blocked()) {
+                return Err(question.into());
+            }
+        }
         let mut note = start.note;
         // The handheld view's word for this start (`app_android::launch`: a swap, a save that didn't come from RomM).
         if let Some(n) = launch["start_note"].as_str().filter(|n| !n.trim().is_empty()) {
@@ -735,9 +733,9 @@ impl Player {
         if hardcore && start.resume {
             note.push(pocket_ui::achievements::hardcore::STARTED_FRESH.into());
         }
-        note.extend(pocket_ui::frozen_phone::after_resume(&base, resume, core.resumed_from()));
+        note.extend(pocket_ui::frozen_phone::after_resume(&base, resume, session.put_aside()));
         if let Some(message)=pocket_ui::ds::note_for_current(&base,&core_id) {note.push(message.into());}
-        // Switched between armGBA and another Game Boy core, or SwanStation and PCSX ReARMed: where the other moments are.
+        // Switched between arqGBA and another Game Boy core, or SwanStation and PCSX ReARMed: where the other moments are.
         if let Some(message)=pocket_ui::armgba::note_for_system(&system,&base,&core_id) {note.push(message.into());}
         if let Some(message)=pocket_ui::frozen_phone::swanstation_note_for_system(&system,&base,&core_id) {note.push(message);}
         if let Some(message) = play_cards::recovery_note(&core_id, resume) {note.push(message.into());}
@@ -801,12 +799,12 @@ impl Player {
             None => (None, None, 0, None),
         };
         if let Err(error) = pocket_ui::timeline::migrate_android(&base) { log::warn!("Earlier migration deferred: {error}"); }
-        let mut timeline = pocket_ui::timeline::Timeline::default();
+        let mut timeline = pocket_ui::timeline::Timeline::noting(session.captures());
         if picture.earlier_on(&system) {
-            if let Some(started) = core.resumed_from() {
+            if let Some(started) = session.origin() {
                 // Non-blocking: let the background writer copy the auto-resume state while Frame 1 starts;
                 // `save_auto`, `refresh_earlier` and shutdown wait before overwriting or listing.
-                timeline.submit_copy(&base, pocket_ui::timeline::Kind::Started, started,
+                timeline.submit_copy(&base, pocket_ui::timeline::Kind::Started, &started,
                     &pocket_ui::slots::preview_path(&pocket_ui::slots::auto_path(&base)));
             }
         }
@@ -823,7 +821,7 @@ impl Player {
         let no_states = pocket_ui::state_policy::core_no_states(&core_id).filter(|_| core.states_off());
         // A fresh boot shows the start view with the cover the shelf shows: the Handheld view keeps covers in its own
         // folder, keyed by its path of the game.
-        let opening = matches!(resume, pocket_ui::libretro::Resume::NoState).then(|| {
+        let opening = matches!(resume, Resume::NoState | Resume::Handed).then(|| {
             let mut places = vec![(data.clone(), shelf_rom.clone()), (data.clone(), PathBuf::from(rom))];
             if let (Some(dir), Some(game)) = (launch["settings_dir"].as_str(), launch["settings_rom"].as_str()) {
                 places.insert(0, (PathBuf::from(dir), PathBuf::from(game)));
@@ -867,6 +865,12 @@ impl Player {
             data,
             key,
             mark,
+            game_path: PathBuf::from(rom),
+            core_id,
+            load,
+            moment_due,
+            reminder_due: None,
+            quit_unsaved: None,
             _document: document,
             note,
             note_until: None,
@@ -927,7 +931,7 @@ impl Player {
             pads,
             arrangement: Default::default(),
             last_given: [0; 4],
-            stick_direction: 0,
+            menu_pad: Default::default(),
             hat_repeat: Default::default(),
             clock: Instant::now(),
             menu_drag: None,
@@ -1007,7 +1011,7 @@ impl Player {
             recovery_required: false,
             kids_mode: false,
             slot_confirm: None,
-            _save_lock: save_lock,
+            session,
             _live: LiveFlag::claim(),
         })
     }
@@ -1032,7 +1036,15 @@ impl Player {
     }
 
     fn accept_picture(&mut self, frame: Option<pocket_ui::libretro::Frame>) {
-        match self.core.delivered(frame) {
+        let delivered = self.core.delivered(frame);
+        if delivered.is_some() {
+            pocket_ui::hw_render::it_shows();
+        }
+        // The game's own boot isn't what this start goes on with: the start view stays until that is decided.
+        if self.start_open() && self.opening.is_some() {
+            return;
+        }
+        match delivered {
             Some(DeliveredPicture::Shared(picture)) => {
                 self.hw_picture = Some(picture);
                 self.cpu_frame = None;
@@ -1067,8 +1079,11 @@ impl Player {
     fn state(&mut self, path: &Path) -> Result<(), String> {
         if let Some(line) = self.no_states { return Err(line.into()); }
         if self.recovery_required { return Err(moments::RECOVERY_MESSAGE.into()); }
+        if !self.core.may_report() { return Err(pocket_ui::save_trouble::STILL_STARTING.into()); }
         self.capture_picture();
         let bytes = self.core.save_state().ok_or("This core could not save its state")?;
+        // A slot. The Continue has its own way (`moment`), which doesn't write over what is there.
+        if pocket_ui::moments::is_guarded(path) { return Err(format!("{} is not a slot", path.display())); }
         if let Err(error) = pocket_ui::state_file::write(path, &bytes) {
             self.note_save_trouble(Some(pocket_ui::save_trouble::Trouble::of(&error)));
             return Err(error.to_string());
@@ -1082,8 +1097,46 @@ impl Player {
         if !painted {
             let _ = std::fs::remove_file(&preview);
         }
+        self.session.captures().note(path, &bytes);
         self.refresh_slots();
         log::info!("player state saved: {} bytes={}", path.display(), bytes.len());
+        // The frame's power light flashes once for a save, as on Linux (frames without a light ignore it).
+        self.gfx.flash_frame_light();
+        Ok(())
+    }
+    /// The running state with its picture becomes Continue, read back from the card (`moments::Session::save`), or the one
+    /// before it stays.
+    fn moment(&mut self, battery_unsaved: bool) -> Result<(), String> {
+        use pocket_ui::resume_gate::MomentSaved;
+        let failed = |player: &mut Player, trouble: Option<pocket_ui::save_trouble::Trouble>| {
+            if trouble.is_some() {
+                player.note_save_trouble(trouble);
+            }
+            Err(pocket_ui::save_trouble::MOMENT_FAILED.to_string())
+        };
+        let boot = self.core.boot(self.session.epochs());
+        let attempt = match self.session.attempt(&boot) {
+            Ok(a) => a,
+            Err((_, why)) => {
+                log::warn!("player moment: the older one couldn't be put away: {}", why.as_ref().map_or_else(String::new, |w| w.to_string()));
+                return failed(self, why.map(|w| w.trouble()));
+            }
+        };
+        self.capture_picture();
+        let Some(bytes) = self.core.save_state() else {
+            log::warn!("player moment: the core gave no state");
+            return failed(self, None);
+        };
+        let picture = self.frame.as_ref().and_then(|image| encode(image).map_err(|error| log::warn!("Saved moment without preview: {error}")).ok());
+        let done = match pocket_ui::moments::Packed::new(&bytes, picture) {
+            Ok(new) => self.session.save(attempt, &boot, new.battery_unsaved(battery_unsaved)),
+            Err(error) => return failed(self, Some(pocket_ui::save_trouble::Trouble::of(&error))),
+        };
+        self.refresh_slots();
+        if done.saved() != MomentSaved::Written {
+            return failed(self, done.trouble());
+        }
+        log::info!("player moment saved: bytes={}", bytes.len());
         // The frame's power light flashes once for a save, as on Linux (frames without a light ignore it).
         self.gfx.flash_frame_light();
         Ok(())
@@ -1128,8 +1181,23 @@ impl Player {
         cam.finish(self.core.sram_written(), || self.album_picture(now), Duration::from_millis(1500));
     }
 
-    fn automatic(&mut self) -> Result<(), String> {
-        if self.recovery_required { return Err(moments::RECOVERY_MESSAGE.into()); }
+    /// The save of a quit, a suspend or an end from outside. An error: what was played is not on the card, and the shelf hears
+    /// so should the game end now (`report_moment`). That goes for a save that is there and couldn't be read as well.
+    fn automatic(&mut self) -> Result<Left, String> {
+        let notice = pocket_ui::platform::data_dir().join("player-save-error");
+        if self.recovery_required {
+            pocket_ui::save_trouble::report_moment(&notice, false, self.save_trouble);
+            return Err(moments::RECOVERY_MESSAGE.into());
+        }
+        // A moment on its way into the core: the core runs on from it first, or never will.
+        if self.core.handed() {
+            let resume = self.core.settle_now(&mut self.session);
+            self.start_decided(resume);
+        }
+        // Nothing was played yet: everything on the card is still the right one, and asking the core for a state now can hang it.
+        if self.nothing_played() {
+            return Ok(Left::Unplayed);
+        }
         let path = pocket_ui::slots::auto_path(&self.base);
         // The battery save first, so the state is never older than it (`Core::resume`), as pocket-core's exit does.
         self.capture_picture();
@@ -1144,23 +1212,191 @@ impl Player {
         if self.no_states.is_some() {
             self.moment_failed = false;
             self.overlay_size = None;
-            return battery.map_err(|e| e.line().to_string());
+            return battery.map(|()| Left::Saved).map_err(|e| e.line().to_string());
         }
         // Finish any pending session-start copy reading `auto_path` before overwriting it.
         self.timeline.wait();
-        let moment = self.state(&path);
+        let unsaved = self.core.newer_than_card(battery);
+        let moment = self.moment(unsaved);
         if moment.is_ok() {
-            pocket_ui::slots::auto_written(&path);
             if self.picture.earlier_on(&self.system) && self.timeline.due() {
                 self.timeline.submit_copy(&self.base, pocket_ui::timeline::Kind::Every, &path, &pocket_ui::slots::preview_path(&path));
             }
-            pocket_ui::slots::battery_unsaved(&path, battery.is_err());
         }
         let result = moment.and_then(|()| battery.map_err(|e| e.line().to_string()));
         self.moment_failed = result.is_err();
         self.overlay_size = None;
-        pocket_ui::save_trouble::report_moment(&pocket_ui::platform::data_dir().join("player-save-error"), result.is_ok(), self.save_trouble);
-        result
+        pocket_ui::save_trouble::report_moment(&notice, result.is_ok(), self.save_trouble);
+        result.map(|()| Left::Saved)
+    }
+    /// Save & quit's save, and the way back to the shelf when there is nothing left to lose. An error keeps the game open, with
+    /// everything as it was.
+    fn save_and_quit(&mut self) -> Result<(), String> {
+        let left = self.automatic()?;
+        self.quit = true;
+        self.audio.take();
+        self.leave_last_picture(left == Left::Saved);
+        Ok(())
+    }
+    /// Quit without saving, chosen in the menu after Save & quit failed there: the game's own save is still written if the card
+    /// takes it, and the next start goes on from the moment this one did.
+    fn quit_without_saving(&mut self) {
+        let battery = self.core.write_sram();
+        self.sync_psp_memstick_out();
+        self.album_finish();
+        self.timeline.wait();
+        self.note_save_trouble(battery.err().or(self.core.save_trouble()));
+        self.session.give_back();
+        pocket_ui::save_trouble::report_moment(&pocket_ui::platform::data_dir().join("player-save-error"), self.save_trouble.is_none(), self.save_trouble);
+        log::info!("player quits without saving");
+        self.quit = true;
+        self.audio.take();
+        self.leave_last_picture(false);
+    }
+    /// Whether what this start goes on from is still open.
+    fn start_open(&self) -> bool {
+        self.moment_due || self.core.handed()
+    }
+    /// Nothing was played: the start's moment waits for the core, no part of it is in there.
+    fn nothing_played(&self) -> bool {
+        self.moment_due && !self.core.handed() && !self.core.needs_fresh()
+    }
+    /// After the frames of a refresh: a core that says itself how far it is gets its moment, runs on from it, or never will.
+    fn boot_turn(&mut self) {
+        if !self.core.watched() { return; }
+        // The core's context is current until something is painted.
+        let core: &mut Core = &mut self.core;
+        match pocket_ui::frozen_phone::start_turn(core, &mut self.session, &mut self.moment_due, Instant::now()) {
+            StartTurn::Going => {}
+            StartTurn::Decided(resume) => self.start_decided(resume),
+            // The game or the core ended itself. Its files are as they were.
+            StartTurn::Died => self.leave_core(),
+        }
+        if self.core.needs_fresh() && !self.quit {
+            self.start_again(Again::Refused);
+        }
+    }
+    /// What became of the start's moment, for a core that got it while it ran. Nothing about it is told or shown before.
+    fn start_decided(&mut self, resume: Resume) {
+        self.moment_due = false;
+        self.opening = None;
+        self.overlay_size = None;
+        log::info!("player resume={resume:?}");
+        if self.list_menu {
+            // Whether the game goes on without the moment is the player's to say, on the shelf.
+            if let Some(question) = pocket_ui::frozen::ask(resume, self.session.blocked()) {
+                pocket_ui::save_trouble::report_start_failed(&pocket_ui::platform::data_dir().join("player-start-error"), &question);
+                self.quit = true;
+                self.audio.take();
+                return;
+            }
+        }
+        self.resumed = matches!(resume, Resume::Resumed | Resume::ResumedAgain);
+        self.note.extend(pocket_ui::frozen_phone::after_resume(&self.base, resume, self.session.put_aside()));
+        if let Some(message) = play_cards::recovery_note(&self.core_id, resume) { self.note.push(message.into()); }
+        self.note_until = None;
+        // The boot belongs to another timeline than the moment.
+        self.speed.forget();
+        if let Some(ra) = &mut self.ra { ra.reset(); }
+        self.refresh_slots();
+        if self.resumed {
+            if self.picture.earlier_on(&self.system) {
+                if let Some(started) = self.session.origin() {
+                    self.timeline.submit_copy(&self.base, pocket_ui::timeline::Kind::Started, &started, &pocket_ui::slots::preview_path(&pocket_ui::slots::auto_path(&self.base)));
+                }
+            }
+            self.reminder = self.reminder_due.take();
+        }
+    }
+    /// A new instance of the core, for the same game under the same lock: this one can't go on, or can't be reset. Nothing is
+    /// saved between the decision and the new start.
+    fn start_again(&mut self, how: Again) {
+        log::info!("player starts the core again: {how:?}");
+        self.audio.take();
+        self.timeline.wait();
+        pocket_ui::rumble::stop();
+        self.core.finish_writes();
+        if self.core.calm() != Calm::Proven {
+            self.leave_core();
+        }
+        match how {
+            // Everything this start could go on from stays, out of the next one's way.
+            Again::Refused => { let _ = self.session.set_all_aside(); }
+            // The Continue stays until the next Quit.
+            Again::Over => self.session.leave(),
+        }
+        self.session.epochs().raise();
+        self.moment_due = false;
+        // They read the core's memory.
+        let hardcore = self.hardcore();
+        let signed_in = self.ra.take().is_some();
+        self.hw_picture = None;
+        self.cpu_frame = None;
+        self.disc_row = None;
+        let options = self.core.options_snapshot().1;
+        if let Err(e) = self.core.again(&*self.load) {
+            // Without a core there is no game to go back to.
+            end_failed_start(&self.data, &self.key, e);
+        }
+        hw_render::before_any_end(self.left());
+        for o in &options { self.core.set_option(&o.key, &o.current); }
+        self.core.note_battery_saves(self.data.join(pocket_ui::save_import::NOTES).join(&self.key));
+        self.core.apply_state_policy(&self.core_id);
+        self.pads.set_multiplayer(!self.core.plug_other_players(false).is_empty());
+        if let Some(cheats) = &self.cheats { self.core.set_cheats(&cheats.codes()); }
+        if signed_in {
+            self.ra = player_achievements::Achievements::start(&self.data, &self.system, &self.game_path, &self.key, &self.core, hardcore);
+        }
+        self.resumed = false;
+        self.moment_failed = false;
+        self.speed.forget();
+        self.held = Default::default();
+        self.buttons = 0;
+        self.core.set_analog([0; 4]);
+        let av = self.core.core.av;
+        self.pacer.set_rates(av.timing.fps, self.display_hz);
+        if !self.paused {
+            self.audio = pocket_ui::audio::Audio::open(av.timing.sample_rate, pocket_ui::audio::needs_jitter_reserve(&self.system));
+            if let Some(audio) = &mut self.audio {
+                audio.set_paced_timing(av.timing.sample_rate, av.timing.fps, self.display_hz);
+            }
+        }
+        self.refresh_slots();
+        self.overlay_size = None;
+        self.core.frontend_current();
+    }
+    /// The core can't be taken down (it ended itself, hangs, or lost its context): everything of the player ends first, what was
+    /// copied out of the core reaches the card and the launcher's note, then the process goes. The save lock is held until then.
+    fn leave_core(&mut self) -> ! {
+        log::warn!("player: the core is left as it is, the process ends");
+        self.audio.take();
+        self.timeline.wait();
+        pocket_ui::rumble::stop();
+        drop(self.ra.take());
+        self.core.finish_writes();
+        self.sync_psp_memstick_out();
+        if self.quit {
+            // Said already (`automatic`, `quit_without_saving`, `start_decided`).
+        } else if self.start_open() {
+            pocket_ui::save_trouble::report_start_failed(&pocket_ui::platform::data_dir().join("player-start-error"), pocket_ui::save_trouble::START_FAILED);
+        } else if !self.suspended {
+            no_moment_kept();
+        }
+        note_saves(&self.key);
+        end_stuck_core()
+    }
+    /// What brings everything that was written for this game where it belongs, without a call into the core: the writes handed over
+    /// on the card, the PSP's saves in the player's folder, the launcher's note.
+    fn left(&self) -> impl Fn() + Send + Sync + 'static {
+        let (rest, bridge, key) = (self.core.core.writes_left(), self.psp_memstick.clone(), self.key.clone());
+        move || {
+            rest.wait();
+            if let Some(bridge) = &bridge {
+                let report = bridge.sync_out();
+                log::info!("{}", report.log_line(bridge.external_root()));
+            }
+            note_saves(&key);
+        }
     }
     fn sync_psp_memstick_out(&self) {
         if let Some(bridge) = &self.psp_memstick {
@@ -1187,6 +1423,14 @@ impl Player {
         if let Some(line) = self.no_states {
             return Err(line.into());
         }
+        if !self.core.may_report() && !self.recovery_required {
+            return Err(pocket_ui::save_trouble::STILL_STARTING.into());
+        }
+        // The Continue gets its mark first, as at a start: another program's could be there by now.
+        let handover = self.session.before_load(path).map_err(|why| {
+            log::warn!("player load: {}: {why}", path.display());
+            pocket_ui::frozen_phone::UNPROTECTED.to_string()
+        })?;
         let bytes = pocket_ui::state_file::read(path).map_err(|e| e.to_string())?;
         self.capture_picture();
         let loaded_picture = pocket_ui::image::load_png(&pocket_ui::slots::preview_path(path));
@@ -1196,6 +1440,7 @@ impl Player {
                 let _ = png(preview, image);
             }
         }) };
+        handover.done(result.is_ok());
         if let Err(error) = result {
             self.recovery_required |= error.recovery;
             if error.recovery {
@@ -1253,8 +1498,8 @@ impl Player {
             }
             log::info!("player battery: empty, saving and closing");
             if self.recovery_required { self.quit = true; self.audio.take(); self.leave_last_picture(false); return; }
-            match self.automatic() {
-                Ok(()) => { self.quit = true; self.audio.take(); self.leave_last_picture(true); }
+            match self.save_and_quit() {
+                Ok(()) => {}
                 Err(e) => {
                     log::error!("player battery: save failed, the game stays open: {e}");
                     // Over the game in the pill, and in the pause menu's own line when it is open (the pill shows only
@@ -1347,6 +1592,9 @@ impl Player {
     }
     fn pause(&mut self, on: bool) {
         if !on && self.recovery_required { return; }
+        // Reopened, the menu offers Save & quit again.
+        self.quit_unsaved = None;
+        if on { self.core.boot_rests(); }
         // The menu stops every motor, as pocket-core's (a rumble left on is a lease that runs out anyway).
         if on {
             self.capture_picture();
@@ -1389,7 +1637,7 @@ impl Player {
         self.stick_buttons = 0;
         self.pads.release_all();
         self.speed.release_all();
-        self.stick_direction = 0;
+        self.menu_pad.turned();
         self.hat_repeat = Default::default();
         self.core.set_analog([0; 4]);
         self.stylus.clear();
@@ -1444,6 +1692,8 @@ impl Player {
     /// A key of one device. In the game a pad that plays player 2 to 4 only holds its own buttons; the keys that
     /// open the pause menu, and every key while a menu is open, are anybody's.
     fn key_of(&mut self, device: i32, key: i32, down: bool, now_ms: u64) -> bool {
+        // Followed in the game too, so the menu knows what is held as it opens.
+        let takes = self.menu_pad.key(device, key, down);
         // A release whose press went to player 1 lets player 1's bit go, also when the roster seated the pad elsewhere
         // since.
         if !down {
@@ -1454,6 +1704,10 @@ impl Player {
                 }
                 return !self.paused;
             }
+        }
+        // The pad's hat made this step already.
+        if self.paused && !takes {
+            return self.hat_repeat.held();
         }
         let is_pause_key = matches!(key, 4 | 82 | 110)
             || (self.speed.centre_pause_enabled() && player_speed::is_centre_pause_key(key));
@@ -1476,6 +1730,8 @@ impl Player {
     }
     /// The sticks, hat and triggers of one device, as `key_of`.
     fn analog_of(&mut self, device: i32, axes: [f32; 4], hat: [f32; 2], triggers: [f32; 2]) -> bool {
+        let (x, y) = hat_or_stick(axes, hat);
+        let steer = self.menu_pad.axis(device, pocket_ui::pad::android::direction_of(x, y));
         if !self.paused {
             match self.pads.player_of(device) {
                 Some(0) => (),
@@ -1486,9 +1742,9 @@ impl Player {
                 None => return true,
             }
         }
-        self.analog(axes, hat, triggers)
+        self.analog(axes, hat, triggers, steer)
     }
-    fn analog(&mut self, axes: [f32; 4], hat: [f32; 2], triggers: [f32; 2]) -> bool {
+    fn analog(&mut self, axes: [f32; 4], hat: [f32; 2], triggers: [f32; 2], steer: menu_pad::Steer) -> bool {
         for (i, (latch, value)) in self.triggers.iter_mut().zip(triggers).enumerate() {
             if let Some(down) = latch.update(value) {
                 if !self.paused {
@@ -1503,8 +1759,7 @@ impl Player {
         }
         self.axes = axes.map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16);
         self.core.set_analog(self.axes);
-        let x = if hat[0].abs() > 0.5 { hat[0] } else { axes[0] };
-        let y = if hat[1].abs() > 0.5 { hat[1] } else { axes[1] };
+        let (x, y) = hat_or_stick(axes, hat);
         // On an analog console the stick stays analog; only its actual hat presses the D-pad.
         // Options › Controls › Left stick as D-pad (Linux's row; the console's default until the player changes it).
         let (game_x,game_y) = if self.pad_page.mapping.stick_dpad {(x,y)} else {(hat[0],hat[1])};
@@ -1522,17 +1777,13 @@ impl Player {
             0
         }) | (if self.triggers[0].down() && !self.speed.trigger_consumed(false) { 1 << 12 } else { 0 })
             | (if self.triggers[1].down() && !self.speed.trigger_consumed(true) { 1 << 13 } else { 0 });
-        let direction = pocket_ui::pad::android::direction_of(x, y);
-        let now = self.clock.elapsed().as_millis() as u64;
-        if direction != self.stick_direction {
-            self.stick_direction = direction;
-            if self.paused {
-                if let Some(step) = self.hat_repeat.set(direction, now) {
-                    self.key(step, true);
-                }
-            }
-        } else if self.paused {
-            if let Some(step) = self.hat_repeat.due(now) {
+        if self.paused {
+            let now = self.clock.elapsed().as_millis() as u64;
+            let step = match steer {
+                menu_pad::Steer::To(direction) => self.hat_repeat.set(direction, now),
+                menu_pad::Steer::Same => self.hat_repeat.due(now),
+            };
+            if let Some(step) = step {
                 self.key(step, true);
             }
         }
@@ -1972,6 +2223,7 @@ impl Player {
                     pocket_ui::controls::physical_label,
                 )),
                 // Saves fail: A still tries the save and keeps the menu open if it fails instead of promising the moment.
+                Some(pause_list::Item::Quit) if self.quit_unsaved.is_some() => Some(pocket_ui::save_trouble::Unsaved::Stayed(self.save_trouble).rows()[1].1.to_string()),
                 Some(pause_list::Item::Quit) if !self.recovery_required && self.save_trouble.is_some() => Some("Saving fails right now. A tries again and stays here if it fails.".to_string()),
                 Some(pause_list::Item::Quit) if !self.recovery_required && self.no_states.is_some() => self.no_states.map(str::to_string),
                 Some(pause_list::Item::Quit) if !self.recovery_required => Some("Next time, A continues from this moment.".to_string()),
@@ -2065,7 +2317,7 @@ impl Player {
                 Item::SwapScreens => row(item, item.label(), None, false, true),
                 Item::Options => row(item, item.label(), None, false, true),
                 Item::Achievements => row(item, item.label(), None, false, true),
-                Item::Quit => row(item, if self.recovery_required { "Return to library" } else { item.shown(self.no_states.is_none()) }, None, false, true),
+                Item::Quit => row(item, self.quit_label().unwrap_or_else(|| item.shown(self.no_states.is_none())), None, false, true),
             })
             .collect()
     }
@@ -3077,11 +3329,15 @@ impl Player {
             "Screenshot".into(),
             "Controls".into(),
             "Zoom".into(),
-            if self.recovery_required { "Return to library" } else { "Save & quit" }.into(),
+            self.quit_label().unwrap_or("Save & quit").into(),
         ];
         // Only in a game with an account signed in (RetroAchievements); the row comes last so the others keep their numbers.
         if self.ra.is_some() { rows.push("Achievements".into()); }
         rows
+    }
+    /// The last row where it isn't Save & quit.
+    fn quit_label(&self) -> Option<&'static str> {
+        if self.recovery_required { Some("Return to library") } else { self.quit_unsaved.map(|_| pocket_ui::save_trouble::QUIT_WITHOUT_SAVING) }
     }
     fn place_name(&self, place: usize) -> String {
         if self.place_path(place) == self.undo.path() { "Before load".into() }
@@ -3111,10 +3367,14 @@ impl Player {
     /// Load → From the start, as pocket-core's `start_over`: the console's reset button and nothing else. The battery save
     /// and the cartridge clock stay (`Core::restart`), so do the slots and the moment on the card until the next Save &
     /// quit replaces it; no Before load is written. Achievements wait for the game again, and rewind forgets the timeline
-    /// left behind.
+    /// left behind. A core that can't be reset starts again instead (`start_again`).
     fn start_over(&mut self) {
-        self.core.restart();
         self.cur.start = false;
+        if self.core.watched() {
+            self.start_again(Again::Over);
+            return;
+        }
+        self.core.restart();
         if let Some(ra) = &mut self.ra { ra.reset(); }
         self.speed.forget();
         self.held = Default::default();
@@ -3297,11 +3557,20 @@ impl Player {
             }
             _ => {
                 if self.recovery_required { self.quit = true; self.audio.take(); self.leave_last_picture(false); return; }
-                let saved = self.automatic();
-                if saved.is_ok() {
-                    self.quit = true;
-                    self.audio.take();
-                    self.leave_last_picture(true);
+                match self.quit_unsaved {
+                    // The press that failed may still be held or come twice: the new meaning of the row needs one of its own.
+                    Some(since) if since.elapsed() < QUIT_AGAIN_AFTER => return,
+                    Some(_) => {
+                        self.quit_without_saving();
+                        return;
+                    }
+                    None => {}
+                }
+                let saved = self.save_and_quit();
+                if saved.is_err() {
+                    self.quit_unsaved = Some(Instant::now());
+                    // Continue is chosen, as in Linux's question: the game goes on unless the player picks the row below.
+                    self.list_sel = 0;
                 }
                 saved
             }
@@ -3666,6 +3935,7 @@ impl Player {
     /// The game ran `ticks` frames in this refresh, which took `work`: rewind takes its state if one is due and fits
     /// (`rewind_recorder`), and says it when it has to stop for this game.
     fn rewind_played(&mut self, work: Duration, ticks: u32, fast_forward: bool) {
+        if !self.core.may_report() { return; }
         // The GPU starts on the picture now instead of after the state (a hardware core's change of context does the same).
         // Once rewind has stopped for this game no state follows.
         if self.core.hw.is_none() && self.speed.rewind.active() {
@@ -3688,16 +3958,16 @@ impl Player {
     }
     fn timeline_play(&mut self) {
         use pocket_ui::timeline::Moment;
-        if !self.picture.earlier_on(&self.system) || self.hardcore() { self.timeline.stop(); return; }
+        if !self.picture.earlier_on(&self.system) || self.hardcore() || !self.core.may_report() { self.timeline.stop(); return; }
         self.timeline.play(Instant::now());
-        if !self.timeline.due() { return; }
+        if !self.timeline.due() || !self.core.state_ready() { return; }
         let core = &self.core;
         if self.timeline.moment(self.core.hw.is_some(), None, || core.state_size(), 1000.0 / self.core.av.timing.fps as f32) == Moment::InPlay {
             self.timeline_capture(Moment::InPlay);
         }
     }
     fn timeline_capture(&mut self, moment: pocket_ui::timeline::Moment) {
-        if !self.core.has_states() { self.timeline.skip(); return; }
+        if !self.core.has_states() || !self.core.may_report() { self.timeline.skip(); return; }
         self.capture_picture();
         let started = Instant::now();
         let Some(bytes) = self.core.save_state() else { self.timeline.failed(); return; };
@@ -3973,7 +4243,9 @@ impl Player {
             self.core.recycle(frame, samples);
             self.frames += 1;
             // RetroAchievements reads the game's memory after each emulated frame (well under a millisecond).
-            if let Some(ra) = &mut self.ra { ra.frame(); }
+            if self.core.may_report() {
+                if let Some(ra) = &mut self.ra { ra.frame(); }
+            }
             if self.last_flush.elapsed() > Duration::from_secs(10) {
                 // The album's camera compares the save the game just wrote (`pocket_ui::album`).
                 if self.core.write_sram_in_background() {
@@ -4045,6 +4317,9 @@ impl Player {
             if ff.is_some() && last {
                 break;
             }
+        }
+        if ticks > 0 {
+            self.boot_turn();
         }
         if ff.is_some() && ticks > 0 {
             if let Some(audio) = &mut self.audio {
@@ -5283,6 +5558,8 @@ fn display_refresh_hz() -> f64 {
 /// words) as `instead`, the raw text in the log (`save_trouble::shown`). Every error that reaches `message` or the
 /// start dialog goes through here (`save_trouble::tests`).
 fn said(error: String, instead: &'static str) -> String {
+    // A question for the shelf, not a sentence (`frozen::ask`).
+    if pocket_ui::frozen::asked(&error).is_some() { return error; }
     let shown = pocket_ui::save_trouble::shown(&error, instead);
     if shown != error { log::warn!("player: {instead} ({error})"); }
     shown
@@ -5416,11 +5693,13 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate<'local>
         let error = PLAYER.with(|slot| {
             slot.borrow_mut().take();
             let frozen = prefs["frozen_shown"].as_bool().unwrap_or(false);
+            let game_key = key.clone();
             match Player::new(&core, &rom, system, key, title, prefs["light"].as_bool().unwrap_or(false), frozen) {
                 Ok(mut player) => {
                     // The sidecar came from this game's SAF document. No database is downloaded or shared by name.
                     // Hardcore: no cheats, and no Cheats rows in Options (`achievements::hardcore`).
-                    if matches!(player.core.name.as_str(), "mGBA" | "armGBA" | "GBA DS" | "Gambatte" | "Nestopia" | "bsnes") && !player.hardcore() {
+                    if (pocket_ui::armgba::is_name(&player.core.name) || matches!(player.core.name.as_str(), "mGBA" | "GBA DS" | "Gambatte" | "Nestopia" | "bsnes"))
+                        && !player.hardcore() {
                         player.cheats = pocket_ui::cheats::CheatMenu::from_text(player.data.join("android-cheats").join(format!("{}.json",player.key)), prefs["cheat_text"].as_str().unwrap_or(""));
                         if let Some(cheats) = &player.cheats { player.core.set_cheats(&cheats.codes()); }
                     }
@@ -5439,14 +5718,15 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate<'local>
                     player.text_size = serde_json::from_value(prefs["text_size"].clone()).unwrap_or_default();
                     // Options › Controls (Linux's page): the button choices from the game's settings (`ctl.*`).
                     player.load_controls();
-                    if player.resumed && (player.hw_picture.is_some() || player.frame.is_some()) {
+                    if player.start_open() || player.resumed && (player.hw_picture.is_some() || player.frame.is_some()) {
                         let r=&prefs["reminder"];
                         if let Some(ago)=r["ago"].as_str() {
                             log::info!("Android reminder: {ago}");
-                            player.reminder=Some(pocket_ui::where_was_i::Card{ago:ago.into(),played:r["played"].as_str().map(str::to_string),progress:r["progress"].as_str().map(str::to_string),art:None,note:r["note"].as_str().map(str::to_string)});
+                            let card=Some(pocket_ui::where_was_i::Card{ago:ago.into(),played:r["played"].as_str().map(str::to_string),progress:r["progress"].as_str().map(str::to_string),art:None,note:r["note"].as_str().map(str::to_string)});
+                            if player.start_open() { player.reminder_due=card; } else { player.reminder=card; }
                         }
                     }
-                    if !player.note.is_empty() && player.system == "psp" && !player.resumed {
+                    if !player.note.is_empty() && player.system == "psp" && !player.resumed && !player.start_open() {
                         player.pause(true);
                         player.menu=Menu::Recovery;
                     }
@@ -5463,6 +5743,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate<'local>
                             pocket_ui::launch_start::record_playing(&player.data.join("handheld"), &player.system, Path::new(rom), None);
                         }
                     }
+                    hw_render::before_any_end(player.left());
                     *slot.borrow_mut() = Some(player);
                     player_battery::start();
                     String::new()
@@ -5470,7 +5751,10 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate<'local>
                 // The dialog "Game couldn't start" shows our sentence, never a library's words (`said`). A game from the
                 // Handheld view goes back at once instead and its shelf says it (`save_trouble::report_start_failed`); the
                 // Java side sees `pause_menu` too and shows no dialog then.
-                Err(e) => { let sentence = said(e, pocket_ui::save_trouble::START_FAILED);
+                Err(e @ StartError::Abandoned { .. }) => end_failed_start(&pocket_ui::platform::data_dir(), &game_key, e),
+                // A start that failed later, for another reason, with a core that couldn't be taken down.
+                Err(e) if CORE_LEFT.load(std::sync::atomic::Ordering::Acquire) => end_failed_start(&pocket_ui::platform::data_dir(), &game_key, e),
+                Err(e) => { let sentence = said(e.line(), pocket_ui::save_trouble::START_FAILED);
                     if prefs["pause_menu"].as_str() == Some("handheld") {
                         pocket_ui::save_trouble::report_start_failed(&pocket_ui::platform::data_dir().join("player-start-error"), &sentence);
                     }
@@ -5551,16 +5835,74 @@ fn teardown_player(slot: &mut Option<Player>) {
 /// Drops `player` and finishes its session: the card writer's last writes on the disk, then the launcher's note to
 /// copy the saves back. `nativeIsAlive` stays true until the note is written (`player_live::retire`), so neither a
 /// replacement start nor the shelf's end message overtakes it.
-fn retire_player(player: Player) {
-    let key = player.key.clone();
-    let psp_memstick = player.psp_memstick.clone();
-    player_live::retire(player, || {
-        if let Some(bridge) = psp_memstick {
-            let report = bridge.sync_out();
-            log::info!("{}", report.log_line(bridge.external_root()));
+fn retire_player(mut player: Player) {
+    player.audio.take();
+    let left = player.left();
+    let put = |player: &mut Player| {
+        // The core may not come down: without its context, or when it doesn't come back from the few frames that the question
+        // takes, the process ends there. Everything is on the card before that.
+        if let Err(trouble) = player.core.keep_battery(!player.start_open()) {
+            player.note_save_trouble(Some(trouble));
         }
-        note_saves(&key);
+        player.left()();
+        if player.core.watched() && player.core.calm() != Calm::Proven {
+            player.leave_core();
+        }
+        hw_render::it_shows();
+    };
+    player_live::retire(player, put, || {
+        left();
+        hw_render::nothing_left();
     });
+}
+
+/// Where a start that ended its process says what the next one does about Vulkan (`hw_render::vulkan::starting`).
+const VULKAN_NOTES: &str = "vulkan-notes.json";
+/// How long the row that has just become Quit without saving takes no press.
+const QUIT_AGAIN_AFTER: Duration = Duration::from_millis(700);
+
+/// Why a game goes on in a new instance of its core, and so what happens to the moment it could go on from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Again {
+    /// The player wants the game from its start.
+    Over,
+    /// The core refused the moment, or was left with part of it.
+    Refused,
+}
+
+/// What the end of a game leaves on the card.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Left {
+    Saved,
+    /// Nothing was played: the moment this start had is still the next one's.
+    Unplayed,
+}
+
+/// The game didn't start and its core stays loaded: everything the next start and the shelf need, on the card.
+fn note_failed_start(data: &Path, key: &str, line: &str, note: VulkanNote) {
+    let line = if pocket_ui::hw_render::note_start(note) { pocket_ui::save_trouble::START_NEXT_GLES } else { line };
+    pocket_ui::save_trouble::report_start_failed(&data.join("player-start-error"), line);
+    note_saves(key);
+}
+
+/// Ends a start that can't be tried again in this process. Nothing of the core or its graphics is touched.
+fn end_failed_start(data: &Path, key: &str, error: StartError) -> ! {
+    let note = if let StartError::Abandoned { note, .. } = &error { *note } else { VulkanNote::None };
+    let line = said(error.line(), pocket_ui::save_trouble::START_FAILED);
+    log::error!("player: the game didn't start and the process ends ({note:?})");
+    note_failed_start(data, key, &line, note);
+    end_stuck_core()
+}
+
+/// The window closes and this process ends, without another call into the core and without anybody's exit handlers: its thread
+/// may be anywhere.
+fn end_stuck_core() -> ! {
+    // Java may end the process itself.
+    hw_render::put_on_card();
+    if let Err(e) = pocket_ui::platform::android::strings("endStuckCore", &[]) {
+        log::warn!("player: {e}");
+    }
+    pocket_ui::hw_render::end_process()
 }
 
 /// The game's last writes handed to the card writer are on the disk, and the launcher is told to copy them back.
@@ -5578,7 +5920,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeTeardown(_: En
     PLAYER.with(|slot| {
         let mut slot = slot.borrow_mut();
         if let Some(p) = slot.as_mut() {
-            if !p.suspended {
+            if !p.suspended && !p.quit {
                 p.suspended = true;
                 p.audio.take();
                 if let Err(e) = p.automatic() {
@@ -5730,6 +6072,9 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeFocusLost(_: E
         if let Some(p) = slot.borrow_mut().as_mut() {
             p.speed.release_all();
             p.stick_buttons &= !p.speed.suppressed_trigger_bits();
+            // A D-pad or hat let go behind the other window: the menu neither repeats on nor misses the next press.
+            p.menu_pad.clear();
+            p.hat_repeat = Default::default();
         }
     });
 }
@@ -5737,7 +6082,8 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeFocusLost(_: E
 pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeSuspend(_: EnvUnowned, _: JObject) {
     PLAYER.with(|slot| {
         if let Some(p) = slot.borrow_mut().as_mut() {
-            if p.suspended {return;}
+            // Once the end is decided nothing is saved over it.
+            if p.suspended || p.quit {return;}
             p.suspended=true;
             // A finger whose lift Android never sends after the background no longer counts as down (`TouchReveal`).
             p.touch_reveal.cancel();
@@ -5751,7 +6097,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeSuspend(_: Env
                 p.stick_buttons = 0;
                 p.pads.release_all();
                 p.speed.release_all();
-                p.stick_direction = 0;
+                p.menu_pad.clear();
                 p.hat_repeat = Default::default();
                 p.held = Default::default();
                 p.fingers.clear();
@@ -5788,7 +6134,9 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeStop(_: EnvUno
     let taken = PLAYER.with(|slot| slot.borrow_mut().take());
     let Some(mut player) = taken else { return };
     player.audio.take();
-    if has_context && !player.suspended {
+    if player.quit {
+        if !has_context { player.gfx.detach_without_context(); }
+    } else if has_context && !player.suspended {
         if let Err(e) = player.automatic() {
             log::error!("stop save: {e}");
         }
@@ -5821,12 +6169,11 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeContextLost(_:
     let Some(mut player) = taken else { return };
     player.audio.take();
     player.gfx.detach_without_context();
-    if !player.suspended {
+    if !player.suspended && !player.quit {
         no_moment_kept();
     }
-    // Noted before the core goes as well: its own cleanup may end the process when its context is gone with the old one.
-    player.sync_psp_memstick_out();
-    note_saves(&player.key);
+    // The context its thread draws with is gone.
+    if player.core.watched() { player.core.core.lose_context(); }
     retire_player(player);
 }
 
@@ -5852,7 +6199,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeRoster(mut env
 pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeControllers(_: EnvUnowned,_:JObject,connected:jboolean,interrupted:jboolean) {
     PLAYER.with(|slot|{if let Some(p)=slot.borrow_mut().as_mut(){
         if interrupted {
-            p.buttons=0;p.pulses=0;p.stick_buttons=0;p.triggers=Default::default();p.pads.release_all();p.speed.release_all();p.speed.reset_trigger_suppression();p.stick_direction=0;p.hat_repeat=Default::default();p.fingers.clear();p.held=Default::default();
+            p.buttons=0;p.pulses=0;p.stick_buttons=0;p.triggers=Default::default();p.pads.release_all();p.speed.release_all();p.speed.reset_trigger_suppression();p.menu_pad.clear();p.hat_repeat=Default::default();p.fingers.clear();p.held=Default::default();
             p.core.set_analog([0;4]);p.stylus.clear();p.stylus_finger=None;p.core.set_pointer(None);
             if !p.paused {p.pause(true);}
         }

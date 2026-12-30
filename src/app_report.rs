@@ -28,8 +28,7 @@ fn rows() -> &'static [&'static str] {
     if pocket_ui::device::android_profile() {
         return &ANDROID_ROWS;
     }
-    let no_es = { #[cfg(feature = "brick")] { pocket_ui::device::brick() } #[cfg(not(feature = "brick"))] { false } } || pocket_ui::device::baseos_host();
-    rows_for(no_es)
+    rows_for(pocket_ui::card_host::here_or_brick())
 }
 
 /// The About page's rows: the report alone where there is no EmulationStation to open.
@@ -662,6 +661,16 @@ mod tests {
     fn about_offers_emulationstation_only_where_there_is_one() {
         assert_eq!(rows_for(true), [report::ROW]);
         assert!(rows_for(false).iter().any(|r| r.contains("EmulationStation")));
+    }
+
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn rows_per_host() {
+        crate::hosts::check_hosts(|h| {
+            let menu = matches!(h, "darkos" | "linux");
+            assert_eq!(rows()[0], report::ROW);
+            assert_eq!(rows().iter().any(|r| r.contains("EmulationStation")), menu);
+        });
     }
 
     #[test]

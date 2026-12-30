@@ -168,6 +168,18 @@ pub fn with_step<R>(logical: (u32, u32), panel: (u32, u32), paint: impl FnOnce()
     paint()
 }
 
+/// Runs `paint` with another thread's `step()` and `grid()` on this one (`shelf_bake::PaintEnv`).
+pub fn with_step_and_grid<R>(step: u32, grid: u32, paint: impl FnOnce() -> R) -> R {
+    struct Guard(Option<(u32, u32)>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            STEP_OVERRIDE.with(|o| o.set(self.0));
+        }
+    }
+    let _guard = Guard(STEP_OVERRIDE.with(|o| o.replace(Some((step, grid)))));
+    paint()
+}
+
 /// `grid_for` of the canvas and panel `set_step` was told last.
 pub fn grid() -> u32 {
     if let Some((_, g)) = STEP_OVERRIDE.with(|o| o.get()) {

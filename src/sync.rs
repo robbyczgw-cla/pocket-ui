@@ -104,7 +104,8 @@ const STATES: Dir = Dir {
     // anything on the device that played them. An Xbox state on its way (`hakux::TRANSIT_SLOTS`, 15 to 250+ MiB) and one
     // that never finished (`.failed-<time>`) are no states to share either. A `.stignore` of the player's own decides
     // instead (`write_ignore_at`).
-    ignore: &["*.pstate.earlier*", "*.pstate.started*", "/xbox/*.state95*", "/xbox/*.state96*", "/xbox/*.state97.new*"],
+    // Nor are a Continue's own bookkeeping: files under private names, and the mark that is true for the file beside it.
+    ignore: &[".pui-*", "*.pstate.auto.z.held", "*.pstate.earlier*", "*.pstate.started*", "/xbox/*.state95*", "/xbox/*.state96*", "/xbox/*.state97.new*"],
     wait_for_root: false,
 };
 
