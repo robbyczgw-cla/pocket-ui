@@ -258,6 +258,11 @@ pub fn requested() -> Option<Request> {
     REQUEST.get()
 }
 
+/// Vulkan is Android's (`platform/android_vulkan.rs`); here a core that asks for it is refused and goes on with OpenGL.
+pub fn vulkan_requested() -> bool {
+    false
+}
+
 /// Forgets a previous core's request (one process runs one core, but tests load several).
 pub fn reset() {
     REQUEST.set(None);
@@ -286,7 +291,7 @@ pub struct HwContext {
 
 impl HwContext {
     /// Creates the core's context next to `share` (ours), makes it current on `surface`, builds the
-    /// framebuffer at the core's maximum frame size and calls the core's `context_reset`.
+    /// framebuffer at the core's maximum frame size and calls the core's `context_reset`, for which `first` is the right.
     /// Leaves the core's context current.
     pub fn new(
         display: &Display,
@@ -295,6 +300,7 @@ impl HwContext {
         surface: &Surface<WindowSurface>,
         window: Option<RawWindowHandle>,
         max: (u32, u32),
+        first: crate::resume_gate::FirstContext,
     ) -> Result<Self, String> {
         let request = requested().ok_or("no hardware render request")?;
         let attrs = request.api.attributes(Some(share), window);
@@ -318,9 +324,20 @@ impl HwContext {
                 if SHARED_CONTEXT.get() { ", shared context" } else { "" }
             );
             hw.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(hw.fbo));
+        }
+        let watched = first.watched();
+        let reset = || {
             if let Some(reset) = request.context_reset {
-                reset();
+                // SAFETY: the core's context is current.
+                unsafe { reset() };
             }
+        };
+        if let Err(e) = first.start(reset) {
+            if watched {
+                // A thread of the core may be at work with it: it stays as it is until the process ends.
+                std::mem::forget(hw);
+            }
+            return Err(e.to_string());
         }
         Ok(hw)
     }

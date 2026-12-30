@@ -61,6 +61,15 @@ pub fn clear_held(once: &mut PadOnce, pad: &mut pocket_ui::pad::PadState) {
     pad.let_go();
 }
 
+/// Two more files of the view that need no Android: the host's tests reach them through this one.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "launch_attempt.rs"]
+mod launch_attempt;
+#[cfg(test)]
+#[path = "brief_settle.rs"]
+mod brief_settle;
+
 #[cfg(test)]
 mod tests {
     use super::*;

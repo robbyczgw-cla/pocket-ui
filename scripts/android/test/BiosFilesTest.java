@@ -64,6 +64,12 @@ public class BiosFilesTest {
                 try {BiosFiles.install(root,name,new ByteArrayInputStream(new byte[0]));throw new AssertionError("Unsafe name accepted");}
                 catch(IOException expected){}
             }
+            // Other names of a Sega CD BIOS are mapped before the copy: the player keeps its own names only, also at the right size.
+            for(String name:new String[]{"us_scd1_9210.bin","eu_mcd1_9210.bin","jp_mcd1_9112.bin","bios_cd_u.bin"}) {
+                try {BiosFiles.install(root,name,new ByteArrayInputStream(new byte[128<<10]));throw new AssertionError("Kept under another name: "+name);}
+                catch(IOException expected){}
+                if(new File(root,name).exists())throw new AssertionError("Kept under another name: "+name);
+            }
             System.out.println("BIOS: Saturn/PS1/Dreamcast/PC Engine CD/boot screen sizes, private paths and replacement preservation passed"+(args.length>0?"; 66 shared-policy file-fault probes":""));
         }finally {
             try(java.util.stream.Stream<Path> paths=Files.walk(root.toPath())) {

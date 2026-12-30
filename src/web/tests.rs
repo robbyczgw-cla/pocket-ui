@@ -672,6 +672,18 @@ pub(super) struct Rig {
     pub(super) server: Option<super::server::Server>,
 }
 
+/// The rig's folders with its one GBA game and no server: for what a test runs on its own thread.
+pub(super) fn alone(root: &std::path::Path) -> Ctx {
+    let (roms, cfg, data) = (root.join("roms"), root.join("es_systems.cfg"), root.join("data"));
+    std::fs::create_dir_all(roms.join("gba")).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(roms.join("gba/Advance Wars (USA).gba"), b"rom").unwrap();
+    let list = format!("<systemList><system><name>gba</name><fullname>Game Boy Advance</fullname><path>{}</path><extension>.gba .zip</extension></system></systemList>", roms.join("gba").display());
+    std::fs::write(&cfg, list).unwrap();
+    let shared = Shared::new(data, cfg, Prefs { enabled: true, ..Prefs::default() });
+    Ctx::new(shared, Roots::under(&roms), Box::new(FakeTailnet { peers: Arc::default() }))
+}
+
 /// A server on 127.0.0.1 with one GBA game, a port waiting for files, and an App that answers every edit with Ok.
 pub(super) fn rig(name: &str, owner: bool) -> Rig {
     rig_with(name, owner, None)
@@ -2278,6 +2290,154 @@ fn shared_storage_upload_never_replaces_a_file_made_meanwhile() {
     let gone = dir.path().join("never-written");
     assert!(files::rename_reserving(&gone, &dir.path().join("Advance Wars.gba"), || {}).is_err());
     assert!(!dir.path().join("Advance Wars.gba").exists(), "no empty file left behind");
+}
+
+/// Linux FAT32/exFAT SD cards without `RENAME_NOREPLACE` or hard links (`EINVAL`/`ENOSYS`/`EOPNOTSUPP` + `EPERM`):
+/// uploads fall through to `rename_reserving`, existing files stay untouched (`Exists`), and rename failures clean up
+/// only the 0-byte placeholder.
+#[test]
+fn rename_reserving_fallback_handles_fat_uploads_conflicts_and_cleanup() {
+    let dir = tmp("fat-fallback");
+    let uploads = up(&dir);
+
+    // Full upload path (`receive`, `Partial`, `receive_checked`) under simulated FAT32/exFAT errors.
+    {
+        let guard = files::RenameFallbackGuard::new(Some(libc::EINVAL), Some(libc::EPERM));
+        let rom = dir.join("Minish Cap.gba");
+        let written = files::receive(&mut &b"rom data"[..], &rom, &uploads, 8, false, &files::Gate::OPEN).unwrap();
+        assert_eq!(written, files::Written { bytes: 8, replaced: false });
+        assert_eq!(std::fs::read(&rom).unwrap(), b"rom data");
+        assert_eq!(guard.reserved_calls(), 1);
+
+        let bios = dir.join("gba_bios.bin");
+        let room = files::reserve_with_free(Some(u64::MAX), 6, files::MAX_BIOS).unwrap();
+        let mut partial = files::Partial::begin(&bios, &uploads, 6, false, false, room).unwrap();
+        partial.append(&mut &b"bios!!"[..], 0, 6, &files::Gate::OPEN).unwrap();
+        let done = partial.finish(|_| Ok(())).unwrap();
+        assert_eq!(done, files::Written { bytes: 6, replaced: false });
+        assert_eq!(std::fs::read(&bios).unwrap(), b"bios!!");
+        assert_eq!(guard.reserved_calls(), 2);
+
+        // File created between initial check and placement must return Exists and stay unchanged.
+        let conflict = dir.join("Existing.gba");
+        let err = files::receive_checked(&mut &b"new upload"[..], &conflict, &uploads, 10, false, &files::Gate::OPEN, |_| {
+            std::fs::write(&conflict, b"player save-linked rom").unwrap();
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(matches!(err, Refused::Exists(_)), "expected Exists, got {err:?}");
+        assert_eq!(std::fs::read(&conflict).unwrap(), b"player save-linked rom");
+        assert_eq!(guard.reserved_calls(), 3);
+        assert_eq!(std::fs::read_dir(&uploads).unwrap().count(), 0, "temporary upload cleaned up on conflict");
+
+        // Missing source on rename removes the 0-byte placeholder and leaves nothing behind.
+        let missing = uploads.join("missing.upload");
+        let ghost = dir.join("Ghost.gba");
+        let err = files::rename_noreplace(&missing, &ghost).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(!ghost.exists(), "0-byte placeholder must be removed when rename fails");
+        assert_eq!(guard.reserved_calls(), 4);
+    }
+
+    // Content written to `to` during reservation returns AlreadyExists and leaves that content untouched.
+    let src_content = dir.join("src-content.tmp");
+    let non_empty = dir.join("KeepContent.gba");
+    std::fs::write(&src_content, b"new upload").unwrap();
+    let err = files::rename_reserving(&src_content, &non_empty, || {
+        std::fs::write(&non_empty, b"real content").unwrap();
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&non_empty).unwrap(), b"real content", "content written during reservation must stay untouched");
+    assert_eq!(std::fs::read(&src_content).unwrap(), b"new upload");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        // `to` replaced with a symlink during reservation returns AlreadyExists and leaves the symlink intact.
+        let src_link = dir.join("src-symlink.tmp");
+        let dst_link = dir.join("SwappedLink.gba");
+        let link_target = dir.join("elsewhere.gba");
+        std::fs::write(&src_link, b"new upload").unwrap();
+        std::fs::write(&link_target, b"elsewhere").unwrap();
+        let err = files::rename_reserving(&src_link, &dst_link, || {
+            std::fs::remove_file(&dst_link).unwrap();
+            std::os::unix::fs::symlink(&link_target, &dst_link).unwrap();
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(std::fs::symlink_metadata(&dst_link).unwrap().file_type().is_symlink(), "replaced symlink must stay intact");
+        assert_eq!(std::fs::read_link(&dst_link).unwrap(), link_target);
+        assert_eq!(std::fs::read(&link_target).unwrap(), b"elsewhere");
+
+        // `to` replaced with a different empty file during reservation (even with a missing source):
+        // keeping `reserved` open pins the old inode so the new empty file is never overwritten or removed.
+        let missing_replaced = uploads.join("missing-replaced.upload");
+        let dst_empty = dir.join("ReplacedEmpty.gba");
+        let mut new_id = None;
+        let err = files::rename_reserving(&missing_replaced, &dst_empty, || {
+            std::fs::remove_file(&dst_empty).unwrap();
+            std::fs::write(&dst_empty, b"").unwrap();
+            let m = std::fs::symlink_metadata(&dst_empty).unwrap();
+            new_id = Some((m.dev(), m.ino()));
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        let after = std::fs::symlink_metadata(&dst_empty).expect("replacement empty file must remain");
+        assert!(after.is_file() && after.len() == 0);
+        assert_eq!(Some((after.dev(), after.ino())), new_id);
+    }
+
+    // Every unsupported renameat2 / hard_link errno pair falls through cleanly; unrelated errnos do not.
+    for (i, &(r_err, l_err)) in [
+        (libc::EINVAL, libc::EPERM),
+        (libc::ENOSYS, libc::EOPNOTSUPP),
+        (libc::EOPNOTSUPP, libc::ENOTSUP),
+        (libc::ENOTSUP, libc::ENOSYS),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let guard = files::RenameFallbackGuard::new(Some(r_err), Some(l_err));
+        let src = dir.join(format!("src-{i}.tmp"));
+        let dst = dir.join(format!("dst-{i}.gba"));
+        std::fs::write(&src, b"payload").unwrap();
+        files::rename_noreplace(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"payload");
+        assert!(!src.exists());
+        assert_eq!(guard.reserved_calls(), 1);
+
+        std::fs::write(&src, b"overwrite attempt").unwrap();
+        let err = files::rename_noreplace(&src, &dst).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&dst).unwrap(), b"payload");
+        assert_eq!(guard.reserved_calls(), 2);
+        std::fs::remove_file(&src).unwrap();
+    }
+
+    let src = dir.join("no-fallback.tmp");
+    let dst = dir.join("no-fallback.gba");
+    std::fs::write(&src, b"x").unwrap();
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let guard = files::RenameFallbackGuard::new(Some(libc::EEXIST), Some(libc::EPERM));
+        let err = files::rename_noreplace(&src, &dst).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(guard.reserved_calls(), 0, "EEXIST from renameat2 must not fall back");
+    }
+    {
+        let guard = files::RenameFallbackGuard::new(Some(libc::EINVAL), Some(libc::EEXIST));
+        let err = files::rename_noreplace(&src, &dst).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(guard.reserved_calls(), 0, "EEXIST from hard_link must not fall back");
+    }
+    {
+        let guard = files::RenameFallbackGuard::new(Some(libc::EINVAL), Some(libc::EACCES));
+        let err = files::rename_noreplace(&src, &dst).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(guard.reserved_calls(), 0, "EACCES from hard_link must not fall back");
+    }
 }
 
 /// Box art, snaps and title screens are read only from the data folder: a link on the card (the file itself, or a

@@ -158,6 +158,20 @@ fn net_error(e: &str) -> String {
     }
 }
 
+/// How the mini asks a server. Unless `http_ok`, https counts for every address on the way and not only for the first one:
+/// ureq checks it before each connection, so a redirect to plain http is never followed. At most four redirects.
+fn builder(http_ok: bool) -> ureq::AgentBuilder {
+    ureq::AgentBuilder::new()
+        .https_only(!http_ok)
+        .timeout_connect(std::time::Duration::from_secs(10))
+        .timeout_read(std::time::Duration::from_secs(30))
+        .user_agent(concat!("pocket-ui-mini/", env!("CARGO_PKG_VERSION")))
+}
+
+fn agent(http_ok: bool) -> ureq::Agent {
+    builder(http_ok).build()
+}
+
 fn open(url: &str, http_ok: bool) -> Result<Box<dyn Read + Send>, String> {
     if let Some(p) = url.strip_prefix("file://") {
         return std::fs::File::open(p).map(|f| Box::new(f) as Box<dyn Read + Send>).map_err(|e| net_error(&e.to_string()));
@@ -165,8 +179,7 @@ fn open(url: &str, http_ok: bool) -> Result<Box<dyn Read + Send>, String> {
     if !url.starts_with("https://") && !(http_ok && url.starts_with("http://")) {
         return Err("The update server sent an address that isn't https. Nothing was changed.".into());
     }
-    let agent = ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(10)).timeout_read(std::time::Duration::from_secs(30)).user_agent(concat!("pocket-ui-mini/", env!("CARGO_PKG_VERSION"))).build();
-    match agent.get(url).call() {
+    match agent(http_ok).get(url).call() {
         Ok(r) => Ok(Box::new(r.into_reader())),
         Err(ureq::Error::Status(404, _)) => Err(NOT_PUBLISHED.into()),
         Err(e) => Err(net_error(&e.to_string())),
@@ -540,6 +553,84 @@ mod tests {
             }
         });
         format!("http://127.0.0.1:{port}/mini/update.json")
+    }
+
+    /// A loopback server for redirects: `/hop/N` sends the caller on to `/hop/N-1` (307 and 302 in turn), `/hop/0` serves
+    /// `body`, and `/to?URL` redirects to that address. Returns its host and port and the paths asked for so far.
+    fn redirecting(body: &'static [u8]) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = l.local_addr().unwrap().to_string();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (here, log) = (host.clone(), asked.clone());
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let (mut first, mut line) = (String::new(), String::new());
+                while r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    if first.is_empty() {
+                        first = line.clone();
+                    }
+                    line.clear();
+                }
+                let path = first.split(' ').nth(1).unwrap_or("").to_string();
+                log.lock().unwrap().push(path.clone());
+                let hop = path.strip_prefix("/hop/").and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+                let to = path.strip_prefix("/to?").map(String::from).or((hop > 0).then(|| format!("http://{here}/hop/{}", hop.saturating_sub(1))));
+                let _ = match to {
+                    Some(to) => {
+                        let status = if hop % 2 == 0 { "307 Temporary Redirect" } else { "302 Found" };
+                        write!(s, "HTTP/1.1 {status}\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    }
+                    None => write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).and_then(|()| s.write_all(body)),
+                };
+            }
+        });
+        (host, asked)
+    }
+
+    /// The website sends the mini on to the release, the release to its download host: two redirects. Up to four are followed.
+    #[test]
+    fn a_download_follows_up_to_four_redirects_and_never_a_fifth() {
+        let d = dir("redirects");
+        let new = entry("bin/pocket-mini", b"the new program");
+        for hops in [2, 4] {
+            let (host, asked) = redirecting(b"the new program");
+            let dest = d.join(format!("after-{hops}"));
+            download(&format!("http://{host}/hop/{hops}"), &new, &dest, true, &mut |_| {}).unwrap_or_else(|e| panic!("{hops} redirects: {e}"));
+            assert_eq!(std::fs::read(&dest).unwrap(), b"the new program");
+            assert_eq!(*asked.lock().unwrap(), (0..=hops).rev().map(|n| format!("/hop/{n}")).collect::<Vec<_>>());
+        }
+        let (host, asked) = redirecting(b"the new program");
+        let dest = d.join("after-5");
+        assert!(download(&format!("http://{host}/hop/5"), &new, &dest, true, &mut |_| {}).is_err(), "a fifth redirect");
+        assert!(!dest.exists());
+        assert!(!asked.lock().unwrap().contains(&"/hop/0".to_string()), "the sixth address is never asked: {asked:?}");
+    }
+
+    /// Passes the stream through unchanged: the first address counts as https without a certificate.
+    struct PlainAsTls;
+    impl ureq::TlsConnector for PlainAsTls {
+        fn connect(&self, _: &str, io: Box<dyn ureq::ReadWrite>) -> Result<Box<dyn ureq::ReadWrite>, ureq::Error> {
+            Ok(io)
+        }
+    }
+
+    #[test]
+    fn plain_http_is_refused_at_the_first_address() {
+        let (host, asked) = redirecting(b"tampered");
+        assert!(agent(false).get(&format!("http://{host}/hop/0")).call().is_err());
+        assert!(asked.lock().unwrap().is_empty(), "no request over plain http: {asked:?}");
+    }
+
+    #[test]
+    fn plain_http_is_refused_after_a_redirect_from_https() {
+        let (host, asked) = redirecting(b"tampered");
+        let (secure, first) = redirecting(b"");
+        let shipped = builder(false).tls_connector(std::sync::Arc::new(PlainAsTls)).build();
+        assert!(shipped.get(&format!("https://{secure}/to?http://{host}/hop/0")).call().is_err());
+        assert_eq!(first.lock().unwrap().len(), 1, "the https address was asked");
+        assert!(asked.lock().unwrap().is_empty(), "no request over plain http: {asked:?}");
     }
 
     #[test]

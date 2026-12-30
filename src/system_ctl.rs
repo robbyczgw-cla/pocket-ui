@@ -210,7 +210,7 @@ pub trait Hw: Send + Sync {
     fn ntp(&self) -> NtpState;
     /// Asks the time service to ask a server again.
     fn sync_time(&self);
-    /// Sets the system clock and the hardware clock to `unix` (UTC), chosen by hand (Settings › System › Time › Date
+    /// Sets the system clock and the hardware clock to `unix` (UTC), chosen by hand (Settings › System › Advanced › Time › Date
     /// and time). Network time is left as it is. A syscall and an ioctl: call it from a worker.
     fn set_clock(&self, unix: i64) -> Result<ClockSet, String>;
     /// ROCKNIX was started from RAM (`fastboot boot`): a reboot goes back to Android.
@@ -241,6 +241,21 @@ fn rtc_device(root: &Path) -> PathBuf {
 
 fn read(p: &Path) -> Option<String> {
     std::fs::read_to_string(p).ok().map(|s| s.trim().to_string())
+}
+
+/// The zone name kept on the card: a plain file of at most 64 bytes, as the start scripts write it. Anything else
+/// (a pipe, a file grown large) is no name and is not read.
+#[cfg(feature = "brick")]
+fn kept_zone(path: &Path) -> Option<String> {
+    use std::io::Read;
+    const MOST: u64 = 64;
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MOST {
+        return None;
+    }
+    let mut name = String::new();
+    std::fs::File::open(path).ok()?.take(MOST).read_to_string(&mut name).ok()?;
+    Some(name.trim().to_string()).filter(|name| !name.is_empty())
 }
 
 /// How long a quick query or setter (`brightness`, `volume`, `pactl`, `iw`, `timedatectl show`, `systemctl is-active`)
@@ -888,7 +903,7 @@ impl Hw for RealHw {
         // The Brick's card keeps the choice as the zone's name in its own state folder (`set_timezone_brick`).
         #[cfg(feature = "brick")]
         if self.brick_root() {
-            return read(&self.root.join("storage/.config/pocket-ui/timezone")).is_some_and(|v| !v.trim().is_empty());
+            return kept_zone(&self.root.join("storage/.config/pocket-ui/timezone")).is_some();
         }
         // Only ROCKNIX images keep the zone in system.cfg; elsewhere (SteamOS, a container, dArkOS) the zone is the owner's.
         if !self.has_rocknix_timezone() {
@@ -1958,6 +1973,70 @@ mod tests {
         boot();
         assert_eq!(RealHw::with_root(&root).timezone().as_deref(), Some("Europe/Berlin"), "and after the next start");
         assert_eq!(std::fs::read_to_string(root.join("storage/.config/pocket-ui/timezone")).unwrap().trim(), "Europe/Berlin");
+    }
+
+    /// PaperPlaneOS, with the zone data its package ships and the links its start script makes: a chosen zone moves the
+    /// clock of pocket-ui and of what it starts at once, is kept on the card for the next start, and moves no file time.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn a_paperplane_zone_choice_moves_the_clock_at_once() {
+        const CHILD: &str = "POCKETUI_TEST_PAPERPLANE_TZ";
+        // 1 January and 1 July 2027, 00:00 UTC.
+        const WINTER: i64 = 1_798_761_600;
+        const SUMMER: i64 = 1_814_400_000;
+        let offset = crate::timezone::utc_offset_now;
+        let program_sees = || {
+            let out = std::process::Command::new("date").args(["-d", &format!("@{WINTER}"), "+%H:%M"]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        if let Some(save) = std::env::var_os(CHILD) {
+            let written = || std::fs::metadata(&save).unwrap().modified().unwrap();
+            let before = written();
+            assert!(!crate::device::hides_here("time"), "the Time page is there");
+            let hw = AutoHw::detect();
+            assert!(hw.caps.time, "the real clock, not a made-up one");
+            assert_eq!((hw.timezone().as_deref(), offset(WINTER), program_sees().as_str()), (Some("UTC"), 0, "00:00"));
+            let zones = hw.zones();
+            for z in ["America/New_York", "Asia/Kolkata", "Europe/Berlin", "UTC"] {
+                assert!(zones.iter().any(|have| have == z), "{z} is offered");
+            }
+            assert_eq!(hw.zone_offset("Asia/Kolkata", WINTER), Some(19_800), "the list shows each zone's offset");
+            assert!(hw.zoneinfo_file("zone.tab").is_some_and(|t| t.contains("Europe/Berlin")));
+            let kept = PathBuf::from(std::env::var_os("POCKETUI_HW_ROOT").unwrap()).join("storage/.config/pocket-ui/timezone");
+            std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+            std::fs::write(&kept, "Europe/Berlin".repeat(10)).unwrap();
+            assert!(!hw.timezone_chosen(), "a file grown large names no zone");
+            hw.set_timezone("Europe/Berlin").expect("the zone is taken");
+            assert!(hw.timezone_chosen());
+            assert_eq!((offset(WINTER), offset(SUMMER), program_sees().as_str()), (3600, 7200, "01:00"));
+            assert_eq!(AutoHw::detect().timezone().as_deref(), Some("Europe/Berlin"), "a pocket-ui started again");
+            assert_eq!(written(), before);
+            return;
+        }
+        let dir = TestDir::new("paperplane-tz");
+        let root = dir.join("hw");
+        let zones = crate::testutil::manifest_dir().join("deploy/paperplane/frontend/overlay/frontend/pocket-ui/app/zoneinfo");
+        for folder in ["usr/share", "etc", "run/systemd/system", "storage/.config"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        std::os::unix::fs::symlink(&zones, root.join("usr/share/zoneinfo")).unwrap();
+        std::os::unix::fs::symlink("../usr/share/zoneinfo/UTC", root.join("etc/localtime")).unwrap();
+        let save = dir.join("game.srm");
+        std::fs::write(&save, b"save").unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["system_ctl::tests::a_paperplane_zone_choice_moves_the_clock_at_once", "--exact", "--nocapture"])
+            .env(CHILD, &save)
+            .env("POCKETUI_HOST", "paperplane")
+            .env("POCKETUI_DEVICE", "rg35xx-sp")
+            .env("POCKETUI_HW_ROOT", &root)
+            .env("TZ", zones.join("UTC"))
+            .env_remove("POCKETUI_MOCK")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(std::fs::read_to_string(root.join("storage/.config/pocket-ui/timezone")).unwrap(), "Europe/Berlin\n",
+                   "the name the start script reads");
     }
 
     /// A system helper that never answers (brightness, volume, bluetooth, the time service behind a hung PMIC: RG556,

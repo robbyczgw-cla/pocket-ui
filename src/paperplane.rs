@@ -1,14 +1,64 @@
 //! Native frontend on the read-only PaperPlane system.
+#[cfg(unix)]
+pub mod services;
+
 pub fn host() -> bool {
     std::env::var("POCKETUI_HOST").is_ok_and(|h| h.trim() == "paperplane")
 }
 
+/// The start script gives pocket-ui a second malloc arena for the threads that paint the shelf. Everything pocket-ui
+/// starts (a player, PICO-8, a tool) inherits its environment and gets one arena again, as the rest of the session has.
+/// pocket-ui keeps its two: glibc took the number when the process began. Call it before the first thread.
+///
+/// Only a number that is there is replaced. A new variable would move glibc's table of the environment to the heap, and
+/// the next one (`TZ`, during the start) would free that table under a thread that is starting a program with it.
+pub fn one_arena_for_children() {
+    const ARENAS: &str = "MALLOC_ARENA_MAX";
+    if host() && std::env::var_os(ARENAS).is_some() {
+        std::env::set_var(ARENAS, "1");
+    }
+}
+
 pub fn hides(key: &str) -> bool {
     host() && (matches!(key,
-        "updates" | "hdmi" | "hdmi_audio" | "file_sharing" | "smb" | "remote" | "ssh"
-        | "tailscale" | "sync" | "syncthing" | "bluetooth_audio" | "bt_audio" | "leds"
-        | "time" | "timezone")
+        "updates" | "hdmi" | "hdmi_audio" | "file_sharing" | "smb"
+        | "bluetooth_audio" | "bt_audio" | "leds"
+        | "set_clock")
+        || matches!(key, "time" | "timezone") && !zones_available()
+        || matches!(key, "remote" | "ssh") && !remote_available()
+        || service_missing(key)
         || crate::baseos::no_motor(key, crate::rumble::motor_found()))
+}
+
+/// Syncthing and Tailscale are the system's own: no row where the image lacks one or has no Wi-Fi. Looked at once, as the
+/// image doesn't change while it runs.
+#[cfg(unix)]
+fn service_missing(key: &str) -> bool {
+    use services::{Place, SYNCTHING, TAILSCALE};
+    static THERE: std::sync::OnceLock<[bool; 2]> = std::sync::OnceLock::new();
+    let there = |i: usize| THERE.get_or_init(|| [&SYNCTHING, &TAILSCALE].map(|s| Place::here().available(s)))[i];
+    match key {
+        "sync" | "syncthing" => !there(0),
+        "tailscale" => !there(1),
+        _ => false,
+    }
+}
+#[cfg(not(unix))]
+fn service_missing(key: &str) -> bool {
+    matches!(key, "sync" | "syncthing" | "tailscale")
+}
+
+/// The system has no zone data: the start script links what the package brings.
+fn zones_available() -> bool {
+    crate::system_ctl::RealHw::system().has_time()
+}
+
+/// Remote access needs an image whose SSH server lets nobody in without a session opened on the device.
+fn remote_available() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::remote::paperplane::available();
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 /// Whether this image has Bluetooth. The start script links the Bluetooth helpers on every handheld, so only the file
@@ -63,6 +113,27 @@ mod tests {
             assert_eq!(device::hides("dock_mode", true, false), !card);
             assert_eq!(hides("hdmi_audio"), h == "paperplane");
             assert!(!hides("bluetooth") && !hides("radios"));
+        });
+    }
+
+    /// Remote access shows only with the server that checks the session (these hosts have none), and a mock run that asks
+    /// for the page has it on this system alone. The other rows stay hidden either way.
+    #[test]
+    fn remote_access_follows_the_image() {
+        check_hosts_with(|cmd, _| { cmd.env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_REMOTE", "off"); }, |h| {
+            for k in ["remote", "ssh"] {
+                assert!(!hides(k), "{k} on {h}");
+            }
+            // This machine has none of PaperPlane's services.
+            assert_eq!(hides("tailscale"), h == "paperplane");
+            assert_eq!(hides("file_sharing"), h == "paperplane");
+        });
+    }
+
+    #[test]
+    fn a_made_up_remote_state_counts_only_in_a_mock_run() {
+        check_hosts_with(|cmd, _| { cmd.env("POCKETUI_MOCK_REMOTE", "on"); }, |h| {
+            assert_eq!(hides("remote"), h == "paperplane", "{h}");
         });
     }
 

@@ -223,9 +223,17 @@ impl Layout {
         Layout::fitted(kind, n, room_w, i32::MAX)
     }
 
-    /// `new`, and at most `room_h` high: a small one for two lines of the info page.
+    /// `new`, and at most `room_h` high: a small one for two lines of the info page. A low room is short of units, not
+    /// of width: at the width's own unit the blocks of a wide column came out smaller than a narrow one's (16 px of 76,
+    /// too small for their numbers), so the unit is the one whose blocks are largest.
     pub fn fitted(kind: Kind, n: usize, room_w: i32, room_h: i32) -> Layout {
-        let u = (room_w / ACROSS).max(2);
+        let most = (room_w / ACROSS).max(2);
+        // From the coarsest: of two with equal blocks the coarser one keeps the pixel look.
+        (2..=most).rev().map(|u| Layout::in_units(kind, n, room_w, room_h, u)).reduce(|best, l| if l.block > best.block { l } else { best }).expect("a unit of two at least")
+    }
+
+    /// The layout in units of `u` pixels.
+    fn in_units(kind: Kind, n: usize, room_w: i32, room_h: i32, u: i32) -> Layout {
         let n = n.max(1) as i32;
         let (cols, rows) = if n <= 4 { (n, 1) } else { ((n + 1) / 2, 2) };
         let size = |hu: i32| {
@@ -610,6 +618,24 @@ mod tests {
         for kind in ALL {
             let l = Layout::fitted(kind, 8, 400, 76);
             assert!(l.h <= 76 && l.w <= 400 && l.block >= 12, "{kind:?}: {l:?}");
+        }
+    }
+
+    /// Two lines of the info page and of the box's back are 76 px and more high at any width. The 710 px column of a
+    /// 1920x1080 screen had blocks of 16 px without numbers where 454 px had 24 px with them.
+    #[test]
+    fn a_wider_column_never_has_smaller_blocks_and_its_numbers_stay() {
+        for kind in ALL {
+            for room_h in [76, 90, 120, 180] {
+                let mut before = 0;
+                for room_w in [300, 430, 454, 518, 640, 710, 900] {
+                    let l = Layout::fitted(kind, 8, room_w, room_h);
+                    assert!(l.w <= room_w && l.h <= room_h, "{kind:?} in {room_w}x{room_h}: {l:?}");
+                    assert!(room_w < 400 || l.block >= 20, "{kind:?} in {room_w}x{room_h}: too small for numbers: {l:?}");
+                    assert!(l.block >= before, "{kind:?} in {room_w}x{room_h}: smaller than in a narrower column ({before}): {l:?}");
+                    before = l.block;
+                }
+            }
         }
     }
 

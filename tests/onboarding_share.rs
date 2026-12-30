@@ -79,7 +79,6 @@ fn first_start_and_update_tour_pages_fill_every_screen() {
         ("welcome", "setup:first".to_string()),
         ("your games", "setup:first-games".to_string()),
         ("how cozy", "setup:first-cozy-extra=text_size".to_string()),
-        ("your 4 buttons", "setup:first-buttons".to_string()),
         ("done", "setup:first-done".to_string()),
         ("tour: choice", tour.to_string()),
         ("tour: two choices", format!("{tour}:a")),
@@ -120,7 +119,7 @@ fn first_start_and_update_tour_pages_fill_every_screen() {
                 let faults = std::fs::read_to_string(&boxes).unwrap_or_default();
                 bad.extend(faults.lines().filter(|l| l.starts_with(['O', 'E', 'T', 'V'])).map(|l| format!("{what}: {l}")));
                 let shown = std::fs::read_to_string(&seen).unwrap_or_default();
-                if (page.starts_with("tour") || *page == "how cozy" || *page == "your 4 buttons") && shown.contains('…') {
+                if (page.starts_with("tour") || *page == "how cozy") && shown.contains('…') {
                     bad.push(format!("{what}: a line cut with …: {}", shown.lines().filter(|l| l.contains('…')).collect::<Vec<_>>().join(" | ")));
                 }
                 if *page == "your games" {
@@ -455,6 +454,14 @@ fn update_tour_1_0_0_pages_fill_every_screen_and_keep_every_line() {
         }).collect()
     });
     assert!(bad.is_empty(), "1.0.0 update tour issues:\n{}", bad.join("\n"));
+}
+
+/// 1.1.0 update tour: its one page of four lines fills every screen without an overlap or a cut line.
+#[test]
+fn update_tour_1_1_0_page_fills_every_screen_and_keeps_every_line() {
+    let also = vec!["lens_110", "box_backs_110", "box_art_110", "romm_110"];
+    let bad = tour_page_faults("1.1", |_| vec![("also", format!("tour-new:{}", also.join(",")), Some(also.clone()))]);
+    assert!(bad.is_empty(), "1.1.0 update tour issues:\n{}", bad.join("\n"));
 }
 
 /// Geometry and pixel guard for the 0.12.0 adaptive update-tour previews (`while_playing` and `headphone_pause`)

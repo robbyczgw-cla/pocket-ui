@@ -189,7 +189,7 @@ const TOO_SLOW: &str = "The download is too slow on this network. Nothing was in
 /// curl's TLS failures: the server's certificate can't be checked (60), the secure connection can't be set up (35).
 /// With a clock in the past (a flat battery, no network time yet) every certificate looks not valid yet.
 const CURL_TLS: [i32; 2] = [35, 60];
-const CLOCK_WRONG: &str = "The clock looks wrong, so the update server can't be checked. Set it in Settings › System › Time, or wait for network time over Wi-Fi.";
+const CLOCK_WRONG: &str = "The clock looks wrong, so the update server can't be checked. Set it in Settings › System › Advanced › Time, or wait for network time over Wi-Fi.";
 
 /// [`CLOCK_WRONG`] in the dArkOS port: the clock is dArkOS's (no Time row there).
 const CLOCK_WRONG_DARKOS: &str = "The clock looks wrong, so the update server can't be checked. Set it in dArkOS, or wait for network time over Wi-Fi.";
@@ -455,6 +455,8 @@ fn download(tools: &Tools, url: &str, dest: &Path, max_size: u64, cancel: &Cance
             return match status.code() {
                 _ if status.success() => Ok(()),
                 Some(33) => Ok(()),
+                // Nothing is left to fetch: the server answers 416, which curl before 8 reports as an error. The caller checks the hash.
+                Some(CURL_HTTP_ERROR) if max_size > 0 && std::fs::metadata(dest).is_ok_and(|m| m.len() == max_size) => Ok(()),
                 Some(63) => Err(too_large()),
                 // A release asset that was never uploaded (or a wrong name in the list): GitHub answers 404.
                 Some(CURL_HTTP_ERROR) => Err("The update file isn't on the server. Nothing was installed.".into()),
@@ -2266,7 +2268,7 @@ mod tests {
         }
         assert_eq!(clock_reason(Some(6), true), None, "no name lookup is not the clock");
         assert_eq!(clock_reason(None, true), None);
-        assert!(CLOCK_WRONG.contains("Settings › System › Time"));
+        assert!(CLOCK_WRONG.contains("Settings › System › Advanced › Time"));
     }
 
     #[test]
@@ -2374,12 +2376,213 @@ mod tests {
         base
     }
 
-    fn real_curl() -> bool {
+    /// Whether the tests with the real curl can run. With POCKETUI_REQUIRE_CURL=1 (a release check) a machine without
+    /// curl fails them instead of leaving them out.
+    pub(super) fn real_curl() -> bool {
         let ok = Command::new("curl").arg("--version").output().is_ok_and(|o| o.status.success());
         if !ok {
+            assert!(std::env::var("POCKETUI_REQUIRE_CURL").as_deref() != Ok("1"), "POCKETUI_REQUIRE_CURL=1, but this machine has no curl");
             eprintln!("no curl on this machine: skipped");
         }
         ok
+    }
+
+    /// One request as the server saw it: the path, the first byte asked for, the status and the body bytes sent.
+    #[derive(Clone, Debug, PartialEq)]
+    pub(super) struct Hit {
+        pub(super) path: String,
+        pub(super) from: Option<usize>,
+        pub(super) status: u16,
+        pub(super) sent: usize,
+    }
+
+    pub(super) fn hit(path: &str, from: Option<usize>, status: u16, sent: usize) -> Hit {
+        Hit { path: path.into(), from, status, sent }
+    }
+
+    pub(super) enum Reply {
+        Redirect(u16, String),
+        File(Vec<u8>),
+        /// A request from the start gets this many bytes and then loses the line.
+        Cut(usize, Vec<u8>),
+        /// 404 until the switch is on; the function runs before each 404 goes out.
+        #[cfg_attr(not(feature = "brick"), allow(dead_code))]
+        Late(Arc<AtomicBool>, Box<dyn Fn() + Send>, Vec<u8>),
+    }
+
+    /// A server on 127.0.0.1 that writes down every request. The thread ends with the test process.
+    pub(super) struct HopServer {
+        pub(super) base: String,
+        hits: Arc<std::sync::Mutex<Vec<Hit>>>,
+    }
+
+    impl HopServer {
+        /// `routes` gets the server's own address, for the redirects.
+        pub(super) fn new(routes: impl FnOnce(&str) -> Vec<(&'static str, Reply)>) -> HopServer {
+            use std::io::{BufRead, BufReader, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let routes = routes(&base);
+            let hits = Arc::new(std::sync::Mutex::new(Vec::<Hit>::new()));
+            let log = hits.clone();
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    // A TLS greeting has no line end: don't wait for one.
+                    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let (mut path, mut from, mut line) = (String::new(), None, String::new());
+                    while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                        if let Some(p) = line.strip_prefix("GET ") {
+                            path = p.split([' ', '?']).next().unwrap_or("").to_string();
+                        }
+                        if let Some(r) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                            from = r.trim().trim_end_matches('-').parse::<usize>().ok();
+                        }
+                        line.clear();
+                    }
+                    let gone = |status| (status, "Content-Length: 0\r\n".to_string(), &[][..]);
+                    let file = |data: &'_ [u8]| match from {
+                        None => (200, format!("Content-Length: {}\r\n", data.len())),
+                        Some(at) if at < data.len() => (206, format!("Content-Range: bytes {at}-{}/{}\r\nContent-Length: {}\r\n", data.len() - 1, data.len(), data.len() - at)),
+                        Some(_) => (416, format!("Content-Range: bytes */{}\r\nContent-Length: 0\r\n", data.len())),
+                    };
+                    let (status, head, body): (u16, String, &[u8]) = match routes.iter().find(|(p, _)| *p == path).map(|(_, reply)| reply) {
+                        None => gone(404),
+                        Some(Reply::Redirect(status, to)) => (*status, format!("Location: {to}\r\nContent-Length: 0\r\n"), &[]),
+                        Some(Reply::Late(ready, missed, _)) if !ready.load(Ordering::SeqCst) => {
+                            missed();
+                            gone(404)
+                        }
+                        Some(Reply::Cut(at, data)) if from.is_none() => (200, format!("Content-Length: {}\r\n", data.len()), &data[..*at]),
+                        Some(Reply::File(data) | Reply::Cut(_, data) | Reply::Late(_, _, data)) => {
+                            let (status, head) = file(data);
+                            (status, head, &data[from.unwrap_or(0).min(data.len())..])
+                        }
+                    };
+                    log.lock().unwrap().push(Hit { path, from, status, sent: body.len() });
+                    let _ = stream.write_all(format!("HTTP/1.1 {status} Test\r\n{head}Connection: close\r\n\r\n").as_bytes()).and_then(|()| stream.write_all(body));
+                }
+            });
+            HopServer { base, hits }
+        }
+
+        /// The requests since the last call.
+        pub(super) fn take_hits(&self) -> Vec<Hit> {
+            std::mem::take(&mut *self.hits.lock().unwrap())
+        }
+
+        /// `data` as the signed list names it, at `path` of this server.
+        pub(super) fn release(&self, path: &str, data: &[u8]) -> Release {
+            Release { version: "9.9.9".into(), url: format!("{}{path}", self.base), mirrors: Vec::new(), preferred_sources: Vec::new(),
+                sha256: store::sha256_hex(data), size: data.len() as u64, notes: String::new() }
+        }
+    }
+
+    /// The test server speaks plain http; everything else is the production setting.
+    pub(super) const HTTP_TOOLS: Tools<'static> = Tools { protocols: "=http", redirects: "=http", ..TOOLS };
+
+    fn numbers(step: u32) -> Vec<u8> {
+        (0..200_000u32).map(|i| (i * step % 251) as u8).collect()
+    }
+
+    /// The website sends a device on to the release (307), the release to its download host (302).
+    #[test]
+    fn real_curl_resumes_through_two_redirects() {
+        if !real_curl() {
+            return;
+        }
+        let app = numbers(7);
+        let server = HopServer::new(|base| vec![
+            ("/updates/app", Reply::Redirect(307, format!("{base}/releases/app"))),
+            ("/releases/app", Reply::Redirect(302, format!("{base}/cdn/app?token=short-lived"))),
+            ("/cdn/app", Reply::File(app.clone())),
+        ]);
+        let tmp = TempDir::new("two-redirects");
+        let dest = tmp.path().join("app.tar.gz");
+        std::fs::write(&dest, &app[..70_000]).unwrap();
+        download_checked(&HTTP_TOOLS, &server.release("/updates/app", &app), "", &dest, &Cancel::new(), &|_| {}).unwrap();
+        let from = Some(70_000);
+        assert_eq!(server.take_hits(), [hit("/updates/app", from, 307, 0), hit("/releases/app", from, 302, 0), hit("/cdn/app", from, 206, 130_000)]);
+        assert_eq!(std::fs::read(&dest).unwrap(), app);
+    }
+
+    #[test]
+    fn other_bytes_of_the_same_length_behind_two_redirects_are_deleted() {
+        if !real_curl() {
+            return;
+        }
+        let server = HopServer::new(|base| vec![
+            ("/updates/app", Reply::Redirect(307, format!("{base}/releases/app"))),
+            ("/releases/app", Reply::Redirect(302, format!("{base}/cdn/app"))),
+            ("/cdn/app", Reply::File(numbers(11))),
+        ]);
+        let tmp = TempDir::new("wrong-bytes");
+        let dest = tmp.path().join("app.tar.gz");
+        let result = download_checked(&HTTP_TOOLS, &server.release("/updates/app", &numbers(7)), "", &dest, &Cancel::new(), &|_| {});
+        assert_eq!(server.take_hits(), [hit("/updates/app", None, 307, 0), hit("/releases/app", None, 302, 0), hit("/cdn/app", None, 200, 200_000)]);
+        assert!(result.as_ref().is_err_and(|e| e.contains("failed verification")), "{result:?}");
+        assert!(!dest.exists());
+    }
+
+    /// curl before 8 ends with its HTTP error when a kept download is complete already (416 with `Content-Range: bytes */N`).
+    #[test]
+    fn a_complete_kept_download_is_used_when_curl_reports_an_http_error() {
+        let tmp = TempDir::new("complete-416");
+        let curl = fake_curl(tmp.path(), "echo asked >> \"$(dirname \"$0\")/log\"; exit 22");
+        let tools = Tools { curl: &curl, ..TOOLS };
+        let app = numbers(7);
+        let rel = Release { version: "9.9.9".into(), url: "https://example.org/app".into(), mirrors: Vec::new(), preferred_sources: Vec::new(),
+            sha256: store::sha256_hex(&app), size: app.len() as u64, notes: String::new() };
+        let dest = tmp.path().join("app.tar.gz");
+        let run = |kept: &[u8]| {
+            std::fs::write(&dest, kept).unwrap();
+            download_checked(&tools, &rel, "", &dest, &Cancel::new(), &|_| {})
+        };
+        run(&app).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), app);
+        assert!(run(&app[..70_000]).unwrap_err().contains("isn't on the server"), "a part of a file is not the file");
+        assert!(run(&numbers(11)).is_err() && !dest.exists(), "other bytes of the same length are never kept");
+        assert_eq!(std::fs::read_to_string(tmp.path().join("log")).unwrap().lines().count(), 4, "the bad file was asked for once more from the start");
+    }
+
+    /// Only the redirect rule may stop the second hop here: `protocols` allows its scheme, `redirects` does not. The roles
+    /// are swapped (http is the good one), so that no certificate is needed.
+    #[test]
+    fn a_second_redirect_to_a_forbidden_scheme_is_not_followed() {
+        if !real_curl() {
+            return;
+        }
+        let app = numbers(7);
+        let server = HopServer::new(|base| vec![
+            ("/updates/app", Reply::Redirect(307, format!("{base}/releases/app"))),
+            ("/releases/app", Reply::Redirect(302, format!("{}/cdn/app", base.replace("http:", "https:")))),
+        ]);
+        let tmp = TempDir::new("second-hop");
+        let dest = tmp.path().join("app.tar.gz");
+        let tools = Tools { protocols: "=http,https", redirects: "=http", ..TOOLS };
+        let err = download_checked(&tools, &server.release("/updates/app", &app), "", &dest, &Cancel::new(), &|_| {}).unwrap_err();
+        assert!(err.contains("isn't https"), "{err}");
+        assert_eq!(server.take_hits(), [hit("/updates/app", None, 307, 0), hit("/releases/app", None, 302, 0)]);
+        assert!(!dest.exists() || std::fs::metadata(&dest).unwrap().len() == 0, "nothing of the file was fetched");
+    }
+
+    /// The tests above leave themselves out on a machine without curl, unless a release check asks for them.
+    #[test]
+    fn a_machine_without_curl_fails_where_curl_is_required() {
+        let empty = TempDir::new("no-curl");
+        let run = |required: Option<&str>| {
+            let mut test = Command::new(std::env::current_exe().unwrap());
+            test.args(["--exact", "update::tests::real_curl_resumes_through_two_redirects"]).env("PATH", empty.path()).env_remove("POCKETUI_REQUIRE_CURL");
+            if let Some(value) = required {
+                test.env("POCKETUI_REQUIRE_CURL", value);
+            }
+            let out = test.output().unwrap();
+            (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+        };
+        let (ok, text) = run(None);
+        assert!(ok && text.contains("1 passed"), "{text}");
+        let (ok, text) = run(Some("1"));
+        assert!(!ok && text.contains("this machine has no curl"), "{text}");
     }
 
     #[test]
@@ -3729,6 +3932,220 @@ mod brick_card_tests {
         assert!(proxy_args(&inside, None).is_empty() && proxy_args(&inside, Some("")).is_empty());
         assert!(unreachable(&inside, Some(60), "wifi").contains("over Tailscale"));
     }
+    /// Every change in the folders it watches, in order: also one that is undone again before anyone could look.
+    struct Journal {
+        fd: std::os::fd::OwnedFd,
+        dirs: std::collections::HashMap<i32, PathBuf>,
+    }
+
+    impl Journal {
+        fn new() -> Journal {
+            use std::os::fd::FromRawFd;
+            // SAFETY: inotify_init1 takes flags only; the new descriptor is owned here.
+            let raw = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+            assert!(raw >= 0, "inotify: {}", std::io::Error::last_os_error());
+            Journal { fd: unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) }, dirs: Default::default() }
+        }
+
+        /// `dir` and every folder below it, except `skip`.
+        fn watch(&mut self, dir: &Path, skip: Option<&Path>) {
+            use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
+            const CHANGES: u32 = libc::IN_CREATE | libc::IN_MODIFY | libc::IN_CLOSE_WRITE | libc::IN_ATTRIB | libc::IN_MOVED_FROM
+                | libc::IN_MOVED_TO | libc::IN_DELETE | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
+            if skip == Some(dir) {
+                return;
+            }
+            let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).unwrap();
+            // SAFETY: an open descriptor and a NUL-terminated path.
+            let wd = unsafe { libc::inotify_add_watch(self.fd.as_raw_fd(), path.as_ptr(), CHANGES) };
+            assert!(wd >= 0, "{}: {}", dir.display(), std::io::Error::last_os_error());
+            self.dirs.insert(wd, dir.to_path_buf());
+            for e in std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.path().is_dir()) {
+                self.watch(&e.path(), skip);
+            }
+        }
+
+        /// Everything since the last call: the path and what happened to it.
+        fn events(&self) -> Vec<(PathBuf, u32)> {
+            use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
+            let (mut out, mut buf) = (Vec::new(), vec![0u8; 64 << 10]);
+            loop {
+                // SAFETY: reads into a buffer of the given length.
+                let n = unsafe { libc::read(self.fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+                if n <= 0 {
+                    assert_eq!(std::io::Error::last_os_error().kind(), std::io::ErrorKind::WouldBlock);
+                    return out;
+                }
+                let mut rest = &buf[..n as usize];
+                while !rest.is_empty() {
+                    let word = |i: usize| u32::from_ne_bytes(rest[i * 4..i * 4 + 4].try_into().unwrap());
+                    let (wd, mask, len) = (word(0) as i32, word(1), word(3) as usize);
+                    assert_eq!(mask & libc::IN_Q_OVERFLOW, 0, "the journal lost events");
+                    let name = rest[16..16 + len].split(|b| *b == 0).next().unwrap();
+                    out.push((self.dirs[&wd].join(std::ffi::OsStr::from_bytes(name)), mask));
+                    rest = &rest[16 + len..];
+                }
+            }
+        }
+
+        /// Makes and removes a file in each of `dirs` and names those the journal says nothing about.
+        fn deaf(&self, dirs: &[&Path]) -> Vec<PathBuf> {
+            for d in dirs {
+                std::fs::write(d.join("probe"), b"x").unwrap();
+                std::fs::remove_file(d.join("probe")).unwrap();
+            }
+            let events = self.events();
+            let heard = |d: &Path, what| events.iter().any(|(p, mask)| *p == d.join("probe") && mask & what != 0);
+            dirs.iter().filter(|d| !heard(d, libc::IN_CREATE) || !heard(d, libc::IN_DELETE)).map(|d| d.to_path_buf()).collect()
+        }
+    }
+
+    #[test]
+    fn the_journal_notices_a_folder_nobody_watches() {
+        let dir = TestDir::new("journal");
+        let p = card(&dir);
+        let (root, app) = (p.parent().unwrap(), p.join("app"));
+        let mut journal = Journal::new();
+        journal.watch(root, None);
+        assert!(journal.deaf(&[root, &app]).is_empty());
+        let mut journal = Journal::new();
+        journal.watch(root, Some(&app));
+        assert_eq!(journal.deaf(&[root, &app]), [app.clone()]);
+    }
+
+    /// Path, kind, inode, size and content of everything below `root`.
+    fn image(root: &Path) -> Vec<(PathBuf, bool, u64, u64, String)> {
+        use std::os::unix::fs::MetadataExt;
+        let (mut out, mut stack) = (Vec::new(), vec![root.to_path_buf()]);
+        while let Some(path) = stack.pop() {
+            let m = std::fs::symlink_metadata(&path).unwrap();
+            if m.is_dir() {
+                stack.extend(std::fs::read_dir(&path).unwrap().flatten().map(|e| e.path()));
+            }
+            let content = if m.is_file() { store::sha256_file(&path).unwrap() } else { String::new() };
+            out.push((path, m.is_dir(), m.ino(), if m.is_dir() { 0 } else { m.len() }, content));
+        }
+        out.sort();
+        out
+    }
+
+    /// Three changed parts, the last one missing on the server: the card must not be written at all, not even for a
+    /// moment, and the next try asks for the parts again but not for the app. Every broken promise is named.
+    fn a_late_part_is_missing(folder: super::brick::Folder) -> Vec<String> {
+        use super::tests::{hit, HopServer, Reply, HTTP_TOOLS};
+        let dir = TestDir::new("late-part");
+        let p = card(&dir);
+        let (root, app) = (p.parent().unwrap().to_path_buf(), p.join("app"));
+        let marks = dir.join("marks");
+        std::fs::create_dir(&marks).unwrap();
+        let mark = |name: &str| std::fs::write(marks.join(name), b"").unwrap();
+        // Outside the card, in memory on the device. Made here so that it is watched from the start.
+        let downloads = super::brick_io::download_path(&p, "2").parent().unwrap().to_path_buf();
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(0o700).create(&downloads).unwrap();
+        }
+        struct Remove(PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _remove = Remove(downloads.clone());
+
+        let pack = |tar: &Path, from: &Path, what: &str| {
+            assert!(Command::new("tar").arg("-czf").arg(tar).arg("-C").arg(from).arg(what).status().unwrap().success());
+            std::fs::read(tar).unwrap()
+        };
+        let parts: Vec<(&str, Vec<u8>, Vec<u8>)> = ["cores/a.so", "cores/b.so", "cores/c.so"].into_iter().map(|path| {
+            let (src, data) = (dir.join("parts"), path.repeat(3000).into_bytes());
+            std::fs::create_dir_all(src.join("cores")).unwrap();
+            std::fs::write(src.join(path), &data).unwrap();
+            let packed = pack(&dir.join("part.tar.gz"), &src, path);
+            (path, data, packed)
+        }).collect();
+        let (ready, at_404) = (Arc::new(AtomicBool::new(false)), Arc::new(std::sync::Mutex::new(None)));
+        let mut archive = Vec::new();
+        let server = HopServer::new(|base| {
+            let (_, tar) = app_tarball(&dir, "2", Some("2"), START);
+            let src = dir.join("app-src-2");
+            std::fs::remove_dir_all(src.join("cores")).unwrap();
+            std::fs::write(src.join("DARKOS-PORT"), "1\n").unwrap();
+            let assets: Vec<_> = parts.iter().enumerate().map(|(i, (path, data, packed))| serde_json::json!({"path":path, "size":data.len(),
+                "sha256":store::sha256_hex(data), "package":{"version":"2", "url":format!("{base}/part/{i}"), "size":packed.len(), "sha256":store::sha256_hex(packed)}})).collect();
+            std::fs::write(src.join("asset-packages.json"), serde_json::json!({"format":1, "assets":assets}).to_string()).unwrap();
+            archive = pack(&tar, &src, ".");
+            let (seen, card, missing) = (at_404.clone(), root.clone(), marks.join("404"));
+            let missed = move || {
+                std::fs::write(&missing, b"").unwrap();
+                *seen.lock().unwrap() = Some(image(&card));
+            };
+            vec![("/app", Reply::File(archive.clone())), ("/part/0", Reply::File(parts[0].2.clone())), ("/part/1", Reply::File(parts[1].2.clone())),
+                ("/part/2", Reply::Late(ready.clone(), Box::new(missed), parts[2].2.clone()))]
+        });
+        let rel = Release { version: "2".into(), ..server.release("/app", &archive) };
+        let sizes: Vec<usize> = parts.iter().map(|(_, _, packed)| packed.len()).collect();
+
+        let mut journal = Journal::new();
+        for d in [&root, &downloads, &marks] {
+            journal.watch(d, None);
+        }
+        let mut broken = Vec::new();
+        let mut promise = |ok: bool, what: &str, seen: String| if !ok { broken.push(format!("{folder:?} {what}: {seen}")) };
+        let deaf = journal.deaf(&[&root, &app]);
+        promise(deaf.is_empty(), "Z0 the journal hears the card before", format!("{deaf:?}"));
+        let before = image(&root);
+        let unpacked = std::cell::Cell::new(0);
+        let counting = |_: &Path, _: &Path, _: u64, _: &dyn Fn(&str) -> bool, _: &dyn Fn(u64)| {
+            unpacked.set(unpacked.get() + 1);
+            Ok(Vec::new())
+        };
+        mark("start");
+        let result = super::brick::install_folder_with(&HTTP_TOOLS, &rel, "", &p, &Cancel::new(), &|_| {}, &plenty, &counting, folder);
+        mark("end");
+        let events = journal.events();
+        let after = image(&root);
+        let deaf = journal.deaf(&[&root, &app]);
+        promise(deaf.is_empty(), "Z0 the journal hears the card after", format!("{deaf:?}"));
+
+        let at = |name: &str| events.iter().position(|(path, _)| *path == marks.join(name));
+        let (start, missing, end) = (at("start").expect("start"), at("404"), at("end").expect("end"));
+        promise(missing.is_some_and(|m| start < m && m < end), "Z0 the third part was asked for", format!("{:?}", server.base));
+        promise(result.as_ref().is_err_and(|e| e.contains("isn't on the server")), "Z1 the reason", format!("{result:?}"));
+        promise(unpacked.get() == 0, "Z2 nothing is unpacked", format!("{} times", unpacked.get()));
+        let between = |inside: &Path| events[start..end].iter().filter(|(path, _)| path.starts_with(inside)).collect::<Vec<_>>();
+        let touched: Vec<String> = events[start..end].iter().enumerate().filter(|(_, (path, _))| path.starts_with(&root))
+            .map(|(i, (path, mask))| format!("{} {mask:#x} {} the 404", path.display(), if missing.is_some_and(|m| start + i < m) { "before" } else { "after" })).collect();
+        promise(touched.is_empty(), "Z3 the card is never touched", format!("{touched:#?}"));
+        let seen = at_404.lock().unwrap().take();
+        promise(seen.as_ref() == Some(&before) && after == before, "Z4 the card is the same", format!("{before:#?} {seen:#?} {after:#?}"));
+        let resumable = downloads.join("download-2.tar.gz");
+        let foreign: Vec<_> = between(&downloads).into_iter().filter(|(path, _)| *path != resumable
+            && !(0..3).any(|i| *path == downloads.join(format!("asset-{i}.tar.gz")))).collect();
+        let left: Vec<_> = std::fs::read_dir(&downloads).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        promise(foreign.is_empty() && left == [resumable.clone()] && std::fs::read(&resumable).is_ok_and(|b| b == archive),
+            "Z5 only the finished app stays to be resumed", format!("{foreign:?} {left:?}"));
+        let first = server.take_hits();
+        promise(first == [hit("/app", None, 200, archive.len()), hit("/part/0", None, 200, sizes[0]), hit("/part/1", None, 200, sizes[1]), hit("/part/2", None, 404, 0)],
+            "Z0 the requests of the first try", format!("{first:?}"));
+
+        ready.store(true, Ordering::SeqCst);
+        let result = super::brick::install_folder_with(&HTTP_TOOLS, &rel, "", &p, &Cancel::new(), &|_| {}, &plenty, &crate::untar::unpack_file_skipping, folder);
+        let second = server.take_hits();
+        promise(result.is_ok() && release_of(&p, "app") == "2" && second == [hit("/app", Some(archive.len()), 416, 0), hit("/part/0", None, 200, sizes[0]),
+            hit("/part/1", None, 200, sizes[1]), hit("/part/2", None, 200, sizes[2])], "Z6 the next try fetches the parts and no byte of the app", format!("{result:?} {second:?}"));
+        broken
+    }
+
+    #[test]
+    fn a_missing_last_part_never_touches_the_card_and_the_next_try_resumes() {
+        if !super::tests::real_curl() {
+            return;
+        }
+        let broken: Vec<String> = [super::brick::Folder::Brick, super::brick::Folder::Darkos].into_iter().flat_map(a_late_part_is_missing).collect();
+        assert!(broken.is_empty(), "{}", broken.join("\n"));
+    }
+
     #[test]
     fn small_update_moves_the_core_keeps_players_files_and_restores_the_complete_old_app() {
         let dir = TestDir::new("small-brick-update");

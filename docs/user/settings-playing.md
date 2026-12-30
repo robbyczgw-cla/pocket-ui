@@ -202,8 +202,8 @@ shows your whole library on the shelf.
 - **Home** adds a **Crate** entry before your consoles ("12 games in the crate, the shelf is full"; appears as a
   cardboard box on the shelf in the Shelf layout). Console rows show only shelved games and hide consoles whose games
   are all boxed up; Search still finds every game.
-- **Opening the crate:** browse boxes with Left/Right as each highlighted case rises out with its cover. Press **A** to
-  pull it onto the shelf. If the shelf is full, it lifts into view with your least-recently-played game selected to swap
+- **Opening the crate:** browse boxes with Left/Right as each highlighted case rises out with its cover. **R1** jumps to
+  the next console, **L1** to the start of this one and then to the one before. Press **A** to pull it onto the shelf. If the shelf is full, it lifts into view with your least-recently-played game selected to swap
   out (Left/Right picks another, **A** swaps them into the box and onto the shelf, **B** cancels).
 - **Lots of boxes:** the cases get a little smaller so every box fits on the screen. With too many consoles for that,
   the row moves on one box at a time, and when there's room the next box peeks in from the right edge to show

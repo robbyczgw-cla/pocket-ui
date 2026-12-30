@@ -28,6 +28,8 @@
         <package android:name="moe.shizuku.privileged.api"/><package android:name="com.dsemu.drastic"/>
         <!-- The drawer under the shelf: every app with a start icon, as a home screen shows them. No QUERY_ALL_PACKAGES. -->
         <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent>
+        <!-- Pocket Media: whether this Android has a folder picker at all (some televisions have none). -->
+        <intent><action android:name="android.intent.action.OPEN_DOCUMENT_TREE" /></intent>
     </queries>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Settings → System → Run in background: Android's own question to leave pocket-ui off battery optimisation (a normal
@@ -62,6 +64,11 @@
         </activity-alias>
         <!-- Inherit the launcher orientation until orientFor applies the controller, phone or square-panel rule. -->
         <activity android:name=".PlayerActivity" android:process=":player" android:theme="@style/PlayerTheme" android:screenOrientation="behind" android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|uiMode|fontScale" android:exported="false" android:enableOnBackInvokedCallback="true" />
+        <!-- Pocket Media: films and music with Android's own player, in a process of their own (MediaCore). It follows every
+             configuration itself, as the view does: a pad paired in the middle of a film changes nothing. -->
+        <activity android:name=".MediaActivity" android:process=":media" android:theme="@style/PlayerTheme" android:screenOrientation="behind" android:configChanges="orientation|keyboard|keyboardHidden|navigation|screenSize|screenLayout|smallestScreenSize|density|uiMode|fontScale|locale|layoutDirection" android:exported="false" android:enableOnBackInvokedCallback="true" />
+        <!-- Posters and covers from a card are decoded here, without any of the app's rights (MediaProbe). -->
+        <service android:name=".MediaProbe" android:process=":mediaprobe" android:isolatedProcess="true" android:exported="false" />
         <!-- The handheld view hands a game's file to another emulator app through this (RomProvider.authority: <package>.roms). -->
         <provider android:name=".RomProvider" android:authorities="xyz.pocketui.app.roms" android:exported="false" android:grantUriPermissions="true" />
         <service android:name=".PlayerWarm" android:process=":player" android:exported="false" />

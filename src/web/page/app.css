@@ -61,7 +61,8 @@ p { margin: 8px 0; }
 .shelf > li { min-width: 0; }
 .shelf > li > .row { margin: 0 0 6px; gap: 6px; }
 .shelf > li > .row > .spine { flex: 1 1 100%; min-width: 0; }
-.shelf > li > .row > button { min-height: 34px; padding: 4px 14px; font-size: 15px; }
+.shelf > li > .row > button, .shelf > li > .row > .button { min-height: 34px; padding: 4px 14px; font-size: 15px; }
+.shelf + .button { margin-top: 18px; }
 .spine {
   display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 6px 14px 6px 0;
   background: var(--spine); border-radius: var(--r); overflow: hidden; color: var(--chalk); cursor: pointer;

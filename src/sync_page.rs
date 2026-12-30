@@ -100,8 +100,8 @@ pub struct Paused {
 pub enum Event {
     /// Syncthing was switched; the password of its web interface when it was switched on.
     Switched { on: bool, result: Result<Option<String>, String> },
-    /// A share was switched on or off in Syncthing.
-    ShareApplied(Share, Result<(), String>),
+    /// A share was switched on (true) or off in Syncthing, or not.
+    ShareApplied(Share, bool, Result<(), String>),
     /// What the poller read: the config file, whether the service runs, and the status; `held`, the folders pocket-ui paused.
     Poll {
         cfg: Option<Config>,
@@ -124,6 +124,36 @@ pub enum Event {
     Library(Box<crate::library_sync::Outcome>),
 }
 
+impl Event {
+    /// The choice this answer confirms, if it does.
+    pub fn went_through(&self, prefs: &mut Prefs) {
+        match self {
+            Event::Switched { on, result: Ok(_) } => prefs.enabled = *on,
+            Event::ShareApplied(share, on, Ok(())) => prefs.set_shared(*share, *on),
+            _ => {}
+        }
+    }
+}
+
+/// What Syncthing is being told and hasn't answered yet: the page's `busy` and `applying`. It outlives the page, so that one
+/// opened again doesn't offer what the work under way would not see.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Asked {
+    pub switch: Option<&'static str>,
+    pub share: Option<Share>,
+}
+
+impl Asked {
+    /// The answer came while no page was open.
+    pub fn answered(&mut self, e: &Event) {
+        match e {
+            Event::Switched { .. } => self.switch = None,
+            Event::ShareApplied(..) => self.share = None,
+            _ => {}
+        }
+    }
+}
+
 pub struct SyncPage {
     pub sel: usize,
     pub prefs: Prefs,
@@ -134,6 +164,8 @@ pub struct SyncPage {
     /// "Turning Syncthing on ..." while the switch works.
     pub busy: Option<&'static str>,
     pub error: Option<String>,
+    /// The share row Syncthing is being told about: it keeps its old value until the answer.
+    pub applying: Option<Share>,
     /// Stops the poller thread when the page closes.
     pub alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Saves with two versions waiting for a choice (set by the App from its last search).
@@ -146,7 +178,11 @@ pub struct SyncPage {
 }
 
 impl SyncPage {
-    pub fn new(prefs: Prefs, ip: Option<String>) -> SyncPage {
+    pub fn asked(&self) -> Asked {
+        Asked { switch: self.busy, share: self.applying }
+    }
+
+    pub fn new(prefs: Prefs, ip: Option<String>, asked: Asked) -> SyncPage {
         SyncPage {
             sel: 0,
             prefs,
@@ -154,8 +190,9 @@ impl SyncPage {
             snap: None,
             password: None,
             ip,
-            busy: None,
+            busy: asked.switch,
             error: None,
+            applying: asked.share,
             alive: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             waiting: 0,
             held: Vec::new(),
@@ -261,7 +298,16 @@ impl SyncPage {
             Row::Versions => Action::Nothing,
             Row::Share(s) => {
                 let on = !self.prefs.shared(s);
-                self.prefs.set_shared(s, on);
+                if self.on() {
+                    if self.applying.is_some() {
+                        return Action::Nothing;
+                    }
+                    self.error = None;
+                    self.applying = Some(s);
+                } else {
+                    // Syncthing gets it when it is switched on.
+                    self.prefs.set_shared(s, on);
+                }
                 Action::SetShare(s, on)
             }
         }
@@ -278,6 +324,7 @@ impl SyncPage {
                 n => format!("{} >", crate::sync_conflict_page::waiting_text(n)),
             },
             Row::Share(s) if self.resuming == Some(s) => "Resuming".to_string(),
+            Row::Share(s) if self.applying == Some(s) => "...".to_string(),
             Row::Share(s) if self.paused(s).is_some() => "Paused".to_string(),
             Row::Share(s) => if self.prefs.shared(s) { "Shared" } else { "Not shared" }.to_string(),
         }
@@ -315,12 +362,12 @@ impl SyncPage {
     }
 
     pub fn event(&mut self, e: Event) {
+        e.went_through(&mut self.prefs);
         match e {
             Event::Switched { on, result } => {
                 self.busy = None;
                 match result {
                     Ok(password) => {
-                        self.prefs.enabled = on;
                         self.error = None;
                         if on {
                             self.password = password;
@@ -334,8 +381,10 @@ impl SyncPage {
                     }
                 }
             }
-            Event::ShareApplied(share, Err(msg)) => self.error = Some(format!("{}: {msg}", share.label())),
-            Event::ShareApplied(_, Ok(())) => {}
+            Event::ShareApplied(share, _, result) => {
+                self.applying = None;
+                self.error = result.err().map(|msg| format!("{}: {msg}", share.label()));
+            }
             Event::Poll { cfg, snap, password, held } => {
                 self.cfg = cfg;
                 if self.busy.is_none() {
@@ -373,7 +422,7 @@ mod tests {
     const CANCEL: Button = Button::South;
 
     fn page() -> SyncPage {
-        SyncPage::new(Prefs::default(), Some("192.0.2.57".into()))
+        SyncPage::new(Prefs::default(), Some("192.0.2.57".into()), Asked::default())
     }
 
     fn go_to(p: &mut SyncPage, row: Row) {
@@ -466,6 +515,37 @@ mod tests {
         }
     }
 
+    /// The saved choice is the page's `prefs` (`App::keep_sync_prefs`): it never says what Syncthing was not told.
+    #[test]
+    fn a_share_changes_only_once_syncthing_has_taken_it() {
+        let row = Row::Share(Share::States);
+        let mut p = page();
+        p.prefs.enabled = true;
+        go_to(&mut p, row);
+        for (result, shared) in [(Err("Connect to Wi-Fi first.".to_string()), true), (Ok(()), false)] {
+            assert_eq!(p.press(CONFIRM, CONFIRM, CANCEL), Action::SetShare(Share::States, false));
+            assert_eq!((p.value(row).as_str(), p.prefs.shared(Share::States)), ("...", true));
+            assert_eq!(p.press(CONFIRM, CONFIRM, CANCEL), Action::Nothing, "one at a time");
+            // The poller reports meanwhile.
+            p.event(Event::Poll { cfg: None, snap: Snapshot::default(), password: None, held: vec![] });
+            assert!(p.prefs.shared(Share::States));
+            let failed = result.is_err();
+            p.event(Event::ShareApplied(Share::States, false, result));
+            assert_eq!((p.prefs.shared(Share::States), p.error.is_some()), (shared, failed));
+            assert_eq!(p.value(row), if shared { "Shared" } else { "Not shared" });
+        }
+        // The page was closed before the answer: the App takes it from the event.
+        let mut prefs = Prefs { enabled: true, ..Prefs::default() };
+        Event::ShareApplied(Share::States, false, Err("no".into())).went_through(&mut prefs);
+        assert!(prefs.shared(Share::States));
+        Event::ShareApplied(Share::States, false, Ok(())).went_through(&mut prefs);
+        assert!(!prefs.shared(Share::States));
+        // Syncthing is off: it gets the choice when it is switched on.
+        p.prefs.enabled = false;
+        assert_eq!(p.press(CONFIRM, CONFIRM, CANCEL), Action::SetShare(Share::States, true));
+        assert_eq!(p.value(row), "Shared");
+    }
+
     #[test]
     fn library_data_is_off_at_the_start_and_says_what_it_shares() {
         let mut p = page();
@@ -510,7 +590,7 @@ mod tests {
 
     /// Syncthing on, answering or not, with these folders paused and `held` naming ours.
     fn paused_page(paused: &[&str], held: &[&str], answering: bool) -> SyncPage {
-        let mut p = SyncPage::new(Prefs { enabled: true, ..Prefs::default() }, None);
+        let mut p = SyncPage::new(Prefs { enabled: true, ..Prefs::default() }, None, Asked::default());
         let mut cfg = Config::parse(include_str!("fixtures/syncthing-pocket.xml")).unwrap();
         for id in ["pocket-gc-cards", "pocket-wii-saves"] {
             cfg.folders.push(crate::sync::Folder { id: id.into(), label: String::new(), path: String::new(), paused: false });
@@ -597,6 +677,7 @@ mod tests {
         p.event(Event::Poll {
             cfg: Some(rocknix),
             snap: Snapshot {
+                offline: false,
                 running: true,
                 ..Default::default()
             },
@@ -610,6 +691,7 @@ mod tests {
         p.event(Event::Poll {
             cfg: Some(ours),
             snap: Snapshot {
+                offline: false,
                 running: true,
                 ..Default::default()
             },

@@ -109,6 +109,7 @@ pub(crate) fn settings_page_holds_games(page: &SettingsPage) -> bool {
         | SettingsPage::Tabs(_)
         | SettingsPage::Advanced(_)
         | SettingsPage::Starter
+        | SettingsPage::Media
         | SettingsPage::Updates
         | SettingsPage::Battery(_)
         | SettingsPage::Shortcuts(_)
@@ -145,6 +146,8 @@ pub(crate) fn settings_page_holds_games(page: &SettingsPage) -> bool {
         | SettingsPage::AndroidExtras
         | SettingsPage::SaveBackup
         | SettingsPage::MediaPlace
+        | SettingsPage::MediaSetup
+        | SettingsPage::Addons
         | SettingsPage::CardImport
         | SettingsPage::Migrate
         | SettingsPage::SleepPower => false,

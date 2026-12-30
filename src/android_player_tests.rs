@@ -1147,10 +1147,14 @@ fn old_short_psp_moment_gets_a_clear_explanation_and_remains_loadable() {
     use pocket_ui::{frozen_phone, libretro::Resume, slots};
     let d = tempfile::tempdir().unwrap();
     let base = d.path().join("Game");
-    let old_retry = base.with_extension("pstate.auto.taken.retry");
+    let raw = base.with_extension("pstate.auto");
     let old = b"old short PSP moment";
-    std::fs::write(old_retry, old).unwrap();
-    let notice = frozen_phone::after_resume(&base, Resume::Failed, None);
+    std::fs::write(raw, old).unwrap();
+    let mut session = pocket_ui::moments::open(&base, d.path(), pocket_ui::moments::Rotates::No).begin(std::time::Duration::ZERO);
+    let boot = pocket_ui::resume_gate::Loaded::new(session.epochs());
+    assert!(matches!(session.claim(&boot), pocket_ui::moments::Claim::Ready(_)));
+    session.refuse();
+    let notice = frozen_phone::after_resume(&base, Resume::Failed, session.put_aside());
     assert!(notice.iter().any(|s| s.contains("slot 1")));
     assert_eq!(std::fs::read(slots::state_path(&base, 0)).unwrap(), old);
     assert!(play_cards::recovery_note("ppsspp", Resume::Failed).unwrap().contains("in-game save is safe"));

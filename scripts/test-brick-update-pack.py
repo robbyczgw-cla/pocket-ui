@@ -46,7 +46,7 @@ class Packaging(unittest.TestCase):
                 for asset in inventory['assets']:
                     package = asset['package']
                     self.assertTrue(package['url'].startswith('https://github.com/owner/repo/releases/download/v' + version + '/'))
-                    self.assertEqual(package['mirrors'], ['https://pocketui.xyz/updates/brick/assets/' + package['url'].rsplit('/', 1)[1]])
+                    self.assertEqual(package['mirrors'], [], 'GitHub is the only source of a part')
                     file = release / asset['package']['url'].rsplit('/', 1)[1]
                     self.assertEqual(pack.sha(file), asset['package']['sha256'])
                     with tarfile.open(file) as archive:
@@ -91,12 +91,12 @@ class Packaging(unittest.TestCase):
                     self.assertNotIn('port-data/systems.py', archive.getnames())
                     asset = inventory['assets'][0]
                     self.assertEqual(asset['path'], 'port-data/systems.py')
-                    self.assertIn('/updates/darkos-test/assets/', asset['package']['mirrors'][0])
-                    self.assertNotIn('/updates/brick/', json.dumps(inventory))
+                    self.assertEqual(asset['package']['mirrors'], [])
+                    self.assertNotIn('pocketui.xyz', json.dumps(inventory))
                     urls.append(asset['package']['url'])
             self.assertEqual(urls[0], urls[1])
 
-    def test_darkos_release_channel_mirrors_its_parts_in_its_own_folder(self):
+    def test_the_emergency_switch_mirrors_the_parts_in_the_channels_own_folder(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             app = root / 'app'
@@ -104,10 +104,17 @@ class Packaging(unittest.TestCase):
             (app / 'port-data/systems.py').write_bytes(b'x')
             (app / 'start.sh').write_bytes(b'#!/bin/sh\nexit 0\n')
             (app / 'RELEASE').write_text('0.5.0')
-            pack.prepare(app, root / 'release', root / 'channel', 'https://example.org/v0.5.0', '0.5.0', platform='darkos', mirror='darkos')
-            with tarfile.open(root / 'channel/pocket-ui-darkos-0.5.0.tar.gz') as archive:
-                asset = json.load(archive.extractfile('asset-packages.json'))['assets'][0]
-            self.assertEqual(asset['package']['mirrors'], ['https://pocketui.xyz/updates/darkos/assets/' + asset['package']['url'].rsplit('/', 1)[1]])
+            for platform, options, folder in [('darkos', ['--mirror-channel', 'darkos'], 'darkos'), ('darkos', [], 'darkos-test'), ('brick', [], 'brick')]:
+                for switch in ([], ['--site-mirror']):
+                    with self.subTest(platform=platform, options=options, switch=switch):
+                        out = root / '-'.join(['out', platform, folder, *switch])
+                        subprocess.run([sys.executable, str(Path(__file__).with_name('brick-update-pack.py')), '--platform', platform, *options, *switch,
+                            str(app), str(out / 'release'), str(out / 'channel'), 'https://example.org/v0.5.0', '0.5.0'], check=True, stdout=subprocess.DEVNULL)
+                        with tarfile.open(out / f'channel/pocket-ui-{platform}-0.5.0.tar.gz') as archive:
+                            package = json.load(archive.extractfile('asset-packages.json'))['assets'][0]['package']
+                        name = package['url'].rsplit('/', 1)[1]
+                        self.assertEqual(package['url'], 'https://example.org/v0.5.0/' + name, 'GitHub stays the first source')
+                        self.assertEqual(package['mirrors'], [f'https://pocketui.xyz/updates/{folder}/assets/{name}'] if switch else [])
 
     def test_oversized_file_and_symlinks_refuse_the_package(self):
         with tempfile.TemporaryDirectory() as temp:

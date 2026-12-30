@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 
 use pocket_ui::cabinet::{self, Cabinet, Case, FormFactor, Pull, ShelfKey, Tween};
 use pocket_ui::cozy_extras::{self, Extra};
-use pocket_ui::media::{self, ajar_peek, ajar_spine, Medium, Prop};
+use pocket_ui::media::{self, ajar_peek, Medium, Prop};
+use pocket_ui::media::system_spine::{self, Logo};
+use pocket_ui::shelf_bake::{self, Dress, Job, Made, SpineJob};
 use pocket_ui::case_stickers::CaseStickers;
 use pocket_ui::cabinet_art::{self as art, Look, Pic, Turn};
 use pocket_ui::gfx::{mix, Canvas};
@@ -186,6 +188,10 @@ pub(crate) enum Kind {
     Cover(Medium, i32),
     /// ScreenScraper's photo of the real spine (`boxsides/`), stood up and kept small (`media::upright_spine`).
     Spine,
+    /// A console's logo for its system's spine (`media::system_spine::load`), asked for under `<data folder>/<its key>`:
+    /// the thread looks where the artwork is, so no frame touches the card for it. `gen` is `CabinetUi::logo_gen`, `sent`
+    /// whether ScreenScraper's counts beside the player's own; an answer to an older question is dropped.
+    Logo { gen: u64, sent: bool },
 }
 
 /// A cover cut: its file, the case it is cut for and that case's height (`CabinetUi::labels`).
@@ -197,6 +203,54 @@ enum Got {
     Color(Option<(u32, u32)>),
     Cover(Option<Image>),
     Spine(Option<Image>),
+    Logo(Option<Logo>),
+}
+
+/// A console's logo as the shelf has it (`App::console_logo`).
+#[derive(Default)]
+struct ConsoleLogo {
+    /// The question asked last (`Kind::Logo`).
+    asked: Option<Kind>,
+    /// What the last answer brought: it stays on its spine while a new question is on its way.
+    logo: Option<Rc<Logo>>,
+    /// Another number for every other picture, 0 for none: part of its case's key.
+    rev: u64,
+}
+
+/// The most pixels of a logo that are kept: every console's stays in memory, and the longest spine needs no more.
+fn logo_pixels() -> usize {
+    if pocket_ui::device::small_memory() { 64 << 10 } else { 128 << 10 }
+}
+
+/// `logo` with at most `most` pixels, its proportions kept; colours count by how solid their pixels are.
+fn slimmed(logo: Logo, most: usize) -> Logo {
+    let (w, h) = (logo.pic.w as usize, logo.pic.h as usize);
+    if w * h <= most {
+        return logo;
+    }
+    let by = (most as f64 / (w * h) as f64).sqrt();
+    let side = |n: usize| ((n as f64 * by) as usize).max(1);
+    let (tw, th) = (side(w), side(h));
+    let mut px = Vec::with_capacity(tw * th);
+    for y in 0..th {
+        let rows = y * h / th..((y + 1) * h / th).max(y * h / th + 1);
+        for x in 0..tw {
+            let cols = x * w / tw..((x + 1) * w / tw).max(x * w / tw + 1);
+            let (mut sum, mut alpha) = ([0u64; 3], 0u64);
+            for row in rows.clone() {
+                for &p in &logo.pic.px[row * w + cols.start..row * w + cols.end] {
+                    let a = (p >> 24) as u64;
+                    alpha += a;
+                    for (s, shift) in sum.iter_mut().zip([16, 8, 0]) {
+                        *s += a * (p >> shift & 0xff) as u64;
+                    }
+                }
+            }
+            let rgb = sum.iter().fold(0, |c, s| c << 8 | (s + alpha / 2).checked_div(alpha).unwrap_or(0) as u32);
+            px.push(((alpha / (rows.len() * cols.len()) as u64) as u32) << 24 | rgb);
+        }
+    }
+    Logo { source: logo.source, pic: Pic::of(tw as i32, th as i32, px) }
 }
 
 #[derive(Clone)]
@@ -309,7 +363,16 @@ struct Jobs {
     reading: Option<(PathBuf, Kind, bool)>,
     /// Counts the moves (`Reader::prefetch`).
     batch: u64,
+    /// The next of the media's templates to decode (`media::warm_one`), once the first picture is there
+    /// (`App::cabinet_templates_soon`): a case of a kind not seen yet then costs no decoding in a frame.
+    template: Option<usize>,
     stop: bool,
+}
+
+/// What the reader thread does next.
+enum Work {
+    Read(PathBuf, Kind),
+    Template(usize),
 }
 
 impl Jobs {
@@ -317,7 +380,7 @@ impl Jobs {
     fn place(&mut self, path: PathBuf, kind: Kind) {
         let at = match kind {
             Kind::Cover(..) => 0,
-            Kind::Color(_) | Kind::Spine => {
+            Kind::Color(_) | Kind::Spine | Kind::Logo { .. } => {
                 let covers = self.now.iter().rposition(|(_, k, _)| matches!(k, Kind::Cover(..))).map_or(0, |i| i + 1);
                 (covers..self.now.len()).find(|&i| self.now[i].2 < self.batch).unwrap_or(self.now.len())
             }
@@ -325,12 +388,18 @@ impl Jobs {
         self.now.insert(at, (path, kind, self.batch));
     }
 
-    /// The next one to read: what frames wait for, then what is read ahead. It is `reading` from here on.
-    fn next(&mut self) -> Option<(PathBuf, Kind)> {
+    /// The next one: what frames wait for, then the templates, then what is read ahead. A file is `reading` from here on.
+    fn next(&mut self) -> Option<Work> {
         let asked = self.now.pop_front().map(|(path, kind, _)| (path, kind, false));
+        if asked.is_none() {
+            if let Some(i) = self.template {
+                self.template = Some(i + 1);
+                return Some(Work::Template(i));
+            }
+        }
         let (path, kind, soon) = asked.or_else(|| self.soon.pop_front().map(|(path, kind)| (path, kind, true)))?;
         self.reading = Some((path.clone(), kind, soon));
-        Some((path, kind))
+        Some(Work::Read(path, kind))
     }
 }
 
@@ -353,10 +422,8 @@ impl Reader {
                         cv.notify_all();
                     }
                 });
-                // The media's templates first: the first case of each kind then costs no decoding in a frame.
-                media::warm();
                 loop {
-                    let Some(job) = ({
+                    let Some(work) = ({
                         let (lock, cv) = &*worker.queue;
                         let mut q = lock.lock().unwrap();
                         loop {
@@ -367,13 +434,22 @@ impl Reader {
                                 q = cv.wait(q).unwrap();
                                 continue;
                             }
-                            if let Some(job) = q.next() {
-                                break Some(job);
+                            if let Some(work) = q.next() {
+                                break Some(work);
                             }
                             q = cv.wait(q).unwrap();
                         }
                     }) else {
                         break;
+                    };
+                    let job = match work {
+                        Work::Read(file, kind) => (file, kind),
+                        Work::Template(i) => {
+                            if !media::warm_one(i) {
+                                worker.queue.0.lock().unwrap().template = None;
+                            }
+                            continue;
+                        }
                     };
                     let from = thread_cpu();
                     let got = pocket_ui::background_io::job(|| read(&job.0, job.1, None));
@@ -394,6 +470,15 @@ impl Reader {
             })
             .expect("cabinet reader thread");
         r
+    }
+
+    /// Decodes the media's templates from now on, whenever no frame waits for a file.
+    fn templates(&self) {
+        let (lock, cv) = &*self.queue;
+        if let Ok(mut q) = lock.lock() {
+            q.template = Some(0);
+            cv.notify_one();
+        }
     }
 
     fn stop(&self) {
@@ -546,7 +631,7 @@ fn settled<T>(slot: Option<&Slot<T>>, empty: impl FnOnce() -> bool) -> bool {
 
 /// Nothing comes out of `file` for `kind`: a broken picture, or one without a colour of its own.
 fn reads_empty(file: &Path, kind: Kind) -> bool {
-    matches!(read(file, kind, None), Got::Color(None) | Got::Cover(None) | Got::Spine(None))
+    matches!(read(file, kind, None), Got::Color(None) | Got::Cover(None) | Got::Spine(None) | Got::Logo(None))
 }
 
 /// The reader made slower for a bench, a handheld's core and card on a build computer: `times` what a read takes here
@@ -599,6 +684,11 @@ fn read(path: &Path, kind: Kind, loaded: Option<&Image>) -> Got {
             };
             Got::Spine(img.and_then(media::upright_spine))
         }
+        Kind::Logo { sent, .. } => {
+            let logo = path.parent().zip(path.file_name().and_then(|key| key.to_str()));
+            let logo = logo.and_then(|(data, key)| system_spine::load(data, key, sent, system_spine::Limits::Main));
+            Got::Logo(logo.map(|l| slimmed(l, logo_pixels())))
+        }
     }
 }
 
@@ -628,6 +718,83 @@ struct CaseKey {
     /// A system's case shows its console on its front (`App::case_console_shown`): not while the lower screen's deck
     /// shows that console larger right below.
     console: bool,
+    /// Which picture of its console's logo stands on a system's spine (`ConsoleLogo::rev`); 0: its printed name.
+    logo: u64,
+}
+
+/// A spine not made yet: what it is kept under, its real photo, and what paints it without one.
+struct MissingSpine {
+    key: CaseKey,
+    photo: Option<Rc<Image>>,
+    job: SpineJob,
+}
+
+/// What a back wall is kept under (`CabinetUi::walls`).
+type WallKey = (i32, i32, u32, u32, bool);
+
+/// One shelf in view as the frame paints it, every picture of its cases made (`App::plan_shelves`).
+struct ShelfPlan {
+    s: usize,
+    top: i32,
+    floor: i32,
+    scroll: i32,
+    /// The shelves away from the selected one are a little darker.
+    shade: u32,
+    wall: Rc<Pic>,
+    /// Its props (`App::prop_plan`).
+    props: Vec<(Rc<Pic>, i32, bool)>,
+    /// The cases in view from the left: each one's place in the shelf, its x and what stands there.
+    cases: Vec<(usize, i32, Standing)>,
+}
+
+/// What stands in a case's place.
+enum Standing {
+    Spine(Rc<Pic>),
+    /// Nothing: the case is out in the showcase, on its way there or back.
+    Out,
+    /// The Trophies shelf's cup.
+    Cup,
+}
+
+/// Where the shelves are in this frame.
+struct ShelvesView {
+    cab_w: i32,
+    inner_x: i32,
+    /// Between the cabinet's inner walls.
+    view: i32,
+    sy: i32,
+    clip: (i32, i32),
+    /// The selected shelf's board.
+    floor_y: i32,
+    now: Instant,
+}
+
+/// What a frame lacks (`App::plan_shelves`): the jobs, and what each one's picture is kept under.
+#[derive(Default)]
+struct Missing<'a> {
+    jobs: Vec<Job<'a>>,
+    keys: Vec<MissingKey>,
+}
+
+#[derive(PartialEq)]
+enum MissingKey {
+    Wall(WallKey),
+    TopBoard,
+    Plinth,
+    Spine(CaseKey),
+    Tv,
+}
+
+impl<'a> Missing<'a> {
+    /// Asks for a picture once, however often the frame shows it; its number. The first to ask decides how it looks:
+    /// a game among the recent ones and on its own shelf has one key and may have two printed names.
+    fn ask(&mut self, key: MissingKey, job: impl FnOnce() -> Job<'a>) -> usize {
+        self.keys.iter().position(|k| *k == key).unwrap_or_else(|| {
+            self.keys.push(key);
+            self.jobs.push(job());
+            self.jobs.len() - 1
+        })
+    }
 }
 
 /// A case's big spine (built lazily if a caller only asked for the front) and front, whether it is finished
@@ -896,6 +1063,8 @@ fn frame_log() -> Option<Duration> {
 }
 
 pub(crate) struct CabinetUi {
+    /// The first picture is there: a reader thread decodes the media's templates in its spare time.
+    templates_due: bool,
     pub(crate) cab: Cabinet,
     /// The library, recents or favourites changed: the shelves are made again before the next use.
     pub(crate) dirty: bool,
@@ -904,7 +1073,7 @@ pub(crate) struct CabinetUi {
     scroll_x: HashMap<ShelfKey, Tween>,
     placed: bool,
     /// The wood, per (width, inner height, grain, page colour: walnut when dark, oak when light).
-    walls: HashMap<(i32, i32, u32, u32, bool), Rc<Pic>>,
+    walls: HashMap<WallKey, Rc<Pic>>,
     /// Light by time of day and the decorations earned (`app_room_extras`); the wood and the Shelf look's tiles in
     /// these caches are made in its light.
     pub(crate) room: super::app_room_extras::Room,
@@ -920,6 +1089,8 @@ pub(crate) struct CabinetUi {
     /// The cups' key the arrival was last looked for with (`App::trophy_arrival_check`).
     pub(crate) arrival_checked: Option<u64>,
     boards: Option<(u32, Rc<Pic>, Rc<Pic>)>,
+    /// How many pictures the frames' shelves lacked so far (`App::make_missing`), and how many of them helpers made.
+    pub(crate) baked: (usize, usize),
     /// The era theme's wall (`pocket_ui::era_room`), painted once per size, board line, page and room light.
     /// Kept apart for the Cabinet and the Shelf look, dark and light (`backdrop_slot`): switching looks, and an
     /// Appearance crossfade painting both pages, never paint a wall again.
@@ -942,6 +1113,12 @@ pub(crate) struct CabinetUi {
     fan_edition: HashMap<PathBuf, bool>,
     /// The spine photos read, stood up (`media::upright_spine`), per file.
     photos: SpinePhotos,
+    /// The consoles' logos, by `media::system_spine::key`.
+    logos: HashMap<String, ConsoleLogo>,
+    /// Counts the changes after which each logo is looked for again (`spines_changed`), and the pictures that came
+    /// (`ConsoleLogo::rev`).
+    logo_gen: u64,
+    logo_rev: u64,
     /// Per series (by name) and front size: its cover of its games' cases (`series_look::collage`), made once; None: no
     /// game of it has box art (its plain front).
     series_fronts: HashMap<(String, i32), Option<Rc<Pic>>>,
@@ -1016,6 +1193,8 @@ pub(crate) struct CabinetUi {
     warm: Option<PathBuf>,
     /// Where each case was painted, for taps: (rectangle, shelf, case); the pulled-out one last.
     drawn: Vec<(i32, i32, i32, i32, usize, usize)>,
+    /// The places of the empty gaps between two groups visible this frame, for taps: a finger there means no game.
+    gap_places: Vec<(i32, i32, i32, i32)>,
     /// The selected shelf's name plate was painted this frame (`cabinet-outcome`'s `plate`).
     plate_shown: bool,
     pub(crate) insert: Option<Inserting>,
@@ -1087,6 +1266,8 @@ impl Default for CabinetUi {
             trophies_seen: None,
             arrival_checked: None,
             room: Default::default(),
+            baked: Default::default(),
+            templates_due: false,
             boards: None,
             backdrop: [None, None, None, None],
             era_spot: (None, None),
@@ -1098,6 +1279,9 @@ impl Default for CabinetUi {
             side_files: HashMap::new(),
             fan_edition: HashMap::new(),
             photos: SpinePhotos::new(SpinePhotos::budget_here()),
+            logos: HashMap::new(),
+            logo_gen: 0,
+            logo_rev: 0,
             series_fronts: HashMap::new(),
             series_composing: Default::default(),
             series_gen: 0,
@@ -1136,6 +1320,7 @@ impl Default for CabinetUi {
             read_inline: 0,
             warm: None,
             drawn: Vec::new(),
+            gap_places: Vec::new(),
             insert: None,
             eject: None,
             ajar_at: None,
@@ -1285,6 +1470,8 @@ impl CabinetUi {
             Kind::Spine => {
                 if !self.photos.insert(file.clone(), Slot::Pending) { return; }
             }
+            // `logo_question` noted it.
+            Kind::Logo { .. } => {}
         }
         self.pending += usize::from(reader.ask(file, kind));
     }
@@ -1325,6 +1512,37 @@ impl CabinetUi {
             }
             _ => None,
         }
+    }
+
+    /// What to ask the reader about the console `key`'s logo, None while the last question still stands.
+    fn logo_question(&mut self, key: &str, sent: bool) -> Option<Kind> {
+        let ask = Kind::Logo { gen: self.logo_gen, sent };
+        if self.logos.get(key).is_some_and(|l| l.asked == Some(ask)) {
+            return None;
+        }
+        self.logos.entry(key.to_string()).or_default().asked = Some(ask);
+        Some(ask)
+    }
+
+    /// Keeps the answer to `kind` about the console `key`'s logo; true when its spine looks different now. An answer from
+    /// before the last `spines_changed` is dropped, also while the console hasn't been asked about again.
+    fn keep_logo(&mut self, key: &str, kind: Kind, logo: Option<Logo>) -> bool {
+        if !matches!(kind, Kind::Logo { gen, .. } if gen == self.logo_gen) {
+            return false;
+        }
+        let Some(kept) = self.logos.get_mut(key).filter(|l| l.asked == Some(kind)) else { return false };
+        let same = match (&kept.logo, &logo) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.source == b.source && (a.pic.w, a.pic.h) == (b.pic.w, b.pic.h) && a.pic.px == b.pic.px,
+            _ => false,
+        };
+        if same {
+            return false;
+        }
+        self.logo_rev += 1;
+        kept.rev = if logo.is_some() { self.logo_rev } else { 0 };
+        kept.logo = logo.map(Rc::new);
+        true
     }
 
     /// The front of `rom`'s case with a cover cut `h` high is made with its cover and waits for nothing: its cut is not
@@ -1442,8 +1660,10 @@ impl CabinetUi {
         self.box_game = None;
     }
 
-    /// New spine photos may be on disk. Keep the ones already loaded and retry cached misses.
+    /// New spine photos may be on disk. Keep the ones already loaded and retry cached misses. The consoles' logos are all
+    /// looked for again: the artwork may be in another place now, with other ones or none (`media_place`).
     pub(crate) fn spines_changed(&mut self) {
+        self.logo_gen += 1;
         // Repaint cached shelf tiles so visible cases ask the reader for their photos again.
         self.colors_gen += 1;
         self.side_files.retain(|_, f| f.is_some());
@@ -1619,6 +1839,12 @@ impl CabinetUi {
         }
     }
 
+    fn keep_spine(&mut self, key: CaseKey, pic: Pic) -> Rc<Pic> {
+        let pic = Rc::new(pic);
+        self.spines.insert(key, (pic.clone(), self.frame));
+        pic
+    }
+
     pub(crate) fn made(&mut self, what: &'static str, since: Instant) {
         self.timing.made.push((what, since.elapsed()));
     }
@@ -1698,6 +1924,7 @@ impl App {
                 system: "streaming".into(),
                 rom: PathBuf::new(),
             },
+            Item::Media => Info { title: super::app_media::NAME.into(), system: "media".into(), rom: PathBuf::new() },
             Item::System(s) => Info {
                 title: self.systems[s].fullname.clone(),
                 system: self.systems[s].name.clone(),
@@ -1753,6 +1980,7 @@ impl App {
             Item::Game(s, _) | Item::System(s) => &self.systems[s].name,
             Item::OffShelf(s, _) => self.find.off_shelf.get(s).map_or("", |sys| sys.name.as_str()),
             Item::Streaming => "streaming",
+            Item::Media => "media",
             Item::Favorites => "favorites",
             Item::Sticker(_) => "sticker",
             Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::History | Item::Review(_) | Item::Rediscover | Item::MysteryBox | Item::JustPlay => "curator",
@@ -1776,14 +2004,14 @@ impl App {
     /// The case a game (or one of Curator's boxes) stands in on the shelf (`media`).
     pub(crate) fn medium(&self, item: Item) -> Medium {
         match item {
-            Item::Streaming | Item::JustPlay | Item::Crate | Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover | Item::MysteryBox => Medium::Keep,
+            Item::Streaming | Item::Media | Item::JustPlay | Item::Crate | Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover | Item::MysteryBox => Medium::Keep,
             _ => Medium::of(self.item_system(item)),
         }
     }
 
     pub(crate) fn form_factor(&self, item: Item) -> FormFactor {
         match item {
-            Item::Streaming | Item::JustPlay | Item::Crate | Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover | Item::MysteryBox => FormFactor::DvdCase,
+            Item::Streaming | Item::Media | Item::JustPlay | Item::Crate | Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover | Item::MysteryBox => FormFactor::DvdCase,
             _ => FormFactor::of(self.item_system(item)),
         }
     }
@@ -1800,6 +2028,7 @@ impl App {
         cab.placed = false;
         cab.scroll_x.clear();
         cab.drawn.clear();
+        cab.gap_places.clear();
         cab.out_on = None;
         cab.back_on = None;
         cab.last_out = None;
@@ -1859,7 +2088,7 @@ impl App {
         let recent: Vec<Case> = self
             .home_items()
             .into_iter()
-            .filter(|i| matches!(i, Item::Recent(_) | Item::Streaming | Item::Lens | Item::JustPlay | Item::Crate))
+            .filter(|i| matches!(i, Item::Recent(_) | Item::Streaming | Item::Media | Item::Lens | Item::JustPlay | Item::Crate))
             .map(|i| case(self, i))
             .collect();
         let favorites: Vec<Case> = self.favorite_items().into_iter().map(|i| case(self, i)).collect();
@@ -1882,9 +2111,25 @@ impl App {
                 .collect();
             (!cases.is_empty()).then_some((ShelfKey::System(s), cases))
         }));
-        let curator_shelves = curator.iter().map(|&k| (k, self.cabinet_curator_items(k).into_iter().map(|i| case(self, i)).collect())).collect();
+        let (last, curator_shelves): (Vec<_>, Vec<_>) =
+            curator.iter().map(|&k| (k, self.cabinet_curator_items(k).into_iter().map(|i| case(self, i)).collect())).partition(|(k, _)| self.curator_shelf_last(*k));
+        systems.extend(last);
         self.cabinet.curator_keys = curator;
         self.cabinet.cab = Cabinet::build_keyed(recent, favorites, curator_shelves, systems);
+        // Favourites first: a clean empty gap between a console's favourites and its other games.
+        if self.favourites_first {
+            let splits: Vec<(usize, usize)> = {
+                let favs = self.favorites.path_set();
+                (self.cabinet.cab.shelves.iter().enumerate())
+                    .filter(|(_, shelf)| matches!(shelf.key, ShelfKey::System(_)))
+                    .filter_map(|(s, shelf)| Some((s, self.fav_split_before(shelf.cases.iter().map(|c| c.item), &favs)?)))
+                    .collect()
+            };
+            let gap = (FAV_GAP * media::shelf_scale()).round() as i32;
+            for (s, i) in splits {
+                self.cabinet.cab.shelves[s].part_before(i, gap);
+            }
+        }
         self.cabinet.scroll_x.retain(|k, _| self.cabinet.cab.shelves.iter().any(|s| s.key == *k));
         self.cabinet.trophy_spans = None;
         // The Trophies shelf after Continue and Favourites, its games standing as their cups (`app_trophies`).
@@ -1893,6 +2138,12 @@ impl App {
             let cab = std::mem::take(&mut self.cabinet.cab);
             self.cabinet.cab = cab.with_trophies(cases, sizes, (gap, tail), above);
         }
+    }
+
+    /// The first of a console shelf's `items` after its favourites (`shelf::bookend_before`).
+    fn fav_split_before(&self, items: impl Iterator<Item = Item>, favs: &std::collections::HashSet<&Path>) -> Option<usize> {
+        let starred = |item: Item| matches!(item, Item::Game(s, g) if favs.contains(self.systems[s].games[g].path.as_path()));
+        pocket_ui::shelf::bookend_before(self.favourites_first, items.map(starred))
     }
 
     /// Which case the app's selection is: a shelf per screen, the selected row on it.
@@ -1911,7 +2162,7 @@ impl App {
                 (_, Item::Curator | Item::History | Item::Review(_) | Item::Rediscover | Item::MysteryBox) => ShelfKey::Curator,
                 (_, Item::SmartShelf(i)) => ShelfKey::SmartShelf(i),
                 (_, Item::Sticker(id)) => ShelfKey::Sticker(id),
-                (_, Item::Recent(_) | Item::Streaming | Item::Search | Item::JustPlay | Item::Lens | Item::Crate | Item::OffShelf(..)) => ShelfKey::Continue,
+                (_, Item::Recent(_) | Item::Streaming | Item::Media | Item::Search | Item::JustPlay | Item::Lens | Item::Crate | Item::OffShelf(..)) => ShelfKey::Continue,
                 (Screen::Favorites, _) | (_, Item::Favorites) => ShelfKey::Favorites,
                 (Screen::Trophies, _) => ShelfKey::Trophies,
                 (Screen::Series(i), _) | (_, Item::Series(i)) => ShelfKey::Series(i),
@@ -2050,11 +2301,12 @@ impl App {
     }
 
     /// The case under a tap: Some(true) when it was the selected one (play it), Some(false) when it is
-    /// selected now.
+    /// selected now, or when the tap was in the empty gap between two groups and does nothing. None: on neither.
     /// A new frame: the cases drawn in the last one are gone until the Cabinet paints them again, so a tap on a page
     /// over it (Settings, the card, a dialog) never lands on a case that is no longer on screen.
     pub(crate) fn cabinet_frame_begin(&mut self) {
         self.cabinet.drawn.clear();
+        self.cabinet.gap_places.clear();
     }
 
     /// Whether the Cabinet's cases are on screen and nothing in front takes touches: the tap and swipe of
@@ -2067,13 +2319,10 @@ impl App {
 
     pub(crate) fn cabinet_tap(&mut self, x: f32, y: f32) -> Option<bool> {
         let (x, y) = (x as i32, y as i32);
-        let hit = self
-            .cabinet
-            .drawn
-            .iter()
-            .rev()
-            .find(|(rx, ry, rw, rh, _, _)| x >= *rx && y >= *ry && x < rx + rw && y < ry + rh)
-            .map(|d| (d.4, d.5))?;
+        let inside = |(rx, ry, rw, rh): (i32, i32, i32, i32)| x >= rx && y >= ry && x < rx + rw && y < ry + rh;
+        let Some(hit) = self.cabinet.drawn.iter().rev().find(|d| inside((d.0, d.1, d.2, d.3))).map(|d| (d.4, d.5)) else {
+            return self.cabinet.gap_places.iter().any(|&r| inside(r)).then_some(false);
+        };
         if self.cabinet_cursor() == Some(hit) {
             return Some(true);
         }
@@ -2333,7 +2582,7 @@ impl App {
             let fan_edition = matches!(item, Item::Game(..) | Item::Recent(_)) && self.fan_edition_of(&info.system, &info.rom);
             let sealed = self.sealed(&info.rom);
             let patina = self.patina_of(medium, &info.rom, sealed);
-            let key = CaseKey { rom: info.rom.clone(), medium, look, case: self.case_stickers_of(&info.rom), ajar: self.is_frozen_item(item), sealed, photo: self.spine_photo(&info.system, &info.rom).is_some(), fan_edition, patina, console: self.case_console_shown(item) };
+            let key = CaseKey { rom: info.rom.clone(), medium, look, case: self.case_stickers_of(&info.rom), ajar: self.is_frozen_item(item), sealed, photo: self.spine_photo(&info.system, &info.rom).is_some(), fan_edition, patina, console: self.case_console_shown(item), logo: 0 };
             let Some((_, front, _, _)) = self.cabinet.shown.get(&key).cloned() else { return false };
             (front, from)
         } else {
@@ -2394,9 +2643,22 @@ impl App {
                 let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
                     let _ = proxy.send_event(super::UserEvent::CabinetArt);
                 });
-                Reader::start(Some(wake))
+                let reader = Reader::start(Some(wake));
+                if self.cabinet.templates_due {
+                    reader.templates();
+                }
+                reader
             })
             .clone()
+    }
+
+    /// The first picture has been on screen for a moment (`startup::Turn::Now`, `picture`): the reader thread decodes the
+    /// templates of the cases no frame has needed yet. Before it they would take a core from that picture.
+    pub(crate) fn cabinet_templates_soon(&mut self) {
+        self.cabinet.templates_due = true;
+        if let Some(reader) = &self.cabinet.reader {
+            reader.templates();
+        }
     }
 
     /// The game's own label from ScreenScraper for its cartridge or disc (`real_label`), when it is made; asked of the
@@ -2505,6 +2767,31 @@ impl App {
             .unwrap_or_else(|| media::spine_with(&mut self.text, m, k, look, title, want))
     }
 
+    /// The logo on a system's spine in place of its printed name, and its number (`ConsoleLogo::rev`): the player's own, or
+    /// ScreenScraper's while Real spines is On. Asked for when the spine is first wanted (read on the thread); None until
+    /// it is there and for a console without one. Not on the look step's sample, whose pictures are read in its frame.
+    fn console_logo(&mut self, item: Item) -> Option<(Rc<Logo>, u64)> {
+        let Item::System(s) = item else { return None };
+        if self.sample_cover.is_some() {
+            return None;
+        }
+        let key = logo_key(&self.systems.get(s)?.name)?;
+        let sent = self.screenscraper_shows(pocket_ui::screenscraper::Face::BoxSide);
+        if let Some(ask) = self.cabinet.logo_question(&key, sent) {
+            self.want(&self.data_dir.join(&key), ask);
+        }
+        let kept = self.cabinet.logos.get(&key)?;
+        Some((kept.logo.clone()?, kept.rev))
+    }
+
+    /// The spine of `item`'s case, `k` times its shelf size: a system's with its console's logo where there is one, else
+    /// [`App::spine_or_photo`].
+    #[allow(clippy::too_many_arguments)]
+    fn case_spine(&mut self, item: Item, photo: Option<&Image>, m: Medium, k: f32, look: Look, title: &str, want: f32) -> Pic {
+        let logo = self.console_logo(item).and_then(|(logo, _)| shelf_bake::logo_spine(&mut self.text, m, k, look, &logo));
+        logo.unwrap_or_else(|| self.spine_or_photo(photo, m, k, look, title, want))
+    }
+
     /// Reads now or asks the thread, for a cover file.
     fn want(&mut self, file: &Path, kind: Kind) {
         let sample = self.sample_cover.as_ref().filter(|(p, _)| p == file).map(|(_, img)| img.clone());
@@ -2519,6 +2806,17 @@ impl App {
     }
 
     fn cabinet_got(&mut self, file: PathBuf, kind: Kind, got: Got) {
+        if let Got::Logo(logo) = got {
+            let key = file.file_name().and_then(|key| key.to_str()).unwrap_or_default();
+            if self.cabinet.keep_logo(key, kind, logo) {
+                self.cabinet.art_rev += 1;
+                let systems = &self.systems;
+                if let Some(row) = self.cabinet.shelf_row.as_mut() {
+                    row.invalidate_matching(|_, item| matches!(item, Item::System(s) if systems.get(s).and_then(|s| logo_key(&s.name)).as_deref() == Some(key)));
+                }
+            }
+            return;
+        }
         if let Some((file, is_color)) = self.cabinet.keep_read(file, kind, got) {
             self.invalidate_shelf_row_for_file(&file, is_color);
         }
@@ -2660,7 +2958,26 @@ impl App {
         pocket_ui::shelf_tabs::BookmarkKind::of(status, stickers, recent_playing)
     }
 
+    /// What lies on the prints of `key`'s case.
+    fn dress_of(key: &CaseKey) -> Dress {
+        Dress {
+            patina: key.patina,
+            patina_seed: Self::patina_seed(&key.rom),
+            case: key.case,
+            sealed: key.sealed,
+            case_seed: super::app_case_stickers::seed(&key.rom),
+        }
+    }
+
     pub(crate) fn spine_pic(&mut self, item: Item, m: Medium) -> Rc<Pic> {
+        match self.spine_kept(item, m) {
+            Ok(pic) => pic,
+            Err(missing) => self.spine_made(*missing),
+        }
+    }
+
+    /// The spine of `item`'s case on the shelf as made before, or everything it is made from.
+    fn spine_kept(&mut self, item: Item, m: Medium) -> Result<Rc<Pic>, Box<MissingSpine>> {
         let info = self.case_info(item);
         let look = self.case_look(&info, m);
         let photo = self.spine_photo(&info.system, &info.rom);
@@ -2678,23 +2995,33 @@ impl App {
             fan_edition,
             patina,
             console: self.case_console_shown(item),
+            logo: 0,
         };
         let frame = self.cabinet.frame;
         if let Some((pic, used)) = self.cabinet.spines.get_mut(&key) {
             *used = frame;
-            return pic.clone();
+            return Ok(pic.clone());
         }
+        let job = SpineJob {
+            medium: m,
+            look,
+            title: media::printed_title(spine_title(item, &info.title), item.title_is_name()).into_owned(),
+            dress: Self::dress_of(&key),
+            ajar: key.ajar.then(|| media::game_in(&info.system, &info.rom)),
+        };
+        Err(Box::new(MissingSpine { key, photo, job }))
+    }
+
+    /// Paints a spine here and now (`plan_shelves` has several painted at once) and keeps it.
+    fn spine_made(&mut self, missing: MissingSpine) -> Rc<Pic> {
         let t0 = Instant::now();
-        // As large as the label takes (37 px at most): readable at arm's length on the Mini V2
-        // (2026-10-28: "Legend of…" at 21 px was not).
-        let mut pic = self.spine_or_photo(photo.as_deref(), m, 1.0, look, &media::printed_title(spine_title(item, &info.title), item.title_is_name()), 37.0);
-        pocket_ui::case_patina::apply_spine(&mut pic, key.patina, Self::patina_seed(&info.rom));
-        let pic = self.stuck_spine(pic, m, 1.0, &info.rom, key.case);
-        let pic = self.sealed_spine(pic, 1.0, &info.rom, key.sealed);
-        let pic = Rc::new(if key.ajar { ajar_spine(&mut self.text, pic, &info.system, &info.rom, media::shelf_scale(), look) } else { pic });
+        let MissingSpine { key, photo, job } = missing;
+        let pic = match photo.and_then(|photo| media::photo_spine(job.medium, 1.0, job.look, &photo)) {
+            Some(spine) => shelf_bake::finished(&mut self.text, spine, &job),
+            None => shelf_bake::spine(&mut self.text, &job),
+        };
         self.cabinet.made("spine", t0);
-        self.cabinet.spines.insert(key, (pic.clone(), frame));
-        pic
+        self.cabinet.keep_spine(key, pic)
     }
 
     /// The home-made front of a game that has no box art at all (masking tape and marker, `tape_label`), as large as
@@ -2827,6 +3154,7 @@ impl App {
             fan_edition,
             patina,
             console: self.case_console_shown(item),
+            logo: 0,
         };
         let frame = self.cabinet.frame;
         let fh = media::front_size(m, k).1;
@@ -2851,10 +3179,8 @@ impl App {
         let kept = self.cabinet.shown.get(&key).filter(|(_, front, ..)| front.h == fh).map(|(spine, ..)| spine.clone());
         let spine = kept.unwrap_or_else(|| {
             let t0 = Instant::now();
-            let mut spine = self.spine_or_photo(photo.as_deref(), m, k, look, &media::printed_title(spine_title(item, &info.title), item.title_is_name()), media::spine_size(m, k));
-            pocket_ui::case_patina::apply_spine(&mut spine, key.patina, Self::patina_seed(&info.rom));
-            let spine = self.stuck_spine(spine, m, k, &info.rom, key.case);
-            let spine = Rc::new(self.sealed_spine(spine, k, &info.rom, key.sealed));
+            let spine = self.spine_or_photo(photo.as_deref(), m, k, look, &media::printed_title(spine_title(item, &info.title), item.title_is_name()), media::spine_size(m, k));
+            let spine = Rc::new(shelf_bake::dressed(&mut self.text, spine, m, k, &Self::dress_of(&key)));
             self.cabinet.made("big spine", t0);
             spine
         });
@@ -2874,17 +3200,171 @@ impl App {
     }
 
     fn wall_pic(&mut self, inner: i32, seed: u32, w: i32) -> Rc<Pic> {
-        let pkey = pocket_ui::palette::page_key();
-        if let Some(p) = self.cabinet.walls.get(&(w, inner, seed, pkey, false)) {
+        let key = Self::wall_key(inner, seed, w);
+        if let Some(p) = self.cabinet.walls.get(&key) {
             return p.clone();
         }
         let t0 = Instant::now();
-        let mut p = art::compartment(w, inner, seed);
-        self.cabinet.room.lit.tint_all(&mut p.px);
-        let p = Rc::new(p);
+        let p = Rc::new(shelf_bake::wall(w, inner, seed, self.cabinet.room.lit));
         self.cabinet.made("wood", t0);
-        self.cabinet.walls.insert((w, inner, seed, pkey, false), p.clone());
+        self.cabinet.walls.insert(key, p.clone());
         p
+    }
+
+    fn wall_key(inner: i32, seed: u32, w: i32) -> WallKey {
+        (w, inner, seed, pocket_ui::palette::page_key(), false)
+    }
+
+    /// Works out what the shelves in view show, has everything of it that is not made yet made at once (the back walls,
+    /// the boards, the spines and what stands beside or in the TV's place: `shelf_bake::all`) and gives back the shelves
+    /// with their pictures: painting them makes none. Every decision about a case is made here, in the order the shelves
+    /// are painted; a real spine's photo and a lamp's light on its wall are painted here too, on this thread.
+    fn plan_shelves(
+        &mut self,
+        at: &ShelvesView,
+        room: (pocket_ui::room_light::Light, &pocket_ui::room_deco::Earned, Option<usize>),
+        tv: Option<&super::app_cabinet_tv::TvMissing>,
+    ) -> Vec<ShelfPlan> {
+        enum Case {
+            There(Standing),
+            Asked(usize),
+        }
+        struct Draft {
+            shelf: ShelfPlan,
+            cases: Vec<(usize, i32, Case)>,
+        }
+        let &ShelvesView { cab_w, inner_x, view, sy, clip, floor_y, now } = at;
+        let (light, earned, awards_on) = room;
+        let lit = self.cabinet.room.lit;
+        let mut missing = Missing::default();
+
+        let pkey = pocket_ui::palette::page_key();
+        if self.cabinet.boards.as_ref().is_none_or(|(page, b, _)| b.w != cab_w || *page != pkey) {
+            self.cabinet.boards = None;
+            self.cabinet.walls.retain(|(w, _, _, _, _), _| *w == cab_w);
+            missing.ask(MissingKey::TopBoard, || Job::Board { w: cab_w, h: TOP_H, light: lit });
+            missing.ask(MissingKey::Plinth, || Job::Board { w: cab_w, h: PLINTH_H, light: lit });
+        }
+        if let Some(tv) = tv {
+            missing.ask(MissingKey::Tv, || tv.job());
+        }
+
+        // A bookend, a plant or a lamp on a shelf with room beside its games: four in view at most.
+        let mut props_shown = 0;
+        let mut drafts = Vec::new();
+        let nothing = Rc::new(Pic::new(1, 1, 0));
+        for s in 0..self.cabinet.cab.shelves.len() {
+            let top = self.cabinet.cab.y(s) - sy;
+            let (inner, pitch) = (self.cabinet.cab.shelves[s].height, self.cabinet.cab.pitch(s));
+            if top + pitch < clip.0 || top > clip.1 {
+                continue;
+            }
+            let floor = top + inner + 3;
+            let away = (floor - floor_y).abs() as f32;
+            let shade = 256 - (away * 0.22).min(70.0) as u32;
+            let skey = self.cabinet.cab.shelves[s].key;
+            let scroll = self.cabinet.scroll_x.get(&skey).map_or(0.0, |t| t.value(now)).round() as i32;
+            let props = if props_shown < 4 && skey != ShelfKey::Trophies { self.prop_plan(s, inner_x, view, scroll, (light, earned, awards_on == Some(s))) } else { Vec::new() };
+            props_shown += props.len();
+            // The plain wall, also under a lamp's light that is not painted on it yet.
+            let lamp = props.iter().find(|p| p.2).filter(|_| light.lamp > 0);
+            if lamp.is_none_or(|(_, x, _)| !self.cabinet.walls.contains_key(&Self::lit_wall_key(s, inner, cab_w, x - CAB_X, light.lamp))) {
+                let seed = s as u32 % 3;
+                let key = Self::wall_key(inner, seed, cab_w);
+                if !self.cabinet.walls.contains_key(&key) {
+                    missing.ask(MissingKey::Wall(key), || Job::Wall { w: cab_w, inner, seed, light: lit });
+                }
+            }
+            let mut cases = Vec::new();
+            for i in self.cabinet.cab.shelves[s].nearest(scroll).saturating_sub(1)..self.cabinet.cab.shelves[s].cases.len() {
+                let case = self.cabinet.cab.shelves[s].cases[i];
+                let x = inner_x + self.cabinet.cab.shelves[s].x(i) - scroll;
+                if x > inner_x + view {
+                    break;
+                }
+                let here = Some((case.item, skey));
+                let shown = if skey == ShelfKey::Trophies {
+                    Case::There(Standing::Cup)
+                } else if self.cabinet.pull.openness(case.item, now) > 0.0 && (here == self.cabinet.out_on || here == self.cabinet.back_on) {
+                    Case::There(Standing::Out)
+                } else {
+                    match self.spine_kept(case.item, case.medium) {
+                        Ok(pic) => Case::There(Standing::Spine(pic)),
+                        Err(spine) if spine.photo.is_some() => Case::There(Standing::Spine(self.spine_made(*spine))),
+                        Err(spine) => {
+                            let MissingSpine { key, job, .. } = *spine;
+                            Case::Asked(missing.ask(MissingKey::Spine(key), || Job::Spine(job)))
+                        }
+                    }
+                };
+                cases.push((i, x, shown));
+            }
+            // Its wall and cases follow once they are made.
+            drafts.push(Draft { shelf: ShelfPlan { s, top, floor, scroll, shade, wall: nothing.clone(), props, cases: Vec::new() }, cases });
+        }
+
+        let spines = self.make_missing(missing, tv, pkey);
+        drafts
+            .into_iter()
+            .map(|Draft { mut shelf, cases }| {
+                let inner = self.cabinet.cab.shelves[shelf.s].height;
+                shelf.wall = match shelf.props.iter().find(|p| p.2) {
+                    Some((lamp, x, _)) if light.lamp > 0 => self.lit_wall(shelf.s, cab_w, (lamp.clone(), x - CAB_X), light.lamp),
+                    _ => self.wall_pic(inner, shelf.s as u32 % 3, cab_w),
+                };
+                shelf.cases = cases
+                    .into_iter()
+                    .filter_map(|(i, x, case)| match case {
+                        Case::There(standing) => Some((i, x, standing)),
+                        Case::Asked(n) => Some((i, x, Standing::Spine(spines[n].clone()?))),
+                    })
+                    .collect();
+                shelf
+            })
+            .collect()
+    }
+
+    /// Makes what `plan_shelves` found missing and puts it where it is kept; the spines at their jobs' numbers.
+    fn make_missing(&mut self, missing: Missing, tv: Option<&super::app_cabinet_tv::TvMissing>, page: u32) -> Vec<Option<Rc<Pic>>> {
+        let Missing { jobs, keys } = missing;
+        if jobs.is_empty() {
+            return Vec::new();
+        }
+        let t0 = Instant::now();
+        let (made, shared) = shelf_bake::all(&mut self.text, &jobs, shelf_bake::helpers(&jobs));
+        self.cabinet.baked.0 += jobs.len();
+        self.cabinet.baked.1 += shared.by_helpers;
+        self.cabinet.made("shelves", t0);
+        if frame_log().is_some() {
+            println!("cabinet: {} pictures made at once, {} of them by {} helpers, {:.1} ms", jobs.len(), shared.by_helpers, shared.helpers, t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        let mut top = None;
+        let mut spines = Vec::with_capacity(keys.len());
+        for (key, made) in keys.into_iter().zip(made) {
+            spines.push(match (key, made) {
+                (MissingKey::Spine(key), Made::Pic(pic)) => Some(self.cabinet.keep_spine(key, pic)),
+                (key, Made::Pic(pic)) => {
+                    let pic = Rc::new(pic);
+                    match key {
+                        MissingKey::Wall(key) => {
+                            self.cabinet.walls.insert(key, pic);
+                        }
+                        // Asked for one right after the other, always both.
+                        MissingKey::TopBoard => top = Some(pic),
+                        MissingKey::Plinth => self.cabinet.boards = top.take().map(|top| (page, top, pic)),
+                        MissingKey::Spine(_) | MissingKey::Tv => {}
+                    }
+                    None
+                }
+                (_, made) => {
+                    if let Some(tv) = tv {
+                        self.cabinet.tv.keep(tv, made);
+                    }
+                    None
+                }
+            });
+        }
+        spines
     }
 
     /// How tall the start scene's console may be: `high`, and an arcade cabinet, which stands upright where the consoles
@@ -3234,6 +3714,7 @@ impl App {
         self.cabinet_shelves();
         let (light, earned) = self.room_sync();
         self.cabinet.drawn.clear();
+        self.cabinet.gap_places.clear();
         self.cabinet.plate_shown = false;
         self.cabinet.last_ajar = None;
         // The app's selection becomes a case (after the look was changed on a system card, say); the look step's
@@ -3363,6 +3844,10 @@ impl App {
             false
         });
 
+        // The TV or the handheld on the top board, or a console beside it, for the selected game.
+        let info = self.case_info(item);
+        let tv_place = self.tv_place((c.w, c.h), &info.system, show_bottom - TOP_H - 12, room);
+        self.cabinet.part("setup", &mut lap);
         if !body_hit {
             // An era theme's room: its wall instead of the plain page, down to the top board's resting line; the rail
             // near the showcase's top, behind the TV, and never up in the header (720x720's tall showcase).
@@ -3371,17 +3856,14 @@ impl App {
             if !self.paint_backdrop_at(c, board, Some(rail), None) {
                 c.clear(pal().void);
             }
+            self.cabinet.part("backdrop", &mut lap);
+            // The trophy and the framed "100 %" stand on the first shelf with room for them (`app_room_extras::deco_for`).
+            let awards_on = self.awards_shelf(&earned, view);
+            let tv_missing = tv_place.as_ref().and_then(|p| self.tv_missing(p, &info.system, now));
+            let at = ShelvesView { cab_w, inner_x, view, sy, clip, floor_y, now };
+            let shelves = self.plan_shelves(&at, (light, &earned, awards_on), tv_missing.as_ref());
+            self.cabinet.part("made", &mut lap);
             // The cabinet's top board and plinth, at its ends.
-            let pkey = pocket_ui::palette::page_key();
-            if self.cabinet.boards.as_ref().is_none_or(|(page, b, _)| b.w != cab_w || *page != pkey) {
-                self.cabinet.walls.retain(|(w, _, _, _, _), _| *w == cab_w);
-                let lit = |mut p: Pic| {
-                    self.cabinet.room.lit.tint_all(&mut p.px);
-                    Rc::new(p)
-                };
-                let boards = (lit(art::top_board(cab_w, TOP_H)), lit(art::top_board(cab_w, PLINTH_H)));
-                self.cabinet.boards = Some((pkey, boards.0, boards.1));
-            }
             let (_, top_board, plinth) = self.cabinet.boards.clone().unwrap();
             // Settings → Look → Seasons: the garland or the string of lights on the top board's face, in the board's
             // picture once (`app_seasons`; placed for the frame at rest, `top`).
@@ -3402,48 +3884,31 @@ impl App {
                 art::blit(c, &plinth, CAB_X, lowest, 230, (0, scene_bottom(c.h)));
             }
 
-            // A bookend, a plant or a lamp on a shelf with room beside its games: four in view at most.
-            let mut props = 0;
-            // The trophy and the framed "100 %" stand on the first shelf with room for them (`app_room_extras::deco_for`).
-            let awards_on = self.awards_shelf(&earned, view);
             // The selected cup stands in a soft light.
             let sel_cup = self.cabinet_cursor();
-            self.cabinet.part("setup", &mut lap);
-            for s in 0..self.cabinet.cab.shelves.len() {
-                let top = self.cabinet.cab.y(s) - sy;
-                let (inner, pitch) = (self.cabinet.cab.shelves[s].height, self.cabinet.cab.pitch(s));
-                if top + pitch < clip.0 || top > clip.1 {
-                    continue;
-                }
-                let floor = top + inner + 3;
+            self.cabinet.part("boards", &mut lap);
+            for ShelfPlan { s, top, floor, scroll, shade, wall, props, cases } in shelves {
+                let skey = self.cabinet.cab.shelves[s].key;
                 if pocket_ui::scene_check::recording() {
                     // The shelf's board goes on past the walls where the shelf scrolls.
-                    let sc = self.cabinet.scroll_x.get(&self.cabinet.cab.shelves[s].key).map_or(0.0, |t| t.value(now)).round() as i32;
-                    let (from, to) = (inner_x - sc, inner_x - sc + self.cabinet.cab.shelves[s].width.max(view));
+                    let (from, to) = (inner_x - scroll, inner_x - scroll + self.cabinet.cab.shelves[s].width.max(view));
                     pocket_ui::scene_check::set_origin(0, 0);
                     pocket_ui::scene_check::surface("a shelf of the cabinet", floor, 0, from.min(inner_x), to.max(inner_x + view));
                 }
-                // The shelves away from the selected one are a little darker.
-                let away = (floor - floor_y).abs() as f32;
-                let shade = 256 - (away * 0.22).min(70.0) as u32;
-                let skey = self.cabinet.cab.shelves[s].key;
-                let scroll = self.cabinet.scroll_x.get(&skey).map_or(0.0, |t| t.value(now)).round() as i32;
-                // Its props (`prop_plan`); a glowing lamp's light is in the back wall's picture (`lit_wall`), made once.
-                let plan = if props < 4 && skey != ShelfKey::Trophies { self.prop_plan(s, inner_x, view, scroll, (light, &earned, awards_on == Some(s))) } else { Vec::new() };
-                let wall = match plan.iter().find(|p| p.2) {
-                    Some((lamp, x, _)) if light.lamp > 0 => self.lit_wall(s, cab_w, (lamp.clone(), x - CAB_X), light.lamp),
-                    _ => self.wall_pic(inner, s as u32 % 3, cab_w),
-                };
+                // A glowing lamp's light is in the back wall's picture (`lit_wall`), made once.
                 art::blit(c, &wall, CAB_X, top, shade, clip);
-                let first = self.cabinet.cab.shelves[s].nearest(scroll).saturating_sub(1);
-                for i in first..self.cabinet.cab.shelves[s].cases.len() {
+                for (i, x, standing) in cases {
                     let case = self.cabinet.cab.shelves[s].cases[i];
-                    let x = inner_x + self.cabinet.cab.shelves[s].x(i) - scroll;
-                    if x > inner_x + view {
-                        break;
-                    }
+                    let pic = match standing {
+                        Standing::Spine(pic) => Some(pic),
+                        Standing::Out => {
+                            out.push((s, i));
+                            continue;
+                        }
+                        Standing::Cup => None,
+                    };
                     // The Trophies shelf: the game's cup instead of its spine, right of its slot by the group gap.
-                    if skey == ShelfKey::Trophies {
+                    let Some(pic) = pic else {
                         let slot_w = self.cabinet.cab.shelves[s].spine(i);
                         if let Some((cup, off)) = self.trophy_pic(case.item, slot_w) {
                             let (x, y) = (x + off, floor - cup.h);
@@ -3486,13 +3951,7 @@ impl App {
                             out.push((s, i));
                         }
                         continue;
-                    }
-                    let here = Some((case.item, skey));
-                    if self.cabinet.pull.openness(case.item, now) > 0.0 && (here == self.cabinet.out_on || here == self.cabinet.back_on) {
-                        out.push((s, i));
-                        continue;
-                    }
-                    let pic = self.spine_pic(case.item, case.medium);
+                    };
                     let y = floor - pic.h;
                     // Inside the walls only; in the room's light (half its dimming, no tint: `Light::case_shade`).
                     self.blit_between(c, &pic, x, y, light.shaded(shade), clip, inner_x, inner_x + view);
@@ -3513,7 +3972,15 @@ impl App {
                 if skey == ShelfKey::Trophies {
                     self.paint_trophy_plaques(c, s, inner_x, scroll, top, floor, (inner_x, inner_x + view), clip, light.shaded(shade));
                 }
-                props += self.paint_props(c, &plan, floor, light.shaded(shade), clip);
+                // The empty gap between two groups moves along with the cases as the shelf scrolls; a tap in it does nothing.
+                if let Some((from, to)) = self.cabinet.cab.shelves[s].group_gap() {
+                    let (l, r) = ((inner_x + from - scroll).max(inner_x), (inner_x + to - scroll).min(inner_x + view));
+                    let (t, b) = (top.max(clip.0), floor.min(clip.1));
+                    if r > l && b > t {
+                        self.cabinet.gap_places.push((l, t, r - l, b - t));
+                    }
+                }
+                self.paint_props(c, &props, floor, light.shaded(shade), clip);
                 let shown = self.paint_plate(c, s, inner_x + 18, floor + 5, shade, clip);
                 if s == cs {
                     self.cabinet.plate_shown = shown;
@@ -3541,9 +4008,8 @@ impl App {
 
         // The TV on the top board, showing the selected game (`app_cabinet_tv`); the cases out of the shelf keep clear of it.
         self.cabinet.part("shelves", &mut lap);
-        let info = self.case_info(item);
         let cover = self.cover_file(&info.system, &info.rom);
-        self.paint_cabinet_tv(c, &info.system, &info.rom, cover, show_bottom - TOP_H - 12, room, now);
+        self.paint_cabinet_tv(c, tv_place, &info.system, &info.rom, cover, show_bottom - TOP_H - 12, now);
         self.cabinet.part("tv", &mut lap);
         // The seasons' pieces were placed before the TV and the console had their place (the first frame): placed again
         // now that they have it, and the frame painted once more (the second pass has it, so it never repeats).
@@ -3695,24 +4161,21 @@ impl App {
         plan
     }
 
-    /// The props of a `prop_plan` standing on `floor`, in `shade`, each with its shadow on the back panel. How many.
-    fn paint_props(&self, c: &mut Canvas, plan: &[(Rc<Pic>, i32, bool)], floor: i32, shade: u32, clip: (i32, i32)) -> u32 {
+    /// The props of a `prop_plan` standing on `floor`, in `shade`, each with its shadow on the back panel.
+    fn paint_props(&self, c: &mut Canvas, plan: &[(Rc<Pic>, i32, bool)], floor: i32, shade: u32, clip: (i32, i32)) {
         for (k, (pic, x, _)) in plan.iter().enumerate() {
             let y = floor - pic.h;
             art::blit(c, pic, *x, y, shade, clip);
             pocket_ui::scene_check::put_pic_in(format!("prop {k} on the shelf at {floor}"), pic, *x, y, pocket_ui::scene_check::Rests::Settled, true, clip);
             art::soft_shadow(c, x + pic.w, y + pic.h / 3, 3, pic.h * 2 / 3, 6, 0.3 * shade as f32 / 256.0, (clip.0.max(y), clip.1.min(floor)));
         }
-        plan.len() as u32
     }
 
     /// Shelf `s`'s back wall with its lamp's glow (`lamp`: the lamp's picture and its x on the wall), made once per
     /// shelf, place and strength and kept with the wood (`CabinetUi::room_changed` clears it with the light).
     fn lit_wall(&mut self, s: usize, cab_w: i32, lamp: (Rc<Pic>, i32), strength: u8) -> Rc<Pic> {
         let inner = self.cabinet.cab.shelves[s].height;
-        // In the plain walls' cache: the grain, the lamp's place and strength in the third slot, `page_key()` in the
-        // fourth, and `lit = true` in the fifth so lit walls never collide with plain walls.
-        let key = (cab_w, inner, s as u32 % 3 | (lamp.1 as u32) << 8 | (strength as u32) << 24, pocket_ui::palette::page_key(), true);
+        let key = Self::lit_wall_key(s, inner, cab_w, lamp.1, strength);
         if let Some(p) = self.cabinet.walls.get(&key) {
             return p.clone();
         }
@@ -3727,6 +4190,12 @@ impl App {
         let pic = Rc::new(pic);
         self.cabinet.walls.insert(key, pic.clone());
         pic
+    }
+
+    /// In the plain walls' cache: the grain, the lamp's place and strength in the third slot, `page_key()` in the
+    /// fourth, and `lit = true` in the fifth so lit walls never collide with plain walls.
+    fn lit_wall_key(s: usize, inner: i32, cab_w: i32, lamp_x: i32, strength: u8) -> WallKey {
+        (cab_w, inner, s as u32 % 3 | (lamp_x as u32) << 8 | (strength as u32) << 24, pocket_ui::palette::page_key(), true)
     }
 
     /// The number a shelf keeps for its props (which one, where): the same every time.
@@ -3969,6 +4438,15 @@ impl App {
             .collect()
     }
 
+    /// How far down the words over the showcase may reach: to the top of `item`'s case where it stands at rest in the showcase
+    /// (`paint_out`), and of the TV. Never where the case is on its way there: the words would change with every step of it.
+    fn meta_floor(&self, h: i32, s: usize, item: Item) -> i32 {
+        let Some(case) = self.cabinet.cab.shelves[s].cases.iter().find(|c| c.item == item) else { return scene_top(h) - 6 };
+        let front = case.medium.size().front_h as f32 * show_scale(case.medium, self.cabinet.show_room, self.cabinet.show_h);
+        let case_top = self.cabinet.show_top.target().round() as i32 - TOP_H - 12 - front.round() as i32;
+        self.cabinet.tv.place.map_or(case_top, |(_, y, _, _)| y.min(case_top)).max(scene_top(h)) - 6
+    }
+
     fn paint_cabinet_title(&mut self, c: &mut Canvas, s: usize, item: Item) {
         let (shelf, _) = self.shelf_name(self.cabinet.cab.shelves[s].key);
         // Picking several games: how many are marked, in place of the shelf's name (`app_pick`).
@@ -4070,34 +4548,46 @@ impl App {
         } else {
             self.draw_title(c, Face::Title, 50, MARGIN, 150 - lift_t, c.w - 2 * MARGIN, pal().chalk, &title, true, fav);
         }
-        // Preserve both old sizes wherever the whole line already fits. If it would be cut, use the spare space beside
-        // the shelf counter, Continue and a second title line first; then try smaller letters before losing any words.
-        let size = if self.text.width(Face::Body, 28, &meta) > right - meta_x { 24 } else { 28 };
-        let (size, lines) = if self.text.width(Face::Body, size, &meta) <= right - meta_x {
-            (size, vec![self.text.fit(Face::Body, size, &meta, right - meta_x)])
+        // In its own size as long as any of its forms fits there: the whole line, the short one ("Super Nintendo · 3 days ago ·
+        // 6 h"), either of them in two where the page has a free line above the showcase. A step smaller first left the line
+        // tiny beside its neighbours in Large text (Retro paints 24 and less a whole pixel step smaller than 28).
+        let short = self.meta_short(item);
+        let second = meta_y + pocket_ui::type_scale::line(28, 4) + pocket_ui::type_scale::px(28) as i32 / 4 <= self.meta_floor(c.h, s, item);
+        if let Some((lines, translated, said)) = cabinet_meta(&mut self.text, &meta, short.as_deref(), right - meta_x, second) {
+            let whole = self.text.translated(said).to_string();
+            pocket_ui::text::boxes::note_meta(&whole, &lines);
+            let translating = self.text.translating();
+            self.text.set_translate(translating && !translated);
+            for (i, line) in lines.iter().enumerate() {
+                self.text.draw(c, Face::Body, 28, meta_x, meta_y + i as i32 * pocket_ui::type_scale::line(28, 4), pal().dust, line);
+            }
+            self.text.set_translate(translating);
         } else {
+            // Smaller letters, with the spare space beside the shelf counter, Continue and a second title line, before any
+            // word is lost.
             if total > 1 { right += 20; word_right += 20; }
             if self.is_frozen_item(item) { right += 8; }
             if meta_x > MARGIN { meta_x -= 16; }
             let room = right - meta_x;
-            let px = [24, 22, 20, 18].into_iter().find(|&px| self.text.width(Face::Body, px, &meta) <= room).unwrap_or(18);
+            // The short line in a size before the whole one in the next smaller: Departure Mono's 22 is half of its 24 in Large.
+            let brief = short.clone().unwrap_or_else(|| meta.clone());
+            let sizes = [24, 22, 20, 18].into_iter().flat_map(|px| [(px, &meta), (px, &brief)]);
+            let (size, meta) = sizes.into_iter().find(|(px, line)| self.text.width(Face::Body, *px, line) <= room).unwrap_or((18, &meta));
             // Retro has a minimum of two screen pixels per font pixel. Below that, ever smaller nominal sizes do
             // not make its letters narrower: use the spare line above the showcase before cutting the last words.
             // Break between facts when possible, so a play time stays together instead of leaving "de jeu" alone.
-            let whole = self.text.translated(&meta).to_string();
+            let whole = self.text.translated(meta).to_string();
             let parts = whole.rsplit_once(", ").filter(|(first, last)| {
-                self.text.width_plain(Face::Body, px, &format!("{first},")) <= room && self.text.width_plain(Face::Body, px, last) <= room
+                self.text.width_plain(Face::Body, size, &format!("{first},")) <= room && self.text.width_plain(Face::Body, size, last) <= room
             });
-            let lines = if self.text.width(Face::Body, px, &meta) > room {
+            let lines = if self.text.width(Face::Body, size, meta) > room {
                 parts.map(|(first, last)| vec![format!("{first},"), last.to_string()])
-                    .unwrap_or_else(|| self.text.wrap_prose_at_most(Face::Body, px, &meta, room, 2))
-            } else { vec![whole] };
-            (px, lines)
-        };
-        let whole = self.text.translated(&meta).to_string();
-        pocket_ui::text::boxes::note_meta(&whole, &lines);
-        for (i, line) in lines.iter().enumerate() {
-            self.text.draw(c, Face::Body, size, meta_x, meta_y + i as i32 * pocket_ui::type_scale::line(size, 4), pal().dust, line);
+                    .unwrap_or_else(|| self.text.wrap_prose_at_most(Face::Body, size, meta, room, 2))
+            } else { vec![whole.clone()] };
+            pocket_ui::text::boxes::note_meta(&whole, &lines);
+            for (i, line) in lines.iter().enumerate() {
+                self.text.draw(c, Face::Body, size, meta_x, meta_y + i as i32 * pocket_ui::type_scale::line(size, 4), pal().dust, line);
+            }
         }
         if self.is_frozen_item(item) {
             self.paint_frozen_word(c, word_right, meta_y, pal().chalk);
@@ -4323,7 +4813,7 @@ impl App {
             let fan_edition = matches!(item, Item::Game(..) | Item::Recent(_)) && self.fan_edition_of(&info.system, &info.rom);
             let sealed = self.sealed(&info.rom);
             let patina = self.patina_of(medium, &info.rom, sealed);
-            let key = CaseKey { rom: info.rom.clone(), medium, look, case: self.case_stickers_of(&info.rom), ajar: self.is_frozen_item(item), sealed, photo: self.spine_photo(&info.system, &info.rom).is_some(), fan_edition, patina, console: self.case_console_shown(item) };
+            let key = CaseKey { rom: info.rom.clone(), medium, look, case: self.case_stickers_of(&info.rom), ajar: self.is_frozen_item(item), sealed, photo: self.spine_photo(&info.system, &info.rom).is_some(), fan_edition, patina, console: self.case_console_shown(item), logo: 0 };
             self.cabinet.shown.get(&key).map(|(_, f, _, _)| f.clone())
         } else {
             self.cabinet.shelf_lit.as_ref().map(|(f, _, _)| f.clone())
@@ -5099,7 +5589,16 @@ impl App {
                 }
                 self.cabinet.shelf_clock = None;
                 pocket_ui::scene_check::record(false);
+                let fav_gap = if cabinet {
+                    self.cabinet.cab.shelves.iter().find_map(|sh| {
+                        let ShelfKey::System(idx) = sh.key else { return None };
+                        (self.systems[idx].name == system).then(|| sh.group_gap().map(|(a, b)| b - a)).flatten()
+                    })
+                } else {
+                    self.cabinet.shelf_row.as_ref().and_then(|r| r.fav_gap.map(|(_, w)| w))
+                };
                 println!("rests frames={frames} faults={}", faults.len());
+                println!("rests fav-gap={}", fav_gap.unwrap_or(0));
                 println!("rests seen: {}", kinds.into_iter().collect::<Vec<_>>().join(" | "));
                 for f in faults.iter().take(40) {
                     println!("rests fault: {f}");
@@ -5208,6 +5707,25 @@ impl App {
                 self.cabinet.shelf_clock = None;
                 let worst = times.iter().max().copied().unwrap_or_default();
                 println!("lived walk posed_in_walk={} worst_us={:.0}", LIVED_POSED.get() - made, worst.as_secs_f64() * 1e6);
+            }
+            "fav-gap-tap" => {
+                // A finger in the empty gap between two groups in the Cabinet (low or high), and on the cases beside it:
+                // what the tap does (`cabinet_tap`) and whether the selection moved. Prints a line each
+                // (`tap <where>: <what> moved=<bool>`).
+                let at = Instant::now();
+                pocket_ui::frame_clock::freeze(at);
+                self.shelf_snapshot(&format!("{system}:cabinet:games:0"));
+                self.moved_at = at;
+                paint(self, &mut times);
+                pocket_ui::frame_clock::freeze(at + Duration::from_secs(2));
+                paint(self, &mut times);
+                let (bx, by, bw, bh) = *self.cabinet.gap_places.first().expect("a favourites gap in view");
+                let mid = bx + bw / 2;
+                for (place, x, y) in [("gap", mid, by + bh - 6), ("over it", mid, by + bh / 2), ("left case", bx - 6, by + bh - 20), ("right case", bx + bw + 6, by + bh - 20)] {
+                    let was = self.items.get(self.sel).copied();
+                    let did = self.cabinet_tap(x as f32, y as f32);
+                    println!("tap {place}: {did:?} moved={}", self.items.get(self.sel).copied() != was);
+                }
             }
             "lean" => {
                 // Right held for 20 steps 70 ms apart, then the swing back: a frame every 16 ms of it.
@@ -5691,7 +6209,8 @@ pub(crate) fn shelf_layout(w: i32, h: i32, tallest: f32) -> ShelfLayout {
 }
 
 /// The picture printed on the front of a box that is not a game (a game shows its console; `ui_art`): Curator's crate
-/// of cartridges, Just Play's cartridge and dice, the monitor of PC streaming, a sticker's sheet,
+/// of cartridges, Just Play's cartridge and dice, the monitor of PC streaming, Pocket
+/// Media's film reel and tape, a sticker's sheet,
 /// and from the empty pages' vignettes Favourites' star on its cushion, the search's glass, a smart shelf's row of
 /// cartridges and the history's notebook.
 fn emblem(item: Item) -> Option<&'static pocket_ui::system_art::Sprite> {
@@ -5700,6 +6219,7 @@ fn emblem(item: Item) -> Option<&'static pocket_ui::system_art::Sprite> {
         Item::Curator => Art::Emblem(Emblem::Curator),
         Item::JustPlay => Art::Emblem(Emblem::JustPlay),
         Item::Streaming => Art::Emblem(Emblem::Streaming),
+        Item::Media => Art::Emblem(Emblem::Media),
         Item::Sticker(_) => Art::Emblem(Emblem::Sticker),
         Item::Favorites => Art::NoFavorites,
         Item::Search | Item::Lens => Art::Search,
@@ -5708,6 +6228,11 @@ fn emblem(item: Item) -> Option<&'static pocket_ui::system_art::Sprite> {
         Item::Crate => return Some(super::app_crate::crate_art()),
         Item::Recent(_) | Item::Game(..) | Item::OffShelf(..) | Item::System(_) | Item::Series(_) => return None,
     })
+}
+
+/// What `system`'s logo is kept under (`media::system_spine::key`): the name its shelf is shown under.
+fn logo_key(system: &str) -> Option<String> {
+    system_spine::key(pocket_ui::region_pairs::current(system).map_or(system, |n| n.id))
 }
 
 /// The words on the front of `item`'s box. The Lens by itself on Home has its name alone there: "Find a game · Lens" stands
@@ -5843,13 +6368,21 @@ fn meta_whole(text: &mut Text, meta: &str, width: i32, k: usize) -> Option<(Vec<
     (lines.len() <= k && !lines.iter().any(|l| l.ends_with('…'))).then_some((lines, false))
 }
 
+/// What the Cabinet paints under the title in the line's own size, `width` wide, in one line or (`second`) two: the lines, whether
+/// they are translated, and which line it is; None where neither the whole line nor the short one fits.
+fn cabinet_meta<'a>(text: &mut Text, meta: &'a str, short: Option<&'a str>, width: i32, second: bool) -> Option<(Vec<String>, bool, &'a str)> {
+    let short = short.unwrap_or(meta);
+    let tries = [(meta, 1), (short, 1), (meta, 2), (short, 2)];
+    tries.into_iter().filter(|(_, k)| *k == 1 || second).find_map(|(line, k)| meta_whole(text, line, width, k).map(|(lines, translated)| (lines, translated, line)))
+}
+
 /// What the Shelf look paints as the meta line, with `fit` lines of room where it stands and up to `most` where it starts
 /// higher (the name above it leaves that free): the whole line on one line, on two, the short one (`App::meta_short`:
 /// "Super Nintendo · Completed · 3 days ago · 6 h") on one, on two, and on three where the room above has them; only when
 /// none fits, cut with "…" (18.11.2026: the Brick's Favourites showed "Super Nintendo, last played 3 days ago, 6 h …"
 /// with two free lines over it). The lines, whether they are translated, how many lines higher it starts, and which line
 /// it is.
-fn meta_choice<'a>(text: &mut Text, meta: &'a str, short: Option<&'a str>, width: i32, fit: usize, most: usize) -> (Vec<String>, bool, usize, &'a str) {
+pub(crate) fn meta_choice<'a>(text: &mut Text, meta: &'a str, short: Option<&'a str>, width: i32, fit: usize, most: usize) -> (Vec<String>, bool, usize, &'a str) {
     let most = most.max(fit).min(3);
     // One line or two, the whole line before the short one; three only where the room above has them, the short first.
     let tries = [(meta, 1), (meta, 2), (short.unwrap_or(meta), 1), (short.unwrap_or(meta), 2), (short.unwrap_or(meta), 3), (meta, 3)];
@@ -5938,6 +6471,15 @@ fn row_width_of(item: Item, m: Medium, f: f32) -> i32 {
         return super::app_crate::home_box(f).0;
     }
     (m.template_size().spine as f32 * f).round() as i32
+}
+
+/// Empty wooden shelf between a console's favourites and its other games, in template pixels (`favourites_first`).
+const FAV_GAP: f32 = 16.0;
+
+/// How far the Shelf look's row moves along for the gap between favourites and other games at scale `f`, on the row's
+/// four pixels.
+fn fav_gap_room(f: f32) -> i32 {
+    ((FAV_GAP * f).round() as i32 + 3) / 4 * 4
 }
 
 /// Which group of Home an entry belongs to: the shelf leaves a wider gap where one ends (Curator and Search, the recent
@@ -6094,6 +6636,29 @@ pub(crate) struct ShelfRow {
     posed: RowPicCache,
     /// Record-store cardstock divider tabs placed at letter boundaries on larger alphabetical game shelves.
     tabs: Vec<pocket_ui::shelf_tabs::DividerTab>,
+    /// What the favourites gap was placed for (`App::fav_gap_key`), and the gap's left end and width along the row.
+    fav_gap_key: Option<usize>,
+    fav_gap: Option<(i32, i32)>,
+}
+
+/// The Shelf look's row as `App::lay_row` lays it out.
+struct LaidRow {
+    /// Each entry's left end, width across and case.
+    spines: Vec<(i32, i32, Medium)>,
+    /// Each entry's pose, its foot above the board and its outline's height (`ShelfRow::lived`).
+    lived: Vec<(pocket_ui::lived_in::Plan, i32, i32)>,
+    /// The tallest case in template pixels.
+    tallest: f32,
+    tabs: Vec<pocket_ui::shelf_tabs::DividerTab>,
+    /// The empty gap between two groups: its left end and width.
+    fav_gap: Option<(i32, i32)>,
+}
+
+impl LaidRow {
+    /// Where the last case ends.
+    fn end(&self) -> i32 {
+        self.spines.iter().map(|&(x, w, _)| x + w).max().unwrap_or(0)
+    }
 }
 
 /// A tile of the row that only needs some of its columns painted again (`App::shelf_tile`): what `ShelfRow::tiles` and
@@ -6301,6 +6866,7 @@ impl App {
             fan_edition,
             patina,
             console: self.case_console_shown(item),
+            logo: self.console_logo(item).map_or(0, |(_, rev)| rev),
         };
         (info, key)
     }
@@ -6328,7 +6894,8 @@ impl App {
     }
 
     /// An entry's spine standing on the shelf at `f` screen pixels a template pixel, its title at the text size's
-    /// spine size (`media::spine_px`); a system's spine carries its short name ("SNES"). Made once and kept.
+    /// spine size (`media::spine_px`); a system's spine carries its console's logo (`console_logo`), else its short name
+    /// ("SNES"). Made once and kept.
     pub(crate) fn stand_pic(&mut self, item: Item, m: Medium, f: f32) -> Rc<Pic> {
         // Shelf space's crate stands on the board as the box itself, not a case (19.11.2026).
         if item == Item::Crate {
@@ -6348,11 +6915,10 @@ impl App {
         };
         let t0 = Instant::now();
         let photo = if key.0.photo { self.spine_photo(&info.system, &info.rom) } else { None };
-        let mut pic = self.spine_or_photo(photo.as_deref(), m, f / media::shelf_scale(), key.0.look, &media::printed_title(&title, item.title_is_name()), want);
-        pocket_ui::case_patina::apply_spine(&mut pic, key.0.patina, Self::patina_seed(&info.rom));
-        let pic = self.stuck_spine(pic, m, f / media::shelf_scale(), &info.rom, key.0.case);
-        let pic = self.sealed_spine(pic, f / media::shelf_scale(), &info.rom, key.0.sealed);
-        let pic = Rc::new(if key.0.ajar { ajar_spine(&mut self.text, pic, &info.system, &info.rom, f, key.0.look) } else { pic });
+        let k = f / media::shelf_scale();
+        let pic = self.case_spine(item, photo.as_deref(), m, k, key.0.look, &media::printed_title(&title, item.title_is_name()), want);
+        let pic = shelf_bake::dressed(&mut self.text, pic, m, k, &Self::dress_of(&key.0));
+        let pic = Rc::new(if key.0.ajar { media::ajar_spine(&mut self.text, pic, media::game_in(&info.system, &info.rom), f, key.0.look) } else { pic });
         self.cabinet.made("standing spine", t0);
         self.cabinet.stand.insert(key, (pic.clone(), frame));
         pic
@@ -6416,10 +6982,8 @@ impl App {
         let kept = self.cabinet.shelf_shown.get(&key).and_then(|s| s.spine.clone());
         let spine = kept.unwrap_or_else(|| {
             let photo = if key.0.photo { self.spine_photo(&info.system, &info.rom) } else { None };
-            let mut spine = self.spine_or_photo(photo.as_deref(), m, k, key.0.look, "", media::spine_size(m, k));
-            pocket_ui::case_patina::apply_spine(&mut spine, key.0.patina, Self::patina_seed(&info.rom));
-            let spine = self.stuck_spine(spine, m, k, &info.rom, key.0.case);
-            Rc::new(self.sealed_spine(spine, k, &info.rom, key.0.sealed))
+            let spine = self.case_spine(item, photo.as_deref(), m, k, key.0.look, "", media::spine_size(m, k));
+            Rc::new(shelf_bake::dressed(&mut self.text, spine, m, k, &Self::dress_of(&key.0)))
         });
         if let Some(SeriesFront::Cases(front)) = series {
             self.cabinet.made("shown front", t0);
@@ -6511,14 +7075,22 @@ impl App {
         Some(front)
     }
 
+    /// What a console's row has its favourites gap for: how many favourites there are, while Favourites first is on;
+    /// None: no gap. Asked every frame, so it only counts. A star given or taken can move the gap without changing the
+    /// games' order, and changes this count.
+    fn fav_gap_key(&self) -> Option<usize> {
+        (self.favourites_first && matches!(self.screen, super::Screen::Games(_))).then_some(self.favorites.list.len())
+    }
+
     /// The row laid out again when the entries or the scale changed; the shelf then jumps to the selection.
     fn shelf_row(&mut self, f: f32, view: i32) -> bool {
         let want = spine_want(f);
+        let fav_gap_key = self.fav_gap_key();
         if self
             .cabinet
             .shelf_row
             .as_ref()
-            .is_some_and(|r| r.f == f && r.view == view && r.want == want && r.items == self.items)
+            .is_some_and(|r| r.f == f && r.view == view && r.want == want && r.fav_gap_key == fav_gap_key && r.items == self.items)
         {
             return false;
         }
@@ -6531,8 +7103,10 @@ impl App {
         // A few games: the row stands a little in from the shelf's end, not squeezed against it.
         // Each entry's case once (a system's shelf of 22,000 games asks one system, not 22,000 copies of its name).
         let media = self.row_media();
+        // Favourites first: the entry the empty gap stands before.
+        let split = fav_gap_key.and_then(|_| self.fav_split_before(self.items.iter().copied(), &self.favorites.path_set()));
         let natural: i32 = {
-            let mut end = 0;
+            let mut end = if split.is_some() { fav_gap_room(f) } else { 0 };
             for (i, &item) in self.items.iter().enumerate() {
                 if i > 0 && shelf_group(item) != shelf_group(self.items[i - 1]) {
                     end += group_gap;
@@ -6564,27 +7138,26 @@ impl App {
         };
         let fits_straight = lead + natural <= view;
         if tab_groups.is_some() && lead + natural + 80 < view {
-            let (straight, _, _, _) = self.lay_row(f, lead, &[], &media, tab_groups.as_deref());
-            let straight_end = straight.iter().map(|&(x, w, _)| x + w).max().unwrap_or(0);
-            if straight_end + 80 >= view {
+            let straight = self.lay_row(f, lead, &[], &media, tab_groups.as_deref(), split);
+            if straight.end() + 80 >= view {
                 tab_groups = None;
             }
         }
         let mut plans = self.lived_in_plans(true, &media);
-        let (mut spines, mut lived, mut tallest, mut tabs) = self.lay_row(f, lead, &plans, &media, tab_groups.as_deref());
-        let past = |spines: &[(i32, i32, Medium)]| spines.iter().map(|&(x, w, _)| x + w).max().unwrap_or(0) > view;
-        if !plans.is_empty() && fits_straight && past(&spines) {
+        let mut laid = self.lay_row(f, lead, &plans, &media, tab_groups.as_deref(), split);
+        if !plans.is_empty() && fits_straight && laid.end() > view {
             plans = self.lived_in_plans(false, &media);
-            (spines, lived, tallest, tabs) = self.lay_row(f, lead, &plans, &media, tab_groups.as_deref());
-            if past(&spines) {
+            laid = self.lay_row(f, lead, &plans, &media, tab_groups.as_deref(), split);
+            if laid.end() > view {
                 plans.iter_mut().for_each(|p| p.extra = 0);
-                (spines, lived, tallest, tabs) = self.lay_row(f, lead, &plans, &media, tab_groups.as_deref());
+                laid = self.lay_row(f, lead, &plans, &media, tab_groups.as_deref(), split);
             }
-            if past(&spines) {
-                (spines, lived, tallest, tabs) = self.lay_row(f, lead, &[], &media, tab_groups.as_deref());
+            if laid.end() > view {
+                laid = self.lay_row(f, lead, &[], &media, tab_groups.as_deref(), split);
             }
         }
-        let spines_end = spines.iter().map(|&(x, w, _)| x + w).max().unwrap_or(0);
+        let spines_end = laid.end();
+        let LaidRow { spines, lived, tallest, tabs, fav_gap } = laid;
         let mut kinds: Vec<Medium> = Vec::new();
         for &(_, _, m) in &spines {
             if !kinds.contains(&m) {
@@ -6612,14 +7185,16 @@ impl App {
             kinds,
             lived,
             tabs,
+            fav_gap_key,
+            fav_gap,
         });
         true
     }
 
     /// The row's spines laid out from `lead` on at scale `f` (`shelf_row`): each entry's left end, width across and case,
     /// with its plan's pose where `plans` has one (Lived-in shelf; empty: every case standing straight), and the tallest
-    /// case in template pixels. `media`: each entry's case (`row_media`).
-    #[allow(clippy::type_complexity)]
+    /// case in template pixels. `media`: each entry's case (`row_media`). `split`: the entry the empty favourites gap
+    /// stands before; no case leans over it and no stack goes on past it.
     fn lay_row(
         &self,
         f: f32,
@@ -6627,16 +7202,19 @@ impl App {
         plans: &[pocket_ui::lived_in::Plan],
         media: &[Medium],
         tab_groups: Option<&[char]>,
-    ) -> (Vec<(i32, i32, Medium)>, Vec<(pocket_ui::lived_in::Plan, i32, i32)>, f32, Vec<pocket_ui::shelf_tabs::DividerTab>) {
+        split: Option<usize>,
+    ) -> LaidRow {
         let up4 = |v: i32| (v + 3) / 4 * 4;
         let gap = (2.0 * f).round() as i32;
         let group_gap = up4((12.0 * f).round() as i32);
+        let fav_gap_w = fav_gap_room(f);
         let tab_w = pocket_ui::shelf_tabs::tab_width(f);
         let lift = (16.0 * f).round() as i32;
         let tab_peek = pocket_ui::shelf_tabs::tab_peek(f, lift);
         let mut spines = Vec::with_capacity(self.items.len());
         let mut lived = Vec::with_capacity(if plans.is_empty() { 0 } else { self.items.len() });
         let mut tabs = Vec::new();
+        let mut fav_gap = None;
         // The stack being laid: where it starts, its right end so far and how high it is.
         let mut stack: Option<(i32, i32, i32, i32)> = None;
         // The case before, when it leans left: its left end, width, angle and outline's width (`Lean` dominoes).
@@ -6646,6 +7224,13 @@ impl App {
         for (i, &item) in self.items.iter().enumerate() {
             if i > 0 && shelf_group(item) != shelf_group(self.items[i - 1]) {
                 x += group_gap;
+            }
+            if split == Some(i) {
+                prev_lean = None;
+                stack = None;
+                x = up4(x);
+                fav_gap = Some((x, fav_gap_w));
+                x += fav_gap_w;
             }
             if let Some(groups) = tab_groups {
                 let ch = groups[i];
@@ -6678,6 +7263,12 @@ impl App {
             use pocket_ui::lived_in::{footprint, lean_height, Pose};
             x += up4((plan.extra as f32 * f).round() as i32);
             let was_lean = prev_lean.take();
+            // The rest of a stack parted by the favourites gap or a tab is a stack of its own: its first case lies on the
+            // board, with the room to be pulled out on its left.
+            let plan = match plan.pose {
+                Pose::Flat { level, nudge } if level > 0 && stack.is_none() => pocket_ui::lived_in::Plan { pose: Pose::Flat { level: 0, nudge }, ..plan },
+                _ => plan,
+            };
             match plan.pose {
                 Pose::Up => {
                     spines.push((x, w, m));
@@ -6722,7 +7313,7 @@ impl App {
         for tab in &mut tabs {
             tab.h = tab_h;
         }
-        (spines, lived, tallest, tabs)
+        LaidRow { spines, lived, tallest, tabs, fav_gap }
     }
 
     /// Lived-in shelf: lying case `i`, selected, `slide` pixels out of its stack to the left (the stack keeps that room,
@@ -6740,6 +7331,8 @@ impl App {
             end += 1;
         }
         let next = row.spines.get(end).map_or(lay.right, |s| lay.left + s.0 - scroll);
+        // The favourites gap after the stack keeps its place too.
+        let next = row.fav_gap.map(|(gx, _)| lay.left + gx - scroll).filter(|&gx| gx > lay.left + row.spines[i].0 - scroll).map_or(next, |gx| next.min(gx));
         let (x0, len, _) = row.spines[i];
         let (bottom, outline) = (row.lived[i].1, row.lived[i].2);
         let (x, top) = (lay.left + x0 - scroll, lay.floor - bottom - outline);
@@ -8184,6 +8777,56 @@ mod shelf_tests {
     }
 
     #[test]
+    fn templates_wait_for_the_files_a_frame_asked_for_and_go_before_what_is_read_ahead() {
+        let r = still_reader();
+        assert!(r.ask("wanted".into(), CUT));
+        r.prefetch(vec![("ahead".into(), CUT)]);
+        let mut took = Vec::new();
+        let mut take = |n: usize| {
+            for _ in 0..n {
+                let mut q = r.queue.0.lock().unwrap();
+                took.push(match q.next() {
+                    Some(Work::Read(p, _)) => p.display().to_string(),
+                    Some(Work::Template(i)) => i.to_string(),
+                    None => "nothing".into(),
+                });
+                q.reading = None;
+            }
+        };
+        r.templates();
+        take(3);
+        // One a frame asks for meanwhile is next.
+        assert!(r.ask("new".into(), COLOUR));
+        take(2);
+        r.queue.0.lock().unwrap().template = None;
+        take(2);
+        assert_eq!(took, ["wanted", "0", "1", "new", "2", "ahead", "nothing"]);
+    }
+
+    /// Only once the start says so, and then all of them; none while a game is on.
+    #[test]
+    fn the_reader_decodes_templates_when_told_to_and_never_under_a_game() {
+        let _guard = super::super::READER_GAME_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let next = |r: &Reader| r.queue.0.lock().unwrap().template;
+        let r = Reader::start(None);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(next(&r), None, "not told to yet");
+        pocket_ui::covers::set_game_on(true);
+        r.templates();
+        std::thread::sleep(Duration::from_millis(300));
+        let under_game = next(&r);
+        pocket_ui::covers::set_game_on(false);
+        let until = Instant::now() + Duration::from_secs(10);
+        while next(&r).is_some() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let left = next(&r);
+        r.stop();
+        assert_eq!(under_game, Some(0), "one was decoded beside a game");
+        assert_eq!(left, None, "they were not decoded after it");
+    }
+
+    #[test]
     fn a_picture_read_ahead_keeps_the_reader_busy_until_it_is_read() {
         let r = still_reader();
         assert!(!r.busy());
@@ -8449,6 +9092,7 @@ mod shelf_tests {
             fan_edition: false,
             patina: pocket_ui::case_patina::PatinaTier::None,
             console: true,
+            logo: 0,
         }, (k * 1000.0) as i32);
         let spine = Rc::new(Pic::new(24, fh, 0xff11_1111));
         let front = Rc::new(Pic::new(fw, fh, 0xff22_2222));
@@ -8580,6 +9224,150 @@ mod shelf_tests {
         assert_eq!(cabinet.side_files.get(&ready), Some(&Some(existing_photo)), "ready spines stay cached");
     }
 
+    /// A made-up one-colour logo: a bar of `w` x `h` in a clear picture twice as wide and high.
+    fn logo_png(w: u32, h: u32) -> Vec<u8> {
+        let inside = |x: u32, y: u32| (w / 2..w / 2 + w).contains(&x) && (h / 2..h / 2 + h).contains(&y);
+        let px: Vec<u8> = (0..h * 2).flat_map(|y| (0..w * 2).flat_map(move |x| [0, 0, 0, if inside(x, y) { 255 } else { 0 }])).collect();
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, w * 2, h * 2);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.write_header().unwrap().write_image_data(&px).unwrap();
+        png
+    }
+
+    /// The consoles' logos as the shelf gets them: asked of the real thread, the one on a spine by its size.
+    struct Logos {
+        cab: CabinetUi,
+        reader: Reader,
+        data: PathBuf,
+    }
+
+    impl Logos {
+        fn ask(&mut self, key: &str, sent: bool) {
+            if let Some(ask) = self.cab.logo_question(key, sent) {
+                self.cab.ask(&self.reader, &self.data.join(key), ask);
+            }
+        }
+
+        /// Takes in every answer; whether a spine changed.
+        fn settle(&mut self) -> bool {
+            let mut changed = false;
+            super::super::test_clock::wait_for(
+                || {
+                    for (file, kind, got) in self.cab.answers().unwrap_or_default() {
+                        let Got::Logo(logo) = got else { panic!("no logo's answer") };
+                        changed |= self.cab.keep_logo(file.file_name().unwrap().to_str().unwrap(), kind, logo);
+                    }
+                    self.cab.pending == 0
+                },
+                Duration::from_secs(10),
+                "the logos read",
+            );
+            changed
+        }
+
+        fn shown(&self, key: &str) -> Option<i32> {
+            self.cab.logos.get(key).and_then(|l| l.logo.as_ref()).map(|l| l.pic.w)
+        }
+    }
+
+    impl Drop for Logos {
+        fn drop(&mut self) {
+            self.reader.stop();
+        }
+    }
+
+    /// The artwork goes to a card and back, a run brings a logo, the player takes one away: the shelf follows each time,
+    /// keeps the logo it has until the answer is there, and never makes a spine again for the same picture.
+    #[test]
+    fn a_consoles_logo_follows_the_artworks_place_and_what_a_run_brings() {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, card) = (dir.path().join("data"), dir.path().join("card"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&card).unwrap();
+        let own = |root: &Path, key: &str, png: &[u8]| {
+            let dir = root.join(system_spine::FOLDER);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("{key}.png")), png).unwrap();
+        };
+        own(&data, "snes", &logo_png(60, 20));
+        own(&card.join(pocket_ui::media_place::CARD_FOLDER), "snes", &logo_png(90, 20));
+        let reader = Reader::start(None);
+        let mut l = Logos { cab: CabinetUi::default(), reader: reader.clone(), data: data.clone() };
+        l.cab.reader = Some(reader);
+
+        l.ask("snes", true);
+        assert_eq!(l.shown("snes"), None, "its printed name until it is read");
+        l.ask("gba", true);
+        assert!(l.settle());
+        assert_eq!((l.shown("snes"), l.shown("gba")), (Some(120), None));
+        assert!(l.cab.logo_question("snes", true).is_none() && l.cab.logo_question("gba", true).is_none(), "neither is asked for in every frame");
+
+        // Nothing new after a run: the same picture, the same spine.
+        let rev = l.cab.logos["snes"].rev;
+        l.cab.spines_changed();
+        l.ask("snes", true);
+        assert_eq!(l.shown("snes"), Some(120), "it stays while it is looked for again");
+        assert!(!l.settle() && l.cab.logos["snes"].rev == rev);
+
+        // A run brings one; with Real spines Off it doesn't show.
+        system_spine::keep(&data, "gba", system_spine::Source::Monochrome, "wor", &logo_png(70, 20)).unwrap();
+        l.cab.spines_changed();
+        l.ask("gba", true);
+        assert!(l.settle());
+        assert_eq!(l.shown("gba"), Some(140));
+        l.ask("gba", false);
+        assert!(l.settle());
+        assert_eq!(l.shown("gba"), None, "Real spines Off: the printed name");
+
+        // The artwork's place is a card with another logo now.
+        pocket_ui::media_place::use_card(&data, &card);
+        l.cab.spines_changed();
+        l.ask("snes", true);
+        assert!(l.settle());
+        assert_eq!(l.shown("snes"), Some(180), "the card's");
+        // The card is out: no logo, and none of the data folder's in its place.
+        std::fs::rename(&card, dir.path().join("out")).unwrap();
+        pocket_ui::media_place::recheck(&data);
+        l.cab.spines_changed();
+        l.ask("snes", true);
+        assert!(l.settle());
+        assert_eq!((l.shown("snes"), l.cab.logos["snes"].rev), (None, 0));
+        pocket_ui::media_place::use_internal(&data);
+        l.cab.spines_changed();
+        l.ask("snes", true);
+        assert!(l.settle());
+        assert_eq!(l.shown("snes"), Some(120), "back on internal storage");
+    }
+
+    /// An answer read at the artwork's old place comes in after the switch, before or after the shelf asks again: it
+    /// isn't shown, and the logo is still asked for.
+    #[test]
+    fn a_logo_read_before_the_artwork_moved_is_not_shown() {
+        let mut cab = CabinetUi::default();
+        let logo = |w| Some(Logo { source: system_spine::Source::User, pic: Pic::new(w, 4, 0xff00_0000) });
+        let before = cab.logo_question("snes", true).unwrap();
+        cab.spines_changed();
+        assert!(!cab.keep_logo("snes", before, logo(10)), "not before the shelf asks again");
+        assert!(cab.logos["snes"].logo.is_none());
+        let after = cab.logo_question("snes", true).expect("asked for anew");
+        assert!(!cab.keep_logo("snes", before, logo(10)));
+        assert!(cab.logos["snes"].logo.is_none());
+        assert!(cab.keep_logo("snes", after, logo(20)));
+        assert!(!cab.keep_logo("snes", before, logo(10)), "nor over the new one");
+        assert_eq!(cab.logos["snes"].logo.as_ref().unwrap().pic.w, 20);
+    }
+
+    /// A large logo is kept small with its shape, and the clear pixels' colour doesn't get into its edges.
+    #[test]
+    fn a_large_logo_is_kept_small_with_its_colours() {
+        let px = (0..1000 * 500).map(|i| if i % 1000 < 501 { 0xffff_cc00 } else { 0x0000_00ff }).collect();
+        let small = slimmed(Logo { source: system_spine::Source::Wheel, pic: Pic::of(1000, 500, px) }, 20_000);
+        assert_eq!((small.pic.w, small.pic.h, small.pic.px.len()), (200, 100, 20_000));
+        assert!(small.pic.px.iter().filter(|p| *p >> 24 != 0).all(|p| p & 0xff_ffff == 0xff_cc00));
+        assert!(small.pic.px.iter().any(|p| (1..255).contains(&(p >> 24))), "a soft edge");
+    }
+
     /// On every supported size the showcase has its room without the selected shelf sinking behind the top board (its
     /// spines cut at the top lose the start of their titles), for the tallest shelf of every kind of case, and the room is
     /// at least what the TV and the case need (`SHOW_MIN_SHARE`).
@@ -8612,6 +9400,7 @@ mod shelf_tests {
             fan_edition: false,
             patina: pocket_ui::case_patina::PatinaTier::None,
             console: true,
+            logo: 0,
         }, 3000);
         let mut probes = Vec::new();
         for i in 0..100 {
@@ -8682,6 +9471,23 @@ mod shelf_tests {
         }
         assert!(old.upgrade().is_none(), "the formerly hot entry is released when sheet edits replace it");
         assert!(cabinet.shelf_shown.len() <= 12);
+    }
+
+    /// A game among the recent ones and on its own shelf has one case: asked for twice in a frame, it is painted once, as
+    /// the first shelf asked for it. Another look of it is another picture.
+    #[test]
+    fn a_case_on_two_shelves_is_asked_for_once() {
+        let look = Look { color: 0x777777, band: 0x555555, plastic: 0x333333, tape: false };
+        let key = |sealed| CaseKey {
+            rom: "/roms/gb/a.gb".into(), medium: Medium::Gb, look, case: CaseStickers::default(), ajar: false, sealed, photo: false,
+            fan_edition: false, patina: pocket_ui::case_patina::PatinaTier::None, console: true, logo: 0,
+        };
+        let spine = |key: &CaseKey, title: &str| Job::Spine(SpineJob { medium: key.medium, look, title: title.into(), dress: App::dress_of(key), ajar: None });
+        let mut missing = Missing::default();
+        let mut ask = |sealed, title: &str| missing.ask(MissingKey::Spine(key(sealed)), || spine(&key(sealed), title));
+        assert_eq!([ask(false, "Recent"), ask(true, "Sealed"), ask(false, "Library")], [0, 1, 0]);
+        let titles: Vec<&str> = missing.jobs.iter().map(|j| if let Job::Spine(s) = j { s.title.as_str() } else { "" }).collect();
+        assert_eq!(titles, ["Recent", "Sealed"]);
     }
 
     /// At every screen size pocket-ui runs on, the shelf, the lifted spine and the shown front stay inside the screen,
@@ -8804,7 +9610,7 @@ mod shelf_tests {
         for (system, f) in [("gba", 3.0), ("ps2", 3.5), ("nds", 2.0), ("snes", 1.5)] {
             let spine = Pic::new(40, 200, 0xff11_2233);
             let bottom: Vec<u32> = spine.px.clone();
-            let ajar = ajar_spine(&mut text, spine, system, Path::new("/roms/Game (USA).rom"), f, look);
+            let ajar = media::ajar_spine(&mut text, spine, media::game_in(system, Path::new("/roms/Game (USA).rom")), f, look);
             assert_eq!(ajar.w, 40, "{system}: the same width, so the row's sizes stay equal");
             assert_eq!(ajar.h, 200 + ajar_peek(f), "{system}");
             assert_eq!(&ajar.px[(ajar_peek(f) * 40) as usize..], &bottom[..], "{system}: the case itself as it was");
@@ -8953,6 +9759,8 @@ mod shelf_tests {
             lived,
             posed: RowPicCache::new(n, 48, 4 * 1024 * 1024),
             tabs: Vec::new(),
+            fav_gap_key: None,
+            fav_gap: None,
         };
         let gen = 5u64;
         for i in 0..n {
@@ -9011,6 +9819,8 @@ mod shelf_tests {
                 .collect(),
             posed: RowPicCache::new(big_n, 48, 4 * 1024 * 1024),
             tabs: Vec::new(),
+            fav_gap_key: None,
+            fav_gap: None,
         };
         let cands = big_row.lived_warm_candidates(250, gen);
         assert!(cands.len() < 48, "warm window {} must stay strictly below posed cap 48", cands.len());
@@ -9040,6 +9850,8 @@ mod shelf_tests {
             lived: Vec::new(),
             posed: RowPicCache::new(2, 48, 4 * 1024 * 1024),
             tabs: Vec::new(),
+            fav_gap_key: None,
+            fav_gap: None,
         };
         let gen0 = cab.colors_gen;
         let rev0 = cab.art_rev;
@@ -9114,7 +9926,7 @@ fn prune_pic_cache<K: Eq + std::hash::Hash + Clone>(
 /// A game's own file (a game on a system's shelf, a recent game), not one of the shelf's boxes (Curator, a sticker,
 /// Just Play, a system, PC streaming): only those are made home-made when they have no box art.
 fn is_game_file(info: &Info) -> bool {
-    !info.rom.as_os_str().is_empty() && !matches!(info.system.as_str(), "curator" | "sticker" | "streaming" | "favorites" | "search" | "crate")
+    !info.rom.as_os_str().is_empty() && !matches!(info.system.as_str(), "curator" | "sticker" | "streaming" | "media" | "favorites" | "search" | "crate")
 }
 
 #[cfg(test)]

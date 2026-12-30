@@ -623,10 +623,12 @@ impl BoxArt {
 
     /// Called from the shell's loop now and then: when it is time, `wifi_up()` is asked (a sysfs read, nothing more)
     /// and, with Wi-Fi up and games in `todo()`, a run starts on its own thread. Nothing at all while it is switched off
-    /// (`on` false: off in Settings, or a handheld without Wi-Fi).
+    /// (`on` false: off in Settings, or a handheld without Wi-Fi). Without `use_imgs` (Settings > pocket-ui covers only) a game
+    /// whose only picture is in `Imgs/` counts as one without a cover.
     pub fn tick(
         &mut self,
         on: bool,
+        use_imgs: bool,
         data: &Path,
         wifi_up: &dyn Fn() -> bool,
         mut batches: crate::downloads::Batches,
@@ -685,7 +687,7 @@ impl BoxArt {
                 let checked: Vec<_> = batch
                     .into_iter()
                     .map(|(s, p)| {
-                        let has = imgs.cover_path(&s, &p, &data).is_some();
+                        let has = imgs.cover_path_with(&s, &p, &data, use_imgs).is_some();
                         (s, p, has)
                     })
                     .collect();
@@ -741,11 +743,11 @@ impl BoxArt {
         }
     }
 
-    /// The line under the row.
-    pub fn about(&self, on: bool) -> String {
+    /// The line under the row; `use_imgs`: the card's `Imgs/` pictures are shown (Settings > pocket-ui covers only is off).
+    pub fn about(&self, on: bool, use_imgs: bool) -> String {
         use crate::words::t;
         if !on {
-            return t("Your own pictures in Imgs/ always show");
+            return if use_imgs { t("Your own pictures in Imgs/ always show") } else { t("Only covers in .pocket-mini/covers/ show") };
         }
         match self.status() {
             Status::Working { found, .. } => format!("{} · {found}", t("Getting covers from libretro")),
@@ -946,10 +948,10 @@ mod tests {
             made.fetch_add(1, Relaxed);
             Box::new(gba_collection())
         };
-        b.tick(true, &data, &|| false, crate::downloads::Batches::fake(games()), remote);
+        b.tick(true, true, &data, &|| false, crate::downloads::Batches::fake(games()), remote);
         assert_eq!((b.runs, made.load(Relaxed), b.status()), (0, 0, Status::NoWifi));
         b.next = None;
-        b.tick(false, &data, &|| true, crate::downloads::Batches::fake(games()), || -> Box<dyn Remote> {
+        b.tick(false, true, &data, &|| true, crate::downloads::Batches::fake(games()), || -> Box<dyn Remote> {
             panic!("switched off: no connection at all")
         });
         assert_eq!(b.runs, 0);
@@ -963,6 +965,34 @@ mod tests {
             assert!(t.elapsed() < std::time::Duration::from_secs(10), "the run ends");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    /// A game whose only picture lies in `Imgs/`: nothing to do while those are shown (not one request); with Settings >
+    /// pocket-ui covers only on it has no cover, so the run gets it one.
+    #[test]
+    fn with_own_box_art_on_a_game_with_only_an_imgs_picture_gets_a_cover() {
+        let d = dir("own");
+        let data = d.join("data");
+        let rom = d.join("Roms/GBA/Advance Wars (USA).gba");
+        std::fs::create_dir_all(d.join("Roms/GBA/Imgs")).unwrap();
+        std::fs::write(&rom, b"x").unwrap();
+        std::fs::write(d.join("Roms/GBA/Imgs/Advance Wars (USA).png"), png()).unwrap();
+        let cover = pocket_ui::covers::cover_path(&data, "gba", &rom);
+        let games = || crate::downloads::Batches::fake(vec![("gba".to_string(), rom.clone())]);
+        let mut b = BoxArt::default();
+        b.tick(true, true, &data, &|| true, games(), || -> Box<dyn Remote> { Box::new(gba_collection()) });
+        wait(&b);
+        assert_eq!(b.status(), Status::Done { found: 0, missing: 0 });
+        assert!(!cover.exists(), "the Imgs/ picture is the cover");
+        b.wake();
+        b.tick(true, false, &data, &|| true, games(), || -> Box<dyn Remote> { Box::new(gba_collection()) });
+        wait(&b);
+        assert_eq!(b.status(), Status::Done { found: 1, missing: 0 });
+        assert!(cover.is_file());
+        assert_eq!(b.take_got(), vec![("gba".to_string(), rom.clone())]);
+        // Switched off, the row says what shows: the player's pictures, or only the saved covers.
+        assert_ne!(b.about(false, true), b.about(false, false));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// A Mini Flip's log: "30 games without it, asking the libretro collection", then "Done { found: 0,
@@ -984,7 +1014,7 @@ mod tests {
                 self.0.open(url)
             }
         }
-        b.tick(true, &data, &|| true, crate::downloads::Batches::fake(games()), || -> Box<dyn Remote> {
+        b.tick(true, true, &data, &|| true, crate::downloads::Batches::fake(games()), || -> Box<dyn Remote> {
             Box::new(Shared(fake.clone()))
         });
         wait(&b);
@@ -992,10 +1022,10 @@ mod tests {
         assert!(fake.asked.load(Relaxed) >= 2);
         assert_eq!(b.take_got().len(), 1);
         // The finished run is not started again at the next ticks (before: a run every 30 s while games were left).
-        b.tick(true, &data, &|| true, crate::downloads::Batches::fake(games()), || -> Box<dyn Remote> {
+        b.tick(true, true, &data, &|| true, crate::downloads::Batches::fake(games()), || -> Box<dyn Remote> {
             panic!("a finished run waits for the next start")
         });
-        b.tick(true, &data, &|| true, crate::downloads::Batches::fake(games()), || -> Box<dyn Remote> {
+        b.tick(true, true, &data, &|| true, crate::downloads::Batches::fake(games()), || -> Box<dyn Remote> {
             panic!("a finished run waits for the next start")
         });
         assert_eq!(b.runs, 1);
@@ -1003,6 +1033,7 @@ mod tests {
         let mut c = BoxArt::default();
         c.pause.store(true, Relaxed);
         c.tick(
+            true,
             true,
             &data,
             &|| true,

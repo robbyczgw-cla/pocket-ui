@@ -10,8 +10,9 @@
 //! removed once a save gets through again. pocket-ui reads that file when the pause menu opens (a line there, and a
 //! question before Quit, `app_save_trouble`) and after a game ended (a notice on the shelf).
 //!
-//! Nothing blocks on it. Quit asks once; a sleep, the critical-battery power-off and the game switcher try the save
-//! once, as always, and go on (docs/HOST.md "When a save can't be written").
+//! Nothing blocks on it. A Quit, a switch to another game and a power off the player asked for keep the game when its save
+//! isn't confirmed, and ask ([`Unsaved`]); a sleep and the critical-battery power-off try the save once and go on
+//! (docs/HOST.md "When a save can't be written").
 
 use std::io;
 use std::path::Path;
@@ -39,11 +40,17 @@ pub enum Trouble {
     /// The game's save is on the card but couldn't be read at the start (an input/output error): the game runs without
     /// it, and nothing is written over it this session (`libretro::Core`), so the save on the card stays as it was.
     Unreadable,
+    /// Another save came to lie in this one's place while the game ran (the file share, a sync). It stays; what the game
+    /// writes goes into a copy beside it (`fsutil::SaveConflict`), and no later try changes that.
+    Conflict,
 }
 
 impl Trouble {
     /// The kind of an error from writing a save.
     pub fn of(e: &io::Error) -> Trouble {
+        if crate::fsutil::save_conflict(e).is_some() {
+            return Trouble::Conflict;
+        }
         match e.raw_os_error() {
             Some(libc::ENOSPC) | Some(libc::EDQUOT) => Trouble::Full,
             _ if e.kind() == io::ErrorKind::StorageFull => Trouble::Full,
@@ -56,6 +63,7 @@ impl Trouble {
             Trouble::Full => "full",
             Trouble::Unwritable => "unwritable",
             Trouble::Unreadable => "unreadable",
+            Trouble::Conflict => "conflict",
         }
     }
 
@@ -64,6 +72,7 @@ impl Trouble {
             "full" => Some(Trouble::Full),
             "unwritable" => Some(Trouble::Unwritable),
             "unreadable" => Some(Trouble::Unreadable),
+            "conflict" => Some(Trouble::Conflict),
             _ => None,
         }
     }
@@ -75,6 +84,7 @@ impl Trouble {
             Trouble::Full => "Couldn't save: the SD card is full. Free some space.",
             Trouble::Unwritable => "Couldn't save to the SD card. Trying again.",
             Trouble::Unreadable => "Couldn't read this game's save. It stays as it was.",
+            Trouble::Conflict => "Another save arrived for this game. Yours goes into a copy.",
         }
     }
 
@@ -84,6 +94,7 @@ impl Trouble {
             Trouble::Full => "SD card is full. Quitting now loses progress since your last good save (that save stays safe). Free some space first if you can.",
             Trouble::Unwritable => "SD card can't be written to. Quitting now loses progress since your last good save (that save stays safe).",
             Trouble::Unreadable => "Couldn't read this game's save, so it booted fresh. Your card save stays untouched; progress made now isn't kept.",
+            Trouble::Conflict => "Another save took this one's place on the SD card, and the game starts from that one next time. Yours is kept beside it, named .conflict.",
         }
     }
 
@@ -93,6 +104,7 @@ impl Trouble {
             Trouble::Full => "Couldn't save latest progress: SD card is full. Your previous save is safe.",
             Trouble::Unwritable => "Couldn't save latest progress: SD card can't be written to. Your previous save is safe.",
             Trouble::Unreadable => "Couldn't read your save from the SD card, so nothing overwrote it. It stays intact.",
+            Trouble::Conflict => "Another save arrived while you played. It is the game's save now; yours is beside it, named .conflict.",
         }
     }
 }
@@ -114,7 +126,7 @@ impl Trouble {
         match self {
             Trouble::Full => n.go(Go::Storage).more(more::SAVES),
             Trouble::Unwritable => n.go(Go::Web).more(more::CARD_CHECK),
-            Trouble::Unreadable => n.more(more::SAVES),
+            Trouble::Unreadable | Trouble::Conflict => n.more(more::SAVES),
         }
     }
 
@@ -158,6 +170,10 @@ pub const SCREENSHOT_FAILED: &str = "Couldn't save the screenshot.";
 pub const SETTING_FAILED: &str = "Couldn't save this setting for next launch.";
 /// The player couldn't start the game (its emulator, its folders, its file).
 pub const START_FAILED: &str = "The emulator couldn't start this game.";
+/// The graphics couldn't start on Vulkan, in a way that only a new start gets past (Android, `hw_render::vulkan::note_start`).
+pub const START_NEXT_GLES: &str = "The emulator's graphics couldn't start. Start the game again: it uses OpenGL ES then.";
+/// A save or a load while the game's core still boots.
+pub const STILL_STARTING: &str = "The game is still starting. Try again in a moment.";
 /// Earlier before the first moment it keeps.
 pub const NOTHING_EARLIER: &str = "Nothing earlier yet: a moment is kept every 5 min of play.";
 
@@ -190,7 +206,41 @@ pub const UNDO_FAILED: &str = "Load cancelled: couldn't back up current state. G
 /// first row both leave things as they are).
 pub const QUESTION: &str = "Couldn't save. Quit anyway?";
 pub const KEEP_PLAYING: &str = "Keep playing";
-pub const QUIT_ANYWAY: &str = "Quit anyway";
+pub const KEEP_PLAYING_NOTE: &str = "Back to the game. Nothing is lost: save in the game, then try again.";
+pub const QUIT_WITHOUT_SAVING: &str = "Quit without saving";
+
+/// Why the pause menu asks before a pocket-core game ends without its save.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Unsaved {
+    /// Its saves fail already, before it was asked to end.
+    Known(Trouble),
+    /// It was asked and stayed: the save isn't confirmed on the card, why if anyone knows.
+    Stayed(Option<Trouble>),
+    /// It stayed because it looked frozen, so this moment wasn't written (`freeze_guard`).
+    Frozen,
+    /// It was asked twice and says nothing.
+    Silent,
+}
+
+pub const UNCONFIRMED_RISK: &str = "The save couldn't be confirmed on the SD card. Quitting now can lose progress since your last good save (that save stays safe).";
+pub const FROZEN_RISK: &str = "The game looked frozen, so this moment wasn't saved. Quitting now keeps your last good save.";
+pub const SILENT_RISK: &str = "The game doesn't answer. Quitting now ends it and can lose progress since your last good save.";
+
+impl Unsaved {
+    /// The question's rows, Keep playing first, each with what it means. There are always both.
+    pub fn rows(self) -> [(&'static str, &'static str); 2] {
+        let (keep, risk) = match self {
+            // An unreadable save booted fresh and skips writes this session, so nothing retries or clears.
+            Unsaved::Known(Trouble::Unreadable) | Unsaved::Stayed(Some(Trouble::Unreadable)) => ("Return to the game. Nothing is written over your save on the SD card this session.", Trouble::Unreadable.risk()),
+            Unsaved::Known(Trouble::Conflict) | Unsaved::Stayed(Some(Trouble::Conflict)) => ("Return to the game. What it saves from now on goes into the copy.", Trouble::Conflict.risk()),
+            Unsaved::Known(t) | Unsaved::Stayed(Some(t)) => ("Return to the game. It keeps retrying; the warning clears once a save succeeds.", t.risk()),
+            Unsaved::Stayed(None) => (KEEP_PLAYING_NOTE, UNCONFIRMED_RISK),
+            Unsaved::Frozen => (KEEP_PLAYING_NOTE, FROZEN_RISK),
+            Unsaved::Silent => (KEEP_PLAYING_NOTE, SILENT_RISK),
+        };
+        [(KEEP_PLAYING, keep), (QUIT_WITHOUT_SAVING, risk)]
+    }
+}
 
 /// pocket-core: says how things stand in `file` (`FILE`): the kind while saves fail, no file once one got through.
 /// Only called when that changes; a failure to write the note itself is ignored (it is tmpfs, and the line over the
@@ -232,14 +282,19 @@ pub fn take_moment(file: &Path) -> Option<String> {
 /// (`player-start-error`), and the shelf says it in its notice, as pocket-ui says a pocket-core start that failed
 /// (docs/user/android-playing.md.inc "Starting a game"); no Android dialog. Only our own sentences: anything else is [`START_FAILED`].
 pub fn report_start_failed(file: &Path, sentence: &str) {
-    let _ = std::fs::write(file, shown(sentence, START_FAILED));
+    let _ = std::fs::write(file, start_line(sentence));
 }
 
 /// The shelf, back in front: the start failure the player left, once (see [`report_start_failed`]).
 pub fn take_start_failed(file: &Path) -> Option<String> {
     let line = std::fs::read_to_string(file).ok()?;
     let _ = std::fs::remove_file(file);
-    Some(shown(line.trim(), START_FAILED))
+    Some(start_line(line.trim()))
+}
+
+/// Our sentence, or the player's question to the shelf (`frozen::ask`), which nobody reads as it stands.
+fn start_line(line: &str) -> String {
+    if crate::frozen::asked(line).is_some() { line.to_string() } else { shown(line, START_FAILED) }
 }
 
 /// pocket-ui: what pocket-core left in `file`; None when its saves are fine (or it said nothing).

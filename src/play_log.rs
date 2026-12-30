@@ -2165,7 +2165,7 @@ mod tests {
         assert_eq!(Session { parts: Vec::new(), ..old.clone() }.stretches().collect::<Vec<_>>(), [(eve, 1800)]);
     }
 
-    /// The clock set while a game runs (Settings › System › Time › Date and time, or network time once Wi-Fi is back):
+    /// The clock set while a game runs (Settings › System › Advanced › Time › Date and time, or network time once Wi-Fi is back):
     /// 26 years on. The session's time is the game's own seconds (`main.rs` counts them on `Instant`, monotonic) and
     /// its stretches the monotonic time between sleep and wake, never the difference of two wall-clock times, so the
     /// jump adds nothing. The stretch after the set is placed on the new date, the one before on the old.

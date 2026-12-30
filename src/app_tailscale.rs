@@ -10,7 +10,7 @@ use pocket_ui::gfx::Canvas;
 use pocket_ui::pad::Button;
 use pocket_ui::palette::*;
 use pocket_ui::tailscale::{self, Login, Prefs, Snapshot, State, Status, Tools};
-use pocket_ui::tailscale_page::{Action, Event, Row, TailscalePage, View, ROWS};
+use pocket_ui::tailscale_page::{Action, Event, Row, TailscalePage, View, rows};
 use pocket_ui::text::Face;
 use pocket_ui::touch::Area;
 
@@ -30,14 +30,10 @@ pub(crate) struct TailscaleUi {
     wired: bool,
 }
 
-fn boot_enabled_file(file: &Path) -> bool {
-    std::fs::read_to_string(file).is_ok_and(|cfg| tailscale::boot_enabled(&cfg))
-}
-
 impl TailscaleUi {
     pub fn load(data_dir: &Path) -> TailscaleUi {
         let tools = Tools::default();
-        let on = boot_enabled_file(&tools.system_cfg);
+        let on = tailscale::switched_on(&tools);
         TailscaleUi {
             prefs: Prefs::load(data_dir),
             tools,
@@ -291,14 +287,14 @@ impl App {
         let (top, right) = (pocket_ui::kit::header_bottom(c.h) + 12, c.w - pad);
         // Rows give way a little before the status panel runs into the footer (Large text at 1024x768 with the three
         // facts of a connection): never below what a row of this type needs.
-        let n = ROWS.len() as i32;
+        let n = rows().len() as i32;
         let (full, floor) = (pocket_ui::type_scale::row(54, font), pocket_ui::type_scale::row(44, font));
         // The state under "Status" once per frame: the panel's height here and its paint below agree (a busy line's dots
         // move on every 400 ms).
         let status = self.tailscale_status(c, page);
         let panel_h = tailscale_panel(c, page, status.2).0;
         let row = ((foot_top + 8 - panel_h - 4 - top) / n).clamp(floor, full);
-        for (i, r) in ROWS.iter().enumerate() {
+        for (i, r) in rows().iter().enumerate() {
             let y = top + i as i32 * row;
             self.hits.row(Area::new(pad, y, right - pad, row), i);
             let base = y + row / 2 + pocket_ui::type_scale::mid(font);
@@ -314,9 +310,9 @@ impl App {
             let value = if i == page.sel && *r == pocket_ui::tailscale_page::Row::Switch { format!("‹ {value} ›") } else { value };
             pocket_ui::kit::row_value(c, &mut self.text, font, right - NU_BTN_PAD, base, &value, i == page.sel);
         }
-        self.hits.list(page.sel, ROWS.len(), 0.0, row as f32);
+        self.hits.list(page.sel, rows().len(), 0.0, row as f32);
 
-        self.paint_tailscale_details(c, page, status, top + ROWS.len() as i32 * row + 14, foot_top);
+        self.paint_tailscale_details(c, page, status, top + rows().len() as i32 * row + 14, foot_top);
     }
 
     /// The paragraphs of help that fit whole between the baseline `y` and `limit`, as (size, lines): all of them at the
@@ -556,7 +552,7 @@ mod file_source_tests {
         for (label, bytes) in crate::file_faults::faults(b"tailscale.up=1\n") {
             let _ = std::fs::remove_file(&file);
             if let Some(bytes) = bytes { std::fs::write(&file, bytes).unwrap(); }
-            let on = boot_enabled_file(&file);
+            let on = tailscale::switched_on(&Tools { system_cfg: file.clone(), paperplane: None, ..Tools::default() });
             if label == "valid" { assert!(on); }
             if label == "missing" { assert!(!on); }
         }

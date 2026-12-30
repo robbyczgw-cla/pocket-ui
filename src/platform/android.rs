@@ -68,6 +68,14 @@ pub fn strings(name: &str, args: &[&str]) -> Result<String, String> {
         Err(e) => Err(e.to_string()),
     }
 }
+/// A launch method of the Activity (`PocketBase.launchPath`, `launchApp`, `cancelLaunch` …) for the start `attempt`, whose
+/// number it takes first. "" is Java's yes, a text its reason or answer. A call that failed is an error, never a yes: the
+/// shelf would wait for a game nobody starts.
+pub fn launch_call(name: &str, attempt: u64, args: &[&str]) -> Result<String, String> {
+    let attempt = attempt.to_string();
+    let all: Vec<&str> = std::iter::once(attempt.as_str()).chain(args.iter().copied()).collect();
+    strings(name, &all)
+}
 /// `CLOCK_MONOTONIC` in milliseconds: the clock of the diagnostics' timelines and of logcat's own monotonic stamps.
 pub fn monotonic_ms() -> f64 {
     let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
@@ -77,6 +85,8 @@ pub fn monotonic_ms() -> f64 {
 }
 /// The game stream's numbers for the player's audio log line (`android_audio::game_line`).
 pub fn audio_line() -> String { super::audio_backend::game_line() }
+/// A fact of the device, "" when it can't be had. Only for facts that may be missing: a failed call looks like an empty
+/// answer here, so what Java has to do or refuse goes through [`strings`] or [`launch_call`].
 pub fn string(name: &str) -> String { strings(name, &[]).unwrap_or_default() }
 pub fn data_dir() -> PathBuf { PathBuf::from(string("dataPath")) }
 pub fn is_speaker() -> bool { string("speakerState") == "true" }

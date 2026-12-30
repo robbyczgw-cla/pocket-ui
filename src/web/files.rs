@@ -940,61 +940,158 @@ fn place(tmp: &Path, target: &Path, overwrite: bool) -> Result<(), Refused> {
     }
 }
 
-/// Renames without replacing: `renameat2(RENAME_NOREPLACE)` (ext4, exFAT and FAT take it), else a hard link and an
-/// unlink. A file system with neither refuses: a check followed by a plain rename could replace a file that appeared
-/// in between. Android's shared storage takes neither flag nor link: there, and only there, the name is taken with
-/// `create_new` first and the rename replaces only that empty file (`shared_storage_rename`).
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+fn is_renameat2_unsupported(e: &io::Error) -> bool {
+    e.raw_os_error().is_some_and(|code| {
+        code == libc::EINVAL || code == libc::ENOSYS || code == libc::EOPNOTSUPP || code == libc::ENOTSUP
+    })
+}
+
+fn is_hardlink_unsupported(e: &io::Error) -> bool {
+    e.raw_os_error().is_some_and(|code| {
+        code == libc::EPERM || code == libc::EOPNOTSUPP || code == libc::ENOTSUP || code == libc::ENOSYS
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn sys_renameat2_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let (a, b) = (std::ffi::CString::new(from.as_os_str().as_bytes())?, std::ffi::CString::new(to.as_os_str().as_bytes())?);
     const RENAME_NOREPLACE: libc::c_uint = 1;
     // SAFETY: renameat2 with two valid C strings relative to the working directory.
     let rc = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), RENAME_NOREPLACE) };
     if rc == 0 {
-        return Ok(());
-    }
-    let e = io::Error::last_os_error();
-    match e.raw_os_error() {
-        Some(libc::EINVAL) | Some(libc::ENOSYS) => match std::fs::hard_link(from, to) {
-            Ok(()) => std::fs::remove_file(from),
-            #[cfg(target_os = "android")]
-            Err(e) if matches!(e.raw_os_error(), Some(libc::EPERM) | Some(libc::EOPNOTSUPP) | Some(libc::ENOSYS)) => shared_storage_rename(from, to),
-            Err(e) => Err(e),
-        },
-        _ => Err(e),
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
-/// Android's shared storage (`/storage/emulated/0`, a FUSE file system) has no hard links and no RENAME_NOREPLACE: the
-/// name is taken first with `O_CREAT | O_EXCL` (`create_new`, atomic there too), and only the empty file this made is
-/// replaced by the rename. A file that is there already, or that another upload or app makes in the same moment, makes
-/// the take fail, so nothing anybody else wrote is ever replaced. When the rename fails, the empty file goes again.
-#[cfg(target_os = "android")]
-fn shared_storage_rename(from: &Path, to: &Path) -> io::Result<()> {
-    rename_reserving(from, to, || {})
+#[cfg(test)]
+#[derive(Clone, Copy)]
+struct SimulatedRenameErrors {
+    renameat2: Option<i32>,
+    hard_link: Option<i32>,
+    reserved_calls: usize,
 }
 
-/// [`shared_storage_rename`] with a moment between taking the name and the rename (`between`, for the test of a file
-/// made in that moment).
-#[cfg(any(target_os = "android", test))]
+#[cfg(test)]
+thread_local! {
+    static SIMULATED_RENAME: std::cell::Cell<Option<SimulatedRenameErrors>> = const { std::cell::Cell::new(None) };
+}
+
+/// Simulates unsupported `renameat2` / `hard_link` errnos for [`rename_noreplace`] on the current thread
+/// (such as FAT32/exFAT SD cards returning `EINVAL` + `EPERM`) and counts fallback calls to [`rename_reserving`].
+#[cfg(test)]
+pub(crate) struct RenameFallbackGuard {
+    prev: Option<SimulatedRenameErrors>,
+}
+
+#[cfg(test)]
+impl RenameFallbackGuard {
+    pub(crate) fn new(renameat2: Option<i32>, hard_link: Option<i32>) -> Self {
+        let prev = SIMULATED_RENAME.with(|c| {
+            c.replace(Some(SimulatedRenameErrors { renameat2, hard_link, reserved_calls: 0 }))
+        });
+        Self { prev }
+    }
+
+    pub(crate) fn reserved_calls(&self) -> usize {
+        SIMULATED_RENAME.with(|c| c.get().map_or(0, |s| s.reserved_calls))
+    }
+}
+
+#[cfg(test)]
+impl Drop for RenameFallbackGuard {
+    fn drop(&mut self) {
+        SIMULATED_RENAME.with(|c| c.set(self.prev));
+    }
+}
+
+/// Renames `from` to `to` without replacing an existing file: tries `renameat2(RENAME_NOREPLACE)`, falls back to
+/// `hard_link` + `remove_file`, and on file systems that support neither (FAT32/exFAT SD cards without
+/// `RENAME_NOREPLACE` and Android's FUSE shared storage) falls back to [`rename_reserving`].
+pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        #[cfg(test)]
+        let sim_renameat2 = SIMULATED_RENAME.with(|c| c.get().and_then(|s| s.renameat2));
+        #[cfg(not(test))]
+        let sim_renameat2: Option<i32> = None;
+
+        let res = match sim_renameat2 {
+            Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+            None => sys_renameat2_noreplace(from, to),
+        };
+        match res {
+            Ok(()) => return Ok(()),
+            Err(e) if is_renameat2_unsupported(&e) => {}
+            Err(e) => return Err(e),
+        }
+    }
+
+    #[cfg(test)]
+    let sim_hard_link = SIMULATED_RENAME.with(|c| c.get().and_then(|s| s.hard_link));
+    #[cfg(not(test))]
+    let sim_hard_link: Option<i32> = None;
+
+    let link_res = match sim_hard_link {
+        Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+        None => std::fs::hard_link(from, to),
+    };
+    match link_res {
+        Ok(()) => std::fs::remove_file(from),
+        Err(e) if is_hardlink_unsupported(&e) => {
+            #[cfg(test)]
+            SIMULATED_RENAME.with(|c| {
+                if let Some(mut s) = c.get() {
+                    s.reserved_calls += 1;
+                    c.set(Some(s));
+                }
+            });
+            rename_reserving(from, to, || {})
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Reserves `to` atomically with `O_CREAT | O_EXCL` (`create_new(true)`), runs `between`, and renames `from` over that
+/// empty placeholder. Used on file systems that support neither `RENAME_NOREPLACE` nor hard links (FAT32/exFAT SD
+/// cards and Android's FUSE shared storage). A file that is already there makes the reservation fail with
+/// `AlreadyExists`; if anything writes to or replaces the placeholder before the rename, returns `AlreadyExists`
+/// without overwriting it; if the rename fails, removes `to` only when it is still our own 0-byte placeholder.
 pub(crate) fn rename_reserving(from: &Path, to: &Path, between: impl FnOnce()) -> io::Result<()> {
     let reserved = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
-    drop(reserved);
+    #[cfg(unix)]
+    let reserved_id = {
+        use std::os::unix::fs::MetadataExt;
+        let meta = reserved.metadata()?;
+        (meta.dev(), meta.ino())
+    };
+    let is_our_placeholder = || {
+        std::fs::symlink_metadata(to).is_ok_and(|m| {
+            #[cfg(unix)]
+            let same_inode = {
+                use std::os::unix::fs::MetadataExt;
+                (m.dev(), m.ino()) == reserved_id
+            };
+            #[cfg(not(unix))]
+            let same_inode = true;
+            m.is_file() && m.len() == 0 && same_inode
+        })
+    };
     between();
+    if !is_our_placeholder() {
+        drop(reserved);
+        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+    }
+    drop(reserved);
     std::fs::rename(from, to).inspect_err(|_| {
-        // Only the empty file this made goes, never one that has content now.
-        if std::fs::symlink_metadata(to).is_ok_and(|m| m.is_file() && m.len() == 0) {
+        // Only the empty placeholder this made goes, never a file that gained content or was replaced.
+        if is_our_placeholder() {
             let _ = std::fs::remove_file(to);
         }
     })
-}
-
-/// Elsewhere (a desktop, tests on macOS): a hard link fails over an existing name.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    std::fs::hard_link(from, to)?;
-    std::fs::remove_file(from)
 }
 
 fn sync_dir(target: &Path) {

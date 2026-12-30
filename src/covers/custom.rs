@@ -184,7 +184,7 @@ pub fn apply(data: &Path, system: &str, rom: &Path, png: Option<&[u8]>) -> io::R
                 let name = format!("{}-{now}-{seq}.png", target.file_stem().unwrap().to_string_lossy());
                 let backup = backups.join(name);
                 if png.is_none() {
-                    match crate::fsutil::rename_no_replace(&target, &backup) {
+                    match crate::exfat_rename::rename_no_replace_fallback(&target, &backup) {
                         Ok(()) => {
                             crate::fsutil::sync_dir(&backups);
                             crate::fsutil::sync_dir(dir);

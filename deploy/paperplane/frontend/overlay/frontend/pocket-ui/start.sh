@@ -19,20 +19,35 @@ card_stamp() {
     [ -z "$ms" ] || stamp="$stamp, card $reads reads $sectors sectors $ms ms"
 }
 card_stamp start_enter
+# The first picture needs hundreds of small, scattered pieces of the programs, and waits for the card at each. The
+# kernel reads up to 128 KB around a piece, most of it for nothing here: with 32 KB the card reads a sixth less and the
+# picture comes 0.25 s sooner (RG35XX Plus). Only the first start after power-on, and only until that picture.
+read_ahead=/sys/block/mmcblk0/queue/read_ahead_kb
+usual_reads=
+if [ ! -e /run/pocket-ui/pu_fb_launch ]; then
+    { read -r usual_reads <"$read_ahead" && echo 32 >"$read_ahead"; } 2>/dev/null || usual_reads=
+fi
+restore_reads() { [ -z "$usual_reads" ] || { echo "$usual_reads" >"$read_ahead"; } 2>/dev/null; }
+# A start that ends before the session stands (no GAMES, a missing program) gives the size back too; cleanup takes over.
+trap restore_reads 0
+trap 'exit 143' TERM
 /bin/busybox modprobe panfrost &
 gpu=$!
 mount_games || fatal "Cannot mount GAMES"
 games=$PAPERPLANE_GAMES
 data=$games/pocket-ui
 app=$PAPERPLANE_FRONTEND_FOLDER/app
-[ ! -f "$data/dev/enable" ] || app=$data/dev/app
+# An image with this mark lets SSH in only while pocket-ui has opened it (deploy/paperplane/image/ssh).
+# It never runs an app from the card in place of its own.
+gate=/usr/lib/pocket-ui/gate
+[ -e "$gate/ssh-v1" ] || gate=
+[ -n "$gate" ] || [ ! -f "$data/dev/enable" ] || app=$data/dev/app
 for program in brick-hw pocket-ui pocket-fb; do
     [ -x "$app/bin/$program" ] || fatal "Missing $program"
 done
 mkdir -p "$data/logs" || fatal "Cannot create log folder"
 exec >>"$data/logs/boot.log" 2>&1
 echo "$stamp"
-"$app/bin/brick-hw" seed-rng "$data/random-seed" || echo "No random seed"
 run=/run/pocket-ui
 hw=$run/hwroot
 storage=/storage
@@ -57,26 +72,41 @@ bind() {
     mounted "$2" || mount -o bind "$1" "$2" || fatal "Cannot mount $2"
     mounted "$2" || fatal "Missing mount at $2"
 }
-fb= jack= power= radio_watch= hdmi_watch= tv_light=
-# stop <pid> [tries]: TERM, then KILL after that many times 0.02 s.
+fb= jack= power= radio_watch= hdmi_watch= ssh_check= reads_watch= tv_light=
+# The system gives the number of a process that has ended to another one, so a helper is known by its start time too.
+# Sets helper to "PID START", empty when there is no such process. No program is started for it: until the shell runs
+# one or waits, a child of its own that has ended keeps its number.
+identify() {
+    helper=$1 line=
+    { read -r line <"/proc/$1/stat"; } 2>/dev/null
+    # The name before the last bracket can hold anything. The start time is the 20th word after it.
+    set -- ${line##*) }
+    helper=${20:+$helper ${20}}
+}
+running() { [ -n "$1" ] && identify "${1% *}" && [ "$helper" = "$1" ]; }
+# stop <helper> [tries]: TERM, then KILL after that many times 0.02 s.
 stop() {
-    [ -n "$1" ] || return 0
-    kill "$1" 2>/dev/null || return 0
+    running "$1" || return 0
+    set -- "$1" "${2:-10}" "${1% *}"
+    kill "$3" 2>/dev/null || return 0
     # A watcher blocked in a device read may ignore TERM during shutdown.
     tries=0
-    while kill -0 "$1" 2>/dev/null; do
-        if [ "$tries" -ge "${2:-10}" ]; then
-            kill -KILL "$1" 2>/dev/null
+    while running "$1"; do
+        if [ "$tries" -ge "$2" ]; then
+            kill -KILL "$3" 2>/dev/null
             break
         fi
         sleep 0.02
         tries=$((tries+1))
     done
-    wait "$1" 2>/dev/null
+    wait "$3" 2>/dev/null
 }
 cleanup() {
     trap '' TERM
     stop "$hdmi_watch"
+    stop "$ssh_check"
+    stop "$reads_watch"
+    restore_reads
     # The game saves through these mounts and needs the display until it ends.
     "$app/hwroot/usr/bin/game-end"
     ended=$?
@@ -89,6 +119,8 @@ cleanup() {
         "$BRICK_AMIXER" -q -c Codec cset 'name=Speaker Switch' off || echo "Cannot silence speaker"
     fi
     stop "$fb" 100
+    # The saved choice is on GAMES, so before the unmounting. It takes 1.2 s at most, nothing when SSH was never on.
+    [ -z "$gate" ] || "$gate/ssh-session" close || echo "SSH: not confirmed as ended"
     rm -f "$run/pocket-ui.pid" "$run/audio-route" "$HDMI_SWITCH"
     # Without the mounts a late save would land in the folders below them.
     if [ "$ended" != 0 ]; then
@@ -100,68 +132,26 @@ cleanup() {
     done
 }
 trap cleanup 0
-trap 'exit 143' TERM
 bind "$data/storage" "$storage"
 bind "$games/Roms" "$storage/roms"
 bind "$games/Saves/savestates" "$storage/roms/savestates"
 
-# Keep large core bundles on GAMES. An enabled development build can
-# supply its own cores directory, or reuse the same card bundle.
-unset POCKETUI_HOST_BIN POCKETUI_CORES
-if [ -x "$app/bin/pocket-core" ]; then
-    cores_src=$data/app/cores
-    if [ "$app" = "$data/dev/app" ] && [ -d "$app/cores" ]; then cores_src=$app/cores; fi
-    mkdir -p "$games/Roms/bios" "$cores_src" "$storage/cores" || fatal "Cannot prepare game folders"
-    bind "$cores_src" "$storage/cores"
-    # Only the player keeps compiled shaders: 3D games start faster, and the
-    # cold start of the display and the menu stays as it is. The name matters,
-    # game-end looks for it.
-    export PAPERPLANE_PLAYER=$app/bin/pocket-core PAPERPLANE_SHADERS=$data/cache/mesa
-    mkdir -p "$PAPERPLANE_SHADERS" || echo "No shader cache"
-    player=$run/player/pocket-core
-    mkdir -p "$run/player" && cat >"$player" <<'EOF'
-#!/bin/sh
-unset MESA_SHADER_CACHE_DISABLE
-export MESA_SHADER_CACHE_DIR="$PAPERPLANE_SHADERS" MESA_SHADER_CACHE_MAX_SIZE=64M
-exec "$PAPERPLANE_PLAYER" "$@"
-EOF
-    chmod 755 "$player" || fatal "Cannot prepare the player"
-    export POCKETUI_HOST_BIN=$player POCKETUI_CORES=$storage/cores
-fi
-
 export HOME=$storage/home BRICK_STATE=$storage/.config/pocket-ui BRICK_RUN=$run
 # Where Runs on keeps its choices.
 export POCKETUI_SYSTEM_CFG=$storage/.config/system/configs/system.cfg
-mkdir -p "$HOME" "$BRICK_STATE" "$storage/.config/emulationstation" "$storage/pocket-ui" ||
-    fatal "Cannot prepare settings"
-install_config() {
-    /bin/busybox cmp -s "$1" "$2" || { cp "$1" "$2.new" && mv -f "$2.new" "$2"; } || fatal "Cannot install $1"
-}
-install_config "$app/asoundrc" "$HOME/.asoundrc"
-install_config "$app/es_systems.cfg" "$storage/.config/emulationstation/es_systems.cfg"
-
-mkdir -p "$hw/run/systemd/system" "$hw/usr" "$hw/sys/class" "$hw/storage" || fatal "Cannot prepare hardware"
-/bin/busybox ln -sfn "$app/hwroot/usr/bin" "$hw/usr/bin" || fatal "Missing adapters"
-/bin/busybox ln -sfn "$storage/.config" "$hw/storage/.config"
-for class in backlight power_supply; do
-    /bin/busybox ln -sfn "/sys/class/$class" "$hw/sys/class/$class" || fatal "Missing $class"
-done
-# devtmpfs has no stable event numbers.
-input_path() {
-    /bin/busybox awk -v pattern="$1" '/^N: Name=/ { found=($0 ~ pattern) }
-      found && /^H: Handlers=/ { sub(/^H: Handlers=/,"")
-        for(i=1;i<=NF;i++) if($i ~ /^event[0-9]+$/) { print "/dev/input/" $i; exit }
-      }' /proc/bus/input/devices
-}
-BRICK_POWER_DEV=$(input_path 'axp20x-pek')
-BRICK_JACK_DEV=$(input_path 'Headphone|Headset')
-export BRICK_POWER_DEV BRICK_JACK_DEV BRICK_HEADPHONES=$run/headphones
+export BRICK_HEADPHONES=$run/headphones
 # brick-hw hands this to sh. Power off follows even when the game had to be killed.
 export BRICK_POWER_CMD="game-end; systemctl poweroff" BRICK_JACK_CMD=$hw/usr/bin/volume
 export BRICK_HW=$app/bin/brick-hw BRICK_FB=$app/bin/pocket-fb
 export BRICK_AMIXER=$app/bin/amixer
 [ -x "$BRICK_AMIXER" ] || BRICK_AMIXER=amixer
-export POCKETUI_HOST=paperplane POCKETUI_DEVICE=$PP_DEVICE POCKETUI_HW_ROOT=$hw
+# The system writes these two models without the hyphen that pocket-ui's table has.
+case $PP_DEVICE in
+    [rR][gG]40[xX][xX][hH]|[rR][gG]40[xX][xX]-[hH]) pocket_device=rg40xx-h ;;
+    [rR][gG]40[xX][xX][vV]|[rR][gG]40[xX][xX]-[vV]) pocket_device=rg40xx-v ;;
+    *) pocket_device=$PP_DEVICE ;;
+esac
+export POCKETUI_HOST=paperplane POCKETUI_DEVICE=$pocket_device POCKETUI_HW_ROOT=$hw
 export POCKETUI_FRAME_FILE=$PAPERPLANE_RUN/menu_first_draw
 export POCKETUI_BACKLIGHT=$light POCKETUI_BATTERY=/sys/class/power_supply/battery
 export POCKETUI_POWER_KEY=1 POCKETUI_H700_SUSPEND_MODE=inherit
@@ -171,55 +161,180 @@ export LD_LIBRARY_PATH=$app/lib:/usr/lib/aarch64-linux-gnu
 # The system has curl only when it was built with "ports". The package's own
 # comes last, so it steps in only where the system has none.
 export PATH=$hw/usr/bin:$app/tools:/usr/sbin:/usr/bin:/sbin:/bin:$app/bin
-system_certs=/etc/ssl/certs/ca-certificates.crt
-own_certs=$app/etc/ssl/certs/ca-certificates.crt
-has_certs() { [ -f "$1" ] && [ -r "$1" ] && [ -s "$1" ]; }
-# Any of the three is a choice made before, and curl would prefer
-# CURL_CA_BUNDLE to the other two: then nothing is added.
-if [ -z "$CURL_CA_BUNDLE$SSL_CERT_FILE$SSL_CERT_DIR" ]; then
-    certs=
-    if has_certs "$system_certs"; then
-        # The system's curl finds them by itself. The package's would use the
-        # ones built into it, which know nothing of a CA added to the system.
-        [ "$(command -v curl)" != "$app/bin/curl" ] || certs=$system_certs
-    elif has_certs "$own_certs"; then
-        certs=$own_certs
-    fi
-    [ -z "$certs" ] || export CURL_CA_BUNDLE="$certs" SSL_CERT_FILE="$certs"
-fi
 export MESA_SHADER_CACHE_DISABLE=true MALLOC_ARENA_MAX=1
 export POCKET_CORE_SOFTWARE=1 POCKET_CORE_BRICK_DIRECT=0 POCKET_CORE_BRICK_WINDOW=gbm-pbuffer
+# A 3D game's picture stays in the GPU's memory and pocket-fb draws from there (--dmabuf below). Reading each one back
+# costs this GPU some 70 ms. Without the GPU in pocket-fb the player reads back as before.
+export POCKET_CORE_BRICK_DMABUF=1
 unset POCKETUI_BRICK_CARD
-# An image without Wi-Fi has no such file. Without the rfkill switch pocket-ui says there is no radio.
-if [ -r "${PPWIFI_DEVICE_CONF:-/etc/ppwifi/device.conf}" ]; then
-    mkdir -p "$hw/sys/class/rfkill/rfkill0" && wifictl status || fatal "Cannot prepare Wi-Fi"
-    wifictl watch &
-    radio_watch=$!
-fi
-# The system leaves the panel at half its light. A first start gets more.
-brightness restore 75
-"$BRICK_HW" jack-get >"$BRICK_HEADPHONES" || echo 0 >"$BRICK_HEADPHONES"
-# Without sound the menu and the games still work. Muted, because nobody knows
-# how loud the chip is now. The volume keys try it again.
-volume restore || { echo "Cannot configure Codec, starting muted"; volume mute; }
-"$BRICK_HW" jack-watch &
-jack=$!
-"$BRICK_HW" power-watch 6 &
-power=$!
+install_config() {
+    /bin/busybox cmp -s "$1" "$2" || { cp "$1" "$2.new" && mv -f "$2.new" "$2"; } || fatal "Cannot install $1"
+}
+# Nothing is written when the program is there as it should be.
+install_script() {
+    if [ -x "$1" ] && [ "$(cat "$1")" = "$2" ]; then return 0; fi
+    mkdir -p "${1%/*}" && printf '%s\n' "$2" >"$1.new" && chmod 755 "$1.new" && mv -f "$1.new" "$1"
+}
+# The power button's device, then the headphone jack's, a line each (empty
+# without one). devtmpfs has no stable event numbers.
+input_devices() {
+    /bin/busybox awk '/^N: Name=/ { is_power=/axp20x-pek/; is_jack=/Headphone|Headset/ }
+      (is_power || is_jack) && /^H: Handlers=/ { sub(/^H: Handlers=/,"")
+        for(i=1;i<=NF;i++) if($i ~ /^event[0-9]+$/) {
+          if(is_power && !power) power="/dev/input/" $i
+          if(is_jack && !jack) jack="/dev/input/" $i
+          break
+        }
+        if(power && jack) exit
+      }
+      END { print power; print jack }' /proc/bus/input/devices
+}
+# The folders, links and settings that need neither the sound nor the games. The panel's first start does this while
+# pocket-fb loads the GPU driver (start_display), any other start in prepare. Once per session: later the TV has its
+# own link here (enter_tv). In this shell, for the exports and for fatal.
+paths_ready=
+prepare_paths() {
+    [ -z "$paths_ready" ] || return 0
+    mkdir -p "$HOME" "$BRICK_STATE" "$storage/.config/emulationstation" "$storage/pocket-ui" ||
+        fatal "Cannot prepare settings"
+    install_config "$app/asoundrc" "$HOME/.asoundrc"
+    install_config "$app/es_systems.cfg" "$storage/.config/emulationstation/es_systems.cfg"
 
+    mkdir -p "$hw/run/systemd/system" "$hw/usr" "$hw/sys/class" "$hw/storage" || fatal "Cannot prepare hardware"
+    /bin/busybox ln -sfn "$app/hwroot/usr/bin" "$hw/usr/bin" || fatal "Missing adapters"
+    /bin/busybox ln -sfn "$storage/.config" "$hw/storage/.config"
+    for class in backlight power_supply; do
+        /bin/busybox ln -sfn "/sys/class/$class" "$hw/sys/class/$class" || fatal "Missing $class"
+    done
+    # The system is read-only and has no zone data: the package brings it, and pocket-ui keeps the chosen zone's name
+    # on GAMES. The links it reads are made anew here. A development app without the data uses the image's. TZ is
+    # exported even for UTC, so pocket-ui only ever replaces it.
+    zones=$app/zoneinfo
+    [ -d "$zones" ] || zones=$PAPERPLANE_FRONTEND_FOLDER/app/zoneinfo
+    if [ -d "$zones" ]; then
+        # A short plain file or nothing: a pipe would hold the start, and an endless line would fill the memory.
+        zone=
+        [ ! -f "$BRICK_STATE/timezone" ] || zone=$(/bin/busybox head -c 64 "$BRICK_STATE/timezone" 2>/dev/null)
+        case $zone in ''|/*|*..*|*[!A-Za-z0-9/_+-]*) zone=UTC ;; esac
+        [ -f "$zones/$zone" ] || zone=UTC
+        mkdir -p "$hw/etc" "$hw/usr/share" &&
+            /bin/busybox ln -sfn "$zones" "$hw/usr/share/zoneinfo" &&
+            /bin/busybox ln -sfn "../usr/share/zoneinfo/$zone" "$hw/etc/localtime" || echo "Cannot prepare the time zone"
+        export TZ="$zones/$zone"
+    fi
+    { read -r BRICK_POWER_DEV; read -r BRICK_JACK_DEV; } <<EOF
+$(input_devices)
+EOF
+    export BRICK_POWER_DEV BRICK_JACK_DEV
+    system_certs=/etc/ssl/certs/ca-certificates.crt
+    own_certs=$app/etc/ssl/certs/ca-certificates.crt
+    has_certs() { [ -f "$1" ] && [ -r "$1" ] && [ -s "$1" ]; }
+    # Any of the three is a choice made before, and curl would prefer
+    # CURL_CA_BUNDLE to the other two: then nothing is added.
+    if [ -z "$CURL_CA_BUNDLE$SSL_CERT_FILE$SSL_CERT_DIR" ]; then
+        certs=
+        if has_certs "$system_certs"; then
+            # The system's curl finds them by itself. The package's would use the
+            # ones built into it, which know nothing of a CA added to the system.
+            [ "$(command -v curl)" != "$app/bin/curl" ] || certs=$system_certs
+        elif has_certs "$own_certs"; then
+            certs=$own_certs
+        fi
+        [ -z "$certs" ] || export CURL_CA_BUNDLE="$certs" SSL_CERT_FILE="$certs"
+    fi
+    paths_ready=1
+}
+# Everything pocket-ui and the games need besides the display. The first screen
+# takes over a second to come up, most of it in the GPU driver, and this runs
+# meanwhile: after pocket-fb is started, and always whole before pocket-ui is,
+# so nothing can be heard before the saved volume is set. Once per session.
+prepared=
+prepare() {
+    [ -z "$prepared" ] || return 0
+    prepared=1
+    "$app/bin/brick-hw" seed-rng "$data/random-seed" || echo "No random seed"
+
+    # The player's own cores are on GAMES and come first, then the ones built
+    # into the image. An enabled development build can supply its own cores
+    # directory in place of the card's.
+    unset POCKETUI_HOST_BIN POCKETUI_CORES POCKETUI_PPSSPP_ASSETS
+    if [ -x "$app/bin/pocket-core" ]; then
+        cores_src=$data/app/cores
+        if [ "$app" = "$data/dev/app" ] && [ -d "$app/cores" ]; then cores_src=$app/cores; fi
+        mkdir -p "$games/Roms/bios" "$cores_src" "$storage/cores" || fatal "Cannot prepare game folders"
+        bind "$cores_src" "$storage/cores"
+        cores=$storage/cores
+        if [ -d "$app/cores" ] && [ "$cores_src" != "$app/cores" ]; then cores=$cores:$app/cores; fi
+        if [ "$cores_src" = "$app/cores" ] && [ -d "$app/bios-data" ] && [ ! -L "$app/bios-data" ] && [ -d "$app/bios-data/PPSSPP" ] && [ ! -L "$app/bios-data/PPSSPP" ]; then
+            export POCKETUI_PPSSPP_ASSETS="$app/bios-data/PPSSPP"
+        elif [ -d "$data/app" ] && [ ! -L "$data/app" ] && [ -d "$data/app/bios-data" ] && [ ! -L "$data/app/bios-data" ] && [ -d "$data/app/bios-data/PPSSPP" ] && [ ! -L "$data/app/bios-data/PPSSPP" ]; then
+            export POCKETUI_PPSSPP_ASSETS="$data/app/bios-data/PPSSPP"
+        fi
+        # Only the player keeps compiled shaders: 3D games start faster, and the
+        # cold start of the display and the menu stays as it is. The name matters,
+        # game-end looks for it.
+        export PAPERPLANE_PLAYER=$app/bin/pocket-core PAPERPLANE_SHADERS=$data/cache/mesa
+        mkdir -p "$PAPERPLANE_SHADERS" || echo "No shader cache"
+        # A game keeps one arena: only pocket-ui paints on several threads (start_ui).
+        player=$run/player/pocket-core
+        install_script "$player" '#!/bin/sh
+unset MESA_SHADER_CACHE_DISABLE
+export MESA_SHADER_CACHE_DIR="$PAPERPLANE_SHADERS" MESA_SHADER_CACHE_MAX_SIZE=64M MALLOC_ARENA_MAX=1
+exec "$PAPERPLANE_PLAYER" "$@"' || fatal "Cannot prepare the player"
+        export POCKETUI_HOST_BIN=$player POCKETUI_CORES="$cores"
+    fi
+
+    prepare_paths
+    # An image without Wi-Fi has no such file. Without the rfkill switch pocket-ui says there is no radio.
+    if [ -r "${PPWIFI_DEVICE_CONF:-/etc/ppwifi/device.conf}" ]; then
+        mkdir -p "$hw/sys/class/rfkill/rfkill0" && wifictl status || fatal "Cannot prepare Wi-Fi"
+        wifictl watch &
+        identify "$!"
+        radio_watch=$helper
+    fi
+    # The system leaves the panel at half its light. A first start gets more.
+    brightness restore 75
+    "$BRICK_HW" jack-get >"$BRICK_HEADPHONES" || echo 0 >"$BRICK_HEADPHONES"
+    # Without sound the menu and the games still work. Muted, because nobody knows
+    # how loud the chip is now. The volume keys try it again.
+    volume restore || { echo "Cannot configure Codec, starting muted"; volume mute; }
+    "$BRICK_HW" jack-watch &
+    identify "$!"
+    jack=$helper
+    "$BRICK_HW" power-watch 6 &
+    identify "$!"
+    power=$helper
+    return 0
+}
+
+# Sets now to the hundredths of a second since power-on, 0 when unknown.
+clock() {
+    now=0 up=
+    { read -r up rest </proc/uptime; } 2>/dev/null
+    case $up in *[!0-9.]*|.*|*.*.*) ;; *.[0-9][0-9]) now=$((${up%.*}*100+1${up#*.}-100)) ;; esac
+}
 start_display() {
     rm -f "$WAYLAND_DISPLAY" "$SWAYSOCK"
     boot_mark pu_fb_launch
     "$BRICK_FB" --wayland "$WAYLAND_DISPLAY" --ipc "$SWAYSOCK" --fb /dev/fb0 --no-save-fb --sockets-first "$@" &
-    fb=$!
+    identify "$!"
+    fb=$helper
     n=0
-    while kill -0 "$fb" 2>/dev/null; do
+    if [ "$screen" = panel ] && [ -z "$paths_ready" ]; then
+        clock
+        begun=$now
+        prepare_paths
+        clock
+        # What that took counts towards the wait for the sockets.
+        [ "$now" -le "$begun" ] || n=$(((now-begun)/2))
+    fi
+    while running "$fb"; do
         if [ -S "$WAYLAND_DISPLAY" ] && [ -S "$SWAYSOCK" ]; then return 0; fi
         n=$((n+1))
         [ "$n" -lt 600 ] || { stop "$fb"; fb=; return 1; }
         sleep 0.02
     done
-    wait "$fb"
+    wait "${fb% *}"
     fb=
     return 1
 }
@@ -228,9 +343,38 @@ stop_display() {
     stop "$fb" 100
     fb=
 }
+# A choice for SSH that outlived its session, by a power cut or a crash, is taken back. That also names this session as
+# the one that may open SSH. Only ever after the first picture, however long that takes, and once per session.
+start_ssh_check() {
+    [ -n "$gate" ] && [ -z "$ssh_checked" ] || return 0
+    ssh_checked=1
+    (
+        trap - 0 TERM
+        until [ -e "$POCKETUI_FRAME_FILE" ]; do sleep 1; done
+        exec "$gate/ssh-session" reconcile "$$"
+    ) &
+    identify "$!"
+    ssh_check=$helper
+}
+# What is opened from then on, like a game, gets the usual size. A file keeps the size it was opened with: the menu's own
+# program stays with small reads, so its work behind the picture (library, catalogue) ends about a second later, while the
+# shelf answers sooner. A game that starts in place of the menu may never bring the picture: the wait ends after 20 s.
+start_reads_watch() {
+    [ -n "$usual_reads" ] && [ -z "$reads_watch" ] || return 0
+    (
+        trap - 0 TERM
+        n=0
+        until [ -e "$POCKETUI_FRAME_FILE" ] || [ "$n" -ge 400 ]; do sleep 0.05; n=$((n+1)); done
+        restore_reads
+    ) &
+    identify "$!"
+    reads_watch=$helper
+}
 start_ui() {
     boot_mark pu_ui_launch
-    sh -c 'echo $$ >"$1" || exit 78; exec "$2"' ui "$run/pocket-ui.pid" "$app/bin/pocket-ui"
+    # Its helpers paint the first shelf beside it and must not wait for each
+    # other's memory. The player goes back to one arena.
+    MALLOC_ARENA_MAX=2 sh -c 'echo $$ >"$1" || exit 78; exec "$2"' ui "$run/pocket-ui.pid" "$app/bin/pocket-ui"
     ui_status=$?
     rm -f "$run/pocket-ui.pid"
     case $ui_status in 78|126|127) fatal "Cannot run pocket-ui (exit $ui_status)" ;; esac
@@ -297,18 +441,20 @@ start_hdmi_watch() {
             # Without the request the end of pocket-ui would end the session.
             echo "$want" >"$HDMI_SWITCH.new" && mv -f "$HDMI_SWITCH.new" "$HDMI_SWITCH" || continue
             echo "HDMI: switching to the $want"
-            stop "$pid" 250
+            identify "$pid"
+            stop "$helper" 250
             exit 0
         done
     ) &
-    hdmi_watch=$!
+    identify "$!"
+    hdmi_watch=$helper
 }
 # Without the TV pocket-fb goes on with the framebuffer and calls its screen
 # FB-0. Asked for the TV, it has the GPU only while HDMI-A-1 shows the picture.
 # It answers once that is decided.
 tv_confirmed() {
     n=0
-    while kill -0 "$fb" 2>/dev/null && [ "$n" -lt 20 ]; do
+    while running "$fb" && [ "$n" -lt 20 ]; do
         case $("$BRICK_FB" --ipc-send "$SWAYSOCK" pocket_gpu 2>/dev/null) in
             *'"success":true'*) return 0 ;;
             *'"success":false'*) return 1 ;;
@@ -354,10 +500,26 @@ leave_tv() {
     tv_light=
 }
 
+# A portrait panel used lying down (e.g. RG28XX, pp_rotate=270) is turned by
+# pocket-fb in its framebuffer copy; the GPU path draws the panel unrotated.
+panel_turn() {
+    turn= line=
+    { read -r line <"${POCKETUI_PROC_CMDLINE:-/proc/cmdline}"; } 2>/dev/null
+    case $- in *f*) noglob=1 ;; *) noglob= ; set -f ;; esac
+    for arg in $line; do
+        case $arg in
+            pp_rotate=270) turn="--turn ccw" ;;
+            pp_rotate=90) turn="--turn cw" ;;
+            pp_rotate=*) turn= ;;
+        esac
+    done
+    [ -n "$noglob" ] || set +f
+}
 start_screen() {
     rm -f "$run/audio-route"
     if [ "$screen" = tv ]; then
-        if [ -n "$gl" ] && start_display --output tv $gl && tv_confirmed; then
+        # The panel's light is restored before the TV darkens it.
+        if [ -n "$gl" ] && start_display --output tv $gl && prepare && tv_confirmed; then
             [ -n "$tv_light" ] || enter_tv
             return 0
         fi
@@ -366,14 +528,21 @@ start_screen() {
         stop_display
         screen=panel
     fi
-    if [ -n "$gl" ] && ! start_display --output panel $gl; then gl=; fi
-    if [ -z "$gl" ]; then
-        echo "GPU unavailable, using framebuffer"
-        start_display || fatal "Cannot start display"
+    if [ -n "$turn" ]; then
+        gl=
+        start_display $turn || fatal "Cannot start display"
+    else
+        if [ -n "$gl" ] && ! start_display --output panel $gl; then gl=; fi
+        if [ -z "$gl" ]; then
+            echo "GPU unavailable, using framebuffer"
+            start_display || fatal "Cannot start display"
+        fi
     fi
     leave_tv
 }
-gl="--gl --gl-window gbm --gl-trust"
+ssh_checked=
+panel_turn
+gl="--gl --gl-window gbm --gl-trust --dmabuf"
 wait "$gpu" || gl=
 rm -f "$HDMI_SWITCH"
 screen=$(plugged_screen)
@@ -383,7 +552,10 @@ while :; do
     # The seats of the last session must not reach a game that starts now.
     rm -f /tmp/pocket-core.effective-players.json
     start_screen
+    prepare
     start_hdmi_watch
+    start_ssh_check
+    start_reads_watch
     start_ui
     result=$?
     stop "$hdmi_watch"
@@ -398,8 +570,8 @@ while :; do
         continue
     fi
     # Sockets can precede EGL. SIGALRM also disconnects an already waiting client.
-    if [ -z "$gl" ] || kill -0 "$fb" 2>/dev/null; then exit "$result"; fi
-    wait "$fb"
+    if [ -z "$gl" ] || running "$fb"; then exit "$result"; fi
+    wait "${fb% *}"
     status=$?
     fb=
     [ "$status" = 142 ] || exit "$result"

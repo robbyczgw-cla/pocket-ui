@@ -179,7 +179,7 @@ class Frontend(unittest.TestCase):
             # device appends to the event stream so ordering stays observable.
             text = text.replace(">/sys/power/state", '>>"$ROOT/events"')
             for path in ["/proc/mounts", "/proc/asound", "/proc/bus/input/devices", "/run/pocket-ui", "/run/ppbt",
-                         "/run/ppwifi", "/etc/ppwifi/device.conf", "/sys/class/backlight/backlight", "/sys/class/power_supply/battery", "/sys/block/mmcblk0/stat", "storage=/storage", "/bin/busybox",
+                         "/run/ppwifi", "/run/ppnet", "/run/${service", "/etc/ppwifi/device.conf", "/sys/class/backlight/backlight", "/sys/class/power_supply/battery", "/sys/block/mmcblk0/stat", "/sys/block/mmcblk0/queue/read_ahead_kb", "/usr/lib/pocket-ui/gate", "storage=/storage", "/bin/busybox",
                          "proc=/proc", "system_certs=/etc/ssl/certs/ca-certificates.crt", "mark=/tmp/pocket-core.saving", "/tmp/pocket-core.effective-players.json"]:
                 value = path.split("=")[-1]
                 text = text.replace(path, path.replace(value, str(r) + value))
@@ -195,6 +195,7 @@ class Frontend(unittest.TestCase):
                         PAPERPLANE_GAMES=str(r / "games"), PAPERPLANE_RUN=str(r / "run/paperplane"),
                         PAPERPLANE_LIB=str(r / "lib"), PAPERPLANE_FRONTEND_FOLDER=str(self.front),
                         PAPERPLANE_REQUEST=str(r / "run/paperplane/request"), POCKETUI_DRM_ROOT=str(r / "drm"),
+                        POCKETUI_PROC_CMDLINE=str(r / "proc/cmdline"),
                         POCKETUI_DEVICE="rg35xx-sp", POCKETUI_HW_ROOT=str(r / "run/pocket-ui/hwroot"),
                         POCKETUI_BACKLIGHT=str(r / "sys/class/backlight/backlight"),
                         BRICK_STATE=str(r / "storage/.config/pocket-ui"), XDG_RUNTIME_DIR=str(r / "run/pocket-ui"),
@@ -291,7 +292,7 @@ while True:
 [ -z "$POCKETUI_BRICK_CARD" ] || exit 39
 [ "$POCKETUI_SYSTEM_CFG" = "$ROOT/storage/.config/system/configs/system.cfg" ] || exit 40
 echo "ui $0" >>"$ROOT/events"
-echo "player $POCKETUI_HOST_BIN|$POCKETUI_CORES|$POCKET_CORE_BRICK_DIRECT|$POCKET_CORE_SOFTWARE|$BRICK_RUN" >>"$ROOT/events"
+echo "player $POCKETUI_HOST_BIN|$POCKETUI_CORES|$POCKET_CORE_BRICK_DIRECT|$POCKET_CORE_BRICK_DMABUF|$POCKET_CORE_SOFTWARE|$BRICK_RUN" >>"$ROOT/events"
 if [ "$FAIL" = late ]; then touch "$ROOT/ready"; /bin/sleep 0.1; fi
 exit 17
 ''', True)
@@ -307,7 +308,10 @@ case "$1" in
         echo "$tool suspend" >>"$ROOT/events"
         [ "$FAIL" != "$tool" ] ;;
     resume) echo "$tool resume" >>"$ROOT/events" ;;
-    on|off) echo "$1" >"$file.next"; echo starting >"$file" ;;
+    on|off)
+        echo "$1" >"$file.next"
+        echo starting >"$file"
+        [ "$tool" != ppwifi ] || echo starting >"$ROOT/run/ppwifi/state" ;;
     status)
         echo "state=$(cat "$file")"
         if [ -f "$file.next" ]; then mv "$file.next" "$file"; fi
@@ -383,6 +387,84 @@ esac
         self.call("start", POCKETUI_SYSTEM_CFG="/elsewhere")
         self.assertIn(f"cfg {self.root}/storage/.config/system/configs/system.cfg", self.events.read_text().splitlines())
 
+    def test_start_gives_pocket_ui_the_name_it_knows_the_model_by(self):
+        self.put(self.app / "bin/pocket-ui", 'echo "device $POCKETUI_DEVICE" >>"$ROOT/events"\n', True)
+        common = self.root / "lib/common.sh"
+        text = common.read_text()
+        for name, known in (
+            ("rg40xxh", "rg40xx-h"),
+            ("RG40XXH", "rg40xx-h"),
+            ("Rg40xx-H", "rg40xx-h"),
+            ("RG40XX-H", "rg40xx-h"),
+            ("rg40xxv", "rg40xx-v"),
+            ("RG40XXV", "rg40xx-v"),
+            ("Rg40xx-V", "rg40xx-v"),
+            ("RG40XX-V", "rg40xx-v"),
+            ("rg34xx-sp", "rg34xx-sp"),
+        ):
+            with self.subTest(PP_DEVICE=name):
+                common.write_text(text.replace("PP_DEVICE=rg35xx-sp", "PP_DEVICE=" + name))
+                self.events.write_text("")
+                self.call("start")
+                self.assertEqual([line for line in self.events.read_text().splitlines() if line.startswith("device ")],
+                                 ["device " + known])
+
+    def test_panel_turn_from_proc_cmdline(self):
+        """A rotated portrait panel (pp_rotate=270|90) starts pocket-fb in CPU turn mode without --gl."""
+        self.put(self.app / "bin/pocket-ui", 'echo "device $POCKETUI_DEVICE" >>"$ROOT/events"\n', True)
+        common = self.root / "lib/common.sh"
+        base_common = common.read_text()
+        cases = (
+            ("rg28xx", "console=ttyS0 pp_screen=480x640 pp_rotate=270 quiet\n", "--turn ccw"),
+            ("rg28xx", "pp_rotate=270 quiet\n", "--turn ccw"),
+            ("rg28xx", "console=ttyS0 pp_rotate=270", "--turn ccw"),
+            ("rg28xx", "console=ttyS0\tpp_rotate=270\tfoo=*\n", "--turn ccw"),
+            ("rg28xx", "pp_rotate=0 pp_rotate=270\n", "--turn ccw"),
+            ("rg28xx", "console=ttyS0 pp_rotate=90 quiet\n", "--turn cw"),
+            ("rg28xx", "pp_rotate=90", "--turn cw"),
+            ("rg35xx-plus", "console=ttyS0 pp_screen=640x480 pp_rotate=0 quiet\n", ""),
+            ("rg35xx-plus", "console=ttyS0 pp_screen=640x480 quiet\n", ""),
+            ("rg35xx-plus", None, ""),
+            ("rg35xx-plus", "foo_pp_rotate=270 pp_rotate=2700 pp_rotate=90x\n", ""),
+            ("rg35xx-plus", "pp_rotate=270 pp_rotate=0\n", ""),
+        )
+        for device, cmdline, expected_turn in cases:
+            with self.subTest(device=device, cmdline=cmdline):
+                common.write_text(base_common.replace("PP_DEVICE=rg35xx-sp", "PP_DEVICE=" + device))
+                cmdline_path = self.root / "proc/cmdline-case"
+                cmdline_path.unlink(missing_ok=True)
+                if cmdline is not None:
+                    self.put("proc/cmdline-case", cmdline)
+                self.events.write_text("")
+                self.call("start", POCKETUI_PROC_CMDLINE=str(cmdline_path))
+                lines = self.events.read_text().splitlines()
+                displays = [line for line in lines if line.startswith("display ")]
+                self.assertEqual(len(displays), 1, lines)
+                self.assertEqual([line for line in lines if line.startswith("device ")], ["device " + device])
+                if expected_turn:
+                    self.assertTrue(displays[0].endswith("--sockets-first " + expected_turn), displays[0])
+                    self.assertNotIn("--gl", displays[0])
+                    self.assertNotIn("--output", displays[0])
+                else:
+                    self.assertTrue(displays[0].endswith("--sockets-first --output panel --gl --gl-window gbm --gl-trust --dmabuf"),
+                                    displays[0])
+                    self.assertNotIn("--turn", displays[0])
+
+    def test_panel_turn_disables_hdmi_watcher(self):
+        """With --turn active on the panel, gl is cleared so start_hdmi_watch does not start."""
+        cmdline = self.put("proc/cmdline-rg28xx", "console=ttyS0 pp_screen=480x640 pp_rotate=270\n")
+        self.put("run/paperplane/menu_first_draw")
+        with self.session(awake=False, POCKETUI_PROC_CMDLINE=str(cmdline)):
+            self.assertEqual(self.uis(1), ["ui panel=180 sound="])
+            displays = [line for line in self.log() if line.startswith("display ")]
+            self.assertEqual(len(displays), 1, displays)
+            self.assertTrue(displays[0].endswith("--sockets-first --turn ccw"), displays[0])
+            self.assertNotIn("--gl", displays[0])
+            self.port.write_text("connected\n")
+            time.sleep(self.watched)
+            self.assertEqual(len([line for line in self.log() if line.startswith("ui ")]), 1, self.log())
+            self.assertFalse((self.root / "run/pocket-ui/hdmi-awake").exists())
+
     def test_start(self):
         meta = json.loads((PACKAGE / "frontend.json").read_text())
         self.assertEqual(meta, dict(format=1, name="pocket-ui", build_prefix="pu", overlay="overlay",
@@ -391,19 +473,201 @@ esac
         self.call("start", rc=17)
         lines = self.events.read_text().splitlines()
         self.assertIn("modprobe panfrost", lines)
-        self.assertIn(f"player ||0|1|{self.root}/run/pocket-ui", lines)
+        self.assertIn(f"player ||0|1|1|{self.root}/run/pocket-ui", lines)
         self.assertTrue((Path(self.env["POCKETUI_HW_ROOT"]) / "run/systemd/system").is_dir())
-        order = ["start_enter", "games", "seed-rng", "bind", "-q", "display", "ui", "unmount"]
+        order = ["start_enter", "games", "bind", "display", "seed-rng", "-q", "ui", "unmount"]
         positions = [next(i for i, line in enumerate(lines) if line.startswith(k)) for k in order]
         self.assertEqual(positions, sorted(positions))
         self.assertEqual(lines[-3:], ["unmount " + str(self.root / d) for d in
                                       ["storage/roms/savestates", "storage/roms", "storage"]])
         self.assertEqual(self.mounts.read_text(), "")
-        self.assertTrue(any(line.endswith("--sockets-first --output panel --gl --gl-window gbm --gl-trust") for line in lines))
+        self.assertTrue(any(line.endswith("--sockets-first --output panel --gl --gl-window gbm --gl-trust --dmabuf") for line in lines))
         self.assertEqual(sum(line.startswith("display") for line in lines), 1)
         self.assertNotIn("sunxi", " ".join(lines))
         self.assertTrue((self.root / "storage" / "home" / ".asoundrc").is_file())
         self.assertTrue((self.root / "storage/.config/emulationstation/es_systems.cfg").is_file())
+
+    def slow_mixer(self, body=""):
+        """A mixer that takes its time and says when each call begins and is over."""
+        self.put("bin/amixer", f'''
+echo "mixer begins ${{5#name=}}" >>"$ROOT/events"
+/bin/sleep 0.05
+{body}
+echo "mixer ends ${{5#name=}} $6" >>"$ROOT/events"
+''', True)
+
+    def test_the_display_starts_first_and_the_sound_is_set_before_the_menu(self):
+        """The first screen takes long to come up: the rest runs meanwhile, and all of it before pocket-ui."""
+        self.slow_mixer()
+        self.put(self.app / "bin/pocket-core", "exit 0", True)
+        for saved, plugged in (("50", False), ("0", False), ("0", True)):
+            with self.subTest(saved=saved, plugged=plugged):
+                self.put("games/pocket-ui/storage/.config/pocket-ui/volume", saved + "\n")
+                self.put("storage/.config/pocket-ui/volume", saved + "\n")
+                self.events.write_text("")
+                with self.session(plugged=plugged):
+                    self.uis(1)
+                    lines = self.log()
+                def at(start):
+                    return next(i for i, line in enumerate(lines) if line.startswith(start))
+                display, ui = at("display "), at("ui ")
+                for later in ("seed-rng", "cores ", "jack-get", "mixer begins", "jack-watch", "power-watch"):
+                    self.assertLess(display, at(later), (later, lines))
+                    self.assertLess(at(later), ui, (later, lines))
+                begun = [i for i, line in enumerate(lines) if line.startswith("mixer begins")]
+                ended = [i for i, line in enumerate(lines) if line.startswith("mixer ends")]
+                self.assertEqual((len(begun), len(ended)), (5, 5), lines)
+                self.assertLess(ended[-1], ui, lines)
+                if saved == "0":
+                    self.assertIn("mixer ends Speaker Switch off", lines[:ui])
+                    self.assertIn("mixer ends Line Out Playback Volume 0", lines[:ui])
+                # The light is the first start's by then, and dark while the TV has the picture.
+                self.assertEqual(lines[ui], "ui panel=0 sound=HDMI" if plugged else "ui panel=180 sound=")
+                shutil.rmtree(self.root / "run/pocket-ui/player")
+                (self.root / "run/pocket-ui/audio-route").unlink(missing_ok=True)
+
+    def display_that(self, body):
+        """The display, after something of the test's own."""
+        path = self.app / "bin/pocket-fb"
+        path.rename(path.with_suffix(".real"))
+        self.put(path, body + '\nexec "$0.real" "$@"\n', True)
+
+    def test_the_paths_are_ready_while_the_display_still_loads(self):
+        """The GPU driver takes its time: the folders and links are made meanwhile, not after it."""
+        self.display_that("""
+case "$*" in *--ipc-send*) exec "$0.real" "$@" ;; esac
+n=0
+until [ -e "$ROOT/run/pocket-ui/hwroot/sys/class/power_supply" ] && [ -e "$HOME/.asoundrc" ]; do
+    [ "$n" -lt 100 ] || break
+    n=$((n+1))
+    /bin/sleep 0.01
+done
+[ "$n" -lt 100 ] || echo "paths came late" >>"$ROOT/events"
+echo "sockets" >>"$ROOT/events"
+""")
+        shutil.rmtree(self.root / "run/pocket-ui/hwroot")
+        with self.session():
+            self.uis(1)
+            lines = self.log()
+            self.assertNotIn("paths came late", lines)
+            # The rest still waits for the display: no sound is set and no menu runs without it.
+            for later in ("seed-rng", "ui panel=180 sound="):
+                self.assertLess(lines.index("sockets"), lines.index(later), lines)
+
+    def test_a_start_with_the_tv_makes_the_same_paths(self):
+        shutil.rmtree(self.root / "run/pocket-ui/hwroot")
+        with self.session(plugged=True):
+            self.assertEqual(self.uis(1), ["ui panel=0 sound=HDMI"])
+            hw = Path(self.env["POCKETUI_HW_ROOT"])
+            self.assertEqual(os.readlink(hw / "usr/bin"), str(self.bin))
+            self.assertEqual(os.readlink(hw / "sys/class/backlight"), str(self.root / "run/pocket-ui/tv-light"))
+            self.assertTrue((self.root / "storage" / "home" / ".asoundrc").is_file())
+            self.port.write_text("disconnected\n")
+            self.uis(2)
+            self.assertEqual(os.readlink(hw / "sys/class/backlight"), "/sys/class/backlight")
+
+    def test_paths_that_cannot_be_made_end_the_start(self):
+        shutil.rmtree(self.root / "run/pocket-ui/hwroot")
+        self.put("run/pocket-ui/hwroot", "in the way")
+        self.call("start", rc=78)
+        self.assertIn("Cannot prepare hardware", (self.root / "run/paperplane/frontend_reason").read_text())
+        self.assertNotIn("ui ", self.events.read_text())
+        self.assertEqual(self.mounts.read_text(), "")
+
+    def test_slow_paths_do_not_lengthen_the_wait_for_the_display(self):
+        """The limit counts from the start of the display, or a dead one would hold up the menu for longer."""
+        self.start.write_text(self.start.read_text().replace("-lt 600 ]", "-lt 100 ]"))
+        self.put(self.app / "bin/pocket-fb", """
+echo "display $*" >>"$ROOT/events"
+case "$*" in *--gl*) exec /bin/sleep 15 ;; esac
+exit 1
+""", True)
+        waits = {}
+        for slow in ("0", "1.5"):
+            shutil.rmtree(self.root / "run/pocket-ui/hwroot", ignore_errors=True)
+            self.put("bin/busybox", f"""
+case "$*" in modprobe*) exit 0 ;; "awk /^N"*) /bin/sleep {slow} ;; esac
+exec /bin/busybox "$@"
+""", True)
+            began = time.monotonic()
+            self.call("start", rc=78, timeout=12)
+            waits[slow] = time.monotonic() - began
+        # BusyBox counts real hundredths, dash the test's short ones: either way the slow part is not added in full.
+        self.assertLess(waits["1.5"], waits["0"] + 1.2, waits)
+
+    def test_a_card_that_takes_no_writes_and_a_broken_chip_stay_silent_from_the_start(self):
+        """0 % that could not be saved lasts through a new session, whatever the chip refuses."""
+        # Every line for the log fails as on a full card, and the settings can't be written.
+        logs = self.root / "games/pocket-ui/logs"
+        logs.mkdir(parents=True)
+        (logs / "boot.log").symlink_to("/dev/full")
+        state = self.root / "storage/.config/pocket-ui"
+        self.addCleanup(state.chmod, 0o755)
+        for broken in ("", "Speaker Switch", "Line Out Playback Volume"):
+            with self.subTest(broken=broken):
+                # The saved level is loud; the mark of the 0 % says otherwise (`volume`).
+                self.put("games/pocket-ui/storage/.config/pocket-ui/volume", "80\n")
+                self.put("storage/.config/pocket-ui/volume", "80\n")
+                self.put("run/pocket-ui/muted", "unsaved\n")
+                state.chmod(0o555)
+                self.slow_mixer(f'[ "${{5#name=}}" != "{broken}" ] || exit 1')
+                self.events.write_text("")
+                with Group([self.start], env=self.env, stdout=sp.DEVNULL, stderr=sp.DEVNULL) as start:
+                    self.assertEqual(start.wait(timeout=6), 17, self.log())
+                state.chmod(0o755)
+                lines = self.log()
+                before = lines[:next(i for i, line in enumerate(lines) if line.startswith("ui "))]
+                self.assertTrue(any(line.startswith("display ") for line in before), lines)
+                chip = {}
+                for line in before:
+                    if line.startswith("mixer ends "):
+                        name, value = line.removeprefix("mixer ends ").rsplit(" ", 1)
+                        chip[name] = value
+                if broken:
+                    self.assertEqual(chip.get("Line Out Playback Switch"), "off", before)
+                else:
+                    self.assertEqual((chip["Speaker Switch"], chip["Line Out Playback Volume"]), ("off", "0"), before)
+
+    def test_only_the_menu_gets_a_second_arena(self):
+        """pocket-ui paints on several threads. The player, started by it, must not inherit that."""
+        for name in ("pocket-fb", "pocket-ui"):
+            path = self.app / "bin" / name
+            path.rename(path.with_suffix(".real"))
+            self.put(path, f'echo "{name} arenas $MALLOC_ARENA_MAX" >>"$ROOT/events"\nexec "$0.real" "$@"\n', True)
+        self.put(self.app / "bin/pocket-core", 'echo "core arenas $MALLOC_ARENA_MAX" >>"$ROOT/events"\n', True)
+        self.put(self.app / "bin/pocket-ui.real", '"$POCKETUI_HOST_BIN" core "a game.z64"\nexit 17\n', True)
+        self.call("start", rc=17)
+        self.assertEqual([line for line in self.events.read_text().splitlines() if " arenas " in line],
+                         ["pocket-fb arenas 1", "pocket-ui arenas 2", "core arenas 1"])
+
+    def test_the_player_is_written_only_when_it_differs(self):
+        self.put(self.app / "bin/pocket-core", "exit 0", True)
+        player = self.root / "run/pocket-ui/player/pocket-core"
+        self.call("start", rc=17)
+        first, body = player.stat(), player.read_text()
+        self.call("start", rc=17)
+        self.assertEqual((player.stat().st_ino, player.stat().st_mtime_ns), (first.st_ino, first.st_mtime_ns))
+        for spoil in (lambda: player.write_text("#!/bin/sh\nexit 1\n"), lambda: player.chmod(0o644), player.unlink):
+            spoil()
+            self.call("start", rc=17)
+            self.assertEqual((player.read_text(), player.stat().st_mode & 0o777), (body, 0o755))
+
+    def test_input_devices(self):
+        """The power button and the jack are found whatever their numbers and order; one that is not there stays empty."""
+        power = 'N: Name="axp20x-pek"\nP: Phys=m1kbd/input2\nH: Handlers=kbd event%s\n\n'
+        jack = 'N: Name="Codec Headphone Jack"\nH: Handlers=event%s\n\n'
+        pad = 'N: Name="H700 Gamepad"\nH: Handlers=event0 js0\n\n'
+        bare = 'N: Name="A Headset without events"\nH: Handlers=kbd\n\n'
+        self.put(self.app / "bin/pocket-ui", 'echo "input $BRICK_POWER_DEV|$BRICK_JACK_DEV" >>"$ROOT/events"\nexit 17\n', True)
+        for body, found in ((pad + power % 1 + jack % 2, "/dev/input/event1|/dev/input/event2"),
+                            (jack % 12 + pad + power % 3, "/dev/input/event3|/dev/input/event12"),
+                            (power % 4 + power % 5 + bare + jack % 6 + jack % 7, "/dev/input/event4|/dev/input/event6"),
+                            (pad + power % 1, "/dev/input/event1|"), (jack % 2, "|/dev/input/event2"), (pad, "|"), ("", "|")):
+            with self.subTest(body=body):
+                self.put("proc/bus/input/devices", body)
+                self.events.write_text("")
+                self.call("start", rc=17)
+                self.assertIn("input " + found, self.events.read_text().splitlines())
 
     def without_host_curl(self):
         """The host's programs without its curl."""
@@ -643,6 +907,81 @@ exit 17
                 self.assertEqual(self.events.read_text().splitlines(),
                                  ["sync"] if rc else ["saved before any request", "sync"])
 
+    def test_syncthing_goes_on_after_a_game_that_saved(self):
+        def state(pid):
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0]
+
+        services = {}
+        for folder, name in (("ppsync", "syncthing"), ("ppts", "tailscaled"), ("other", "stranger")):
+            shutil.copy("/bin/sleep", self.root / name)
+            services[folder] = group = Group([self.root / name, "60"], env=self.env)
+            self.addCleanup(group.end)
+            (self.root / f"proc/{group.pid}").symlink_to(f"/proc/{group.pid}")
+        held, why = self.root / "run/ppnet/held", self.root / "run/pocket-ui/sync-held"
+        short = dict(POCKETUI_GAME_END_WAIT_MS="300")
+        for case, plan, reason, sync, rc, goes_on in (
+                ("saved", "save", "game", "ppsync", 0, True),
+                ("no game left", None, "game", "ppsync", 0, True),
+                ("killed", "hang", "game", "ppsync", 1, False),
+                ("restore cut short", None, "restore", "ppsync", 0, False),
+                ("not held by pocket-ui", None, None, "ppsync", 0, False),
+                ("number given to another process", None, "game", "other", 0, False)):
+            with self.subTest(case=case):
+                for folder, group in (("ppsync", services[sync]), ("ppts", services["ppts"])):
+                    self.put(f"run/{folder}/pid", f"{group.pid}\n")
+                    os.killpg(group.pid, signal.SIGSTOP)
+                    self.wait_until(lambda: state(group.pid) == "T", "a stopped service")
+                self.put("run/ppnet/held", "1\n")
+                self.put("run/pocket-ui/sync-held", f"{reason}\n") if reason else why.unlink(missing_ok=True)
+                game = self.play(plan) if plan else None
+                self.call("game-end", rc=rc, **(short if rc else {}))
+                if game:
+                    game.wait(timeout=1)
+                if goes_on:
+                    self.wait_until(lambda: state(services[sync].pid) != "T", "Syncthing goes on")
+                    self.wait_until(lambda: state(services["ppts"].pid) != "T", "Tailscale goes on")
+                else:
+                    time.sleep(0.05)
+                    self.assertEqual(state(services[sync].pid), "T")
+                self.assertEqual(held.exists(), not goes_on and sync == "ppsync")
+
+    def test_a_start_the_game_held_back_comes_before_the_power_off(self):
+        self.put("lib/ppsync", '''
+case $1 in
+    follow) echo follow >>"$ROOT/events"; rm -f "$ROOT/run/ppnet/pending/sync"; /bin/sleep 0.3; echo up >"$ROOT/up" ;;
+    rest) [ -e "$ROOT/up" ] || exit 1
+          [ "$PEER" != away ] || { echo '"connected": false'; exit; }
+          grep -q connected "$ROOT/events" || echo connected >>"$ROOT/events"
+          echo '      "connected": true,' ;;
+esac
+''', True)
+        own, other = '    <device id="OWN">\n', '    <device id="OTHER">\n'
+        nested = '        <folder id="a">\n            <device id="OTHER">\n'
+        for case, plan, reason, devices, extra, rc, events in (
+                ("sent", "save", "game", own + other, {}, 0, ["follow", "connected", "sync"]),
+                ("other device away", None, "game", own + other, dict(PEER="away", POCKETUI_GAME_END_SYNC_WAIT_MS="1000"), 0, ["follow", "sync"]),
+                ("no other device", None, "game", own + nested, {}, 0, ["sync"]),
+                ("restore cut short", None, "restore", own + other, {}, 0, ["sync"]),
+                ("killed", "hang", "game", own + other, dict(POCKETUI_GAME_END_WAIT_MS="300"), 1, ["sync"]),
+                ("nothing held back", None, "game", own + other, None, 0, ["sync"])):
+            with self.subTest(case=case):
+                self.events.write_text("")
+                (self.root / "up").unlink(missing_ok=True)
+                self.put("run/ppnet/held", "1\n")
+                self.put("run/pocket-ui/sync-held", f"{reason}\n")
+                pending = self.put("run/ppnet/pending/sync")
+                if extra is None:
+                    pending.unlink()
+                self.put("games/PaperPlane/sync/config.xml", devices)
+                game = self.play(plan) if plan else None
+                began = time.monotonic()
+                self.call("game-end", rc=rc, **(extra or {}))
+                self.assertLess(time.monotonic() - began, 4)
+                if game:
+                    game.wait(timeout=1)
+                seen = [e for e in self.events.read_text().splitlines() if e != "saved before any request"]
+                self.assertEqual(seen, events)
+
     def test_marks_that_do_not_count(self):
         def start_time(pid):
             return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
@@ -701,10 +1040,59 @@ exit 17
             self.assertEqual(lines.count(f"bind {target}"), 1)
             self.assertIn(f"cores {source}", lines)
             player = self.root / "run/pocket-ui/player/pocket-core"
-            self.assertIn(f"player {player}|{target}|0|1|{self.root}/run/pocket-ui", lines)
+            self.assertIn(f"player {player}|{target}|0|1|1|{self.root}/run/pocket-ui", lines)
             self.assertEqual(lines[-4:], ["unmount " + str(self.root / d) for d in
                                           ["storage/cores", "storage/roms/savestates", "storage/roms", "storage"]])
             self.assertEqual(self.mounts.read_text(), "")
+
+    def cores(self, *names):
+        """One session. The search path pocket-ui got, the folder seen at /storage/cores, and the file it finds per core."""
+        self.events.write_text("")
+        self.call("start", rc=17)
+        lines = self.log()
+        searched = next(line for line in lines if line.startswith("player ")).split("|")[1].split(":")
+        target = str(self.root / "storage/cores")
+        self.assertEqual(lines.count(f"bind {target}"), 1)
+        source = next(line for line in lines if line.startswith("cores "))[len("cores "):]
+        # The test's mounts are only a list, so the folder behind this one is read in its place.
+        folders = [Path(source if folder == target else folder) for folder in searched]
+        files = [next((f for f in (d / f"{name}_libretro.so" for d in folders) if f.is_file()), None) for name in names]
+        return searched, Path(source), files
+
+    def test_a_fresh_card_finds_the_cores_in_the_image(self):
+        self.put(self.app / "bin/pocket-core", "exit 0", True)
+        built_in = [self.put(self.app / f"cores/{name}_libretro.so", "image") for name in ("gambatte", "snes9x")]
+        card = self.root / "games/pocket-ui/app/cores"
+        target = str(self.root / "storage/cores")
+        self.assertFalse(card.exists())
+        searched, source, found = self.cores("gambatte", "snes9x")
+        self.assertEqual(list(card.iterdir()), [])
+        self.assertEqual(found, built_in)
+        self.assertEqual((searched, source), ([target, str(self.app / "cores")], card))
+        # The player's own core wins over the image's, and one the image lacks is found too.
+        own = [self.put(card / f"{name}_libretro.so", "own") for name in ("snes9x", "extra")]
+        self.assertEqual(self.cores("gambatte", "snes9x", "extra")[2], [built_in[0], *own])
+
+    def test_an_image_without_cores_names_only_the_card(self):
+        self.put(self.app / "bin/pocket-core", "exit 0", True)
+        self.assertFalse((self.app / "cores").exists())
+        card = self.root / "games/pocket-ui/app/cores"
+        own = self.put(card / "snes9x_libretro.so", "own")
+        self.assertEqual(self.cores("snes9x", "gambatte"),
+                         ([str(self.root / "storage/cores")], card, [own, None]))
+
+    def test_a_development_build_names_its_cores_once(self):
+        self.put(self.app / "bin/pocket-core", "exit 0", True)
+        data = self.root / "games/pocket-ui"
+        self.put(data / "dev/enable")
+        shutil.copytree(self.app, data / "dev/app")
+        dev = self.put(data / "dev/app/cores/snes9x_libretro.so", "dev")
+        built_in = self.put(self.app / "cores/snes9x_libretro.so", "image")
+        target = str(self.root / "storage/cores")
+        self.assertEqual(self.cores("snes9x"), ([target], dev.parent, [dev]))
+        # An image that guards SSH runs no app from the card, so it takes no cores from there either.
+        self.guarded()
+        self.assertEqual(self.cores("snes9x"), ([target, str(self.app / "cores")], data / "app/cores", [built_in]))
 
     def test_only_the_player_keeps_shaders(self):
         self.put(self.app / "bin/pocket-core",
@@ -929,7 +1317,8 @@ while :; do /bin/sleep 0.01; done
         self.assertEqual((radio / "soft").read_text(), "1\n")
 
     def test_no_wifi_image(self):
-        """An image without Wi-Fi starts all the same, asks nothing of the missing service and shows no radio."""
+        """An image without Wi-Fi starts all the same, asks nothing of the missing service and shows no radio. One with it
+        asks only when Wi-Fi has been started before."""
         radio = Path(self.env["POCKETUI_HW_ROOT"]) / "sys/class/rfkill"
         shutil.rmtree(radio)
         self.put("frontend/app/bin/pocket-ui", """
@@ -938,16 +1327,18 @@ exit 17
 """, True)
         self.put("lib/ppwifi", 'echo "asked ppwifi" >>"$ROOT/events"\nexit 1\n', True)
         conf = self.root / "etc/ppwifi/device.conf"
-        for wifi in (False, True):
-            with self.subTest(wifi=wifi):
+        for wifi, state in ((False, None), (True, None), (True, "off\n"), (True, "on\n")):
+            with self.subTest(wifi=wifi, state=state):
                 self.events.write_text("")
                 if wifi:
                     self.put("etc/ppwifi/device.conf")
                 else:
                     conf.unlink()
+                if state:
+                    self.put("run/ppwifi/state", state)
                 self.call("start", rc=17)
                 lines = self.events.read_text().splitlines()
-                self.assertEqual("asked ppwifi" in lines, wifi)
+                self.assertEqual("asked ppwifi" in lines, state is not None)
                 self.assertIn("radio wlan" if wifi else "radio ", lines)
 
     def test_boot_radio_after_first_frame(self):
@@ -957,11 +1348,163 @@ exit 17
         with Group([self.bin / "wifictl", "watch"], env=self.env):
             self.put("radio", "on\n")
             self.put("run/ppwifi/state", "on\n")
-            for _ in range(100):
-                if soft.read_text() == "0\n":
-                    break
-                time.sleep(0.01)
-            self.assertEqual(soft.read_text(), "0\n")
+            # Its seconds are real in the BusyBox shell.
+            self.wait_until(lambda: soft.read_text() == "0\n", "the radio is on")
+
+    def test_the_menu_learns_of_a_radio_that_comes_on_after_it(self):
+        soft = Path(self.env["POCKETUI_HW_ROOT"]) / "sys/class/rfkill/rfkill0/soft"
+        with self.session():
+            self.uis(1)
+            self.assertEqual(soft.read_text(), "1\n")
+            self.put("radio", "on\n")
+            self.put("run/ppwifi/state", "on\n")
+            self.put("run/paperplane/menu_first_draw")
+            self.wait_until(lambda: soft.read_text() == "0\n", "the radio is on")
+
+    def test_the_radio_before_its_first_start_and_at_any_later_moment(self):
+        """The quick answer is the one the service would give, and no change gets lost between it and the watcher."""
+        radio = Path(self.env["POCKETUI_HW_ROOT"]) / "sys/class/rfkill/rfkill0"
+
+        def shown():
+            return [(radio / name).read_text() for name in ("type", "hard", "soft")]
+
+        def status():
+            shutil.rmtree(radio)
+            radio.mkdir()
+            self.call("wifictl", "status")
+            self.assertEqual(sorted(p.name for p in radio.iterdir()), ["hard", "soft", "type"])
+            return shown()
+
+        state = self.root / "run/ppwifi/state"
+        self.put("radio", "off\n")
+        self.assertEqual(status(), ["wlan\n", "0\n", "1\n"])
+        quick = status()
+        state.write_text("off\n")
+        self.assertEqual(status(), quick, "what the service says")
+        for now, soft in (("on\n", "0\n"), ("stuck\n", "1\n"), ("starting\n", "1\n")):
+            self.put("radio", now)
+            state.write_text(now)
+            self.assertEqual(status()[2], soft, now)
+        # Wi-Fi comes on right after the quick answer, before the watcher's first look.
+        state.unlink()
+        self.assertEqual(status()[2], "1\n")
+        self.put("radio", "on\n")
+        state.write_text("on\n")
+        with Group([self.bin / "wifictl", "watch"], env=self.env):
+            self.wait_until(lambda: (radio / "soft").read_text() == "0\n", "the radio is on")
+
+    def guarded(self):
+        """An image whose SSH opens only from the device, with a stand-in for its helper."""
+        self.put("usr/lib/pocket-ui/gate/ssh-v1")
+        self.put("usr/lib/pocket-ui/gate/ssh-session", """
+echo "ssh $*" >>"$ROOT/events"
+[ "$FAIL" != ssh ]
+""", True)
+
+    def test_ssh_is_tidied_after_the_first_picture_and_closed_at_the_end(self):
+        self.guarded()
+        # Its wait for the picture has a limit, and the test's seconds are short.
+        self.put("bin/sleep", '[ "$1" != 1 ] || exec /bin/sleep 0.1\nexec /bin/sleep 0.01\n', True)
+        with self.session():
+            self.uis(1)
+            time.sleep(self.watched)
+            self.assertNotIn("ssh ", self.events.read_text(), "nothing before the first picture")
+            self.put("run/paperplane/menu_first_draw")
+            self.wait_until(lambda: any(line.startswith("ssh ") for line in self.log()), "the tidying")
+            # Another screen is the same session.
+            self.port.write_text("connected\n")
+            self.uis(2)
+            time.sleep(self.watched)
+            tidied = [line for line in self.log() if line.startswith("ssh ")]
+            self.assertEqual(len(tidied), 1, tidied)
+            pid = int(tidied[0].removeprefix("ssh reconcile "))
+            self.assertIn("start.sh", Path(f"/proc/{pid}/cmdline").read_text())
+        lines = self.log()
+        self.assertEqual([line for line in lines if line.startswith("ssh ")], [tidied[0], "ssh close"])
+        self.assertLess(lines.index("ssh close"), next(i for i, line in enumerate(lines) if line.startswith("unmount")))
+
+    def test_ssh_is_not_tidied_without_a_picture_however_long_it_takes(self):
+        self.guarded()
+        # A second passes at once, also in the shell that has a sleep of its own.
+        with (self.root / "lib/common.sh").open("a") as common:
+            common.write('sleep() { [ "$1" != 1 ] || echo second >>"$ROOT/seconds"; /bin/sleep 0.01; }\n')
+        for picture in ("late", "never"):
+            with self.subTest(picture=picture):
+                self.events.write_text("")
+                seconds = self.put("seconds")
+                (self.root / "run/paperplane/menu_first_draw").unlink(missing_ok=True)
+                with self.session():
+                    self.uis(1)
+                    # The watcher of the HDMI port counts too, so this is about a minute for each of them.
+                    self.wait_until(lambda: len(seconds.read_text().split()) >= 120, "two minutes")
+                    self.assertNotIn("ssh ", self.events.read_text(), "no picture yet")
+                    if picture == "late":
+                        self.put("run/paperplane/menu_first_draw")
+                        self.wait_until(lambda: "ssh reconcile" in self.events.read_text(), "the tidying")
+                calls = [line.split()[1] for line in self.log() if line.startswith("ssh ")]
+                self.assertEqual(calls, ["reconcile", "close"] if picture == "late" else ["close"])
+
+    def test_the_number_of_a_helper_that_ended_may_belong_to_another_process(self):
+        """At the end of the session nothing is sent to it. The kernel gives no test a number of its choice, so here
+        the shell takes the stranger for the owner of the old one: "given" holds both."""
+        self.guarded()
+        self.put("usr/lib/pocket-ui/gate/ssh-session", """
+[ "$1" != close ] || exit 0
+echo $$ >"$ROOT/reconcile.pid"
+until [ -e "$ROOT/end" ]; do /bin/sleep 0.01; done
+""", True)
+        self.put(self.app / "bin/brick-hw", """
+case $1 in
+    jack-get) echo 0 ;;
+    jack-watch)
+        echo $$ >"$ROOT/jack-watch.pid"
+        until [ -e "$ROOT/end" ]; do /bin/sleep 0.01; done ;;
+    *-watch) exec /bin/sleep 15 ;;
+esac
+""", True)
+        with (self.root / "lib/common.sh").open("a") as common:
+            common.write("""
+owner() { ({ read -r old new <"$ROOT/given"; } 2>/dev/null; [ "$1" != "$old" ] || set -- "$new"; echo "$1"); }
+kill() {
+    case $1 in -*) command kill "$1" "$(owner "$2")" ;; *) command kill "$(owner "$1")" ;; esac
+}
+""")
+        self.start.write_text(self.start.read_text().replace('"/proc/$1/stat"', '"/proc/$(owner "$1")/stat"'))
+        self.put("run/paperplane/menu_first_draw")
+        for name in ("reconcile", "jack-watch"):
+            with self.subTest(helper=name), Group(["/bin/sleep", "60"], env=self.env) as stranger:
+                number = self.root / f"{name}.pid"
+                number.unlink(missing_ok=True)
+                (self.root / "given").unlink(missing_ok=True)
+                (self.root / "end").unlink(missing_ok=True)
+                self.events.write_text("")
+                with self.session():
+                    self.uis(1)
+                    self.wait_until(lambda: number.exists() and number.read_text().strip(), "the helper")
+                    old = number.read_text().strip()
+                    self.put("end")
+                    self.wait_until(lambda: not Path(f"/proc/{old}").exists(), "its end")
+                    self.put("given", f"{old} {stranger.pid}\n")
+                self.assertIsNone(stranger.poll(), "a process of somebody else was ended")
+
+    def test_an_ssh_that_does_not_close_does_not_stop_the_shutdown(self):
+        self.guarded()
+        self.call("start", rc=17, FAIL="ssh")
+        self.assertIn("ssh close", self.log())
+        self.assertIn("SSH: not confirmed as ended", self.boot_log())
+        self.assertEqual(self.mounts.read_text(), "")
+
+    def test_only_an_open_image_runs_the_app_on_the_card(self):
+        dev = self.put("games/pocket-ui/dev/enable").parent
+        shutil.copytree(self.app, dev / "app")
+        self.call("start", rc=17)
+        self.assertIn(f"ui {dev}/app/bin/pocket-ui", self.log())
+        self.assertNotIn("ssh ", self.events.read_text())
+        self.events.write_text("")
+        self.guarded()
+        self.call("start", rc=17)
+        self.assertIn(f"ui {self.app}/bin/pocket-ui", self.log())
+        self.assertNotIn(str(dev), self.events.read_text())
 
     def test_pads(self):
         self.put("run/ppbt/devices", "id=d0 kind=other paired=1 connected=1 input=0 name_hex=42756473\n"
@@ -1196,6 +1739,24 @@ echo "$line" >>"$ROOT/events"
                 # What the codec comes up with after a cold start.
                 volume = self.chip(line_out="off", speaker="on", level="31")
                 self.assertEqual(volume("restore")[-1], ("on", "off", "0"))
+
+    def test_the_mark_of_a_silent_codec_is_never_out_of_date(self):
+        """It is there with the amplifier off for silence and gone before the amplifier starts, whatever was left behind."""
+        mark = self.root / "run/pocket-ui/codec-silent"
+        self.chip()
+        self.put("bin/amixer", '[ -e "$XDG_RUNTIME_DIR/codec-silent" ] && now=silent || now=\necho "$5=$6 $now" >>"$ROOT/events"\n', True)
+        for jack in ("0", "1"):
+            self.put("run/pocket-ui/headphones", jack)
+            for args, silent in ((("50",), False), (("0",), True), (("restore",), True), (("jack",), True), (("1",), False),
+                                 (("mute",), True), (("restore",), False), (("mute",), True), (("unmute",), False)):
+                with self.subTest(jack=jack, args=args):
+                    # As after a crash: the opposite of what is right.
+                    mark.unlink(missing_ok=True) if silent else mark.touch()
+                    self.events.write_text("")
+                    self.call("volume", *args)
+                    self.assertEqual(mark.exists(), silent)
+                    lines = [line for line in self.events.read_text().splitlines() if "Speaker Switch" in line or "Playback Volume" in line]
+                    self.assertTrue(lines and all(line.endswith(" silent") == silent for line in lines), lines)
 
     def test_silence_comes_before_the_clock(self):
         """A control that doesn't answer must not leave the speaker on: then Line Out goes off, and the call goes on."""
@@ -1437,11 +1998,74 @@ echo "$line" >>"$ROOT/events"
         self.assertEqual(self.events.read_text().splitlines()[-4:], ["mem", "ppwifi resume", "ppbt resume", "failed"])
 
     def test_clock(self):
-        self.put("lib/pptime", 'echo "$*" >>"$ROOT/events"; echo auto=1; echo last=ok', True)
-        self.assertEqual(self.call("timedatectl", "show"), "NTP=yes\nNTPSynchronized=yes")
+        self.put("lib/pptime", 'echo "$*" >>"$ROOT/events"; cat "$ROOT/status"', True)
+        # As pptime prints them. A failed query after a good one leaves the clock set; an answer as the device falls
+        # asleep does not set it, though pptime counts it as its last good one.
+        ok = "available=1\nauto=1\nbusy=0\nlast=result=ok at_ms=5 why=now server=a offset_ms=+9 step=1 rtc=ok ms=40\nlast_ok_ms=5\n"
+        for status, ntp, synced in (
+            (ok, "yes", "yes"),
+            (ok.replace("step=1", "step=0"), "yes", "yes"),
+            (ok.replace("step=1 rtc=ok", "step=skipped rtc=none"), "yes", "no"),
+            (ok.replace("result=ok", "result=failed"), "yes", "yes"),
+            ("available=1\nauto=1\nbusy=0\nlast=result=failed at_ms=5 why=lease\n", "yes", "no"),
+            ("available=1\nauto=0\nbusy=0\n", "no", "no"),
+            ("available=0\nauto=1\nbusy=0\n", "no", "no"),
+        ):
+            with self.subTest(status=status):
+                self.put("status", status)
+                self.assertEqual(self.call("timedatectl", "show"), f"NTP={ntp}\nNTPSynchronized={synced}")
+        self.events.write_text("")
         self.call("timedatectl", "set-ntp", "false")
         self.call("systemctl", "restart", "systemd-timesyncd")
-        self.assertEqual(self.events.read_text().splitlines(), ["status", "auto off", "sync now"])
+        self.assertEqual(self.events.read_text().splitlines(), ["auto off", "sync now"])
+
+    def test_the_chosen_zone_is_there_again_after_a_start(self):
+        """pocket-ui keeps the name on GAMES; the start makes the links it reads and TZ from it, and no stored name
+        can leave it without a zone. No clock is set and no time of a file moves."""
+        self.put(self.app / "bin/pocket-ui", '''
+echo "zone $TZ|$(readlink "$POCKETUI_HW_ROOT/etc/localtime")|$(date -d @1798761600 +%H:%M)" >>"$ROOT/events"
+''', True)
+        save = self.put("storage/roms/gba/game.srm", "save")
+        os.utime(save, (1700000000, 1700000000))
+        zones = self.app / "zoneinfo"
+        chosen = self.root / "storage/.config/pocket-ui/timezone"
+        for stored, zone, hour in ((None, "UTC", "00:00"), ("Europe/Berlin\n", "Europe/Berlin", "01:00"),
+                                   ("Asia/Kolkata\n", "Asia/Kolkata", "05:30"), ("Europe/Nowhere\n", "UTC", "00:00"),
+                                   ("../../../etc/passwd\n", "UTC", "00:00"), ("", "UTC", "00:00")):
+            with self.subTest(stored=stored):
+                if stored is not None:
+                    chosen.write_text(stored)
+                self.events.write_text("")
+                self.call("start")
+                self.assertEqual([line for line in self.events.read_text().splitlines() if line.startswith("zone ")],
+                                 [f"zone {zones}/{zone}|../usr/share/zoneinfo/{zone}|{hour}"])
+                self.assertEqual(os.readlink(Path(self.env["POCKETUI_HW_ROOT"]) / "usr/share/zoneinfo"), str(zones))
+        self.assertEqual(save.stat().st_mtime, 1700000000)
+
+    def test_only_a_short_plain_file_names_the_zone(self):
+        self.put(self.app / "bin/pocket-ui", 'echo "zone $TZ" >>"$ROOT/events"\n', True)
+        chosen = self.root / "storage/.config/pocket-ui/timezone"
+        chosen.parent.mkdir(parents=True, exist_ok=True)
+        utc = f"zone {self.app}/zoneinfo/UTC"
+        for name, make in (
+            ("an endless line", lambda: chosen.write_text("Europe/Berlin" + "x" * 1_000_000)),
+            ("more lines", lambda: chosen.write_text("Europe/Berlin\n" + "x" * 1_000_000)),
+            ("a pipe", lambda: os.mkfifo(chosen)),
+            ("a device", lambda: chosen.symlink_to("/dev/zero")),
+        ):
+            with self.subTest(name):
+                chosen.unlink(missing_ok=True)
+                make()
+                self.events.write_text("")
+                self.call("start")
+                self.assertEqual([line for line in self.events.read_text().splitlines() if line.startswith("zone ")], [utc])
+
+    def test_a_development_app_without_zone_data_uses_the_images(self):
+        dev = self.put("games/pocket-ui/dev/enable").parent
+        shutil.copytree(self.app, dev / "app", ignore=shutil.ignore_patterns("zoneinfo"))
+        self.put(dev / "app/bin/pocket-ui", 'echo "zone $TZ" >>"$ROOT/events"\n', True)
+        self.call("start")
+        self.assertIn(f"zone {self.app}/zoneinfo/UTC", self.events.read_text().splitlines())
 
     STAMP = r"at uptime [0-9]+\.[0-9]+ s, pid [0-9]+"
 
@@ -1476,6 +2100,101 @@ echo "$line" >>"$ROOT/events"
                     self.uis(1)
                 self.assertEqual(len(re.findall(rf"^\w+ {self.STAMP}$", self.boot_log(), re.M)), 3, self.boot_log())
                 self.assertNotIn("cannot open", self.boot_log())
+
+    def small_reads(self):
+        """The kernel's read size. Each pocket-fb notes what it was when it started."""
+        # The wait for the picture has a limit, and the test's seconds are short.
+        self.put("bin/sleep", '[ "$1" != 1 ] || exec /bin/sleep 0.1\nexec /bin/sleep 0.01\n', True)
+        size = self.put("sys/block/mmcblk0/queue/read_ahead_kb", "128\n")
+        path = self.app / "bin/pocket-fb"
+        first, rest = path.read_text().split("\n", 1)
+        path.write_text(f"""{first}
+import sys
+if sys.argv[1] != "--ipc-send":
+    try:
+        note = open({str(size)!r}).read()
+    except FileNotFoundError:
+        note = "none\\n"
+    open({str(self.events)!r}, "a").write("reads " + note)
+{rest}""")
+        return size
+
+    def reads(self):
+        return [line.removeprefix("reads ") for line in self.log() if line.startswith("reads ")]
+
+    def test_the_card_reads_small_pieces_until_the_first_picture(self):
+        size = self.small_reads()
+        with self.session():
+            self.uis(1)
+            time.sleep(self.watched)
+            self.assertEqual(size.read_text(), "32\n", "until the picture")
+            self.put("run/paperplane/menu_first_draw")
+            self.wait_until(lambda: size.read_text() == "128\n", "the kernel's own size")
+            # Another screen starts both programs again, but the boot is over.
+            self.port.write_text("connected\n")
+            self.uis(2)
+            self.assertEqual(size.read_text(), "128\n")
+        self.assertEqual(self.reads(), ["32", "128"])
+        self.assertEqual(size.read_text(), "128\n")
+
+    def test_small_reads_end_without_a_picture(self):
+        size = self.small_reads()
+        # BusyBox has a sleep of its own and passes by the quick one in PATH.
+        text, limits = re.subn(r"-ge 400\b", "-ge 20", self.start.read_text())
+        self.assertEqual(limits, 1)
+        self.start.write_text(text)
+        with self.session():
+            self.uis(1)
+            self.wait_until(lambda: size.read_text() == "128\n", "the limit")
+        self.assertEqual(self.reads(), ["32"])
+
+    def test_small_reads_end_with_the_session(self):
+        size = self.small_reads()
+        with self.session():
+            self.uis(1)
+            self.assertEqual(size.read_text(), "32\n")
+        self.assertEqual(size.read_text(), "128\n")
+        # The programs start once more in the same boot: they are in memory now.
+        with self.session():
+            self.uis(2)
+            self.assertEqual(size.read_text(), "128\n")
+
+    def test_small_reads_end_with_a_start_that_fails_early(self):
+        size = self.small_reads()
+        library = self.root / "lib/common.sh"
+        usual = library.read_text()
+        program, logs, roms = self.app / "bin/brick-hw", self.root / "games/pocket-ui/logs", self.root / "games/Roms"
+
+        def fails(why, rc=78, mounting="", **extra):
+            with self.subTest(why):
+                size.write_text("128\n")
+                self.events.write_text("")
+                library.write_text(usual + f"""
+mount_games() {{ echo "reads $(cat "{size}")" >>"$ROOT/events"; {mounting or '[ "$FAIL" != games ]'}; }}
+""")
+                self.call("start", rc=rc, **extra)
+                self.assertEqual(self.reads(), ["32"], "while it starts")
+                self.assertEqual(size.read_text(), "128\n")
+                if rc == 78:
+                    self.assertIn(why, (self.root / "run/paperplane/frontend_reason").read_text())
+
+        fails("Cannot mount GAMES", FAIL="games")
+        fails("asked to stop", rc=143, mounting="kill -TERM $$")
+        program.chmod(0o644)
+        fails("Missing brick-hw")
+        program.chmod(0o755)
+        self.put(logs)
+        fails("Cannot create log folder")
+        logs.unlink()
+        self.put(roms)
+        fails("Cannot create storage folders")
+
+    def test_a_kernel_without_the_read_size_starts_as_ever(self):
+        self.small_reads().unlink()
+        with self.session():
+            self.uis(1)
+        self.assertEqual(self.reads(), ["none"])
+        self.assertNotIn("read_ahead_kb", self.boot_log())
 
     def test_first_start_brightness(self):
         """A default is only for a card without a saved level: that one always wins."""

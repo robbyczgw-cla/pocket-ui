@@ -125,3 +125,16 @@ Leaves the switch inactive.	スイッチを無効にします。
 Warm slow candlelight glow while Desk charge mode is on; turns off at once with the FN switch.	デスク充電モード中、暖かくゆったりとしたキャンドル色に光ります。FN スイッチですぐに消灯できます。
 Keeps your chosen light while Desk charge mode is on; turns off at once with the FN switch.	デスク充電モード中も選んだライトを保ちます。FN スイッチですぐに消灯できます。
 Turns the lights off while Desk charge mode is on, and restores them when you wake the shelf.	デスク充電モード中はライトを消し、棚を起こすと元に戻します。
+Whoever has the password can read, change and delete everything on this Pocket. Turn it on only on a Wi-Fi you trust.	パスワードを知っている人は、この Pocket のすべてを読み取り、変更、削除できます。信頼できる Wi-Fi でだけオンにしてください。
+Show password	パスワードを表示
+Hide password	パスワードを隠す
+Port	ポート
+26 characters, no spaces. It hides itself after 60 seconds.	26 文字、スペースなし。60 秒後に自動で隠れます。
+The system is still starting. Try again in a moment.	システムがまだ起動中です。少し待ってからもう一度お試しください。
+Screenshots can't be blocked right now. Try again in a moment.	今はスクリーンショットをブロックできません。少し待ってからもう一度お試しください。
+Remote access is busy. Try again in a moment.	リモート接続は処理中です。少し待ってからもう一度お試しください。
+Remote access didn't start. It is off again.	リモート接続を開始できませんでした。オフに戻しました。
+The server has stopped, but the setting wasn't saved. Check the card, then turn it off again.	サーバーは停止しましたが、設定を保存できませんでした。カードを確認してから、もう一度オフにしてください。
+Turning it off isn't confirmed. Restart the Pocket to be sure.	オフになったことを確認できません。念のため Pocket を再起動してください。
+Couldn't read the state of remote access.	リモート接続の状態を読み取れませんでした。
+Remote access isn't available on this system.	このシステムではリモート接続を使えません。

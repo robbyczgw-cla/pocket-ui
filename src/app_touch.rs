@@ -102,6 +102,10 @@ impl App {
             && self.inspect_touch(ev.phase, (x, y), (w, h), std::time::Instant::now()) {
             return self.request_redraw();
         }
+        // A finger on Pocket Media's bar moves it (`app_media::media_touch`).
+        if matches!(place, Place::Settings { page: SettingsPage::Media, .. }) && self.media_touch(ev.phase, (x, y)) {
+            return self.request_redraw();
+        }
         // The game's manual swipes sideways by pages (`ManualView::touch`), every other page by its rows.
         let pitch = if place == Place::GameManual { pocket_ui::manual_view::ManualView::swipe_pitch(w) } else { self.hits.pitch() };
         // The 3D box turns with the finger, pixel by pixel (`touch::box_pitch`), only while the box itself is in front.

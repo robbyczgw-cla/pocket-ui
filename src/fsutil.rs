@@ -9,12 +9,27 @@
 //! * [`write_json`]: the same, and the content is kept once more as `<name>.bak`, the last good copy.
 //! * [`read_json_or_backup`]: reads the file; when it is there but unreadable (0 bytes, cut off, wrong
 //!   shape), says so on stderr and uses the `.bak` instead of quietly starting from defaults.
+//! * [`read_to_change`]: the same for whoever writes the file again: a card that gives no answer is an error, never an
+//!   empty file, and damaged files are kept beside it first.
 //! * [`reap_temp_files`]: a writer killed between its temporary file and the rename leaves the temporary file;
 //!   pocket-ui removes those of writers that are gone, a minute after its start ([`reap_temp_files_soon`]).
+//! * [`owned`]: the steps a saved moment is put away with, where another program may be busy in the same folder: nothing
+//!   is replaced or removed by name, and a file is emptied only when its content and its successor's are proven.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+
+#[cfg(unix)]
+pub mod owned;
+
+#[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+use crate::durable;
+/// Android's player has no other use for it, and writes its saves the same way.
+#[cfg(all(target_os = "android", not(feature = "handheld")))]
+#[path = "durable.rs"]
+#[allow(dead_code)]
+mod durable;
 
 /// Write to ROCKNIX's boot partition, leaving its mount mode as it was.
 pub(crate) fn with_writable_flash<T>(act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
@@ -109,6 +124,12 @@ fn copy_bytes(from: &mut File, to: &mut File) -> io::Result<u64> {
 /// `AlreadyExists`. ext4, vfat and exFAT all do this in the kernel (`RENAME_NOREPLACE`; seen on 7.2, 2026-11-01). A file system
 /// that doesn't gets a hard link, which is as safe; one with neither answers `Unsupported`, never an overwrite.
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some(e) = no_way::refuses(from, to) {
+        // What the hard link would say.
+        let link = io::Error::from_raw_os_error(libc::EPERM);
+        return Err(if e.raw_os_error() == Some(libc::EINVAL) { io::Error::new(io::ErrorKind::Unsupported, link) } else { e });
+    }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -130,6 +151,85 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Whether [`rename_no_replace`] failed because the file system has neither way: exFAT on Linux 4.9 knows no
+/// `RENAME_NOREPLACE` and no hard links. Any other trouble with the link is only that.
+fn has_neither_way(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::Unsupported && e.get_ref().and_then(|e| e.downcast_ref::<io::Error>()).is_some_and(refuses_links)
+}
+
+/// The errors of a file system that has no hard links.
+fn refuses_links(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::EPERM | libc::EOPNOTSUPP | libc::ENOSYS))
+}
+
+/// The lock every rename of ours takes that has to look first whether a name is free. Not for long: nobody plays or copies
+/// under it.
+fn folder_lock(dir: &Path) -> io::Result<FlockGuard> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let every = std::time::Duration::from_millis(10);
+    FlockGuard::poll(File::open(dir)?, every, || std::time::Instant::now() >= until)?.ok_or_else(|| io::ErrorKind::WouldBlock.into())
+}
+
+/// Looks whether `to` is free, then renames. The caller has the [`folder_lock`], which holds off pocket-ui's own programs. One
+/// that takes no such lock could still put a file there between the two calls, and lose it: only for a file system that can't
+/// do better.
+fn rename_if_free(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(to) {
+        Ok(_) => Err(io::Error::from_raw_os_error(libc::EEXIST)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
+        Err(e) => Err(e),
+    }
+}
+
+/// [`rename_no_replace`], and [`rename_if_free`] where the file system has no way to do it as one step.
+pub(crate) fn rename_no_replace_guarded(from: &Path, to: &Path) -> io::Result<()> {
+    match rename_no_replace(from, to) {
+        Err(e) if has_neither_way(&e) => {}
+        done => return done,
+    }
+    let _alone = folder_lock(parent_dir(to).unwrap_or(Path::new(".")))?;
+    rename_if_free(from, to)
+}
+
+/// Tests: a card that answers as exFAT on Linux 4.9 does.
+#[cfg(test)]
+pub(crate) mod no_way {
+    use super::*;
+
+    thread_local! {
+        static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// For as long as it lives, on this thread.
+    pub(crate) struct OldExfat;
+
+    pub(crate) fn old_exfat() -> OldExfat {
+        ON.set(true);
+        OldExfat
+    }
+
+    impl Drop for OldExfat {
+        fn drop(&mut self) {
+            ON.set(false);
+        }
+    }
+
+    /// The kernel looks at both names before the file system hears of the flag.
+    pub(crate) fn refuses(from: &Path, to: &Path) -> Option<io::Error> {
+        let errno = match (fs::symlink_metadata(from), fs::symlink_metadata(to)) {
+            _ if !ON.get() => return None,
+            (Err(e), _) => return Some(e),
+            (_, Ok(_)) => libc::EEXIST,
+            _ => libc::EINVAL,
+        };
+        Some(io::Error::from_raw_os_error(errno))
+    }
+
+    pub(crate) fn no_links() -> io::Result<()> {
+        if ON.get() { Err(io::Error::from_raw_os_error(libc::EPERM)) } else { Ok(()) }
+    }
+}
+
 /// A game file with nothing in it (0 bytes): a copy that never finished, or a placeholder. No emulator can start it, and
 /// no picture belongs to it (new-user test 2026-10-30: an empty Tetris got a cover and a box like a healthy game).
 pub fn is_empty_file(path: &Path) -> bool {
@@ -144,7 +244,7 @@ pub fn is_empty_file(path: &Path) -> bool {
 }
 
 /// `path` with `suffix` appended to the file name (`favorites.json` -> `favorites.json.bak`).
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
     name.push(suffix);
     path.with_file_name(name)
@@ -162,18 +262,897 @@ fn parent_dir(path: &Path) -> Option<&Path> {
 /// Replaces `path` with `bytes` in one step: the file is the old content or the new one, never a mix or
 /// empty. Creates the directory if needed.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_via_temp(path, bytes, true, false)
+    write_via_temp(path, bytes, Some(sync_dir_any), false)
+}
+
+/// [`write_atomic`] for a note that has to be on the card before the next step: a folder that the card can't sync for real (EIO)
+/// is an error, and the file may be the old one after a power cut. The kernel reports such an error once, so the sync that asks
+/// is the first one after the rename.
+pub fn write_atomic_checked(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_via_temp(path, bytes, Some(sync_dir_checked), false)
+}
+
+/// Makes `dir` and every folder missing above it, each one's name synced as [`sync_dir_checked`] does.
+pub fn create_dir_all_checked(dir: &Path) -> io::Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    if let Some(up) = parent_dir(dir) {
+        create_dir_all_checked(up)?;
+    }
+    match fs::create_dir(dir) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists || !dir.is_dir() => return Err(e),
+        _ => {}
+    }
+    parent_dir(dir).map_or(Ok(()), sync_dir_checked)
 }
 
 /// Worker-only bulk output. Brick shares the updater's pacing and idle I/O policy.
 pub fn write_atomic_bulk(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_via_temp(path, bytes, true, true)
+    write_via_temp(path, bytes, Some(sync_dir_any), true)
 }
 
 /// [`write_atomic`] without the `fsync`s, for files that may be lost in a power cut but must never be half written
 /// or written through a link (a state's preview picture): nothing waits for the card.
 pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_via_temp(path, bytes, false, false)
+    write_via_temp(path, bytes, None, false)
+}
+
+// ---- A save that somebody else may replace meanwhile ----------------------------------------------------------------
+
+/// What lay at a save's path when it was last known to be this session's, read or written and confirmed: what its next
+/// write replaces ([`publish_save`]), and nothing else.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Basis {
+    /// No file. The first write finds the place empty, or it isn't this session's.
+    #[default]
+    Absent,
+    Bytes(Vec<u8>),
+}
+
+/// The cause of [`publish_save`]'s error when another save lies at the path than the one it was to replace. That one stays.
+#[derive(Debug)]
+pub struct SaveConflict {
+    /// The bytes that were to be written, whole and synced, beside it.
+    pub kept: PathBuf,
+}
+
+impl std::fmt::Display for SaveConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "another save lies there and stays; this one is in {}", self.kept.display())
+    }
+}
+
+impl std::error::Error for SaveConflict {}
+
+/// The [`SaveConflict`] behind `e`, if it is one.
+pub fn save_conflict(e: &io::Error) -> Option<&SaveConflict> {
+    e.get_ref()?.downcast_ref()
+}
+
+/// The two names a write of a save has on the way (`publish_save`), both beside it and hidden: what goes in and what came
+/// out. Each says what it follows from, so the next start finishes or takes back a write that was cut off
+/// ([`settle_save`]) by looking at the files alone.
+struct OnTheWay {
+    next: PathBuf,
+    prev: PathBuf,
+}
+
+/// The start of both names for the save at `path`, short enough for any file system.
+pub(crate) fn way_prefix(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if name.len() <= 180 { format!(".{name}.save-") } else { format!(".{}.save-", &sha256_hex(name.as_bytes())[..32]) }
+}
+
+fn short_hash(bytes: &[u8]) -> String {
+    sha256_hex(bytes)[..16].to_string()
+}
+
+impl OnTheWay {
+    fn new(path: &Path, basis: &Basis, bytes: &[u8]) -> OnTheWay {
+        let old = match basis {
+            Basis::Absent => "none".to_string(),
+            Basis::Bytes(b) => short_hash(b),
+        };
+        let named = |what: &str| path.with_file_name(format!("{}{what}-{old}-{}", way_prefix(path), short_hash(bytes)));
+        OnTheWay { next: named("next"), prev: named("prev") }
+    }
+}
+
+/// Whether `there` is what a session wrote or found: `basis`, or `tried`, a write that failed, whole or cut short.
+pub fn follows(there: &[u8], basis: &Basis, tried: Option<&[u8]>) -> bool {
+    wrote(there, basis, tried) || tried.is_some_and(|t| cut_short(there, t)) || matches!(basis, Basis::Bytes(b) if cut_short(there, b))
+}
+
+/// [`follows`], whole: the same bytes to the last one and no other length.
+fn wrote(there: &[u8], basis: &Basis, tried: Option<&[u8]>) -> bool {
+    tried == Some(there) || matches!(basis, Basis::Bytes(b) if there == b.as_slice())
+}
+
+/// Bytes of ours that the card kept only the start of.
+fn cut_short(there: &[u8], ours: &[u8]) -> bool {
+    there.len() < ours.len() && ours.starts_with(there)
+}
+
+/// Words for the log alone, so nothing translates them.
+pub const fn log_line(words: &'static str) -> &'static str {
+    words
+}
+
+/// A step of a save's write (`crash_point`).
+fn save_step(_path: &Path, step: &str) {
+    crash_point(step);
+    #[cfg(test)]
+    {
+        let look = ON_SAVE_STEP.lock().unwrap().iter().find(|(p, _)| p == _path).map(|(_, f)| f.clone());
+        if let Some(f) = look {
+            f(step);
+        }
+    }
+}
+
+#[cfg(test)]
+type SaveStep = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+#[cfg(test)]
+static ON_SAVE_STEP: std::sync::Mutex<Vec<(PathBuf, SaveStep)>> = std::sync::Mutex::new(Vec::new());
+
+/// Tests: `f` runs at every step of a write of the save at `path`, on whatever thread it is.
+#[cfg(test)]
+pub(crate) fn on_save_step(path: &Path, f: impl Fn(&str) + Send + Sync + 'static) {
+    let mut on = ON_SAVE_STEP.lock().unwrap();
+    on.retain(|(p, _)| p != path);
+    on.push((path.to_path_buf(), std::sync::Arc::new(f)));
+}
+
+/// Writes a save over `basis`, the one it follows from. `tried`: an earlier try that failed after it may have come to lie
+/// there. What is at `path` is never replaced on a guess: it goes to a name of its own first, and only when those very bytes
+/// are the ones this write follows from does the new save take the place, which has to be empty for it. Anything else goes
+/// back, stays as it is, and this write ends in a copy beside it ([`SaveConflict`]).
+///
+/// Whole and synced before anything moves; a write that is cut off in between is finished or taken back by [`settle_save`].
+/// The caller is the only writer of `path` here. Where the file system can't give a name without replacing, the new save goes
+/// straight over the one it follows from ([`replace_looked_at`]).
+pub fn publish_save(path: &Path, bytes: &[u8], basis: &Basis, tried: Option<&[u8]>) -> io::Result<()> {
+    publish_beside(path, path, bytes, basis, tried)
+}
+
+/// [`publish_save`] for the copy `kept` beside the save at `path`, which held `last` when this session wrote it. Whatever took
+/// its place since stays as well, and this session's goes on in the next free name beside the save.
+pub fn publish_kept(path: &Path, kept: &Path, bytes: &[u8], last: &[u8], tried: Option<&[u8]>) -> io::Result<()> {
+    publish_beside(kept, path, bytes, &Basis::Bytes(last.to_vec()), tried)
+}
+
+/// Writes `path`. A copy of what can't go there gets a name beside the save `save`.
+fn publish_beside(path: &Path, save: &Path, bytes: &[u8], basis: &Basis, tried: Option<&[u8]>) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some(errno) = FAIL_UNDER.lock().unwrap().iter().find(|(d, _)| path.starts_with(d)).map(|(_, e)| *e) {
+        return Err(io::Error::from_raw_os_error(errno));
+    }
+    #[cfg(test)]
+    if full_by_now(path) {
+        return Err(io::Error::from_raw_os_error(libc::ENOSPC));
+    }
+    let dir = parent_dir(path).ok_or(io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(dir)?;
+    let way = OnTheWay::new(path, basis, bytes);
+    if fs::symlink_metadata(&way.next).is_ok() || fs::symlink_metadata(&way.prev).is_ok() {
+        settle_save(path)?;
+    }
+    write_new(&way.next, bytes)?;
+    let give_up = |e: io::Error| {
+        let _ = fs::remove_file(&way.next);
+        Err(e)
+    };
+    if let Err(e) = verify_on_card(&way.next, bytes).and_then(|()| sync_dir_checked(dir)) {
+        return give_up(e);
+    }
+    save_step(path, "save-written-beside");
+    // The start of the session's own bytes is a save that the card cut short. In a copy's place it may as well be a shorter file
+    // that somebody put there: only the very bytes, to the end, are the session's.
+    let ours = |there: &[u8]| there == bytes || if path == save { follows(there, basis, tried) } else { wrote(there, basis, tried) };
+    let aside = match rename_no_replace(path, &way.prev) {
+        Ok(()) => true,
+        // Nothing to replace. Whoever took it away left nothing that could get lost.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) if has_neither_way(&e) => return replace_looked_at(path, save, bytes, &way.next, &ours),
+        Err(e) => return give_up(e),
+    };
+    if aside {
+        save_step(path, "save-set-aside");
+        let there = fs::read(&way.prev);
+        if !there.as_ref().is_ok_and(|b| ours(b)) {
+            // It goes back. Should yet another one lie there by now, that one stays and this one beside it.
+            put_back(&way.prev, path, save)?;
+            sync_dir(dir);
+            return match there {
+                Ok(_) => Err(conflict_copy(save, &way.next)?),
+                Err(e) => give_up(e),
+            };
+        }
+    }
+    save_step(path, "save-checked");
+    if let Err(e) = rename_no_replace(&way.next, path) {
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            let conflict = conflict_copy(save, &way.next)?;
+            // Older than both.
+            let _ = fs::remove_file(&way.prev);
+            return Err(conflict);
+        }
+        if !aside && has_neither_way(&e) {
+            return replace_looked_at(path, save, bytes, &way.next, &ours);
+        }
+        if aside {
+            put_back(&way.prev, path, save)?;
+        }
+        return give_up(e);
+    }
+    save_step(path, "save-put-in-place");
+    sync_dir_checked(dir)?;
+    save_step(path, "save-synced");
+    if aside {
+        let _ = fs::remove_file(&way.prev);
+    }
+    Ok(())
+}
+
+/// The end of [`publish_beside`] on a file system that can neither rename without replacing nor link (exFAT on Linux 4.9).
+/// `next` holds `bytes`, whole and synced. Under the folder's lock what lies at `path` is read, and `next` is renamed over it if
+/// that is the session's own or nothing: the save is never missing or empty in between.
+///
+/// A power cut in that rename can leave a FAT or exFAT card with neither name. So what goes is on the card once more until the
+/// new one is confirmed, and [`settle_save`] puts it back.
+fn replace_looked_at(path: &Path, save: &Path, bytes: &[u8], next: &Path, ours: &dyn Fn(&[u8]) -> bool) -> io::Result<()> {
+    use durable::Change;
+    let name = |p: &Path| p.file_name().and_then(|n| n.to_str()).map(str::to_string).ok_or(io::ErrorKind::InvalidInput);
+    let folder = parent_dir(path).ok_or(io::ErrorKind::InvalidInput)?;
+    let dir = dirfd::DirFd::open_root_allow_mount(folder)?;
+    let read = || match fs::read(path) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    };
+    let alone = folder_lock(folder)?;
+    let (mut copy, mut next, mut renamed) = (None, next.to_path_buf(), false);
+    // Ok(false): somebody else's save lies there. Any error before the rename leaves all as it was.
+    let ready = (|| {
+        let there = read()?;
+        if there.as_deref().is_some_and(|b| !ours(b)) {
+            return Ok(false);
+        }
+        let _ = durable::sync_file(&File::open(&next)?, Change::Grew)?;
+        if let Some(old) = &there {
+            // The names say what really lies there: also a write that failed before and got through all the same.
+            let named = |what: &str| path.with_file_name(format!("{}{what}-{}-{}", way_prefix(path), short_hash(old), short_hash(bytes)));
+            if next != named("next") {
+                durable::rename(&dir, &name(&next)?, &name(&named("next"))?)?;
+                next = named("next");
+            }
+            let at = name(&named("copy"))?;
+            // One that an earlier try left may be half written.
+            match durable::remove(&dir, &at) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => copy = Some(at.clone()),
+            }
+            let _ = durable::create_new(&dir, &at, old)?;
+        }
+        let _ = durable::sync_dir(&dir, Change::Grew)?;
+        save_step(path, "save-copied");
+        // The copy took its time.
+        if read()? != there {
+            return Ok(false);
+        }
+        renamed = true;
+        durable::rename(&dir, &name(&next)?, &name(path)?)?;
+        Ok(true)
+    })();
+    let drop_copy = || copy.as_ref().is_some_and(|c| durable::remove(&dir, c).is_ok());
+    match ready {
+        Ok(true) => {}
+        Ok(false) => {
+            drop_copy();
+            drop(alone);
+            return Err(conflict_copy(save, &next)?);
+        }
+        Err(e) => {
+            // After an error of the rename itself nobody knows what the card has: the copy stays for the next start.
+            if !renamed {
+                drop_copy();
+            }
+            let _ = name(&next).map(|n| durable::remove(&dir, &n));
+            return Err(e);
+        }
+    }
+    save_step(path, "save-put-in-place");
+    // The file first: on FAT its new entry says 0 bytes until then.
+    let _ = durable::sync_file(&File::open(path)?, Change::Grew)?;
+    let _ = durable::sync_dir(&dir, Change::Grew)?;
+    verify_on_card(path, bytes)?;
+    save_step(path, "save-synced");
+    if drop_copy() {
+        // It may come back after a power cut, and goes again then.
+        let _ = durable::sync_dir(&dir, Change::Same);
+    }
+    Ok(())
+}
+
+/// A new file, whole and synced, or none.
+fn write_new(at: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = fs::OpenOptions::new().write(true).create_new(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(at)?;
+    crash_point("save-begun");
+    let done = f.write_all(bytes).and_then(|()| f.sync_all());
+    drop(f);
+    done.inspect_err(|_| {
+        let _ = fs::remove_file(at);
+    })
+}
+
+/// What was set aside goes back to `path`, or, when something else lies there by now, beside the save `save`.
+fn put_back(aside: &Path, path: &Path, save: &Path) -> io::Result<()> {
+    match rename_no_replace_guarded(aside, path) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => conflict_copy(save, aside).map(drop),
+        other => other,
+    }
+}
+
+/// `from` stays, under a name of its own beside the save at `path`: `<name>.conflict`, then `.conflict-2` and so on. The error
+/// says where; an error of this means that it is still at `from`.
+fn conflict_copy(path: &Path, from: &Path) -> io::Result<io::Error> {
+    for kept in conflict_names(path) {
+        match rename_no_replace_guarded(from, &kept) {
+            Ok(()) => {
+                if let Some(dir) = parent_dir(path) {
+                    sync_dir_checked(dir)?;
+                }
+                return Ok(io::Error::other(SaveConflict { kept }));
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+/// The names a copy beside the save at `path` can have.
+fn conflict_names(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    (1..1000).map(move |n| with_suffix(path, &if n == 1 { ".conflict".to_string() } else { format!(".conflict-{n}") }))
+}
+
+/// The name of the save that the copy called `name` lies beside (`Game.srm` for `Game.srm.conflict-2`).
+pub fn conflict_of(name: &str) -> Option<&str> {
+    let (save, end) = name.rsplit_once('.').filter(|(save, _)| !save.is_empty())?;
+    let end = end.to_ascii_lowercase();
+    let number = end.strip_prefix("conflict")?;
+    (number.is_empty() || number.strip_prefix('-').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))).then_some(save)
+}
+
+/// The mark beside the save at `path` that another save than the session's lies there. An empty file: a full card, which has no
+/// room for a copy, still takes the name.
+fn theirs_mark(path: &Path) -> PathBuf {
+    path.with_file_name(format!("{}theirs", way_prefix(path)))
+}
+
+/// Notes that what lies at `path` is somebody else's save and not an older one of the session that couldn't write its own, or
+/// takes that back. The next start asks ([`is_theirs`]) before a moment may win over the save.
+pub fn mark_theirs(path: &Path, theirs: bool) {
+    let mark = theirs_mark(path);
+    let done = if theirs { File::create(&mark).map(drop) } else { fs::remove_file(&mark) };
+    match done {
+        Ok(()) => {
+            if let Some(dir) = parent_dir(path) {
+                sync_dir(dir);
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!("{}: {e}", mark.display()),
+    }
+}
+
+/// Whether a session left the save at `path` as somebody else's ([`mark_theirs`]).
+pub fn is_theirs(path: &Path) -> bool {
+    theirs_mark(path).symlink_metadata().is_ok()
+}
+
+/// What became of a file that was to take a save's place ([`swap_save`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Swapped {
+    Done,
+    /// Another save than the expected one lies there, and stays.
+    Stays,
+}
+
+/// `made`, whole and synced in the folder of `path`, takes the place of the save there whose SHA-256 is `old` (None: there was
+/// none). As [`publish_save`], for a file that is there already and may be large: what lies at `path` is moved out of the way
+/// first and looked at there, so one that arrives at any moment is never replaced. `new`: the SHA-256 of `made`, which is gone
+/// afterwards. A cut in between is finished by [`settle_save`].
+pub fn swap_save(path: &Path, made: &Path, old: Option<&str>, new: &str) -> io::Result<Swapped> {
+    let dir = parent_dir(path).ok_or(io::ErrorKind::InvalidInput)?;
+    let short = |sha: &str| sha.get(..16).map(str::to_ascii_lowercase).ok_or(io::ErrorKind::InvalidInput);
+    let (was, comes) = (old.map_or_else(|| Ok("none".into()), short)?, short(new)?);
+    let named = |what: &str| path.with_file_name(format!("{}{what}-{was}-{comes}", way_prefix(path)));
+    let (next, prev) = (named("next"), named("prev"));
+    if fs::symlink_metadata(&next).is_ok() || fs::symlink_metadata(&prev).is_ok() {
+        settle_save(path)?;
+    }
+    let give_up = |e: io::Error| {
+        let _ = fs::remove_file(&next);
+        Err(e)
+    };
+    rename_no_replace(made, &next)?;
+    if let Err(e) = sync_dir_checked(dir) {
+        return give_up(e);
+    }
+    save_step(path, "save-written-beside");
+    let aside = match rename_no_replace(path, &prev) {
+        Ok(()) => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return give_up(e),
+    };
+    if aside {
+        save_step(path, "save-set-aside");
+        let there = crate::signed_data::sha256_file(&prev);
+        if !there.as_ref().is_ok_and(|sha| old.is_some_and(|o| o.eq_ignore_ascii_case(sha))) {
+            put_back(&prev, path, path)?;
+            let _ = fs::remove_file(&next);
+            sync_dir_checked(dir)?;
+            return there.map(|_| Swapped::Stays);
+        }
+    }
+    save_step(path, "save-checked");
+    if let Err(e) = rename_no_replace(&next, path) {
+        if e.kind() != io::ErrorKind::AlreadyExists {
+            if aside {
+                put_back(&prev, path, path)?;
+            }
+            return give_up(e);
+        }
+        // Older than the one that came, and the caller has a copy of it.
+        let _ = fs::remove_file(&next);
+        let _ = fs::remove_file(&prev);
+        sync_dir_checked(dir)?;
+        return Ok(Swapped::Stays);
+    }
+    save_step(path, "save-put-in-place");
+    sync_dir_checked(dir)?;
+    save_step(path, "save-synced");
+    if aside {
+        let _ = fs::remove_file(&prev);
+    }
+    Ok(Swapped::Done)
+}
+
+/// Whether one of the copies beside the save at `path` starts with `memory`: a session's save that found somebody else's in
+/// its place. (A file may hold more than the core's memory, never less.)
+pub fn kept_beside(path: &Path, memory: &[u8]) -> bool {
+    conflict_names(path).any(|kept| fs::read(kept).is_ok_and(|there| there.starts_with(memory)))
+}
+
+/// Before the save at `path` is read: a write of it that was cut off ([`publish_save`]) is finished when both its sides are
+/// whole, else taken back. Whatever isn't clearly this write's own stays, at its place or beside it. An error: what lies there
+/// can't be told, and nobody may read or write the save now.
+///
+/// The copies beside it ([`SaveConflict`]) are written the same way and settled with it.
+pub fn settle_save(path: &Path) -> io::Result<()> {
+    let Some(dir) = parent_dir(path) else { return Ok(()) };
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let mut open: Vec<(PathBuf, Vec<OpenWrite>)> = Vec::new();
+    let mut copies: Vec<(PathBuf, String, PathBuf)> = Vec::new();
+    for entry in entries {
+        let name = entry?.file_name();
+        let Some((prefix, rest)) = name.to_str().filter(|n| n.starts_with('.')).and_then(|n| n.rfind(".save-").map(|at| n.split_at(at + ".save-".len()))) else { continue };
+        let [what @ ("next" | "prev" | "copy"), old, new] = rest.split('-').collect::<Vec<_>>()[..] else { continue };
+        let Some(of) = std::iter::once(path.to_path_buf()).chain(conflict_names(path)).find(|p| way_prefix(p) == prefix) else { continue };
+        if what == "copy" {
+            copies.push((of, old.to_string(), dir.join(&name)));
+            continue;
+        }
+        let write = (what == "prev", old.into(), new.into(), dir.join(&name));
+        match open.iter_mut().find(|(p, _)| *p == of) {
+            Some((_, found)) => found.push(write),
+            None => open.push((of, vec![write])),
+        }
+    }
+    for (of, old, copy) in &copies {
+        settle_copy(dir, of, old, copy)?;
+    }
+    // The save first: what can't go back there gets a copy's name.
+    open.sort_by_key(|(of, _)| of != path);
+    for (of, found) in open {
+        settle_one(dir, &of, path, found)?;
+    }
+    Ok(())
+}
+
+/// What [`replace_looked_at`] kept of the save at `path` until the new one was confirmed. It is only needed where the power cut
+/// took the save itself, or left an entry of 0 bytes.
+fn settle_copy(dir: &Path, path: &Path, old: &str, copy: &Path) -> io::Result<()> {
+    let empty = match fs::symlink_metadata(path) {
+        Ok(m) => Some(m.is_file() && m.len() == 0),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    // Half a copy: nothing was replaced for it yet.
+    if empty == Some(false) || short_hash(&fs::read(copy)?) != old {
+        fs::remove_file(copy)?;
+        return sync_dir_checked(dir);
+    }
+    if empty == Some(true) {
+        fs::remove_file(path)?;
+    }
+    rename_no_replace_guarded(copy, path)?;
+    sync_dir_checked(dir)
+}
+
+/// A file of [`OnTheWay`]: whether it is what came out, the two hashes in its name, and where it is.
+type OpenWrite = (bool, String, String, PathBuf);
+
+/// [`settle_save`] for one file `path` that is the save `save` or a copy beside it.
+fn settle_one(dir: &Path, path: &Path, save: &Path, mut found: Vec<OpenWrite>) -> io::Result<()> {
+    // What was set aside first: its place may be empty.
+    found.sort_by_key(|f| (!f.0, f.3.clone()));
+    let read = |p: &Path| match fs::read(p) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    };
+    for (_, old, new, aside) in found.iter().filter(|f| f.0) {
+        let Some(bytes) = read(aside)? else { continue };
+        let followed = short_hash(&bytes) == *old;
+        match read(path)? {
+            None => {
+                let next = found.iter().find(|f| !f.0 && f.1 == *old && f.2 == *new).map(|f| &f.3);
+                let whole = match next {
+                    Some(n) => read(n)?.is_some_and(|b| short_hash(&b) == *new),
+                    None => false,
+                };
+                match next.filter(|_| followed && whole) {
+                    Some(next) => {
+                        rename_no_replace_guarded(next, path)?;
+                        sync_dir_checked(dir)?;
+                        fs::remove_file(aside)?;
+                    }
+                    None => put_back(aside, path, save)?,
+                }
+            }
+            Some(there) if there == bytes => fs::remove_file(aside)?,
+            // The write came through, or somebody's save arrived after it: what it followed from is older than either.
+            Some(_) if followed => fs::remove_file(aside)?,
+            Some(_) => drop(conflict_copy(save, aside)?),
+        }
+    }
+    for (_, old, new, next) in found.iter().filter(|f| !f.0) {
+        let Some(bytes) = read(next)? else { continue };
+        let there = read(path)?;
+        let at = there.as_deref().map_or_else(|| "none".to_string(), short_hash);
+        if short_hash(&bytes) != *new || at == *new || (at == *old && there.is_some()) {
+            // Half written, there already, or nothing was moved for it yet: as if it had never begun.
+            fs::remove_file(next)?;
+        } else if there.is_none() {
+            rename_no_replace_guarded(next, path)?;
+        } else {
+            drop(conflict_copy(save, next)?);
+        }
+    }
+    sync_dir_checked(dir)
+}
+
+#[cfg(test)]
+mod publish_save_tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    const A: &[u8] = b"SAVE-A--";
+    const B: &[u8] = b"SAVE-B--";
+    /// Somebody else's, as long as ours.
+    const C: &[u8] = b"OTHERS--";
+    const D: &[u8] = b"ANOTHER-";
+
+    fn known(b: &[u8]) -> Basis {
+        Basis::Bytes(b.to_vec())
+    }
+
+    /// Everything in the folder of `path` and what is in it.
+    fn all(path: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut found: Vec<_> = fs::read_dir(path.parent().unwrap()).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), fs::read(e.path()).unwrap())).collect();
+        found.sort();
+        found
+    }
+
+    fn files(of: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> {
+        of.iter().map(|(n, b)| (n.to_string(), b.to_vec())).collect()
+    }
+
+    #[test]
+    fn a_save_replaces_only_the_one_it_follows_from() {
+        for (basis, there, tried, after) in [
+            (Basis::Absent, None, None, vec![("Game.srm", B)]),
+            (known(A), Some(A), None, vec![("Game.srm", B)]),
+            // Somebody removed it: nothing gets lost.
+            (known(A), None, None, vec![("Game.srm", B)]),
+            // The card kept only the start of ours.
+            (known(A), Some(&A[..3]), None, vec![("Game.srm", B)]),
+            // An earlier try reached the card after all.
+            (known(A), Some(D), Some(D), vec![("Game.srm", B)]),
+            (Basis::Absent, Some(C), None, vec![("Game.srm", C), ("Game.srm.conflict", B)]),
+            (known(A), Some(C), None, vec![("Game.srm", C), ("Game.srm.conflict", B)]),
+            (known(A), Some(C), Some(D), vec![("Game.srm", C), ("Game.srm.conflict", B)]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("Game.srm");
+            if let Some(b) = there {
+                fs::write(&path, b).unwrap();
+            }
+            let done = publish_save(&path, B, &basis, tried);
+            let case = format!("{basis:?} {there:?} {tried:?}");
+            assert_eq!(all(&path), files(&after), "{case}");
+            match done {
+                Ok(()) => assert_eq!(after.len(), 1, "{case}"),
+                Err(e) => assert_eq!(save_conflict(&e).map(|c| c.kept.clone()), Some(dir.path().join("Game.srm.conflict")), "{case}: {e}"),
+            }
+        }
+    }
+
+    /// A shorter file in the place of a copy, though it starts as the session's does (an empty one too): it stays, and the
+    /// session's goes on beside it. The same bytes to the end are the session's own.
+    #[test]
+    fn a_shorter_file_in_a_copys_place_is_not_the_sessions() {
+        for (there, last, tried, own) in [
+            (&A[..3], A, None, false),
+            (&A[..0], A, None, false),
+            (&D[..5], A, Some(D), false),
+            (A, A, None, true),
+            (D, A, Some(D), true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (path, kept) = (dir.path().join("Game.srm"), dir.path().join("Game.srm.conflict"));
+            fs::write(&path, C).unwrap();
+            fs::write(&kept, there).unwrap();
+            let done = publish_kept(&path, &kept, B, last, tried);
+            let case = format!("{there:?} {tried:?}: {done:?}");
+            if own {
+                done.unwrap();
+                assert_eq!(all(&path), files(&[("Game.srm", C), ("Game.srm.conflict", B)]), "{case}");
+            } else {
+                assert!(save_conflict(&done.unwrap_err()).is_some(), "{case}");
+                assert_eq!(all(&path), files(&[("Game.srm", C), ("Game.srm.conflict", there), ("Game.srm.conflict-2", B)]), "{case}");
+            }
+        }
+    }
+
+    /// Same size, same time, same inode: only the bytes say whose it is.
+    #[test]
+    fn a_foreign_save_with_the_same_look_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Game.srm");
+        fs::write(&path, A).unwrap();
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        let mut f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.write_all(C).unwrap();
+        f.set_modified(time).unwrap();
+        drop(f);
+        assert!(save_conflict(&publish_save(&path, B, &known(A), None).unwrap_err()).is_some());
+        assert_eq!(all(&path), files(&[("Game.srm", C), ("Game.srm.conflict", B)]));
+    }
+
+    #[test]
+    fn a_save_that_arrives_in_the_middle_stays() {
+        for (there, step, after) in [
+            (A, "save-set-aside", vec![("Game.srm", D), ("Game.srm.conflict", B)]),
+            (A, "save-checked", vec![("Game.srm", D), ("Game.srm.conflict", B)]),
+            (C, "save-written-beside", vec![("Game.srm", D), ("Game.srm.conflict", B)]),
+            (C, "save-set-aside", vec![("Game.srm", D), ("Game.srm.conflict", C), ("Game.srm.conflict-2", B)]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("Game.srm");
+            fs::write(&path, there).unwrap();
+            let at = path.clone();
+            on_save_step(&path, move |s| {
+                if s == step {
+                    fs::write(&at, D).unwrap();
+                }
+            });
+            let e = publish_save(&path, B, &known(A), None).unwrap_err();
+            assert!(save_conflict(&e).is_some(), "{step}: {e}");
+            assert_eq!(all(&path), files(&after), "{step}");
+        }
+    }
+
+    #[test]
+    fn a_failed_sync_is_no_success_and_the_next_write_knows_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Game.srm");
+        fs::write(&path, A).unwrap();
+        on_save_step(&path, |s| dir_syncs_fail(s == "save-put-in-place"));
+        assert_eq!(publish_save(&path, B, &known(A), None).unwrap_err().raw_os_error(), Some(libc::EIO));
+        dir_syncs_fail(false);
+        assert_eq!(fs::read(&path).unwrap(), B);
+        on_save_step(&path, |_| ());
+        publish_save(&path, D, &known(A), Some(B)).unwrap();
+        settle_save(&path).unwrap();
+        assert_eq!(all(&path), files(&[("Game.srm", D)]));
+    }
+
+    const CUT_OFF: &str = "POCKETUI_TEST_SAVE_CUT_OFF";
+
+    /// The process ends at any step of a write; the next start finds the save from before or the new one, whole, and somebody
+    /// else's untouched. The one after it finds the same.
+    #[test]
+    fn a_write_that_is_cut_off_is_finished_or_taken_back() {
+        const OLD_EXFAT: &str = "POCKETUI_TEST_SAVE_OLD_EXFAT";
+        if let Some(dir) = std::env::var_os(CUT_OFF) {
+            let _card = std::env::var_os(OLD_EXFAT).map(|_| no_way::old_exfat());
+            let _ = publish_save(&PathBuf::from(dir).join("Game.srm"), B, &known(A), None);
+            return;
+        }
+        for (there, old_exfat) in [(A, false), (C, false), (A, true), (C, true)] {
+            let _card = old_exfat.then(no_way::old_exfat);
+            let (mut steps, mut old, mut new) = (0, 0, 0);
+            for at in 1.. {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("Game.srm");
+                fs::write(&path, there).unwrap();
+                let end = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "fsutil::publish_save_tests::a_write_that_is_cut_off_is_finished_or_taken_back"])
+                    .env(CUT_OFF, dir.path())
+                    .env("POCKETUI_TEST_KILL_AT", at.to_string())
+                    .envs(old_exfat.then_some((OLD_EXFAT, "1")))
+                    .output()
+                    .unwrap()
+                    .status;
+                if end.success() {
+                    break;
+                }
+                assert_eq!(end.signal(), Some(libc::SIGKILL));
+                steps += 1;
+                settle_save(&path).unwrap();
+                let found = all(&path);
+                assert!(found.iter().all(|(n, _)| !n.starts_with('.')), "step {at}: {found:?}");
+                let now = fs::read(&path).unwrap();
+                if there == C {
+                    assert_eq!(now, C, "step {at}: {found:?}");
+                } else {
+                    assert_eq!(found.len(), 1, "step {at}: {found:?}");
+                    assert!(now == A || now == B, "step {at}: {found:?}");
+                    if now == A { old += 1 } else { new += 1 }
+                }
+                settle_save(&path).unwrap();
+                assert_eq!(all(&path), found, "step {at}");
+                publish_save(&path, D, &known(&now), None).unwrap();
+                assert_eq!(fs::read(&path).unwrap(), D);
+            }
+            // Where nothing is moved out of the way there is one step less that somebody else's save goes through.
+            assert!(if there == C { steps >= if old_exfat { 2 } else { 3 } } else { steps >= 4 && old > 0 && new > 0 }, "{steps} steps, {old} old, {new} new");
+        }
+    }
+
+    /// exFAT on Linux 4.9, which can neither rename without replacing nor link: the first save, a later one, one over a write
+    /// that failed and got through, and somebody else's in the place, there before or since.
+    #[test]
+    fn a_card_that_can_neither_rename_without_replacing_nor_link_takes_saves() {
+        let _card = no_way::old_exfat();
+        for (basis, there, tried, arrives, after) in [
+            (Basis::Absent, None, None, None, vec![("Game.srm", B)]),
+            (known(A), None, None, None, vec![("Game.srm", B)]),
+            (known(A), Some(A), None, None, vec![("Game.srm", B)]),
+            (known(A), Some(D), Some(D), None, vec![("Game.srm", B)]),
+            (Basis::Absent, Some(C), None, None, vec![("Game.srm", C), ("Game.srm.conflict", B)]),
+            (known(A), Some(C), None, None, vec![("Game.srm", C), ("Game.srm.conflict", B)]),
+            (known(A), Some(A), None, Some("save-written-beside"), vec![("Game.srm", C), ("Game.srm.conflict", B)]),
+            (known(A), Some(A), None, Some("save-copied"), vec![("Game.srm", C), ("Game.srm.conflict", B)]),
+            (Basis::Absent, None, None, Some("save-checked"), vec![("Game.srm", C), ("Game.srm.conflict", B)]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("Game.srm");
+            if let Some(b) = there {
+                fs::write(&path, b).unwrap();
+            }
+            assert_eq!(rename_no_replace(&dir.path().join("none"), &dir.path().join("to")).unwrap_err().kind(), io::ErrorKind::NotFound);
+            let at = path.clone();
+            on_save_step(&path, move |s| {
+                if Some(s) == arrives {
+                    fs::write(&at, C).unwrap();
+                } else {
+                    // Whatever lay there is never missing and never empty on the way.
+                    assert!(there.is_none() || fs::read(&at).is_ok_and(|b| !b.is_empty()), "{s}");
+                }
+            });
+            let done = publish_save(&path, B, &basis, tried);
+            let case = format!("{basis:?} {there:?} {tried:?} {arrives:?}: {done:?}");
+            assert_eq!(all(&path), files(&after), "{case}");
+            assert_eq!(done.is_ok(), after.len() == 1, "{case}");
+            assert!(done.is_ok() || save_conflict(&done.unwrap_err()).is_some(), "{case}");
+        }
+        // The copy beside somebody else's goes on, and only over what the session wrote there.
+        let dir = tempfile::tempdir().unwrap();
+        let (path, kept) = (dir.path().join("Game.srm"), dir.path().join("Game.srm.conflict"));
+        fs::write(&path, C).unwrap();
+        fs::write(&kept, A).unwrap();
+        publish_kept(&path, &kept, B, A, None).unwrap();
+        assert_eq!(all(&path), files(&[("Game.srm", C), ("Game.srm.conflict", B)]));
+        assert!(save_conflict(&publish_kept(&path, &kept, D, A, None).unwrap_err()).is_some());
+        assert_eq!(all(&path), files(&[("Game.srm", C), ("Game.srm.conflict", B), ("Game.srm.conflict-2", D)]));
+        // The name is taken: nothing is replaced. The strict rename stays strict.
+        let refused = |r: io::Result<()>| r.unwrap_err().kind();
+        assert_eq!(refused(rename_no_replace_guarded(&kept, &path)), io::ErrorKind::AlreadyExists);
+        assert_eq!(refused(rename_no_replace(&kept, &dir.path().join("free"))), io::ErrorKind::Unsupported);
+        rename_no_replace_guarded(&kept, &dir.path().join("free")).unwrap();
+        assert_eq!(fs::read(dir.path().join("free")).unwrap(), B);
+    }
+
+    /// The power goes at every step of a write on such a card, and what no sync had confirmed is lost, or part of it, the name
+    /// of the save included: the next start finds the save from before or the new one, whole. Settling twice changes nothing.
+    #[test]
+    fn a_power_cut_on_such_a_card_leaves_the_old_save_or_the_new_one() {
+        use crate::durable::sim::{every_cut, Loss};
+        let _card = no_way::old_exfat();
+        for there in [Some(A), None, Some(C)] {
+            let start = tempfile::tempdir().unwrap();
+            if let Some(b) = there {
+                fs::write(start.path().join("Game.srm"), b).unwrap();
+            }
+            let basis = if there.is_none() { Basis::Absent } else { known(A) };
+            let (mut old, mut new) = (0, 0);
+            let setup = |c: &mut crate::durable::sim::Card| (c.fat, c.kernel) = (true, "4.9.170".into());
+            let act = |dir: &Path| drop(publish_save(&dir.join("Game.srm"), B, &basis, None));
+            every_cut(start.path(), setup, act, |left, cut, loss| {
+                let path = left.join("Game.srm");
+                let what = format!("{there:?}, cut at {cut:?}, {loss:?}: {:?}", all(&path));
+                settle_save(&path).unwrap();
+                let found = all(&path);
+                assert!(found.iter().all(|(n, _)| !n.starts_with('.')), "{what}: {found:?}");
+                let now = fs::read(&path).ok();
+                if there == Some(C) {
+                    assert_eq!(now.as_deref(), Some(C), "{what}");
+                } else {
+                    assert!(now.as_deref() == there || now.as_deref() == Some(B), "{what}: {found:?}");
+                    assert!(found.len() <= 1, "{what}: {found:?}");
+                    if now.as_deref() == Some(B) { new += 1 } else { old += 1 }
+                    if cut.is_none() {
+                        assert_eq!(now.as_deref(), Some(B), "a save that was called written: {what}");
+                    }
+                }
+                settle_save(&path).unwrap();
+                assert_eq!(all(&path), found, "{what}");
+                assert!(!matches!(loss, Loss::Nothing) || there == Some(C) || cut.is_some() || found == files(&[("Game.srm", B)]));
+            });
+            assert!(there == Some(C) || (old > 0 && new > 0), "{there:?}: {old} old, {new} new");
+        }
+    }
+
+    /// What a cut-off write left can be damaged itself: the save that was set aside is what counts then, and what nobody can
+    /// read locks the save instead of looking like none.
+    #[test]
+    fn a_damaged_leftover_never_becomes_the_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Game.srm");
+        let way = OnTheWay::new(&path, &known(A), B);
+        fs::write(&way.prev, A).unwrap();
+        fs::write(&way.next, &B[..4]).unwrap();
+        settle_save(&path).unwrap();
+        assert_eq!(all(&path), files(&[("Game.srm", A)]));
+        // Not what this write set aside: somebody else's.
+        fs::rename(&path, dir.path().join("away")).unwrap();
+        fs::remove_file(dir.path().join("away")).unwrap();
+        fs::write(&way.prev, C).unwrap();
+        fs::write(&way.next, B).unwrap();
+        settle_save(&path).unwrap();
+        assert_eq!(all(&path), files(&[("Game.srm", C), ("Game.srm.conflict", B)]));
+        // Half of the very first save, with nothing set aside for it.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Game.srm");
+        fs::write(OnTheWay::new(&path, &Basis::Absent, B).next, &B[..4]).unwrap();
+        settle_save(&path).unwrap();
+        assert_eq!(all(&path), files(&[]));
+        // A folder where the file was: it can't be read, and that isn't "no save".
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Game.srm");
+        fs::create_dir(&OnTheWay::new(&path, &known(A), B).prev).unwrap();
+        assert!(settle_save(&path).is_err());
+    }
 }
 
 /// Copies `from` to `to` unless something is at `to` already: the bytes go to a temporary file beside it, then
@@ -181,12 +1160,6 @@ pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// `Ok(true)` when it was copied, `Ok(false)` when `to` existed. Creates the folder.
 pub fn copy_if_absent(from: &Path, to: &Path) -> io::Result<bool> {
     copy_if_absent_inner(from, to, true)
-}
-
-/// An atomic, no-clobber copy of replaceable bundled assets. No fsync: missing/short seeded files are repaired on
-/// the next start. Never use this for saves or settings.
-pub(crate) fn copy_asset_if_absent(from: &Path, to: &Path) -> io::Result<bool> {
-    copy_if_absent_inner(from, to, false)
 }
 
 fn copy_if_absent_inner(from: &Path, to: &Path, durable: bool) -> io::Result<bool> {
@@ -392,7 +1365,39 @@ pub fn card_works_again(dir: &Path) {
     FAIL_UNDER.lock().unwrap().retain(|(d, _)| d != dir);
 }
 
-fn write_via_temp(path: &Path, bytes: &[u8], durable: bool, bulk: bool) -> io::Result<()> {
+#[cfg(test)]
+thread_local! {
+    static FULL_AFTER: std::cell::RefCell<Option<(PathBuf, u32)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Tests: the card takes so many more writes of this one file on this thread, then none (ENOSPC), until called with None.
+#[cfg(test)]
+pub fn card_full_after(at: Option<(&Path, u32)>) {
+    FULL_AFTER.set(at.map(|(path, writes)| (path.to_path_buf(), writes)));
+}
+
+#[cfg(test)]
+fn full_by_now(path: &Path) -> bool {
+    FULL_AFTER.with_borrow_mut(|at| match at {
+        Some((p, 0)) => p == path,
+        Some((p, left)) if p == path => {
+            *left -= 1;
+            false
+        }
+        _ => false,
+    })
+}
+
+/// How a written file's folder gets its rename onto the card.
+type SyncFolder = fn(&Path) -> io::Result<()>;
+
+/// [`sync_dir`]: the data is safe by then, so a folder that can't be synced is not an error.
+fn sync_dir_any(dir: &Path) -> io::Result<()> {
+    sync_dir(dir);
+    Ok(())
+}
+
+fn write_via_temp(path: &Path, bytes: &[u8], durable: Option<SyncFolder>, bulk: bool) -> io::Result<()> {
     let written = write_via_temp_inner(path, bytes, durable, bulk, |_, _| Ok(()));
     if let Err(e) = &written {
         note_refused(path, e);
@@ -403,7 +1408,7 @@ fn write_via_temp(path: &Path, bytes: &[u8], durable: bool, bulk: bool) -> io::R
 /// [`write_atomic`] that gives up before the sync and the rename when `go_on` says no (a game took the card since the
 /// write began): nothing is published, the temporary copy is removed, and the error is `Interrupted`.
 pub fn write_atomic_while(path: &Path, bytes: &[u8], go_on: impl FnOnce() -> bool) -> io::Result<()> {
-    let written = write_via_temp_inner(path, bytes, true, false, |_, _| if go_on() { Ok(()) } else { Err(io::Error::new(io::ErrorKind::Interrupted, "held back")) });
+    let written = write_via_temp_inner(path, bytes, Some(sync_dir_any), false, |_, _| if go_on() { Ok(()) } else { Err(io::Error::new(io::ErrorKind::Interrupted, "held back")) });
     if let Err(e) = written.as_ref() {
         if e.kind() != io::ErrorKind::Interrupted {
             note_refused(path, e);
@@ -415,7 +1420,7 @@ pub fn write_atomic_while(path: &Path, bytes: &[u8], go_on: impl FnOnce() -> boo
 /// Write an image file with its final mode and verify the temporary copy before publishing it.
 pub(crate) fn write_verified_atomic(path: &Path, bytes: &[u8], sha256: &str, mode: Option<u32>) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    write_via_temp_inner(path, bytes, true, false, |tmp, file| {
+    write_via_temp_inner(path, bytes, Some(sync_dir_any), false, |tmp, file| {
         if let Some(mode) = mode {
             file.set_permissions(fs::Permissions::from_mode(mode))?;
         }
@@ -426,10 +1431,15 @@ pub(crate) fn write_verified_atomic(path: &Path, bytes: &[u8], sha256: &str, mod
     })
 }
 
-fn write_via_temp_inner(path: &Path, bytes: &[u8], durable: bool, bulk: bool, verify: impl FnOnce(&Path, &File) -> io::Result<()>) -> io::Result<()> {
+/// `durable`: the file is synced before its rename, then the folder this way. None: neither.
+fn write_via_temp_inner(path: &Path, bytes: &[u8], durable: Option<SyncFolder>, bulk: bool, verify: impl FnOnce(&Path, &File) -> io::Result<()>) -> io::Result<()> {
     #[cfg(test)]
     if let Some(errno) = FAIL_UNDER.lock().unwrap().iter().find(|(d, _)| path.starts_with(d)).map(|(_, e)| *e) {
         return Err(io::Error::from_raw_os_error(errno));
+    }
+    #[cfg(test)]
+    if full_by_now(path) {
+        return Err(io::Error::from_raw_os_error(libc::ENOSPC));
     }
     #[cfg(feature = "brick")]
     let _idle = if bulk { Some(crate::update::brick_io::IdleIo::enter()?) } else { None };
@@ -460,7 +1470,7 @@ fn write_via_temp_inner(path: &Path, bytes: &[u8], durable: bool, bulk: bool, ve
         write(&mut f, bytes)?;
         crash_point("written");
         verify(&tmp, &f)?;
-        if durable {
+        if durable.is_some() {
             f.sync_all()?;
             crash_point("synced");
         }
@@ -473,10 +1483,9 @@ fn write_via_temp_inner(path: &Path, bytes: &[u8], durable: bool, bulk: bool, ve
         return Err(e);
     }
     crash_point("renamed");
-    // The rename itself lives in the directory. Some filesystems refuse to sync a directory; the data is
-    // safe by then, so that is not an error.
-    if let (true, Some(dir)) = (durable, dir) {
-        sync_dir(dir);
+    // The rename itself lives in the directory.
+    if let (Some(sync), Some(dir)) = (durable, dir) {
+        sync(dir)?;
     }
     crash_point("folder synced");
     Ok(())
@@ -522,6 +1531,10 @@ fn rename_orders_data_in(mounts: &str, dir: &Path) -> bool {
 /// A folder's own entries (a rename into it, a new link) on the card. Some file systems refuse to sync a folder; that is
 /// not an error.
 pub fn sync_dir(dir: &Path) {
+    #[cfg(test)]
+    if DIR_SYNC_FAILS_ONCE.replace(false) {
+        return;
+    }
     if let Ok(d) = File::open(dir) {
         let _ = d.sync_all();
     }
@@ -531,6 +1544,14 @@ pub fn sync_dir(dir: &Path) {
 thread_local! {
     /// Tests: syncing a folder on this thread fails with EIO, as on a card with a writeback error.
     static DIR_SYNC_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests: the next sync of a folder on this thread gets the error, whether it looks at it or not, and none after it.
+    static DIR_SYNC_FAILS_ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: see `DIR_SYNC_FAILS_ONCE`.
+#[cfg(test)]
+pub(crate) fn dir_sync_fails_once() {
+    DIR_SYNC_FAILS_ONCE.set(true);
 }
 
 /// Tests: see `DIR_SYNC_FAILS`.
@@ -568,67 +1589,11 @@ pub fn verify_on_card(path: &Path, expected: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// [`write_atomic`] for a save that must be confirmed (`exit_receipt`): the temporary file is synced and read back from
-/// the card ([`verify_on_card`]) before it replaces `path`. A read-back that differs or fails leaves `path` as it was, the
-/// file before it untouched; nothing half-confirmed is ever under the name.
-pub fn write_verified(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    // Not the durable helper's own syncs: its folder sync drops its error, and a second descriptor wouldn't see an error
-    // the first one was told of. The file is synced here, the folder once, checked, below.
-    let written = write_via_temp_inner(path, bytes, false, false, |tmp, f| {
-        f.sync_all()?;
-        #[cfg(test)]
-        if SPOIL_NEXT_VERIFIED.replace(false) {
-            fs::write(tmp, &bytes[..bytes.len() / 2])?;
-        }
-        verify_on_card(tmp, bytes)
-    })
-    // The rename lives in the folder: one whose sync fails (EIO) may not survive a power cut, so it is no confirmed save.
-    // The new file is in place by then ([`is_after_rename`]).
-    .and_then(|()| match parent_dir(path) {
-        Some(dir) => sync_dir_checked(dir).map_err(|e| io::Error::new(e.kind(), AfterRename(e))),
-        None => Ok(()),
-    });
-    if let Err(e) = &written {
-        note_refused(path, e);
-    }
-    written
-}
-
-/// [`write_verified`]'s error after its rename: the new file is under the name, its folder's sync failed.
-#[derive(Debug)]
-struct AfterRename(io::Error);
-
-impl std::fmt::Display for AfterRename {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "in place, but its folder couldn't be synced: {}", self.0)
-    }
-}
-
-impl std::error::Error for AfterRename {}
-
-/// Whether [`write_verified`] failed after its rename (the new file replaced the one before, unconfirmed), not before it
-/// (the one before is untouched).
-pub fn is_after_rename(e: &io::Error) -> bool {
-    e.get_ref().is_some_and(|inner| inner.is::<AfterRename>())
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Tests: the next [`write_verified`] on this thread finds its temporary file cut short when it reads it back.
-    static SPOIL_NEXT_VERIFIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Tests: see `SPOIL_NEXT_VERIFIED`.
-#[cfg(test)]
-pub(crate) fn spoil_next_verified_write() {
-    SPOIL_NEXT_VERIFIED.set(true);
-}
-
 /// [`sync_dir`] for a caller that is about to remove the only other copy: a folder sync the file system doesn't do
 /// (EINVAL, ENOTSUP, EBADF, EROFS, or a folder it won't open) is fine, a real error (EIO) is returned.
 pub fn sync_dir_checked(dir: &Path) -> io::Result<()> {
     #[cfg(test)]
-    if DIR_SYNC_FAILS.get() {
+    if DIR_SYNC_FAILS.get() || DIR_SYNC_FAILS_ONCE.replace(false) {
         return Err(io::Error::from_raw_os_error(libc::EIO));
     }
     // A folder that can't even be opened for its sync: fine where the file system won't (a FUSE or vfat oddity), not
@@ -686,6 +1651,14 @@ pub fn write_json<T: serde::Serialize + ?Sized>(path: &Path, value: &T) -> io::R
     // copy must never land after this one, and this write needs the same card anyway.
     wait_for_writes(None);
     write_json_bytes(path, &bytes)
+}
+
+/// [`write_json`] for a list that has to be on the card before the next step, its copy too ([`write_atomic_checked`]).
+pub fn write_json_checked<T: serde::Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
+    wait_for_writes(None);
+    write_atomic_checked(path, &bytes)?;
+    write_atomic_checked(&backup_path(path), &bytes)
 }
 
 fn write_json_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -842,7 +1815,7 @@ fn settle_within(limit: std::time::Duration) -> bool {
 }
 
 /// Waits for the card writer to have nothing left, at most `limit` (None: for as long as it takes). True when it has.
-fn wait_for_writes(limit: Option<std::time::Duration>) -> bool {
+pub(crate) fn wait_for_writes(limit: Option<std::time::Duration>) -> bool {
     let start = std::time::Instant::now();
     let mut q = lock_queue();
     #[cfg(test)]
@@ -946,37 +1919,226 @@ pub fn remove_json(path: &Path) -> bool {
     remove(&backup_path(path)) && remove(path)
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
-    #[cfg(test)]
-    if refused_this_time(path) {
-        return Err(io::Error::from_raw_os_error(libc::EIO).to_string());
-    }
-    let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    if bytes.is_empty() {
-        return Err("0 bytes".into());
-    }
-    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+/// What one copy of a saved file says.
+pub(crate) enum Copy<T> {
+    Good(T),
+    /// There certainly is no such file.
+    Missing,
+    /// It was read whole, and it isn't what was saved (0 bytes, cut off, wrong shape).
+    Damaged(String),
+    /// The card gave no answer, or something that is no file has the name: what was saved isn't known.
+    NoAnswer(io::Error),
 }
 
-/// The JSON in `path`. No file means `None` without a word (first start, or the file was deleted to reset
-/// things). A file that is there but can't be used is reported, and then the backup is tried; `None` only
-/// when that fails as well.
-pub fn read_json_or_backup<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
-    match read_json(path) {
-        Ok(v) => return Some(v),
-        Err(_) if !path.exists() => return None,
-        Err(e) => eprintln!("fsutil: {} is unreadable ({e}); trying the backup", path.display()),
+pub(crate) fn read_copy<T: serde::de::DeserializeOwned>(path: &Path) -> Copy<T> {
+    #[cfg(test)]
+    if refused_this_time(path) || no_answer::asked(path, no_answer::Ask::Read) {
+        return match certainly_missing(path) {
+            Ok(true) => Copy::Missing,
+            _ => Copy::NoAnswer(io::Error::from_raw_os_error(libc::EIO)),
+        };
     }
+    match fs::read(path) {
+        Ok(bytes) if bytes.is_empty() => Copy::Damaged("0 bytes".into()),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_or_else(|e| Copy::Damaged(e.to_string()), Copy::Good),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => match certainly_missing(path) {
+            Ok(true) => Copy::Missing,
+            // A link that leads nowhere is there.
+            Ok(false) => Copy::NoAnswer(e),
+            Err(e) => Copy::NoAnswer(e),
+        },
+        Err(e) => Copy::NoAnswer(e),
+    }
+}
+
+/// Whether nothing has the name `path`. An error is no answer: `Path::exists` says "no" to that too.
+pub fn certainly_missing(path: &Path) -> io::Result<bool> {
+    #[cfg(test)]
+    if no_answer::asked(path, no_answer::Ask::Look) {
+        return Err(io::Error::from_raw_os_error(libc::EIO));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+/// What a [`write_json`] file and its last good copy say together ([`read_kept`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kept<T> {
+    /// The file itself.
+    Good(T),
+    /// There certainly is no file: never saved, or deleted to reset things (a copy that was left says nothing then).
+    Missing,
+    /// The file was read and is damaged; this is its last good copy.
+    Restored(T),
+    /// The file was read and is damaged, and its copy is as well or certainly isn't there.
+    Damaged,
+    /// The card gave no answer about the file, or about the copy a damaged file needs, so nobody knows what is saved. Its last
+    /// good copy, where that can be read, is something to show. It may be an older one: never save it over the file.
+    Unclear(Option<T>),
+}
+
+/// Reads a [`write_json`] file and says how sure the answer is, for whoever writes it again. What can't be used is said on
+/// stderr.
+pub fn read_kept<T: serde::de::DeserializeOwned>(path: &Path) -> Kept<T> {
+    let (why, unclear) = match read_copy(path) {
+        Copy::Good(v) => return Kept::Good(v),
+        Copy::Missing => return Kept::Missing,
+        Copy::Damaged(why) => (why, false),
+        Copy::NoAnswer(e) => (e.to_string(), true),
+    };
+    eprintln!("fsutil: {} is unreadable ({why}); trying the backup", path.display());
     let bak = backup_path(path);
-    match read_json(&bak) {
-        Ok(v) => {
+    let (why, no_copy) = match read_copy(&bak) {
+        Copy::Good(v) => {
             eprintln!("fsutil: using the last good copy {}", bak.display());
-            Some(v)
+            return if unclear { Kept::Unclear(Some(v)) } else { Kept::Restored(v) };
         }
-        Err(e) => {
-            eprintln!("fsutil: no usable backup of {} ({e})", path.display());
-            None
+        Copy::Missing => (io::Error::from(io::ErrorKind::NotFound).to_string(), false),
+        Copy::Damaged(why) => (why, false),
+        Copy::NoAnswer(e) => (e.to_string(), true),
+    };
+    eprintln!("fsutil: no usable backup of {} ({why})", path.display());
+    if unclear || no_copy { Kept::Unclear(None) } else { Kept::Damaged }
+}
+
+/// The JSON in `path`, to show or use. No file means `None` without a word (first start, or the file was deleted to reset
+/// things). A file that is there but can't be used is reported, and then the backup is tried; so is one the card gives no
+/// answer about. `None` only when that fails as well. Who writes the file again from what it held asks [`read_to_change`].
+pub fn read_json_or_backup<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    match read_kept(path) {
+        Kept::Good(v) | Kept::Restored(v) => Some(v),
+        Kept::Missing | Kept::Damaged => None,
+        Kept::Unclear(shown) => shown,
+    }
+}
+
+/// What a change to the file at `path` starts from: what is saved, or `None` when nothing is (or nothing of it can be used, and
+/// the damaged files are kept beside it, [`keep_damaged`]). An error: the card gives no answer, so a write could replace the
+/// only copy with less. Nothing may be written then; the player hears of it as of any refused save ([`take_write_trouble`]).
+/// Waits for the card writer first, so a change handed to it is part of the answer.
+pub fn read_to_change<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    wait_for_writes(None);
+    read_base(path)
+}
+
+/// [`read_to_change`] without the wait, for a caller that queues its own write of the file.
+pub(crate) fn read_base<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    match read_kept(path) {
+        Kept::Good(v) => Ok(Some(v)),
+        Kept::Missing => Ok(None),
+        Kept::Restored(v) => keep_damaged::<T>(path).map(|()| Some(v)),
+        Kept::Damaged => keep_damaged::<T>(path).map(|()| None),
+        Kept::Unclear(_) => Err(refuse_unread(path)),
+    }
+}
+
+/// The error of a save that has to wait because the card doesn't say what `path` holds, told like any refused write.
+pub(crate) fn refuse_unread(path: &Path) -> io::Error {
+    let e = io::Error::from_raw_os_error(libc::EIO);
+    eprintln!("fsutil: {} can't be read now, so nothing is written over it", path.display());
+    note_refused(path, &e);
+    e
+}
+
+/// [`note_refused`] for a save that was given up before its write, whatever the error is.
+fn note_unsaved(path: &Path, e: &io::Error) {
+    if card_trouble(e).is_some() {
+        note_refused(path, e);
+    } else {
+        note_refused(path, &io::Error::from_raw_os_error(libc::EIO));
+    }
+}
+
+/// How many damaged copies of one file are kept beside it.
+const DAMAGED_MAX: u32 = 99;
+
+/// Before a save replaces a damaged file: copies the file and its last good copy, whichever is damaged as a `T`, to
+/// `<name>.damaged` (`-2`, `-3` ...), never over one that is there, and the same content only once. The originals stay, so a
+/// power cut before the save leaves things as they were. An error: one can't be kept, so the save has to wait.
+pub fn keep_damaged<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<()> {
+    let kept = [path.to_path_buf(), backup_path(path)].iter().try_for_each(|copy| match read_copy::<T>(copy) {
+        Copy::Good(_) | Copy::Missing => Ok(()),
+        Copy::Damaged(_) => keep_beside(copy),
+        Copy::NoAnswer(e) => Err(e),
+    });
+    if let Err(e) = &kept {
+        eprintln!("fsutil: {} is damaged and can't be kept, so it isn't replaced: {e}", path.display());
+        note_unsaved(path, e);
+    }
+    kept
+}
+
+fn keep_beside(damaged: &Path) -> io::Result<()> {
+    let bytes = fs::read(damaged)?;
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    for n in 1..=DAMAGED_MAX {
+        let to = with_suffix(damaged, &if n == 1 { ".damaged".to_string() } else { format!(".damaged-{n}") });
+        let mut new = match fs::OpenOptions::new().write(true).create_new(true).open(&to) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if fs::read(&to).is_ok_and(|b| b == bytes) {
+                    return Ok(());
+                }
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        if let Err(e) = new.write_all(&bytes).and_then(|()| new.sync_all()) {
+            // Made by us just now, and not the whole copy.
+            let _ = fs::remove_file(&to);
+            return Err(e);
         }
+        eprintln!("fsutil: {} is damaged; kept as {}", damaged.display(), to.display());
+        return Ok(());
+    }
+    Err(io::Error::other(format!("{}: too many damaged copies beside it", damaged.display())))
+}
+
+/// Tests: a card that gives no answer about some files, on any thread, until the guard is dropped.
+#[cfg(test)]
+pub(crate) mod no_answer {
+    use super::*;
+
+    #[derive(Clone, Copy, PartialEq)]
+    pub(crate) enum Ask {
+        /// What is in the file.
+        Read,
+        /// Whether there is one.
+        Look,
+    }
+
+    static NOW: std::sync::Mutex<Vec<(PathBuf, bool)>> = std::sync::Mutex::new(Vec::new());
+
+    pub(crate) struct Fault(Vec<PathBuf>);
+
+    impl Drop for Fault {
+        fn drop(&mut self) {
+            NOW.lock().unwrap().retain(|(p, _)| !self.0.contains(p));
+        }
+    }
+
+    fn set(files: &[PathBuf], looks: bool) -> Fault {
+        NOW.lock().unwrap().extend(files.iter().map(|f| (f.clone(), looks)));
+        Fault(files.to_vec())
+    }
+
+    /// Reading these fails with EIO.
+    pub(crate) fn reads(files: &[PathBuf]) -> Fault {
+        set(files, false)
+    }
+
+    /// Reading these and looking for them fails with EIO.
+    pub(crate) fn reads_and_looks(files: &[PathBuf]) -> Fault {
+        set(files, true)
+    }
+
+    pub(super) fn asked(path: &Path, what: Ask) -> bool {
+        NOW.lock().unwrap().iter().any(|(p, looks)| p == path && (what == Ask::Read || *looks))
     }
 }
 
@@ -1122,6 +2284,12 @@ pub struct DirId {
     pub ino: u64,
 }
 
+/// SHA-256 of `bytes`, in lower-case hex.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// An exclusive `flock(2)` on an open file, let go when this is dropped (or the process ends). It derefs to the file.
 ///
 /// The lock belongs to the open file description, not to one descriptor: a helper another thread is just starting holds a
@@ -1147,7 +2315,16 @@ impl FlockGuard {
 
     /// The lock on `file`, asked for again every `every` until `give_up` says so (`Ok(None)`).
     pub fn poll(file: File, every: std::time::Duration, mut give_up: impl FnMut() -> bool) -> io::Result<Option<FlockGuard>> {
-        while !flock_once(&file, libc::LOCK_EX | libc::LOCK_NB)? {
+        FlockGuard::poll_for(file, libc::LOCK_EX, every, &mut give_up)
+    }
+
+    /// [`FlockGuard::poll`] for a lock that many may have at once, and nobody with it alone.
+    pub fn poll_shared(file: File, every: std::time::Duration, mut give_up: impl FnMut() -> bool) -> io::Result<Option<FlockGuard>> {
+        FlockGuard::poll_for(file, libc::LOCK_SH, every, &mut give_up)
+    }
+
+    fn poll_for(file: File, op: libc::c_int, every: std::time::Duration, give_up: &mut dyn FnMut() -> bool) -> io::Result<Option<FlockGuard>> {
+        while !flock_once(&file, op | libc::LOCK_NB)? {
             if give_up() {
                 return Ok(None);
             }
@@ -1225,6 +2402,7 @@ pub mod dirfd {
         static FORCE_HARDLINK_UNLINK_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static FORCE_DIR_FSYNC_UNSUPPORTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static FORCE_SYNCFS_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static NO_NOREPLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static FAIL_STAT_OF: std::cell::RefCell<Option<OsString>> = const { std::cell::RefCell::new(None) };
     }
 
@@ -1253,6 +2431,12 @@ pub mod dirfd {
     #[cfg(test)]
     pub(crate) fn set_force_dir_fsync_unsupported(on: bool) {
         FORCE_DIR_FSYNC_UNSUPPORTED.set(on);
+    }
+
+    /// Test seam: the kernel knows no `RENAME_NOREPLACE`.
+    #[cfg(test)]
+    pub(crate) fn set_no_noreplace(on: bool) {
+        NO_NOREPLACE.set(on);
     }
 
     #[cfg(test)]
@@ -2088,6 +3272,44 @@ pub mod dirfd {
             }
         }
 
+        /// Moves the folder `from` of `self` into `into` as `to`. False: that name is taken, and nothing was changed. The caller
+        /// holds the lock all writers of these folders take, and syncs the moved folder and both parents.
+        ///
+        /// A file system without `RENAME_NOREPLACE` gets a plain rename. For a folder that is safe: it can't take the place of a
+        /// file or of a folder with something in it, at most of an empty folder.
+        pub fn publish_dir_within(&self, from: &OsStr, into: &DirFd, to: &OsStr) -> io::Result<bool> {
+            let (cf, ct) = (c_single_component(from)?, c_single_component(to)?);
+            if (self.stat_entry(from)?.st_mode as libc::mode_t & libc::S_IFMT) != libc::S_IFDIR {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a folder"));
+            }
+            let done = |rc: libc::c_long| if rc == 0 { Ok(()) } else { Err(io::Error::last_os_error()) };
+            let plain = || {
+                // SAFETY: two open directory fds and two NUL-terminated entry names.
+                done(unsafe { libc::renameat(self.as_raw_fd(), cf.as_ptr(), into.as_raw_fd(), ct.as_ptr()) }.into())
+            };
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            let moved = {
+                const RENAME_NOREPLACE: libc::c_uint = 1;
+                // SAFETY: as above.
+                let first = || done(unsafe {
+                    libc::syscall(libc::SYS_renameat2, self.as_raw_fd(), cf.as_ptr(), into.as_raw_fd(), ct.as_ptr(), RENAME_NOREPLACE) as libc::c_long
+                });
+                #[cfg(test)]
+                let first = || if NO_NOREPLACE.get() { Err(io::Error::from_raw_os_error(libc::EINVAL)) } else { first() };
+                match first() {
+                    Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)) => plain(),
+                    other => other,
+                }
+            };
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            let moved = plain();
+            match moved {
+                Ok(()) => Ok(true),
+                Err(e) if matches!(e.raw_os_error(), Some(libc::EEXIST | libc::ENOTEMPTY | libc::ENOTDIR)) => Ok(false),
+                Err(e) => Err(e),
+            }
+        }
+
         /// Replaces `to` with `from` within `self` atomically (used for internal receipts/journals).
         pub fn rename_replace_within(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
             let cf = c_single_component(from)?;
@@ -2558,6 +3780,11 @@ pub mod dirfd {
 mod tests {
     use super::*;
 
+    /// One file as it is on the card, without its copy.
+    fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+        serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    }
+
     /// A rename over an Xbox state is trusted without an fsync only on ext4 with its ordering on: the deepest mount that
     /// holds the folder decides, and a FAT card, `noauto_da_alloc` or `data=writeback` need the fsync.
     #[test]
@@ -2763,7 +3990,7 @@ mod tests {
             ("settings", Box::new(|| { crate::settings::Settings::default().save(&data); })),
             ("favourites", Box::new(|| {
                 let mut f = crate::favorites::Favorites::load(&data);
-                f.toggle("gba", "Game", &data.join("Game.gba"));
+                assert!(f.toggle("gba", "Game", &data.join("Game.gba")).is_err());
             })),
             ("recently played", Box::new(|| crate::recents::Recents::load(&data).save())),
             ("recently played after a game", Box::new(|| {
@@ -3109,6 +4336,37 @@ mod tests {
         assert_eq!(read_json_or_backup::<Vec<i32>>(&f), None);
     }
 
+    /// A folder gets its final name in another folder, but never the place of anything that has something in it. The same
+    /// where the kernel knows no `RENAME_NOREPLACE`; there an empty folder may go.
+    #[test]
+    fn a_published_folder_replaces_nothing() {
+        use dirfd::DirFd;
+        use std::ffi::OsStr;
+        for old_kernel in [false, true] {
+            dirfd::set_no_noreplace(old_kernel);
+            let d = crate::testutil::TestDir::new("publish-dir");
+            for sub in ["from/new", "into/full", "into/empty"] {
+                fs::create_dir_all(d.join(sub)).unwrap();
+            }
+            fs::write(d.join("from/new/f"), "new").unwrap();
+            fs::write(d.join("from/file"), "a file").unwrap();
+            fs::write(d.join("into/full/f"), "foreign").unwrap();
+            fs::write(d.join("into/file"), "foreign").unwrap();
+            let open = |p: &str| DirFd::open_root_no_follow(&d.join(p)).unwrap();
+            let (from, into) = (open("from"), open("into"));
+            let publish = |name: &str, to: &str| from.publish_dir_within(OsStr::new(name), &into, OsStr::new(to));
+            assert!(!publish("new", "full").unwrap() && !publish("new", "file").unwrap());
+            assert_eq!(fs::read(d.join("into/full/f")).unwrap(), b"foreign");
+            assert_eq!(fs::read(d.join("into/file")).unwrap(), b"foreign");
+            assert!(publish("file", "x").is_err() && publish("new", "../x").is_err() && publish("gone", "x").is_err());
+            assert_eq!(publish("new", "empty").unwrap(), old_kernel);
+            assert!(old_kernel || publish("new", "1.0").unwrap());
+            assert_eq!(fs::read(d.join(if old_kernel { "into/empty/f" } else { "into/1.0/f" })).unwrap(), b"new");
+            assert!(!d.join("from/new").exists());
+        }
+        dirfd::set_no_noreplace(false);
+    }
+
     /// A direct sync(2) elsewhere would flush the whole build computer from a test again (09.11.).
     #[test]
     fn every_whole_system_flush_goes_through_flush_all() {
@@ -3127,5 +4385,88 @@ mod tests {
         let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into()));
         walk(&root.join("src"), &mut direct);
         assert!(direct.is_empty(), "call fsutil::flush_all() instead of sync(2): {direct:?}");
+    }
+
+    /// Every way a file and its last good copy can be found, with what may be shown of them and whether a change may be saved
+    /// over them. A card that gives no answer is never a missing file, and a deleted file stays deleted.
+    #[test]
+    fn a_change_is_only_saved_over_what_the_card_was_sure_about() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Is {
+            Good,
+            Gone,
+            Cut,
+            NoRead,
+            NoLook,
+        }
+        use Is::*;
+        // The file, its copy: what is shown, and what a change starts from (None: it is refused).
+        let cases: [(Is, Is, Option<i32>, Option<Option<i32>>); 15] = [
+            (Good, Good, Some(1), Some(Some(1))),
+            (Good, NoLook, Some(1), Some(Some(1))),
+            (Gone, Gone, None, Some(None)),
+            (Gone, Good, None, Some(None)),
+            (Cut, Good, Some(2), Some(Some(2))),
+            (Cut, Gone, None, Some(None)),
+            (Cut, Cut, None, Some(None)),
+            (Cut, NoRead, None, None),
+            (Cut, NoLook, None, None),
+            (NoRead, Good, Some(2), None),
+            (NoRead, Gone, None, None),
+            (NoRead, NoRead, None, None),
+            (NoLook, Good, Some(2), None),
+            (NoLook, Cut, None, None),
+            (NoLook, NoLook, None, None),
+        ];
+        for (file, copy, shown, base) in cases {
+            let d = dir("kept");
+            let paths = [d.join("list.json"), d.join("list.json.bak")];
+            let mut faults = Vec::new();
+            for ((path, is), value) in paths.iter().zip([file, copy]).zip([1, 2]) {
+                match is {
+                    Gone => {}
+                    Cut => fs::write(path, format!("[{value}")).unwrap(),
+                    _ => fs::write(path, format!("[{value}]")).unwrap(),
+                }
+                match is {
+                    NoRead => faults.push(no_answer::reads(std::slice::from_ref(path))),
+                    NoLook => faults.push(no_answer::reads_and_looks(std::slice::from_ref(path))),
+                    _ => {}
+                }
+            }
+            let was = paths.each_ref().map(|p| fs::read(p).ok());
+            let one = |v: Vec<i32>| v[0];
+            assert_eq!(read_json_or_backup::<Vec<i32>>(&paths[0]).map(one), shown, "{file:?}, copy {copy:?}: shown");
+            assert_eq!(take_write_trouble(&d), None, "{file:?}, copy {copy:?}: only looked at");
+            assert_eq!(read_to_change::<Vec<i32>>(&paths[0]).ok().map(|b| b.map(one)), base, "{file:?}, copy {copy:?}: a change");
+            assert_eq!(take_write_trouble(&d).is_some(), base.is_none(), "{file:?}, copy {copy:?}: a refused change is told");
+            assert_eq!(paths.each_ref().map(|p| fs::read(p).ok()), was, "{file:?}, copy {copy:?}: both as they were");
+            for (path, is) in paths.iter().zip([file, copy]) {
+                let kept = fs::read(with_suffix(path, ".damaged")).ok();
+                assert_eq!(kept.is_some(), is == Cut && base.is_some(), "{file:?}, copy {copy:?}: a damaged one is kept");
+            }
+        }
+    }
+
+    /// A damaged file is kept once for each accident, not for each try to save, and one with nothing in it not at all.
+    #[test]
+    fn damaged_files_are_kept_beside_the_new_one_once() {
+        let d = dir("damaged");
+        let f = d.join("list.json");
+        let names = || {
+            let mut n: Vec<String> = fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            n.sort();
+            n
+        };
+        fs::write(&f, "[1, 2").unwrap();
+        fs::write(backup_path(&f), "").unwrap();
+        for _ in 0..3 {
+            keep_damaged::<Vec<i32>>(&f).unwrap();
+        }
+        assert_eq!(names(), ["list.json", "list.json.bak", "list.json.damaged"]);
+        fs::write(&f, "{}").unwrap();
+        keep_damaged::<Vec<i32>>(&f).unwrap();
+        assert_eq!(fs::read_to_string(d.join("list.json.damaged")).unwrap(), "[1, 2", "the first one stays");
+        assert_eq!(fs::read_to_string(d.join("list.json.damaged-2")).unwrap(), "{}", "wrong shape");
     }
 }

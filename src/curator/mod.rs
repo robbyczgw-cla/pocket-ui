@@ -1,11 +1,11 @@
 //! Curator: Roon-style discovery for the games on the device (docs/CURATOR.md). Pure logic, no drawing and no
-//! files of its own beyond `curator.json` (`prefs`); the binary's `app_curator.rs` runs it on a thread and shows it.
+//! files of its own beyond `curator.json` (`prefs`) and `smart-shelves.json` (`store`); the binary's `app_curator.rs` runs it on a thread and shows it.
 //!
 //! - [`features`]: THE ADAPTER, `features_for`, from a game of the library (gamedb, file name, feel tags) to the
 //!   engine's features. The feel tags of `assets/curatordb.bin` come through [`features::CuratorDbFeel`]; the
 //!   file-name facts are `crate::romfacts`.
 //! - [`index`]: bitsets per facet value, term vectors, works, the taste profile.
-//! - [`lens`]: AND across facets, OR within one, live counts, suggested names.
+//! - [`lens`]: AND across facets, OR within one, without what is excluded; live counts, suggested names.
 //! - [`echoes`]: "more like this" with reason lines.
 //! - [`versions`]: one game on several systems, the preferred version, lists with each game once.
 //! - [`sort`]: the orders of the Lens's games and of a smart shelf (name, last played, play time, rating, year, length).
@@ -13,6 +13,7 @@
 //! - [`justplay`]: "Just Play", the one game Home's button starts: unfinished first, no choice.
 //! - [`today`]: what Home's Curator row offers: the day's pick and the games waiting for you.
 //! - [`prefs`]: Settings → Curator and the smart shelves.
+//! - [`store`]: the file of the smart shelves that exclude something, which older versions can't show.
 //! - `fixture` (tests only): a few games of hand-made tags, so some tests don't move when curatordb is rebuilt.
 
 pub mod bits;
@@ -25,6 +26,7 @@ pub mod justplay;
 pub mod lens;
 pub mod prefs;
 pub mod sort;
+pub mod store;
 pub mod surprise;
 pub mod today;
 pub mod versions;
@@ -34,7 +36,7 @@ use std::path::PathBuf;
 
 pub use features::{features_for, CuratorDbFeel, Facet, FeelSource, Features, GameRef, NoFeel};
 pub use index::{Catalog, Index, SystemName, UserGame, UserState};
-pub use lens::Lens;
+pub use lens::{Lens, Mark, Marks};
 
 use crate::gamedb::{Choice, GameDb};
 use crate::library_meta::{GameMeta, Sticker};

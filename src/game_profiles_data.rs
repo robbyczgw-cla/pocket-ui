@@ -90,7 +90,7 @@ pub const TIER_DEFAULTS: &[TierDefault] = &[
         core: "ppsspp",
         tiers: &[DeviceTier::Low],
         requires_vulkan_parallel_rdp: false,
-        options: &[("ppsspp_auto_frameskip", "disabled"), ("ppsspp_cpu_core", "JIT"), ("ppsspp_fast_memory", "enabled"), ("ppsspp_internal_resolution", "480x272"), ("ppsspp_lower_resolution_for_effects", "Balanced"), ("ppsspp_spline_quality", "Low")],
+        options: &[("ppsspp_auto_frameskip", "disabled"), ("ppsspp_cpu_core", "JIT"), ("ppsspp_fast_memory", "enabled"), ("ppsspp_frameskip", "disabled"), ("ppsspp_internal_resolution", "480x272"), ("ppsspp_lower_resolution_for_effects", "Balanced"), ("ppsspp_spline_quality", "Low")],
     },
     TierDefault {
         system: "psp",
@@ -104,7 +104,7 @@ pub const TIER_DEFAULTS: &[TierDefault] = &[
         core: "ppsspp",
         tiers: &[DeviceTier::High, DeviceTier::Ultra],
         requires_vulkan_parallel_rdp: false,
-        options: &[("ppsspp_fast_memory", "enabled"), ("ppsspp_lower_resolution_for_effects", "Off"), ("ppsspp_spline_quality", "High")],
+        options: &[("ppsspp_fast_memory", "enabled"), ("ppsspp_lower_resolution_for_effects", "disabled"), ("ppsspp_spline_quality", "High")],
     },
 ];
 

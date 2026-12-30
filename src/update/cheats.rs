@@ -296,6 +296,35 @@ exec sleep 5
         assert_eq!(std::fs::read(dest).unwrap(), bytes);
     }
 
+    /// The line goes after 1 MiB; the next try asks through both redirects only for the rest.
+    #[test]
+    fn a_broken_download_goes_on_where_it_stopped_through_two_redirects() {
+        use super::super::tests::{hit, real_curl, HopServer, Reply, HTTP_TOOLS};
+        if !real_curl() {
+            return;
+        }
+        const GOT: usize = 1 << 20;
+        let mut n = 1u32;
+        let noise: Vec<u8> = (0..GOT + 200_000).map(|_| { n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (n >> 24) as u8 }).collect();
+        let bytes = crate::cheat_pack::build(&[("Nintendo - Game Boy", vec![("Tetris.cht".into(), b"cheat0_code = \"01\"\n".to_vec()), ("Noise.cht".into(), noise)])]);
+        assert!(bytes.len() > GOT + 100_000, "{}", bytes.len());
+        let server = HopServer::new(|base| vec![
+            ("/updates/cheats.pack", Reply::Redirect(307, format!("{base}/releases/cheats.pack"))),
+            ("/releases/cheats.pack", Reply::Redirect(302, format!("{base}/cdn/cheats.pack"))),
+            ("/cdn/cheats.pack", Reply::Cut(GOT, bytes.clone())),
+        ]);
+        let dir = TestDir::new("cheats-two-redirects");
+        let (descriptor, dest) = (dir.join("download.json"), dir.join("storage/cht.pack"));
+        std::fs::write(&descriptor, serde_json::to_vec(&server.release("/updates/cheats.pack", &bytes)).unwrap()).unwrap();
+        let hops = |from, status, sent| [hit("/updates/cheats.pack", from, 307, 0), hit("/releases/cheats.pack", from, 302, 0), hit("/cdn/cheats.pack", from, status, sent)];
+        assert_eq!(install_with(&HTTP_TOOLS, &descriptor, &dest, &Cancel::new(), &|_| {}).unwrap_err(), crate::cheat_download::OFFLINE);
+        assert_eq!(server.take_hits(), hops(None, 200, GOT));
+        assert!(!dest.exists());
+        install_with(&HTTP_TOOLS, &descriptor, &dest, &Cancel::new(), &|_| {}).unwrap();
+        assert_eq!(server.take_hits(), hops(Some(GOT), 206, bytes.len() - GOT));
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+    }
+
     #[test]
     fn corrupt_resumed_prefix_is_replaced_by_a_verified_download() {
         let dir = TestDir::new("cheats-corrupt-prefix");

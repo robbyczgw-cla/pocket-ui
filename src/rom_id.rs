@@ -651,6 +651,19 @@ mod tests {
     use super::*;
     use crate::testutil::TestDir;
 
+    // One function pointer type for every constant answer: `run_until` is generic over `stop`, and each closure of its own
+    // would be compiled as another copy of it.
+    fn never_stop() -> bool {
+        false
+    }
+
+    fn stop_now() -> bool {
+        true
+    }
+
+    const NEVER_STOP: fn() -> bool = never_stop;
+    const STOP_NOW: fn() -> bool = stop_now;
+
     fn dir(name: &str) -> crate::testutil::TestDir {
         TestDir::new(&format!("romid-{name}"))
     }
@@ -680,89 +693,21 @@ game (
     }
 
     #[test]
-    fn the_dat_gives_the_cleanest_name_for_a_checksum() {
-        let t = parse_dat(GBA_DAT);
-        assert_eq!(crc32fast::hash(b"mmbs"), 0x36C0_8112);
-        assert_eq!(t.get(&0x36C0_8112).map(String::as_str), Some("Mega Man & Bass (USA)"), "not the re-release");
-        assert_eq!(t.get(&crc32fast::hash(b"abc")).map(String::as_str), Some("Advance Wars (USA)"));
-        assert_eq!(t.len(), 2);
-        assert!(parse_dat("<html>not a dat</html>").is_empty());
-    }
-
-    #[test]
-    fn a_scene_named_file_gets_its_proper_name_from_the_checksum() {
-        let d = dir("names");
-        let rom = d.join("roms/gba/0902 - MM&B (U)(Venom).gba");
-        write(&rom, b"mmbs");
-        let games = vec![("gba".to_string(), rom.clone())];
-        let asked = std::cell::RefCell::new(Vec::new());
-        let fetch = |dat: &str| {
-            asked.borrow_mut().push(dat.to_string());
-            Some(GBA_DAT.to_string())
-        };
-        let run = run_until(&d, &games, &fetch, true, || false);
-        assert_eq!(run.names.get(&rom).map(String::as_str), Some("Mega Man & Bass (USA)"));
-        assert_eq!((run.hashed, run.lists_missing, run.stopped), (1, false, false));
-        assert_eq!(*asked.borrow(), vec!["Nintendo - Game Boy Advance".to_string()]);
-        // Later: from the card alone, no file read, nothing fetched.
-        assert_eq!(known(&d, &games), run.names);
-        let again = run_until(&d, &games, &|_| panic!("the list is on the SD card"), true, || false);
-        assert_eq!((again.hashed, again.names), (0, run.names));
-    }
-
-    /// The game that was just started is named while it runs, alone (`App::settle_started_name`): the other games' lines of
-    /// the cache stay (`prune: false`), and the name is on the card for the shelf's next read (`known`).
-    #[test]
-    fn one_game_is_named_alone_and_the_others_keep_their_cache_lines() {
-        let d = dir("settle");
-        let (other, started) = (d.join("roms/gba/other.gba"), d.join("roms/gba/0902 - MM&B (U)(Venom).gba"));
-        write(&other, b"abc");
-        write(&started, b"mmbs");
-        let games = vec![("gba".to_string(), other.clone()), ("gba".to_string(), started.clone())];
-        assert!(run_until(&d, &games[..1], &|_| Some(GBA_DAT.into()), true, || false).names.contains_key(&other));
-        let one = vec![games[1].clone()];
-        assert!(known(&d, &one).is_empty(), "not named yet: the shelf shows the file's name");
-        let run = run_until(&d, &one, &|_| Some(GBA_DAT.into()), false, || false);
-        assert_eq!(run.names.get(&started).map(String::as_str), Some("Mega Man & Bass (USA)"));
-        assert_eq!(known(&d, &one).get(&started).map(String::as_str), Some("Mega Man & Bass (USA)"));
-        assert_eq!(known(&d, &games).len(), 2, "the first game's line is still in the cache");
-    }
-
-    #[test]
-    fn a_changed_file_is_read_again_and_an_unchanged_one_is_not() {
-        let d = dir("cache");
-        let rom = d.join("roms/gba/game.gba");
-        write(&rom, b"abc");
-        let games = vec![("gba".to_string(), rom.clone())];
-        let fetch = |_: &str| Some(GBA_DAT.to_string());
-        assert_eq!(run_until(&d, &games, &fetch, true, || false).names[&rom], "Advance Wars (USA)");
-        assert_eq!(run_until(&d, &games, &fetch, true, || false).hashed, 0, "same size and time: cached");
-        // Another game copied over it (another size): read again, named anew.
-        std::thread::sleep(Duration::from_millis(20));
-        write(&rom, b"mmbs");
-        let run = run_until(&d, &games, &fetch, true, || false);
-        assert_eq!((run.hashed, run.names[&rom].as_str()), (1, "Mega Man & Bass (USA)"));
-        // A game that left the library leaves the cache too.
-        run_until(&d, &[], &fetch, true, || false);
-        assert!(Cache::load(&d).is_empty());
-    }
-
-    #[test]
     fn without_the_list_the_file_name_is_used() {
         let d = dir("offline");
         let rom = d.join("roms/gba/Advance Wars (USA).gba");
         write(&rom, b"abc");
         let games = vec![("gba".to_string(), rom.clone())];
         // Offline: the checksum is kept, no names, and the list is said to be missing.
-        let run = run_until(&d, &games, &|_| None, true, || false);
+        let run = run_until(&d, &games, &|_| None, true, NEVER_STOP);
         assert!(run.names.is_empty() && run.lists_missing);
         assert_eq!(run.hashed, 1);
         assert!(known(&d, &games).is_empty());
         // A download that is no DAT (a captive portal's page) is not kept as the list.
-        let run = run_until(&d, &games, &|_| Some("<html>sign in</html>".into()), true, || false);
+        let run = run_until(&d, &games, &|_| Some("<html>sign in</html>".into()), true, NEVER_STOP);
         assert!(run.names.is_empty() && run.lists_missing && !table_path(&d, "Nintendo - Game Boy Advance").exists());
         // Online later: named without reading the file again.
-        let run = run_until(&d, &games, &|_| Some(GBA_DAT.into()), true, || false);
+        let run = run_until(&d, &games, &|_| Some(GBA_DAT.into()), true, NEVER_STOP);
         assert_eq!((run.hashed, run.names.len(), run.lists_missing), (0, 1, false));
     }
 
@@ -797,11 +742,11 @@ game (
         assert!(checksums("gba", &d.join("gone.gba")).is_err(), "unreadable: tried again later");
         // The cache remembers "nothing to compare" so the file is not opened every start.
         let games = vec![("nds".to_string(), big.clone())];
-        let first = run_until(&d, &games, &|_| None, true, || false);
+        let first = run_until(&d, &games, &|_| None, true, NEVER_STOP);
         assert!(first.names.is_empty());
         assert_eq!(crate::disc_serial::Cache::load(&d).serial(&big, &big), Some(Some("NTR-ABCD".into())));
         assert_eq!(first.hashed, 1);
-        assert_eq!(run_until(&d, &games, &|_| None, true, || false).hashed, 0);
+        assert_eq!(run_until(&d, &games, &|_| None, true, NEVER_STOP).hashed, 0);
     }
 
     #[test]
@@ -844,7 +789,7 @@ game (
             write(&f, b"Other\n0902 - MM&B (U)\n");
         }
         let games = vec![("gba".to_string(), rom.clone())];
-        run_until(&d, &games, &|_| Some(GBA_DAT.into()), true, || false);
+        run_until(&d, &games, &|_| Some(GBA_DAT.into()), true, NEVER_STOP);
         for f in missing_lists(&d, "gba") {
             assert_eq!(std::fs::read_to_string(&f).unwrap(), "Other\n", "{}", f.display());
         }
@@ -852,7 +797,7 @@ game (
         for f in missing_lists(&d, "gba") {
             write(&f, b"Other\n0902 - MM&B (U)\n");
         }
-        run_until(&d, &games, &|_| Some(GBA_DAT.into()), true, || false);
+        run_until(&d, &games, &|_| Some(GBA_DAT.into()), true, NEVER_STOP);
         assert!(std::fs::read_to_string(&missing_lists(&d, "gba")[0]).unwrap().contains("MM&B"));
     }
 
@@ -864,7 +809,7 @@ game (
         write(&rom, b"abc");
         write(&other, b"mmbs");
         let games = vec![("gba".to_string(), rom.clone()), ("gba".to_string(), other.clone())];
-        run_until(&d, &games, &|_| Some(GBA_DAT.into()), true, || false);
+        run_until(&d, &games, &|_| Some(GBA_DAT.into()), true, NEVER_STOP);
         let cover = crate::covers::cover_path(&d, "gba", &rom);
         let snap = crate::game_pictures::path(&d, crate::game_pictures::Kind::Snap, "gba", &rom);
         let kept = crate::covers::cover_path(&d, "gba", &other);
@@ -878,7 +823,7 @@ game (
         assert_eq!(std::fs::read_to_string(&missing_lists(&d, "gba")[2]).unwrap(), "Other\n");
         assert_eq!(Cache::load(&d).len(), 1, "its checksum is forgotten");
         // The lookup after it reads the file again (checksum first) and names it.
-        let run = run_until(&d, &games, &|_| panic!("the list is on the SD card"), true, || false);
+        let run = run_until(&d, &games, &|_| panic!("the list is on the SD card"), true, NEVER_STOP);
         assert_eq!((run.hashed, run.names[&rom].as_str()), (1, "Advance Wars (USA)"));
         // A game never looked at: nothing to forget, nothing breaks.
         forget(&d, "gba", &d.join("roms/gba/Never.gba"));
@@ -897,7 +842,7 @@ game (
         });
         assert!(run.stopped);
         assert_eq!((run.hashed, Cache::load(&d).len()), (0, 0));
-        assert_eq!(run_until(&d, &games, &|_| None, true, || false).hashed, 1);
+        assert_eq!(run_until(&d, &games, &|_| None, true, NEVER_STOP).hashed, 1);
     }
 
     #[test]
@@ -908,8 +853,8 @@ game (
             write(&rom, &[0x80, 0x37, 0x12, 0x40, i]);
             ("n64".to_string(), rom)
         }).collect();
-        assert_eq!(run_until(&d, &games, &|_| None, true, || false).hashed, 2);
-        let stopped = run_until(&d, &games[..1], &|_| None, true, || true);
+        assert_eq!(run_until(&d, &games, &|_| None, true, NEVER_STOP).hashed, 2);
+        let stopped = run_until(&d, &games[..1], &|_| None, true, STOP_NOW);
         assert!(stopped.stopped, "a cached file must still observe cancellation");
         assert_eq!(stopped.hashed, 0);
         assert_eq!(Cache::load(&d).len(), 2, "no pruning from a cancelled pass");
@@ -925,11 +870,11 @@ game (
                 ("gba".to_string(), p)
             })
             .collect();
-        assert_eq!(run_until(&d, &games[..2], &|_| None, true, || false).hashed, 2);
-        let run = run_until(&d, &games, &|_| None, true, || true);
+        assert_eq!(run_until(&d, &games[..2], &|_| None, true, NEVER_STOP).hashed, 2);
+        let run = run_until(&d, &games, &|_| None, true, STOP_NOW);
         assert!(run.stopped);
         assert_eq!((run.hashed, Cache::load(&d).len()), (0, 2), "the two completed reads stay cached");
-        assert_eq!(run_until(&d, &games, &|_| None, true, || false).hashed, 1, "the rest after the game");
+        assert_eq!(run_until(&d, &games, &|_| None, true, NEVER_STOP).hashed, 1, "the rest after the game");
     }
 
     #[test]

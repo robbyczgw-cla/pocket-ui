@@ -83,6 +83,8 @@ fn fill(data: &Path) -> Vec<PathBuf> {
         crate::covers::custom::path(data, "gba", rom),
         crate::screenscraper::manual::dir_of(data, "gba", rom, "us").join("001.jpg"),
         crate::media_place::dir(data).join("covers/gba/.missing"),
+        crate::media::system_spine::own_path(data, "gba"),
+        crate::media::system_spine::cache_path(data, "gba"),
     ];
     art.extend(Face::ALL.iter().map(|f| crate::screenscraper::path(data, *f, "gba", rom)));
     art.sort();
@@ -466,4 +468,94 @@ fn a_source_that_cannot_be_read_fails_the_move_before_anything_is_copied() {
     h.insert(&away);
     assert_eq!(size(&h.card.join(CARD_FOLDER)), Some(0), "a card's folder not made yet holds nothing");
     assert!(size(&h.data).is_some_and(|n| n > 0));
+}
+
+/// The consoles' logos go to the card and back, the player's own and the downloaded ones, and show at each place; with
+/// the card out nothing shows, and nothing is written inside instead.
+#[test]
+fn the_consoles_logos_move_with_the_artwork_and_wait_for_their_card() {
+    use crate::media::system_spine::{self as spine, Limits, Source};
+    let h = Handheld::new("media-logos");
+    let logo = |w: u32| {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, w, 10);
+        enc.set_color(png::ColorType::GrayscaleAlpha);
+        enc.set_depth(png::BitDepth::Eight);
+        let px: Vec<u8> = (0..w * 10).flat_map(|i| [0, if i % 3 == 0 { 255 } else { 0 }]).collect();
+        enc.write_header().unwrap().write_image_data(&px).unwrap();
+        out
+    };
+    let shown = || ["gba", "msx2+", "snes"].map(|k| spine::load(&h.data, k, true, Limits::Main).map(|l| (l.source, l.pic.w)));
+    put(&h.data.join("system-spines/gba.png"), &logo(40));
+    spine::keep(&h.data, "gba", Source::Monochrome, "wor", &logo(50)).unwrap();
+    spine::keep(&h.data, "msx2+", Source::Wheel, "jp", &logo(60)).unwrap();
+    let all = [Some((Source::User, 40)), Some((Source::Wheel, 60)), None];
+    assert_eq!(shown(), all);
+    let before = tree(&h.data);
+
+    let media = prepare_card(&h.card).unwrap();
+    let moved = move_media(&h.data, &media, &|_, _| {}, &|| false).unwrap();
+    assert_eq!(moved.files, ["system-spines/cache/gba.png", "system-spines/cache/msx2+.png", "system-spines/gba.png"].map(PathBuf::from));
+    use_card(&h.data, &h.card);
+    remove_moved(&h.data, &media, &moved);
+    assert!(!h.data.join("system-spines").exists(), "nothing of them left inside");
+    assert_eq!(shown(), all, "all on the card");
+
+    let away = h.eject();
+    assert_eq!(shown(), [None, None, None]);
+    assert!(spine::keep(&h.data, "snes", Source::Monochrome, "wor", &logo(70)).is_err(), "no place to write to");
+    assert!(!h.data.join("system-spines").exists());
+    h.insert(&away);
+    assert_eq!(shown(), all, "back with the card");
+
+    let back = move_media(&media, &h.data, &|_, _| {}, &|| false).unwrap();
+    use_internal(&h.data);
+    remove_moved(&media, &h.data, &back);
+    assert_eq!(tree(&h.data), before, "inside again, byte for byte");
+    assert_eq!(shown(), all);
+}
+
+/// Two different logos of the player's under one name, one at each place: a move keeps both, there and back; the rest of
+/// the artwork moves as ever, and what ScreenScraper sent is replaced by the one in use.
+#[test]
+fn a_move_never_overwrites_a_logo_of_the_players_own() {
+    let h = Handheld::new("media-logo-conflict");
+    let media = prepare_card(&h.card).unwrap();
+    let [inside, outside] = [&h.data, &media].map(|d| d.join("system-spines/gba.png"));
+    put(&inside, b"inside's own");
+    put(&outside, b"the card's own");
+    put(&h.data.join("system-spines/snes.png"), b"only inside");
+    put(&h.data.join("system-spines/nes.png"), b"the same");
+    put(&media.join("system-spines/nes.png"), b"the same");
+    put(&h.data.join("system-spines/cache/gba.png"), b"in use");
+    put(&media.join("system-spines/cache/gba.png"), b"older");
+    let both = || (std::fs::read(&inside).unwrap(), std::fs::read(&outside).unwrap());
+    let kept = (b"inside's own".to_vec(), b"the card's own".to_vec());
+
+    let done = std::cell::Cell::new((0, 0));
+    let moved = move_media(&h.data, &media, &|at, all| done.set((at, all)), &|| false).unwrap();
+    assert_eq!(done.get().0, done.get().1, "the progress ends at its end");
+    assert_eq!(moved.files, ["system-spines/cache/gba.png", "system-spines/nes.png", "system-spines/snes.png"].map(PathBuf::from));
+    assert_eq!(both(), kept, "after the copies");
+    use_card(&h.data, &h.card);
+    remove_moved(&h.data, &media, &moved);
+    assert_eq!(both(), kept, "after the switch");
+    assert_eq!(std::fs::read(media.join("system-spines/snes.png")).unwrap(), b"only inside");
+    assert_eq!(std::fs::read(media.join("system-spines/cache/gba.png")).unwrap(), b"in use");
+    assert_eq!(tree(&h.data.join("system-spines")).len(), 1, "only the other original is still inside");
+
+    let back = move_media(&media, &h.data, &|_, _| {}, &|| false).unwrap();
+    use_internal(&h.data);
+    remove_moved(&media, &h.data, &back);
+    tidy_card(&media);
+    assert_eq!(both(), kept, "and back");
+    assert_eq!(std::fs::read(h.data.join("system-spines/snes.png")).unwrap(), b"only inside");
+
+    // A move that fails takes neither away.
+    put(&h.data.join("system-spines/zx.png"), b"last");
+    fail_copy_after(0);
+    let failed = move_media(&h.data, &media, &|_, _| {}, &|| false);
+    fail_copy_after(usize::MAX);
+    assert!(matches!(failed, Err(MoveError::Failed(_))), "{failed:?}");
+    assert_eq!(both(), kept, "after a failed one");
 }

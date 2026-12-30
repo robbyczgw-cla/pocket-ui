@@ -42,7 +42,8 @@ impl Snapshot {
         line.field("play", self.play().code());
         line.field("quit", match self.quit { None => "none", Some(Quit::Save) => "save",
             Some(Quit::SkipResume) => "skip-resume", Some(Quit::ForSwitch) => "for-switch", Some(Quit::Confirm) => "confirm",
-            Some(Quit::Relaunch) => "relaunch" });
+            Some(Quit::Relaunch) => "relaunch",
+            Some(Quit::Discard) => "discard", Some(Quit::Forced) => "forced" });
         line.field("menu", if self.paused { "paused" } else { "none" });
         line.field("asleep", if self.sleeping { "on" } else { "off" });
         line.field("screen", if self.dark { "dark" } else { "on" });
@@ -51,7 +52,7 @@ impl Snapshot {
         line.field("disc", self.discs.map_or_else(|| "none".into(), |d|
             format!("{}/{}", d.current.map_or(0, |c| c + 1), d.count)));
         line.field("save-trouble", match self.save_trouble { None => "none", Some(Trouble::Full) => "full",
-            Some(Trouble::Unwritable) => "unwritable", Some(Trouble::Unreadable) => "unreadable" });
+            Some(Trouble::Unwritable) => "unwritable", Some(Trouble::Unreadable) => "unreadable", Some(Trouble::Conflict) => "conflict" });
         line
     }
 }

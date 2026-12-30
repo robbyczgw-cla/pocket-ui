@@ -13,7 +13,8 @@
 //! copy those saves into `pocket-ui/standalone-saves/<emulator>/` without locking or
 //! modifying the emulator's own files.
 
-use crate::save_transfer::{files_under, is_key, is_scrap, written_ms, GameEntry, Known, FOLDERS};
+use crate::moments::outside;
+use crate::save_transfer::{files_under, is_key, is_psp_system, is_scrap, written_ms, GameEntry, Known, FOLDERS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -50,6 +51,13 @@ const MAX_STANDALONE_DEPTH: usize = 16;
 const MAX_STANDALONE_FILES: usize = 20_000;
 /// Bounds standalone snapshots so accidental ROM/ISO images are never copied.
 const MAX_STANDALONE_FILE_BYTES: u64 = 128 * 1024 * 1024;
+
+/// The files directly in the handheld view data that are mirrored: [`VIEW_SETTINGS_FILES`] and the smart shelves with exclusions.
+/// These are not in that list because it is also what a Web Companion move carries as files (`migration_data`), and an older
+/// version refuses a move with a file it doesn't know.
+fn mirrored_files() -> impl Iterator<Item = &'static str> {
+    VIEW_SETTINGS_FILES.iter().copied().chain([crate::curator::store::FILE])
+}
 
 /// Allowlisted central settings files under handheld view data (`files/handheld/`).
 /// Tokens, passwords, and caches are excluded by design.
@@ -921,6 +929,11 @@ fn walk_regular_files(
             break;
         }
         let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+        // Before anything is entered: a game's private files and their folder say nothing to anybody else.
+        // Nor do a PSP's own fonts and textures, wherever a memory stick is copied from or to.
+        if outside::stays_here(&entry.file_name()) || is_psp_system(parts, &name) {
+            continue;
+        }
         let path = entry.path();
         let Ok(meta) = fs::symlink_metadata(&path) else { continue };
         if meta.file_type().is_symlink() {
@@ -962,7 +975,7 @@ pub fn is_allowed_setting_rel(rel: &str) -> bool {
     let mut parts = rel.split('/');
     let first = parts.next().unwrap_or("");
     match parts.next() {
-        None => VIEW_SETTINGS_FILES.contains(&first),
+        None => mirrored_files().any(|file| file == first),
         // A download lying in a settings folder (Android's cheat database `cheats/cht.pack`, its description and
         // leftovers) is no setting: never mirrored, never restored, the same rule as a settings backup.
         Some(_) => VIEW_SETTINGS_DIRS.contains(&first) && !crate::backup::downloaded(rel),
@@ -977,7 +990,7 @@ fn collect_settings(
     symlinks_blocked: &mut usize,
 ) -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
-    for file in VIEW_SETTINGS_FILES {
+    for file in mirrored_files() {
         let path = view_data.join(file);
         match fs::symlink_metadata(&path) {
             Ok(m) if m.file_type().is_symlink() => *symlinks_blocked += 1,
@@ -1202,9 +1215,14 @@ fn sync_one_file(
     expected_sha: Option<&str>,
     earlier: &Earlier,
     pause_check: &dyn Fn() -> bool,
+    lock: Option<&crate::save_copy::GameLock>,
     report: &mut Report,
 ) -> Option<MirrorFileEntry> {
     let rel_path = Path::new(dst_rel);
+    // A game's private files are never in a mirror of ours, and what another one brought means nothing here.
+    if rel_path.components().any(|c| outside::stays_here(c.as_os_str())) {
+        return None;
+    }
     if has_symlink_in_chain(dst_root, rel_path) {
         report.symlinks_blocked += 1;
         return None;
@@ -1340,14 +1358,18 @@ fn sync_one_file(
                 report.paused = true;
                 return None;
             }
-            if let Some(d) = dst_stamp.filter(|d| base.is_none_or(|b| b.sha != d.sha)) {
+            if let Some(d) = dst_stamp.clone().filter(|d| base.is_none_or(|b| b.sha != d.sha)) {
                 if !earlier.keep(&dst, base_key, &d) {
                     report.conflicts.push(base_key.to_string());
                     return Some(MirrorFileEntry { ms: d.ms, size: d.size, sha: d.sha });
                 }
                 report.kept_earlier += 1;
             }
-            match copy_atomic_nofollow(src, dst_root, rel_path, expected_sha) {
+            let done = match lock.filter(|_| is_restore && outside::base_of(&dst).is_some()) {
+                Some(lock) => bring_moment(lock, src, &dst, &src_stamp, dst_stamp.as_ref()),
+                None => copy_atomic_nofollow(src, dst_root, rel_path, expected_sha),
+            };
+            match done {
             Ok((copied, dst_ms)) => {
                 let (local_ms, mirror_ms) = if is_restore { (dst_ms, copied.ms) } else { (copied.ms, dst_ms) };
                 state.files.insert(
@@ -1387,6 +1409,42 @@ fn sync_one_file(
         }
         }
     }
+}
+
+/// A moment of the mirror for the game `lock` holds, checked whole before anything beside the moments here is touched. The
+/// Continue that lies there gets a kept name. `there`: what this pass decided on.
+fn bring_moment(lock: &crate::save_copy::GameLock, src: &Path, dst: &Path, from: &FileStamp, there: Option<&FileStamp>) -> Result<(FileStamp, u64), AtomicCopyError> {
+    let (exclusion, io_error) = (outside::Exclusion::of(lock), |why: String| AtomicCopyError::Io(io::Error::other(why)));
+    let as_decided = |here: Option<&outside::Here>| match (here, there) {
+        _ if outside::auto_of(dst).as_deref() != Some(dst) => true,
+        (None, None) => true,
+        (Some(h), Some(t)) => h.path == dst && crate::fsutil::sha256_hex(&h.file) == t.sha,
+        // One in the older form lies there: it gets a kept name like any other.
+        (Some(h), None) => h.path != dst,
+        (None, Some(_)) => false,
+    };
+    let ticket = match outside::decide_holding(&exclusion, dst, as_decided).map_err(AtomicCopyError::Io)? {
+        outside::Decided::Go(t) => t,
+        outside::Decided::No | outside::Decided::Busy => return Err(AtomicCopyError::SourceChanged),
+    };
+    let (file, at) = outside::read_whole(src).map_err(AtomicCopyError::Io)?;
+    if file.len() as u64 != from.size || crate::fsutil::sha256_hex(&file) != from.sha {
+        return Err(AtomicCopyError::SourceChanged);
+    }
+    #[cfg(test)]
+    if let Some(hook) = take_mid_copy_hook() {
+        hook(src);
+    }
+    if outside::damaged(dst, &file) {
+        return Err(AtomicCopyError::HashMismatch);
+    }
+    match outside::bring_holding(&exclusion, ticket, file, at) {
+        outside::Installed::Done => {}
+        outside::Installed::Late => return Err(AtomicCopyError::SourceChanged),
+        outside::Installed::Nothing(why) | outside::Installed::Unconfirmed(why) => return Err(io_error(why.to_string())),
+    }
+    let ms = stat_ms_size_nofollow(dst).map_or(from.ms, |s| s.0);
+    Ok((from.clone(), ms))
 }
 
 // ---- Public Mirror API ---------------------------------------------------------------------------------------------
@@ -1534,7 +1592,7 @@ fn mirror_now_inner(
                 report.paused = true;
                 break;
             }
-            if let Some(entry) = sync_one_file(src_path, mirror_dir, rel, rel, false, &mut state, None, &earlier, pause_check, &mut report) {
+            if let Some(entry) = sync_one_file(src_path, mirror_dir, rel, rel, false, &mut state, None, &earlier, pause_check, None, &mut report) {
                 manifest.files.insert(rel.clone(), entry);
                 game_had_any = true;
             }
@@ -1576,7 +1634,7 @@ fn mirror_now_inner(
                 report.paused = true;
                 break;
             }
-            if let Some(entry) = sync_one_file(src_path, mirror_dir, rel, rel, false, &mut state, None, &earlier, pause_check, &mut report) {
+            if let Some(entry) = sync_one_file(src_path, mirror_dir, rel, rel, false, &mut state, None, &earlier, pause_check, None, &mut report) {
                 manifest.files.insert(rel.clone(), entry);
                 report.settings_files += 1;
             }
@@ -1609,7 +1667,7 @@ fn mirror_now_inner(
                     break;
                 }
                 let rel = format!("{STANDALONE_DIR}/{emu_id}/{sub_rel}");
-                if let Some(entry) = sync_one_file(&src_path, mirror_dir, &rel, &rel, false, &mut state, None, &earlier, pause_check, &mut report) {
+                if let Some(entry) = sync_one_file(&src_path, mirror_dir, &rel, &rel, false, &mut state, None, &earlier, pause_check, None, &mut report) {
                     emu_bytes += entry.size;
                     emu_files += 1;
                     manifest.files.insert(rel, entry);
@@ -1906,7 +1964,7 @@ fn restore_from_mirror_inner(
                 .and_then(|m| m.files.get(&mirror_rel))
                 .map(|e| e.sha.as_str());
             let before_copied = report.copied_files;
-            let _ = sync_one_file(src_path, app_files, &local_rel, &local_rel, true, &mut state, expected_sha, &earlier, &|| false, &mut report);
+            let _ = sync_one_file(src_path, app_files, &local_rel, &local_rel, true, &mut state, expected_sha, &earlier, &|| false, Some(&lock), &mut report);
             if report.copied_files > before_copied {
                 restored_any = true;
             }
@@ -1933,7 +1991,7 @@ fn restore_from_mirror_inner(
             continue;
         }
         let before_copied = report.copied_files;
-        let entry = sync_one_file(src_path, dst_root, &dst_rel, &mirror_rel, true, &mut state, expected_sha, &earlier, &|| false, &mut report);
+        let entry = sync_one_file(src_path, dst_root, &dst_rel, &mirror_rel, true, &mut state, expected_sha, &earlier, &|| false, None, &mut report);
         if entry.is_some() && report.copied_files > before_copied {
             report.settings_files += 1;
         }
@@ -2143,6 +2201,11 @@ mod tests {
         set_mtime_secs(&path, secs);
     }
 
+    /// A Continue as the card keeps it.
+    fn moment(text: &str) -> Vec<u8> {
+        crate::state_file::pack(text.as_bytes()).unwrap()
+    }
+
     fn known(key: &str, system: &str, file: &str, title: &str) -> Known {
         Known {
             key: key.into(),
@@ -2205,7 +2268,7 @@ mod tests {
 
         // Private saves, states, settings, and sensitive/scrap files.
         write_at(&app_files, &format!("saves/{ZELDA}/Zelda.srm"), b"zelda-hearts-12", 1_000);
-        write_at(&app_files, &format!("states/{ZELDA}/Zelda.pstate.auto.z"), b"zelda-auto", 2_000);
+        write_at(&app_files, &format!("states/{ZELDA}/Zelda.pstate.auto.z"), &moment("zelda-auto"), 2_000);
         write_at(&app_files, &format!("states/{ZELDA}/Zelda.pstate1.png"), b"png-thumb", 1_500);
         write_at(&app_files, &format!("states/{ZELDA}/Zelda.pstate2.tmp"), b"half-written", 2_100);
         write_at(&app_files, "launcher.json", br#"{"gameboy_gambatte":true}"#, 1_200);
@@ -2226,7 +2289,7 @@ mod tests {
 
         // Verify contents and preserved timestamps.
         assert_eq!(fs::read(mirror_dir.join(format!("saves/{ZELDA}/Zelda.srm"))).unwrap(), b"zelda-hearts-12");
-        assert_eq!(fs::read(mirror_dir.join(format!("states/{ZELDA}/Zelda.pstate.auto.z"))).unwrap(), b"zelda-auto");
+        assert_eq!(fs::read(mirror_dir.join(format!("states/{ZELDA}/Zelda.pstate.auto.z"))).unwrap(), moment("zelda-auto"));
         assert_eq!(fs::read(mirror_dir.join("settings/settings.json")).unwrap(), br#"{"onboarded":true,"theme":"cabinet"}"#);
         assert_eq!(fs::read(mirror_dir.join("settings/app/launcher.json")).unwrap(), br#"{"gameboy_gambatte":true}"#);
         assert_eq!(fs::read(mirror_dir.join("settings/game-settings/gba.json")).unwrap(), br#"{"scaling":"native"}"#);
@@ -2317,7 +2380,7 @@ mod tests {
         let games = vec![known(ZELDA, "gba", "Zelda.gba", "Zelda"), known(MARIO, "snes", "Mario.sfc", "Mario")];
         let (old_files, old_data) = (d.join("old/files"), d.join("old/files/handheld"));
         write_at(&old_files, &format!("saves/{ZELDA}/Zelda.srm"), b"40-hour-zelda", 1_000);
-        write_at(&old_files, &format!("states/{ZELDA}/Zelda.pstate.auto.z"), b"boss-door", 2_000);
+        write_at(&old_files, &format!("states/{ZELDA}/Zelda.pstate.auto.z"), &moment("boss-door"), 2_000);
         write_at(&old_files, &format!("saves/{MARIO}/Mario.srm"), b"mario-all-stars", 1_100);
         write_at(&old_data, "favorites.json", br#"[{"name":"Zelda"}]"#, 1_200);
         let first = mirror_now(&old_files, &old_data, &mirror_dir, &[], false, &games, 1_762_000_000);
@@ -2395,7 +2458,7 @@ mod tests {
         mirror_now(&files, &data, &mirror_dir, &[], false, &games, 1_762_100_200);
         let after = all_files(&mirror_dir);
         assert_eq!(after[&format!("saves/{ZELDA}/Zelda.srm")].0, b"one-minute");
-        let old: Vec<&String> = after.iter().filter(|(_, f)| f.0 == b"40-hour-zelda" || f.0 == b"boss-door").map(|(p, _)| p).filter(|p| p.starts_with(EARLIER_DIR)).collect();
+        let old: Vec<&String> = after.iter().filter(|(_, f)| f.0 == b"40-hour-zelda" || f.0 == moment("boss-door")).map(|(p, _)| p).filter(|p| p.starts_with(EARLIER_DIR)).collect();
         assert_eq!(old.len(), 2, "{:?}", after.keys());
         assert_eq!(old[0].split('/').nth(1), old[1].split('/').nth(1), "one folder: {old:?}");
     }
@@ -2408,6 +2471,38 @@ mod tests {
         Prefs { enabled: false, ..Prefs::default() }.save(&data).unwrap();
         assert!(restore_on_first_access(&files, &data, &storage, &games, 1_762_100_000).is_none());
         assert!(!files.join(format!("saves/{MARIO}")).exists());
+    }
+
+    /// A PSP's fonts, plugins and textures are no saves: they don't go into the mirror, don't come out of an older one, and
+    /// don't make a game one that has saves here. A 3DS's `nand` and a Wii's `title` are.
+    #[test]
+    fn a_psps_system_folders_are_neither_mirrored_nor_brought_back() {
+        const PSP: &str = "00000000000000cc";
+        const OTHER: &str = "00000000000000dd";
+        let d = TestDir::new("mirror-psp-system");
+        let (files, data, mirror_dir) = (d.join("files"), d.join("files/handheld"), d.join("storage/pocket-ui"));
+        fs::create_dir_all(&data).unwrap();
+        for name in ["NAND", "nand", "PLUGINS", "TEXTURES", "SAVEDATA"] {
+            write_at(&files, &format!("saves/{PSP}/PSP/{name}/x/DATA.BIN"), name.as_bytes(), 1_000);
+        }
+        write_at(&files, &format!("saves/{OTHER}/nand/data/save.bin"), b"3ds", 1_000);
+        write_at(&files, &format!("saves/{OTHER}/Wii/title/save.bin"), b"wii", 1_000);
+        mirror_now(&files, &data, &mirror_dir, &[], false, &[], 2_000);
+        let saves: Vec<String> = all_files(&mirror_dir).into_keys().filter(|n| n.starts_with("saves/")).collect();
+        assert_eq!(saves, [format!("saves/{PSP}/PSP/SAVEDATA/x/DATA.BIN"), format!("saves/{OTHER}/Wii/title/save.bin"), format!("saves/{OTHER}/nand/data/save.bin")]);
+
+        // An older mirror has them.
+        write_at(&mirror_dir, &format!("saves/{PSP}/PSP/NAND/x/DATA.BIN"), b"theirs", 1_000);
+        let fresh = d.join("fresh");
+        fs::create_dir_all(fresh.join("handheld")).unwrap();
+        write_at(&fresh, &format!("saves/{PSP}/PSP/NAND/own.pgf"), b"own", 1_000);
+        assert!(!has_local_saves(&fresh, PSP), "fonts alone are no save");
+        let report = restore_from_mirror(&fresh, &fresh.join("handheld"), &mirror_dir, &[], 3_000);
+        assert_eq!(report.failed, 0, "{report:?}");
+        assert_eq!(fs::read(fresh.join(format!("saves/{PSP}/PSP/SAVEDATA/x/DATA.BIN"))).unwrap(), b"SAVEDATA");
+        assert_eq!(fs::read(fresh.join(format!("saves/{PSP}/PSP/NAND/own.pgf"))).unwrap(), b"own");
+        assert!(!fresh.join(format!("saves/{PSP}/PSP/NAND/x")).exists());
+        assert!(mirror_dir.join(format!("saves/{PSP}/PSP/NAND/x/DATA.BIN")).exists(), "it stays in the mirror");
     }
 
     #[cfg(unix)]
@@ -2477,11 +2572,14 @@ mod tests {
         let dev_a_data = dev_a_files.join("handheld");
         fs::create_dir_all(&dev_a_data).unwrap();
         write_at(&dev_a_files, &format!("saves/{ZELDA}/Zelda.srm"), b"40-hour-zelda", 1_000);
-        write_at(&dev_a_files, &format!("states/{ZELDA}/Zelda.pstate.auto.z"), b"boss-door", 2_000);
+        write_at(&dev_a_files, &format!("states/{ZELDA}/Zelda.pstate.auto.z"), &moment("boss-door"), 2_000);
         write_at(&dev_a_files, "launcher.json", br#"{"preferred_apps":{"ps2":"xyz.aethersx2.android"}}"#, 1_500);
         write_at(&dev_a_data, "settings.json", br#"{"onboarded":true,"theme":"shelf","language":"de"}"#, 1_600);
         write_at(&dev_a_data, "favorites.json", br#"[{"system":"gba","name":"Zelda"}]"#, 1_700);
         write_at(&dev_a_data, "game-settings/gba.json", br#"{"look":"lcd"}"#, 1_800);
+        // A smart shelf that excludes something is in no other file.
+        let not_shelf = br#"{"version":1,"shelves":[{"tag":"00112233445566778899aabbccddeeff","body":{"name":"No sports","picks":{},"exclude":{"family":["sports"]},"pinned":true}}],"gone":[],"dropped":[]}"#;
+        write_at(&dev_a_data, "smart-shelves.json", not_shelf, 1_850);
 
         let dev_a_games = vec![known(ZELDA, "gba", "Zelda.gba", "Zelda")];
         let mirrored = mirror_now(&dev_a_files, &dev_a_data, &mirror_dir, &[], false, &dev_a_games, 1_762_000_000);
@@ -2503,11 +2601,13 @@ mod tests {
         assert_eq!(restored.target.id, "1234-ABCD");
         assert_eq!(restored.report.error, None);
         assert_eq!(restored.report.restored_games, 1);
-        assert_eq!(restored.report.settings_files, 4);
+        assert_eq!(restored.report.settings_files, 5);
+        assert_eq!(fs::read(dev_b_data.join("smart-shelves.json")).unwrap(), not_shelf);
+        assert_eq!(crate::curator::prefs::Prefs::load(&dev_b_data).shelves[0].name, "No sports");
 
         // Verify saves & states arrived under Device B's remapped key with preserved mtimes.
         assert_eq!(fs::read(dev_b_files.join(format!("saves/{ZELDA_NEW_DEV}/Zelda.srm"))).unwrap(), b"40-hour-zelda");
-        assert_eq!(fs::read(dev_b_files.join(format!("states/{ZELDA_NEW_DEV}/Zelda.pstate.auto.z"))).unwrap(), b"boss-door");
+        assert_eq!(fs::read(dev_b_files.join(format!("states/{ZELDA_NEW_DEV}/Zelda.pstate.auto.z"))).unwrap(), moment("boss-door"));
         assert_eq!(written_ms(&dev_b_files.join(format!("saves/{ZELDA_NEW_DEV}/Zelda.srm"))) / 1000, 1_000);
         assert_eq!(written_ms(&dev_b_files.join(format!("states/{ZELDA_NEW_DEV}/Zelda.pstate.auto.z"))) / 1000, 2_000);
         // Central settings restored, untrusted file ignored.
@@ -2955,5 +3055,60 @@ mod tests {
         assert!(mirror_dir.join(format!("saves/{key2}/Second.srm")).exists());
         assert!(mirror_dir.join(MANIFEST).exists());
         assert!(crate::save_copy::pending(&app_files).is_empty());
+    }
+
+    /// The mirror's Continue goes through every promise of a writer from outside (`moments::tests::from_outside`).
+    #[test]
+    fn a_continue_of_the_mirror_keeps_what_every_writer_from_outside_promises() {
+        use crate::moments::tests::from_outside::{check, Route, Source};
+        check("mirror", &|set, file| {
+            let d = TestDir::in_memory("mirror-moment");
+            let (files, mirror_dir) = (d.join("files"), d.join("storage/emulated/0/pocket-ui"));
+            let view_data = files.join("handheld");
+            fs::create_dir_all(&view_data).unwrap();
+            let rel = format!("states/{ZELDA}/Zelda.pstate.auto.z");
+            write_at(&mirror_dir, &rel, file, 1_762_000_000);
+            let base = files.join(format!("states/{ZELDA}/Zelda"));
+            set(&base);
+            let from = mirror_dir.join(&rel);
+            let data = files.clone();
+            Route {
+                keep: Box::new(d),
+                base,
+                data,
+                rotates: false,
+                source: Source::File(Box::new(move |p| p == from)),
+                run: Box::new(move || {
+                    let games = [known(ZELDA, "gba", "Zelda.gba", "Zelda")];
+                    restore_from_mirror(&files, &view_data, &mirror_dir, &games, 1_762_100_000).restored_games == 1
+                }),
+            }
+        });
+    }
+
+    /// A game's private files and the mark stay in the app's folder, and one in somebody's mirror means nothing here.
+    #[test]
+    fn private_names_never_leave() {
+        let d = TestDir::new("mirror-private");
+        let (files, mirror_dir) = (d.join("files"), d.join("storage/emulated/0/pocket-ui"));
+        let data = files.join("handheld");
+        fs::create_dir_all(&data).unwrap();
+        let private = ["Zelda.pstate.auto.z.held", ".pui-0123456789abcdef-1.new", ".pui-empty/notes.txt", ".pui-empty/a/b.srm"].map(|n| format!("states/{ZELDA}/{n}"));
+        write_at(&files, &format!("states/{ZELDA}/Zelda.pstate.auto.z"), &moment("A"), 2_000);
+        for name in &private {
+            write_at(&files, name, b"private", 2_000);
+        }
+        let games = [known(ZELDA, "gba", "Zelda.gba", "Zelda")];
+        assert_eq!(mirror_now(&files, &data, &mirror_dir, &[], false, &games, 1_762_000_000).copied_files, 1);
+        assert!(mirror_dir.join(format!("states/{ZELDA}/Zelda.pstate.auto.z")).exists());
+        for name in &private {
+            assert!(!mirror_dir.join(name).exists(), "{name}");
+            write_at(&mirror_dir, name, b"another phone's", 3_000);
+            fs::remove_file(files.join(name)).unwrap();
+        }
+        restore_from_mirror(&files, &data, &mirror_dir, &games, 1_762_100_000);
+        for name in &private {
+            assert!(!files.join(name).exists(), "{name}");
+        }
     }
 }

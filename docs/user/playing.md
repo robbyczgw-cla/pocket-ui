@@ -133,8 +133,9 @@ plant sprouts and grows with your total hours, a trophy appears after your first
 first 100 % sticker, and playing any console for 10 hours earns its mini figurine. Room lighting shifts with the clock too
 (bright morning, warm evening lamp, dim night). Both decorations and time-of-day lighting can be toggled under Settings →
 Look → Cozy extras. The selected game slides out onto the top of the cabinet with its full cover visible, never cropped.
-Shelves run top to bottom: recent games, Favourites, Curator shelves, then one shelf per console. Press A to launch and
-watch the cartridge or disc load into its console.
+Shelves run top to bottom: recent games, Favourites, then one shelf per console. With the Curator row on, the Curator shelves
+stand between Favourites and the consoles. Without it, the Curator shelf (Play history, Mystery Box and Rediscover) stands
+below the last console. Press A to launch and watch the cartridge or disc load into its console.
 
 ![A game with no box art: masking tape with its name in marker on a plain box, and a blank cartridge beside it](pictures/tape-label.webp)
 
@@ -283,8 +284,9 @@ versions of the same game display their region or filename just like in console 
 While playing, **hold HOME and press SELECT** (or press SELECT inside the pause menu) to pause and open the switcher with
 your current game highlighted first as "Now playing". Press A on it to resume, or press A on another game to save and quit
 the current one and jump straight into the next. Switching from Game Boy, GBC, GBA, NES, SNES or Mega Drive to another game
-in pocket-ui's [built-in player](systems.md#on-pocket-uis-own-host) starts as soon as the first saves, taking barely longer
-than a normal launch.
+in pocket-ui's [built-in player](systems.md#on-pocket-uis-own-host) starts as soon as the first has saved, taking barely
+longer than a normal launch. If the first game can't save, it stays open and pocket-ui asks you what to do; the other game
+doesn't start.
 
 The [Easy](easy.md) layout has no switcher; SELECT opens search there, pressed or held.
 

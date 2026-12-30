@@ -292,7 +292,8 @@ pub fn check(listing: &Listing, host: &dyn Host, stop: &AtomicBool, progress: &m
         let relative = f.relative.as_str();
         let path = Path::new(relative);
         let folders = path.parent().map_or(Vec::new(), |p| p.iter().map(|c| c.to_string_lossy().to_lowercase()).collect::<Vec<_>>());
-        if document_library::in_bios_folder(relative) {
+        // `documents` has the listing's files in the same order.
+        if documents[n].in_bios() {
             bios_folder = true;
             continue;
         }
@@ -448,7 +449,7 @@ pub fn check(listing: &Listing, host: &dyn Host, stop: &AtomicBool, progress: &m
             found.add(Finding {group: Group::Tips, name: name.into(), system: String::new(), what: missing.into(), todo: "Add your own BIOS to a selected folder, then run Game check again.".into(), place: None, fix: None});
         }
     }
-    let other_bios = listed.iter().any(|f| document_library::in_bios_folder(&f.relative) && document_library::bios_file(last_part(&f.relative)).is_none());
+    let other_bios = documents.iter().any(|d| d.in_bios() && document_library::bios_file(last_part(&d.relative)).is_none());
     if bios_folder && other_bios {
         found.add(Finding {
             group: Group::Tips,

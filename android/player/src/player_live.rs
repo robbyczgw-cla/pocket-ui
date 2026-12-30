@@ -63,12 +63,14 @@ impl Drop for Retiring {
     }
 }
 
-/// Ends a session: drops `session` (its core, save lock and `LiveFlag`), then runs `after` (the card writer's settle,
-/// the launcher's copy-back note). The player counts as alive until `after` returned, so whoever waits for
+/// Ends a session: `put` brings what it holds to the card, then `session` is dropped (its core, save lock and `LiveFlag`), then
+/// `after` runs (the card writer's settle, the launcher's copy-back note). In this order, as the drop may be the end of the
+/// process: a core whose graphics are gone can't be taken down (`hw_render::stop_lost_player`). The player counts as alive until `after` returned, so whoever waits for
 /// `is_alive` to turn false (the next start, the shelf's end message) only goes on once the saves are on the disk and
 /// noted.
-pub fn retire<T>(session: T, after: impl FnOnce()) {
+pub fn retire<T>(mut session: T, put: impl FnOnce(&mut T), after: impl FnOnce()) {
     let _busy = Retiring::begin();
+    put(&mut session);
     drop(session);
     after();
 }

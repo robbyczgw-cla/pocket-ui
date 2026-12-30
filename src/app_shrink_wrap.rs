@@ -130,14 +130,6 @@ impl App {
         !self.play_evidence(rom).ever_played()
     }
 
-    /// A spine `k` times its shelf size, in its film when `sealed`.
-    pub(crate) fn sealed_spine(&mut self, mut spine: Pic, k: f32, rom: &Path, sealed: bool) -> Pic {
-        if sealed {
-            shrink_wrap::wrap(&mut spine, pocket_ui::media::shelf_scale() * k, seed(rom), shrink_wrap::Glare::Spine);
-        }
-        spine
-    }
-
     /// A front `k` times its shelf size, in its film when `sealed`; the bare one is kept for the tear and the medium's label
     /// (`bare_front`).
     pub(crate) fn sealed_front(&mut self, front: Rc<Pic>, k: f32, rom: &Path, sealed: bool) -> Rc<Pic> {

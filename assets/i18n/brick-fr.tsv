@@ -124,3 +124,16 @@ Leaves the switch inactive.	Laisse l'interrupteur inactif.
 Warm slow candlelight glow while Desk charge mode is on; turns off at once with the FN switch.	Douce lueur chaude de bougie en mode charge de bureau ; s'éteint aussitôt avec l'interrupteur FN.
 Keeps your chosen light while Desk charge mode is on; turns off at once with the FN switch.	Garde la lumière choisie en mode charge de bureau ; s'éteint aussitôt avec l'interrupteur FN.
 Turns the lights off while Desk charge mode is on, and restores them when you wake the shelf.	Éteint les lumières en mode charge de bureau et les rallume au réveil de l'étagère.
+Whoever has the password can read, change and delete everything on this Pocket. Turn it on only on a Wi-Fi you trust.	Avec le mot de passe, on peut tout lire, modifier et supprimer sur ce Pocket. Active-le seulement sur un Wi-Fi de confiance.
+Show password	Afficher le mot de passe
+Hide password	Masquer le mot de passe
+Port	Port
+26 characters, no spaces. It hides itself after 60 seconds.	26 caractères, sans espace. Il se masque tout seul après 60 secondes.
+The system is still starting. Try again in a moment.	Le système démarre encore. Réessaie dans un instant.
+Screenshots can't be blocked right now. Try again in a moment.	Impossible de bloquer les captures d'écran pour l'instant. Réessaie dans un instant.
+Remote access is busy. Try again in a moment.	L'accès à distance est occupé. Réessaie dans un instant.
+Remote access didn't start. It is off again.	L'accès à distance n'a pas démarré. Il est de nouveau désactivé.
+The server has stopped, but the setting wasn't saved. Check the card, then turn it off again.	Le serveur est arrêté, mais le réglage n'a pas été enregistré. Vérifie la carte, puis désactive-le à nouveau.
+Turning it off isn't confirmed. Restart the Pocket to be sure.	L'arrêt n'est pas confirmé. Redémarre le Pocket pour en être sûr.
+Couldn't read the state of remote access.	Impossible de lire l'état de l'accès à distance.
+Remote access isn't available on this system.	L'accès à distance n'est pas disponible sur ce système.

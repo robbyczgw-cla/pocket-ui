@@ -1,0 +1,9 @@
+# Core options that change the pace the player keeps itself: key<TAB>neutral value.
+# Read by src/core_options.rs (values from RetroArch's files are dropped) and scripts/game-profiles-gen.py (a device tier
+# may only set the neutral value, a game's profile none of them). A player's own choice still counts.
+# PPSSPP: skipped frames or no repeated pictures make 30 fps games run at 200% to 400% speed. Builds spell the type two ways.
+ppsspp_frameskip	disabled
+ppsspp_auto_frameskip	disabled
+ppsspp_frameskiptype	Number of frames
+ppsspp_frameskip_type	Number of frames
+ppsspp_frame_duplication	enabled

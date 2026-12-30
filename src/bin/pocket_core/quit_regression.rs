@@ -8,6 +8,19 @@ fn load(root: &Path) -> Core {
     Core::load(&root.join("stub_libretro.so"), &root.join("game.gb"), root, root, &[]).unwrap()
 }
 
+/// A start as the player's: the session of the game and how its Continue went.
+fn start(core: &mut Core, root: &Path) -> (pocket_ui::moments::Session, Resume) {
+    let mut session = pocket_ui::moments::open(&root.join("game"), root, pocket_ui::moments::Rotates::Yes).begin(pocket_ui::moments::PREV_WAIT);
+    let boot = pocket_ui::resume_gate::Loaded::new(session.epochs());
+    let resumed = core.resume(&mut session, &boot);
+    (session, resumed)
+}
+
+/// The kept moments of the game, as the core wrote them.
+fn kept(root: &Path) -> Vec<Vec<u8>> {
+    pocket_ui::frozen_phone::kept(&root.join("game")).iter().map(|p| pocket_ui::state_file::read(p).unwrap()).collect()
+}
+
 #[test]
 #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
 fn timing_blocked_serialize_quit_exits_within_deadline_and_continue_restores_previous_moment() {
@@ -15,9 +28,11 @@ fn timing_blocked_serialize_quit_exits_within_deadline_and_continue_restores_pre
     if let Some(root) = std::env::var_os("POCKETUI_TEST_QUIT_CHILD") {
         let root = PathBuf::from(root);
         let mut core = load(&root);
-        assert_eq!(core.resume(&slots::auto_path(&root.join("game"))), pocket_ui::libretro::Resume::Resumed);
+        let (mut session, resumed) = start(&mut core, &root);
+        assert_eq!(resumed, Resume::Resumed);
         core.run(0); // Unsaved progress must not overwrite the earlier valid Continue moment.
-        spawn_exit_watchdog(Duration::from_millis(300), root.join("game"));
+        spawn_exit_watchdog(Duration::from_millis(300), session.rescue(), core.boot(session.epochs()), exit_receipt::new_token());
+        let _attempt = session.attempt(&pocket_ui::resume_gate::Loaded::new(session.epochs())).unwrap();
         CORE_CALLS.during(|| core.save_state());
         panic!("the fake core must block forever in serialize");
     }
@@ -34,7 +49,7 @@ fn timing_blocked_serialize_quit_exits_within_deadline_and_continue_restores_pre
         core.save_state().unwrap()
     };
     let auto = slots::auto_path(&root.join("game"));
-    pocket_ui::state_file::write(&auto, &previous).unwrap();
+    pocket_ui::state_file::lay_out(&auto, &previous).unwrap();
     let entered = root.join("serialize-entered");
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "psp_quit_regression::timing_blocked_serialize_quit_exits_within_deadline_and_continue_restores_previous_moment", "--nocapture", "--ignored"])
@@ -52,7 +67,7 @@ fn timing_blocked_serialize_quit_exits_within_deadline_and_continue_restores_pre
     };
     assert!(status.success() && entered.exists(), "the watchdog must end a core stuck in serialize");
     let mut core = load(root);
-    assert_eq!(core.resume(&auto), pocket_ui::libretro::Resume::ResumedAgain);
+    assert_eq!(start(&mut core, root).1, Resume::ResumedAgain);
     assert_eq!(core.save_state().unwrap(), previous, "Continue restores the previous marker, not the unsaved frame");
 }
 
@@ -70,11 +85,11 @@ fn timing_stalled_player_returns_to_shelf_and_preserves_continue_in_every_phase(
             "load" => panic!("load must block"),
             "run" => { PROGRESS.busy(false); core.run(0); }
             "size" => { core.save_state(); }
-            "resume" => { core.resume(&slots::auto_path(&root.join("game"))); }
+            "resume" => { start(&mut core, &root); }
             "retry-run" => {
-                let resumed = core.resume(&slots::auto_path(&root.join("game")));
+                let (session, resumed) = start(&mut core, &root);
                 assert_eq!(resumed, Resume::ResumedAgain);
-                remember_resumed_moment(&core, resumed);
+                *RESCUE.lock().unwrap() = Some(session.rescue());
                 PROGRESS.busy(false);
                 core.run(0);
             }
@@ -97,7 +112,7 @@ fn timing_stalled_player_returns_to_shelf_and_preserves_continue_in_every_phase(
     for (phase, signal, taken) in [("load", false, false), ("run", false, false), ("run", true, false),
                                   ("size", false, false), ("resume", false, false), ("resume", false, true), ("retry-run", false, true), ("unload", false, false)] {
         let path = if taken { slots::taken_auto_path(&auto) } else { auto.clone() };
-        pocket_ui::state_file::write(&path, &previous).unwrap();
+        pocket_ui::state_file::lay_out(&path, &previous).unwrap();
         let entered = root.join("phase-entered");
         let _ = std::fs::remove_file(&entered);
         let mut child = Command::new(std::env::current_exe().unwrap())
@@ -123,14 +138,14 @@ fn timing_stalled_player_returns_to_shelf_and_preserves_continue_in_every_phase(
         if signal { assert!(sent); }
         let mut healthy = load(root);
         if phase == "resume" && taken {
-            assert_eq!(pocket_ui::state_file::read(&slots::retry_auto_path(&auto)).unwrap(), previous, "Load still has it");
-            assert_eq!(healthy.resume(&auto), Resume::NoState, "a moment that hung the core twice is not tried a third time");
+            assert_eq!(kept(root), [previous.clone()], "Load still has it");
+            assert_eq!(start(&mut healthy, root).1, Resume::NoState, "a moment that hung the core twice is not tried a third time");
         } else {
             // Resume the actual old marker in a healthy core after recovery, rather than merely checking file existence.
-            assert!(matches!(healthy.resume(&auto), Resume::Resumed | Resume::ResumedAgain), "{phase}");
+            assert!(matches!(start(&mut healthy, root).1, Resume::Resumed | Resume::ResumedAgain), "{phase}");
             assert_eq!(healthy.save_state().unwrap(), previous, "{phase}: previous moment unchanged");
         }
-        for f in [auto.clone(), slots::taken_auto_path(&auto), slots::retry_auto_path(&auto)] { let _ = std::fs::remove_file(f); }
+        for f in std::fs::read_dir(root).unwrap().flatten().map(|e| e.path()).filter(|p| pocket_ui::moments::is_guarded(p)) { let _ = std::fs::remove_file(f); }
     }
 }
 
@@ -138,7 +153,7 @@ fn timing_stalled_player_returns_to_shelf_and_preserves_continue_in_every_phase(
 fn a_moment_that_crashes_the_core_while_loading_is_not_tried_at_every_start() {
     if let Some(root) = std::env::var_os("POCKETUI_TEST_CRASH_CHILD") {
         let root = PathBuf::from(root);
-        load(&root).resume(&slots::auto_path(&root.join("game")));
+        start(&mut load(&root), &root);
         panic!("stub must abort in unserialize");
     }
     let tmp = tempfile::tempdir().unwrap();
@@ -150,7 +165,7 @@ fn a_moment_that_crashes_the_core_while_loading_is_not_tried_at_every_start() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let previous = load(root).save_state().unwrap();
     let auto = slots::auto_path(&root.join("game"));
-    pocket_ui::state_file::write(&auto, &previous).unwrap();
+    pocket_ui::state_file::lay_out(&auto, &previous).unwrap();
     // Two starts die inside retro_unserialize (a core bug the moment triggers), as a segfault would.
     for start in 0..2 {
         let status = Command::new(std::env::current_exe().unwrap())
@@ -161,6 +176,6 @@ fn a_moment_that_crashes_the_core_while_loading_is_not_tried_at_every_start() {
     }
     // The third start is fresh, so the game can be played again; Load still lists the moment.
     let mut core = load(root);
-    assert_eq!(core.resume(&auto), Resume::NoState);
-    assert_eq!(pocket_ui::state_file::read(&slots::retry_auto_path(&auto)).unwrap(), previous);
+    assert_eq!(start(&mut core, root).1, Resume::NoState);
+    assert_eq!(kept(root), [previous]);
 }

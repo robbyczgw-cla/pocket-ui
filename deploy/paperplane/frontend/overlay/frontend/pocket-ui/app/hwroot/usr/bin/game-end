@@ -73,5 +73,34 @@ if running; then
         echo "game-end: the game has ended"
     fi
 fi
+# Syncthing stood still for the game (src/paperplane/services.rs). It goes on now, so that a power off can still wait for it to
+# send the save. After a restore that was cut short it stays as it is.
+why=
+{ read -r why <"$XDG_RUNTIME_DIR/sync-held"; } 2>/dev/null
+if [ "$result" = 0 ] && [ "$why" = game ]; then
+    rm -f /run/ppnet/held "$XDG_RUNTIME_DIR/sync-held"
+    for service in ppsync:syncthing ppts:tailscaled; do
+        pid= name=
+        { read -r pid <"/run/${service%:*}/pid"; } 2>/dev/null
+        case $pid in ''|*[!0-9]*|0*|1) continue ;; esac
+        { read -r name <"$proc/$pid/comm"; } 2>/dev/null
+        [ "$name" = "${service#*:}" ] && kill -CONT "-$pid" 2>/dev/null
+    done
+    # Wi-Fi came back during the game, after a sleep for example: the system held Syncthing's start back until now. The power
+    # off waits only for a Syncthing with a connection, so it gets a moment to start and find one. Without another device
+    # there is nobody to send the save to.
+    config=$PAPERPLANE_GAMES/PaperPlane/sync/config.xml
+    if [ -e /run/ppnet/pending/sync ] && [ "$(/bin/busybox grep -c '^    <device id="' "$config" 2>/dev/null)" -gt 1 ]; then
+        echo "game-end: starting Syncthing for the save"
+        now
+        until=$((up + $(limit "$POCKETUI_GAME_END_SYNC_WAIT_MS" 8000)))
+        "$PAPERPLANE_LIB/ppsync" follow game_end </dev/null >/dev/null 2>&1 &
+        while [ "$up" -lt "$until" ]; do
+            sleep 0.2
+            case $(/bin/busybox timeout 2 "$PAPERPLANE_LIB/ppsync" rest /rest/system/connections 2>/dev/null) in *'"connected": true'*) break ;; esac
+            now
+        done
+    fi
+fi
 sync || /bin/busybox sync
 exit "$result"

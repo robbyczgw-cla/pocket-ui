@@ -50,7 +50,7 @@ until then. A game that can't continue stands as a normal case:
 - **The emulator refuses the moment** (after an update of its core): the same, "Couldn't go back to that moment", and the
   moment goes to a free save slot. With all eight slots full it is kept on the card and moves into the first slot that is
   free at a later start.
-- **The newest moment is damaged** (a card that didn't finish writing it): the game goes back to the moment before it and says
+- **The newest moment is damaged** (a card that didn't finish writing it): it is kept on the card, and the game goes back to the moment before it and says
   "The game didn't close normally: back at your last saved moment", as after a crash or an empty battery.
 
 There is no switch for the open case. A game whose file, patch or emulator changed doesn't load the old moment. With
@@ -97,6 +97,23 @@ its own save, and nothing you had is lost:
   is kept: Load lists it."
 
 A moment can fail to load after the emulator itself changed (a new system image), or when the game file changed.
+
+PSP games start their own engine first, and pocket-ui waits until it really runs before it loads your moment. Until then
+Save and Load say "The game is still starting. Try again in a moment." If the PSP engine refuses the moment, the game starts
+once more from its own save and the moment stays under Load. **From the start** on PSP also closes the game and starts it again.
+
+## When your moment can't be protected
+
+Before a game goes back to your moment, pocket-ui puts a small mark beside it on the card. If the power goes off while the
+game loads, the mark makes sure that nothing takes the moment's place. When the mark can't be written, the game doesn't start.
+A message names the reason and asks what to do. Your moment is unchanged.
+
+- **A: Try again.** Free some space first when the card is full, or rename the file the message names.
+- **X: Start without it.** The game begins from its in-game save. Your moment stays on the card and is kept when you quit.
+- **B: Back.** Nothing happens.
+
+The same care goes for a save that was being put back from [Older saves](storage.md#older-saves) or a backup when the power went off:
+pocket-ui finishes that before the game starts. If it can't, the game doesn't start, a message says why, and nothing is deleted.
 
 ## Where was I?
 
@@ -155,6 +172,7 @@ on the lock screen.
 
 In-game saves (the kind a cartridge keeps, "battery saves") on pocket-ui's own host are written
 every 10 seconds when they change and again when you quit. They are stored in the same place and
-format RetroArch uses, so they work with both.
+format RetroArch uses, so they work with both. A different save that lands on the card while you play is never written over
+([When another save arrives](pause-menu-saves.md#when-another-save-arrives-while-you-play)).
 
 If pocket-ui’s own host is still loading a game after three seconds, “Loading the game…” and a spinner stay visible until loading finishes.

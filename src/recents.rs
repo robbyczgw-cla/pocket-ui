@@ -26,6 +26,53 @@ pub struct Recents {
     /// Notes of interrupted games this list has and the card doesn't yet (`android_handheld::files::startup_recents`):
     /// they go with the first save that works.
     notes: std::sync::Mutex<Vec<PathBuf>>,
+    base: std::sync::Mutex<Base>,
+}
+
+/// What the list was read from, for its next save.
+enum Base {
+    /// It holds all that is saved.
+    Known,
+    /// The file is damaged: it is kept beside the new one first (`fsutil::keep_damaged`).
+    Damaged,
+    /// The card gave no answer. `shown`: the list as it was then, or as its last save left it. What differs from it is this
+    /// run's own and goes into what is really saved; the list by itself never replaces that. `removed`: what the player took
+    /// off since. A game that only had no room left on this list is still one of the saved ones.
+    Unclear { shown: Vec<Recent>, removed: Vec<PathBuf> },
+}
+
+impl Base {
+    fn known(&self) -> bool {
+        matches!(self, Base::Known)
+    }
+}
+
+/// `saved` with what this run changed since its list was `shown`: play time is added, a game taken off goes. From a full
+/// list the oldest game falls off with each new one, which is nobody's wish: only `removed` ones count then.
+fn joined(mut saved: Vec<Recent>, shown: &[Recent], removed: &[PathBuf], now: &[Recent]) -> Vec<Recent> {
+    let of = |list: &[Recent], path: &Path| list.iter().position(|r| r.path == path);
+    saved.retain(|r| of(now, &r.path).is_some() || !(removed.contains(&r.path) || (now.len() < KEEP && of(shown, &r.path).is_some())));
+    for (i, new) in now.iter().enumerate().rev() {
+        let old = of(shown, &new.path).map(|i| &shown[i]);
+        if old.is_some_and(|o| (o.last_played, o.play_secs, &o.frozen) == (new.last_played, new.play_secs, &new.frozen)) {
+            continue;
+        }
+        let mut entry = new.clone();
+        if let Some(at) = of(&saved, &new.path) {
+            let kept = saved.remove(at);
+            entry.last_played = entry.last_played.max(kept.last_played);
+            entry.play_secs = kept.play_secs + new.play_secs.saturating_sub(old.map_or(0, |o| o.play_secs));
+            // A mark this run didn't make is only what was shown, maybe from an older copy: the saved one counts.
+            if old.map_or(entry.frozen.is_none(), |o| o.frozen == entry.frozen) {
+                entry.frozen = kept.frozen;
+            }
+        }
+        // The game on top was played last, whatever the clock says; the others go where their time puts them.
+        let at = if i == 0 { 0 } else { saved.iter().position(|r| r.last_played <= entry.last_played).unwrap_or(saved.len()) };
+        saved.insert(at, entry);
+    }
+    saved.truncate(KEEP);
+    saved
 }
 
 pub use crate::play_time::now_secs;
@@ -33,13 +80,51 @@ pub use crate::play_time::now_secs;
 impl Recents {
     pub fn load(data_dir: &Path) -> Self {
         let file = data_dir.join("recents.json");
-        let mut list: Vec<Recent> = crate::fsutil::read_json_or_backup(&file).unwrap_or_default();
+        use crate::fsutil::Kept;
+        let (list, base): (Option<Vec<Recent>>, Base) = match crate::fsutil::read_kept(&file) {
+            Kept::Good(list) => (Some(list), Base::Known),
+            Kept::Missing => (None, Base::Known),
+            Kept::Restored(list) => (Some(list), Base::Damaged),
+            Kept::Damaged => (None, Base::Damaged),
+            Kept::Unclear(shown) => (shown.clone(), Base::Unclear { shown: shown.unwrap_or_default(), removed: Vec::new() }),
+        };
+        let mut list = list.unwrap_or_default();
         // Names follow the current display rules, also for entries saved by older versions. (The names that tell two
         // versions apart come with the library: `follow_library`.)
         for r in &mut list {
             r.name = plain_name(r);
         }
-        Self { file, list, notes: Default::default() }
+        Self { file, list, notes: Default::default(), base: std::sync::Mutex::new(base) }
+    }
+
+    /// A list the card gave no answer about at the start: reads it again, and what this run did goes into it. False while
+    /// the card still doesn't answer. Costs nothing after a good start.
+    fn catch_up(&mut self) -> bool {
+        use crate::fsutil::Kept;
+        let base = self.base.get_mut().unwrap_or_else(|p| p.into_inner());
+        let Base::Unclear { shown, removed } = base else { return true };
+        let (saved, next) = match crate::fsutil::read_kept::<Vec<Recent>>(&self.file) {
+            Kept::Good(saved) => (saved, Base::Known),
+            Kept::Restored(saved) => (saved, Base::Damaged),
+            Kept::Missing => (Vec::new(), Base::Known),
+            Kept::Damaged => (Vec::new(), Base::Damaged),
+            Kept::Unclear(_) => return false,
+        };
+        self.list = joined(saved, shown, removed, &self.list);
+        for r in &mut self.list {
+            r.name = plain_name(r);
+        }
+        *base = next;
+        true
+    }
+
+    /// The oldest games beyond [`KEEP`] fall off. One of them that is played again starts anew on this list, so what was shown
+    /// of it is no longer what it is compared with.
+    fn keep_newest(&mut self) {
+        let gone = self.list.split_off(self.list.len().min(KEEP));
+        if let Base::Unclear { shown, .. } = self.base.get_mut().unwrap_or_else(|p| p.into_inner()) {
+            shown.retain(|s| !gone.iter().any(|g| g.path == s.path));
+        }
     }
 
     /// Gives every entry the name its game has in `systems` (the library), which tells games of one system with the
@@ -79,6 +164,7 @@ impl Recents {
     /// `record` without the save, which syncs to the card: a game ending in the switcher writes the list after
     /// the next game has started (`save`).
     pub fn note(&mut self, system: &str, name: &str, path: &Path, session_secs: u64) {
+        self.catch_up();
         let previous = self.list.iter().position(|r| r.path == path).map(|i| self.list.remove(i));
         let frozen = previous.as_ref().and_then(|r| r.frozen.clone());
         self.list.insert(0, Recent {
@@ -89,13 +175,14 @@ impl Recents {
             play_secs: previous.map_or(0, |r| r.play_secs) + session_secs,
             frozen,
         });
-        self.list.truncate(KEEP);
+        self.keep_newest();
     }
 
     /// Play another view kept for this game (Android's Mobile view, `android_handheld::take_mobile_history`): `add_secs` more
     /// play time, and `last_played` when it is newer than this list's. A game not on the list comes in where its time puts it,
     /// so the order stays newest first. Memory only; `save` follows.
     pub fn take_over(&mut self, system: &str, name: &str, path: &Path, last_played: u64, add_secs: u64) {
+        self.catch_up();
         let previous = self.list.iter().position(|r| r.path == path).map(|i| self.list.remove(i));
         let entry = match previous {
             Some(mut r) => {
@@ -107,15 +194,16 @@ impl Recents {
         };
         let at = self.list.iter().position(|r| r.last_played < entry.last_played).unwrap_or(self.list.len());
         self.list.insert(at, entry);
-        self.list.truncate(KEEP);
+        self.keep_newest();
     }
 
     /// A list that is still empty (a fresh card) starts from what EmulationStation last played (`<lastplayed>` of the
     /// gamelists: another system's card, ArkOS's or ROCKNIX's own), newest first, so Continue offers the game the player
     /// left there. `played`: (system, name, path, unix seconds); a game never played (0) is left out. Never touches a list
-    /// that has anything on it: the player's own history always wins. True when something was added (save follows).
+    /// that has anything on it: the player's own history always wins, also one the card can't give now. True when
+    /// something was added (save follows).
     pub fn seed_from_es(&mut self, mut played: Vec<(String, String, PathBuf, u64)>) -> bool {
-        if !self.list.is_empty() {
+        if !self.catch_up() || !self.list.is_empty() {
             return false;
         }
         played.retain(|p| p.3 > 0);
@@ -129,10 +217,14 @@ impl Recents {
 
     /// Takes the game off the list and saves; false if it wasn't on it.
     pub fn remove(&mut self, path: &Path) -> bool {
+        self.catch_up();
         let before = self.list.len();
         self.list.retain(|r| r.path != path);
         let removed = self.list.len() != before;
         if removed {
+            if let Base::Unclear { removed, .. } = self.base.get_mut().unwrap_or_else(|p| p.into_inner()) {
+                removed.push(path.to_path_buf());
+            }
             self.save();
         }
         removed
@@ -142,9 +234,26 @@ impl Recents {
         let _ = self.write();
     }
 
-    /// `save` that says whether the list reached the card.
+    /// `save` that says whether the list reached the card. An error also when the card gave no answer about the saved list and
+    /// still doesn't: both copies and the notes stay, and the next save tries again.
     pub fn write(&self) -> std::io::Result<()> {
-        crate::fsutil::write_json(&self.file, &self.list)?;
+        {
+            let mut base = self.base.lock().unwrap_or_else(|p| p.into_inner());
+            match &mut *base {
+                Base::Known => crate::fsutil::write_json(&self.file, &self.list)?,
+                Base::Damaged => {
+                    crate::fsutil::keep_damaged::<Vec<Recent>>(&self.file)?;
+                    crate::fsutil::write_json(&self.file, &self.list)?;
+                    *base = Base::Known;
+                }
+                Base::Unclear { shown, removed } => {
+                    let saved = crate::fsutil::read_to_change::<Vec<Recent>>(&self.file)?.unwrap_or_default();
+                    crate::fsutil::write_json(&self.file, &joined(saved, shown, removed, &self.list))?;
+                    *shown = self.list.clone();
+                    removed.clear();
+                }
+            }
+        }
         for note in std::mem::take(&mut *self.notes.lock().unwrap_or_else(|p| p.into_inner())) {
             let _ = std::fs::remove_file(note);
         }
@@ -153,8 +262,10 @@ impl Recents {
 
     /// `save` on the card writer (`fsutil::write_json_soon`): after a game, so the shelf doesn't wait for the card.
     pub fn save_soon(&self) {
-        // Rare (a full data partition at start): this save is the one that lets the notes go, so it is waited for.
-        if !self.notes.lock().unwrap_or_else(|p| p.into_inner()).is_empty() {
+        // Rare (a full data partition at start): this save is the one that lets the notes go, so it is waited for. So is the
+        // first one after a start that couldn't read the list well: what it does depends on what the card says now.
+        let known = self.base.lock().unwrap_or_else(|p| p.into_inner()).known();
+        if !known || !self.notes.lock().unwrap_or_else(|p| p.into_inner()).is_empty() {
             let _ = self.write();
             return;
         }
@@ -172,6 +283,9 @@ impl Recents {
     pub fn remap_paths(&mut self, remap: &std::collections::HashMap<PathBuf, PathBuf>) -> std::io::Result<bool> {
         if remap.is_empty() {
             return Ok(false);
+        }
+        if !self.catch_up() {
+            return Err(crate::fsutil::refuse_unread(&self.file));
         }
         let before = self.list.clone();
         let mut changed = false;
@@ -205,7 +319,7 @@ impl Recents {
         next.sort_by_key(|r| std::cmp::Reverse(r.last_played));
         next.truncate(KEEP);
         self.list = next;
-        match crate::fsutil::write_json(&self.file, &self.list) {
+        match self.write() {
             Ok(()) => Ok(true),
             Err(e) => {
                 self.list = before;
@@ -267,7 +381,7 @@ pub fn played_line(r: Option<&Recent>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::Recents;
+    use super::{Recent, Recents, KEEP};
     use crate::testutil::TestDir;
     use std::path::Path;
 
@@ -424,5 +538,185 @@ mod tests {
         // Just after midnight in the zone, 23:30 the evening before is yesterday, though under an hour ago.
         let night = 1_793_313_000; // 2026-10-30 00:30 local
         assert_eq!(when_at(night - 3600, night, tz), "yesterday 23:30");
+    }
+
+    /// Two games with their times, saved by an earlier run, and the two files they are in.
+    fn two_games(tag: &str) -> (TestDir, [std::path::PathBuf; 2]) {
+        let dir = data_dir(tag);
+        let mut r = Recents::load(&dir);
+        r.record("gb", "Tetris", Path::new("/roms/gb/Tetris.gb"), 120);
+        r.record("snes", "Zelda", Path::new("/roms/snes/Zelda.sfc"), 340);
+        // What this moment was written with, as a session's end keeps it.
+        r.list[0].frozen = serde_json::from_str(MARK).ok();
+        assert!(r.list[0].frozen.is_some());
+        r.save();
+        let file = dir.join("recents.json");
+        (dir, [file.clone(), crate::fsutil::backup_path(&file)])
+    }
+
+    const MARK: &str = r#"{"emulator":"retroarch","core":"snes9x","rom_bytes":3,"rom_mtime":4}"#;
+
+    fn times(dir: &Path) -> Vec<(String, u64)> {
+        Recents::load(dir).list.into_iter().map(|r| (r.name, r.play_secs)).collect()
+    }
+
+    fn three_games() -> Vec<(String, u64)> {
+        [("Metroid", 60), ("Zelda", 340), ("Tetris", 120)].map(|(n, s)| (n.to_string(), s)).to_vec()
+    }
+
+    /// A start that couldn't read the list, and a third game played: nothing replaces the old list while the card gives no
+    /// answer, the player hears of it, and the first save after that has all three with their times.
+    #[test]
+    fn a_game_played_after_an_unread_start_joins_the_games_from_before() {
+        use crate::fsutil::{no_answer, settle, take_write_trouble};
+        type Fault = fn(&[std::path::PathBuf]) -> no_answer::Fault;
+        let (reads, looks): (Fault, Fault) = (no_answer::reads, no_answer::reads_and_looks);
+        for (case, fault, both) in [("unread", reads, true), ("not found out", looks, true), ("only the copy readable", reads, false)] {
+            let (dir, files) = two_games("unread");
+            let was = files.each_ref().map(|f| std::fs::read(f).unwrap());
+            let held = fault(if both { &files } else { &files[..1] });
+            let mut r = Recents::load(&dir);
+            // The proof that a game was interrupted waits for a list on the card that has it.
+            let proof = dir.join("android-playing.json");
+            std::fs::write(&proof, "x").unwrap();
+            r.forget_after_save(vec![proof.clone()]);
+            r.note("nes", "Metroid", Path::new("/roms/nes/Metroid.nes"), 60);
+            r.save_soon();
+            assert!(settle());
+            assert_eq!(files.each_ref().map(|f| std::fs::read(f).unwrap()), was, "{case}: both as they were");
+            assert!(proof.exists(), "{case}: and so is the proof");
+            assert_eq!(take_write_trouble(&dir), Some(crate::save_trouble::Trouble::Unwritable), "{case}: told");
+            drop(held);
+            r.save_soon();
+            assert!(settle());
+            assert_eq!(times(&dir), three_games(), "{case}: after the next start");
+            assert!(!proof.exists(), "{case}: the proof goes with the list that has the game");
+            // The same game again, still in the run that began without the list: its time counts once.
+            r.note("nes", "Metroid", Path::new("/roms/nes/Metroid.nes"), 30);
+            assert_eq!(r.list.len(), 3, "{case}: Continue has them all again");
+            r.save_soon();
+            assert!(settle());
+            assert_eq!(times(&dir)[0], ("Metroid".to_string(), 90), "{case}");
+            assert_eq!(times(&dir).len(), 3, "{case}");
+            assert!(Recents::load(&dir).list[1].frozen.is_some(), "{case}: Zelda's moment keeps its mark");
+        }
+    }
+
+    /// The card answers by the time the game ends: the list comes back whole at once.
+    #[test]
+    fn a_list_the_card_gives_again_is_whole_at_the_games_end() {
+        let (dir, files) = two_games("again");
+        let mut r = {
+            let _held = crate::fsutil::no_answer::reads(&files);
+            Recents::load(&dir)
+        };
+        assert!(r.list.is_empty());
+        r.record("gb", "Tetris", Path::new("/roms/gb/Tetris.gb"), 30);
+        assert_eq!(times(&dir), [("Tetris".to_string(), 150), ("Zelda".to_string(), 340)]);
+        assert!(!r.seed_from_es(vec![("gb".into(), "X".into(), "/roms/gb/X.gb".into(), 5)]), "never seeded over it");
+        assert!(r.remove(Path::new("/roms/gb/Tetris.gb")));
+        assert_eq!(times(&dir), [("Zelda".to_string(), 340)], "taken off stays off");
+    }
+
+    /// Cut off, with and without a good copy: what was damaged stays beside the new list. A first start leaves nothing there.
+    #[test]
+    fn a_damaged_list_is_kept_when_the_next_game_is_saved() {
+        for good_copy in [true, false] {
+            let (dir, files) = two_games("cut");
+            let cut = "[{\"system\": \"snes\"";
+            std::fs::write(&files[0], cut).unwrap();
+            if !good_copy {
+                std::fs::write(&files[1], "[").unwrap();
+            }
+            let mut r = Recents::load(&dir);
+            r.note("nes", "Metroid", Path::new("/roms/nes/Metroid.nes"), 60);
+            r.save_soon();
+            assert!(crate::fsutil::settle());
+            assert_eq!(times(&dir), three_games()[..if good_copy { 3 } else { 1 }], "good copy: {good_copy}");
+            assert_eq!(std::fs::read_to_string(dir.join("recents.json.damaged")).unwrap(), cut);
+            assert_eq!(dir.join("recents.json.bak.damaged").exists(), !good_copy);
+        }
+        let dir = data_dir("first");
+        Recents::load(&dir).record("nes", "Metroid", Path::new("/roms/nes/Metroid.nes"), 60);
+        let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["recents.json", "recents.json.bak"]);
+    }
+
+    /// The files of [`two_games`]'s folder with a saved list and an older last good copy.
+    fn with_older_copy(tag: &str, saved: &[Recent], older: &[Recent]) -> (TestDir, [std::path::PathBuf; 2]) {
+        let dir = data_dir(tag);
+        let file = dir.join("recents.json");
+        let files = [file.clone(), crate::fsutil::backup_path(&file)];
+        std::fs::write(&files[0], serde_json::to_vec(saved).unwrap()).unwrap();
+        std::fs::write(&files[1], serde_json::to_vec(older).unwrap()).unwrap();
+        (dir, files)
+    }
+
+    fn played(name: &str, last_played: u64, play_secs: u64) -> Recent {
+        Recent { system: "gb".into(), name: name.into(), path: format!("/roms/gb/{name}.gb").into(), last_played, play_secs, frozen: None }
+    }
+
+    /// Only an older copy could be read, a full one. The game that falls off it for the next one played is the newest of the
+    /// saved list, and still there afterwards; one the player takes off is gone.
+    #[test]
+    fn a_game_that_found_no_room_on_an_older_list_is_not_taken_off_the_saved_one() {
+        for remove_one in [false, true] {
+            let older: Vec<Recent> = (0..KEEP as u64).map(|n| played(&format!("Game {n}"), 1_000 - n, 60)).collect();
+            let last = &older[KEEP - 1];
+            // Played once more since: on top of the saved list.
+            let mut saved = older.clone();
+            saved.pop();
+            saved.insert(0, Recent { last_played: 2_000, play_secs: 500, ..last.clone() });
+            let (dir, files) = with_older_copy("no-room", &saved, &older);
+            let mut r = {
+                let _fault = crate::fsutil::no_answer::reads(&files[..1]);
+                let mut r = Recents::load(&dir);
+                r.note("nes", "Metroid", Path::new("/roms/nes/Metroid.nes"), 60);
+                assert!(!r.list.iter().any(|g| g.path == last.path), "no room here");
+                if remove_one {
+                    assert!(r.remove(&older[3].path));
+                    r.note("nes", "Kirby", Path::new("/roms/nes/Kirby.nes"), 60);
+                }
+                r
+            };
+            r.save();
+            let now = Recents::load(&dir).list;
+            let of = |path: &Path| now.iter().position(|g| g.path == path);
+            assert_eq!(of(&last.path).map(|i| now[i].play_secs), Some(500), "taken off: {remove_one}");
+            assert_eq!((now.len(), of(&older[3].path).is_none()), (KEEP, remove_one));
+            // Played again in this run: its time goes on from the saved one.
+            r.note("gb", &last.name, &last.path, 30);
+            r.save();
+            assert_eq!((times(&dir)[0].clone(), times(&dir).len()), ((last.name.clone(), 530), KEEP));
+        }
+    }
+
+    /// The same game in an older copy and, with a newer mark of where it stopped, in the saved list: more time played adds up,
+    /// and the newer mark stays. One this run makes counts instead.
+    #[test]
+    fn more_time_played_after_an_older_list_keeps_the_newer_mark() {
+        let mark = |core: &str| serde_json::from_str::<crate::frozen::Mark>(&MARK.replace("snes9x", core)).ok();
+        for (before, own) in [(None, None), (mark("old"), None), (mark("old"), mark("own")), (None, mark("own"))] {
+            let older = Recent { frozen: before.clone(), ..played("Tetris", 1_000, 60) };
+            let newer = Recent { frozen: mark("newer"), ..played("Tetris", 2_000, 300) };
+            let (dir, files) = with_older_copy("newer-mark", &[newer], &[older]);
+            let mut r = {
+                let _fault = crate::fsutil::no_answer::reads(&files[..1]);
+                let mut r = Recents::load(&dir);
+                r.note("gb", "Tetris", Path::new("/roms/gb/Tetris.gb"), 45);
+                if own.is_some() {
+                    r.list[0].frozen = own.clone();
+                }
+                r
+            };
+            r.save();
+            let want = own.clone().or(mark("newer"));
+            let now = Recents::load(&dir).list;
+            assert_eq!((now[0].play_secs, &now[0].frozen), (345, &want), "shown {before:?}, made {own:?}");
+            // And in memory, as soon as the list is read again.
+            r.note("gb", "Tetris", Path::new("/roms/gb/Tetris.gb"), 0);
+            assert_eq!((r.list[0].play_secs, &r.list[0].frozen), (345, &want));
+        }
     }
 }

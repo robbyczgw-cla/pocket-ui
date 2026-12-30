@@ -626,7 +626,7 @@ fn speed_index_build_lens_keypress_and_echoes_for_5000_games() {
             .map(|_| {
                 let games = ix.matches(&lens);
                 let others = ix.matches_without(&lens, facet, &games);
-                (ix.lens_facets(&lens, &games), ix.lens_values(facet, lens.keys(facet), &others))
+                (ix.lens_facets(&lens, &games), ix.lens_values(facet, &Marks::of(&lens, &ix), &others))
             })
             .collect();
         std::hint::black_box((n, counts, lines, rows));
@@ -1595,4 +1595,200 @@ fn mystery_box_draws_only_unplayed_non_hidden_games_and_never_repeats_in_chain()
         ix.mystery_box_pick(&mut rng, &hide_all, &[], &mut |_| true),
         Err(justplay::Miss::NoGames)
     );
+}
+
+/// Games made by a rule, with several values in a facet, a value two keys name, and games a facet says nothing about.
+fn made_up(n: usize) -> Index {
+    let games = (0..n)
+        .map(|i| {
+            let mut facets = vec![(Facet::System, ["gba", "snes", "ps2"][i % 3].to_string(), String::new())];
+            // Two keys, one label: the Lens lists one value.
+            if i % 4 == 0 {
+                facets.push((Facet::SubGenre, if i % 8 == 0 { "kart" } else { "kart-racing" }.to_string(), "Kart racing".to_string()));
+            }
+            if i % 5 < 3 {
+                facets.push((Facet::Family, "racing".to_string(), "Racing".to_string()));
+            }
+            if i % 7 < 3 {
+                facets.push((Facet::Family, "sports".to_string(), "Sports".to_string()));
+            }
+            // Every other pair of files is one game on two systems.
+            let work = (i % 4 < 2).then(|| format!("w{}", i / 4));
+            Features { system: facets[0].1.clone(), path: PathBuf::from(format!("/roms/{i}")), name: format!("Game {i}"), work, facets, ..Default::default() }
+        })
+        .collect();
+    Index::build(Arc::new(Catalog::build(games, systems())), UserState::default())
+}
+
+/// What the Lens shows with exclusions, against a look at each game by itself: a game with an excluded value is out, one that says
+/// nothing about it stays, and freeing one exclusion brings back as many games as its row says.
+#[test]
+fn an_excluded_value_takes_out_exactly_its_games() {
+    let sides: [(&[(Facet, &str)], &[(Facet, &str)]); 6] = [
+        (&[], &[(Facet::Family, "sports")]),
+        (&[], &[(Facet::Family, "sports"), (Facet::Family, "racing"), (Facet::SubGenre, "kart")]),
+        (&[(Facet::System, "gba")], &[(Facet::Family, "sports")]),
+        (&[(Facet::Family, "racing")], &[(Facet::SubGenre, "kart-racing"), (Facet::System, "ps2")]),
+        (&[(Facet::System, "gba"), (Facet::System, "snes")], &[(Facet::System, "ps2")]),
+        // Nobody here has it, whether it is picked or excluded.
+        (&[], &[(Facet::Family, "nobody-has-it")]),
+    ];
+    for n in [0, 63, 64, 65, 400] {
+        let ix = made_up(n);
+        for (picks, excluded) in sides {
+            let mut lens = Lens::default();
+            picks.iter().for_each(|(f, k)| lens.set(ix.facet(*f), k, Mark::Included));
+            excluded.iter().for_each(|(f, k)| lens.set(ix.facet(*f), k, Mark::Excluded));
+            let reads = |k: &str| k.replace("kart-racing", "kart");
+            let has = |g: usize, f: Facet, k: &str| ix.game(g).facets.iter().any(|x| x.0 == f && reads(&x.1) == reads(k));
+            let shown = |lens_out: &[(Facet, &str)]| -> Vec<usize> {
+                let of = |f: Facet| picks.iter().filter(move |p| p.0 == f);
+                let picked = |g: usize| [Facet::System, Facet::Family].iter().all(|f| of(*f).next().is_none() || of(*f).any(|(f, k)| has(g, *f, k)));
+                (0..n).filter(|&g| picked(g) && !lens_out.iter().any(|(f, k)| has(g, *f, k))).collect()
+            };
+            let masks = ix.masks(&Marks::of(&lens, &ix));
+            assert_eq!(masks.games.ones().collect::<Vec<_>>(), shown(excluded), "{n} games: {picks:?} without {excluded:?}");
+            for (i, (f, k)) in excluded.iter().enumerate() {
+                let Some(at) = ix.facet(*f).position(k) else { continue };
+                let mut rest = excluded.to_vec();
+                rest.remove(i);
+                let mut freed = lens.clone();
+                freed.set(ix.facet(*f), k, Mark::Off);
+                assert_eq!(ix.matches(&freed).ones().collect::<Vec<_>>(), shown(&rest));
+                for merge in [false, true] {
+                    let more = ix.comes_back(&masks, *f, at, merge);
+                    assert_eq!(ix.count(&masks.games, merge) + more, ix.count(&ix.matches(&freed), merge), "{n} games, {k} free again, merge {merge}");
+                }
+            }
+        }
+    }
+}
+
+/// A value two keys name has one mark, whichever key set it, and both lists let go of it; what this library doesn't know stays.
+#[test]
+fn a_value_has_one_mark_under_all_its_keys() {
+    let ix = made_up(64);
+    let kart = ix.facet(Facet::SubGenre);
+    let at = kart.position("kart").unwrap();
+    assert_eq!(kart.position("kart-racing"), Some(at));
+    // By hand in the file: picked under one key, excluded under the other. The exclusion counts.
+    let id = Facet::SubGenre.id();
+    let mut lens: Lens = serde_json::from_value(serde_json::json!({"picks": {id: ["kart"]}, "exclude": {id: ["kart-racing", "z"]}})).unwrap();
+    assert_eq!(Marks::of(&lens, &ix).mark(Facet::SubGenre, at), Mark::Excluded);
+    let without = ix.matches(&lens);
+    lens.set(kart, "kart", Mark::Off);
+    assert_eq!(Marks::of(&lens, &ix).mark(Facet::SubGenre, at), Mark::Off, "no hidden pick comes back");
+    assert!(ix.matches(&lens).count() >= without.count());
+    assert_eq!(lens.excluded_keys(Facet::SubGenre), ["z"], "a value of another library stays");
+    for (key, mark) in [("kart-racing", Mark::Included), ("kart", Mark::Excluded), ("kart-racing", Mark::Excluded), ("kart", Mark::Included)] {
+        lens.set(kart, key, mark);
+        assert_eq!(Marks::of(&lens, &ix).mark(Facet::SubGenre, at), mark);
+        assert_eq!(lens.keys(Facet::SubGenre).len() + lens.excluded_keys(Facet::SubGenre).len(), 2, "that one and this one");
+    }
+    // Y and Y held take the exclusions too, and a Lens with nothing but exclusions is not empty.
+    lens.clear_all();
+    assert!(lens.is_empty());
+    lens.set(kart, "kart", Mark::Excluded);
+    assert!(!lens.is_empty() && lens.excludes());
+    lens.clear(Facet::SubGenre);
+    assert!(lens.is_empty() && lens == Lens::default());
+}
+
+/// A shelf with exclusions gets a name that says them, one part each, and says it in the interface's language; a name the player
+/// typed stays theirs.
+#[test]
+fn a_name_says_what_is_excluded_in_the_interfaces_language() {
+    use super::lens::shelf_shown_name;
+    use crate::i18n::{self, Lang};
+    let ix = index(&CuratorDbFeel);
+    let of = |picks: &[(Facet, &str)], not: &[(Facet, &str)]| {
+        let mut lens = Lens::default();
+        picks.iter().for_each(|(f, k)| lens.set(ix.facet(*f), k, Mark::Included));
+        not.iter().for_each(|(f, k)| lens.set(ix.facet(*f), k, Mark::Excluded));
+        lens
+    };
+    let _language = i18n::for_this_thread(Lang::De);
+    Lang::De.table().expect("the German table");
+    for (picks, not, english, german) in [
+        (&[(Facet::System, "gba")][..], &[(Facet::Family, "racing"), (Facet::Family, "platformer")][..], None, None),
+        (&[(Facet::System, "ps2"), (Facet::System, "snes")], &[(Facet::Family, "racing")], Some("PS2 or SNES · not racing"), Some("PS2 oder SNES · nicht Rennspiel")),
+        (&[], &[(Facet::System, "gba")], Some("Not GBA"), Some("Nicht GBA")),
+        (&[(Facet::System, "gba"), (Facet::Family, "racing")], &[(Facet::System, "snes"), (Facet::Status, "not_started")], Some("GBA · Racing · not SNES …"), Some("GBA · Rennspiel · nicht SNES …")),
+        (&[], &[(Facet::Length, "length-short"), (Facet::Length, "length-medium")], Some("Not under 15 hours"), Some("Nicht unter 15 Stunden")),
+        (&[], &[(Facet::Status, "not_started")], Some("Started"), Some("Angefangen")),
+        (&[(Facet::Family, "racing")], &[(Facet::Played, "never"), (Facet::Rating, "unrated")], Some("Racing · rated · already played"), Some("Rennspiel · bewertet · schon gespielt")),
+    ] {
+        let lens = of(picks, not);
+        let name = ix.suggest_name(&lens);
+        if let (Some(english), Some(german)) = (english, german) {
+            assert_eq!(name.to_lowercase(), english.to_lowercase());
+            assert_eq!(i18n::tr(&name), german);
+        } else {
+            assert_eq!(name.matches(" · not ").count(), 2, "one part for each: {name}");
+        }
+        // The shelf reads as the Lens's own name; the same words typed on another shelf stay as typed.
+        assert_eq!(shelf_shown_name(&name, &lens, Some(&name)), name);
+        assert!(i18n::is_as_typed(&shelf_shown_name(&name, &of(&[(Facet::Mood, "cosy")], &[(Facet::System, "n64")]), None)), "{name}");
+    }
+    assert_eq!(ix.picks_line(&of(&[(Facet::System, "gba")], &[(Facet::System, "snes")]), Facet::System), "GBA, not SNES");
+    // Whatever is excluded, nothing of the name stays English.
+    let mut english = Vec::new();
+    for facet in ix.shown_facets() {
+        for v in &ix.facet(facet).values {
+            // Racing can't be picked and excluded; the real short names of these two systems are GB and GBC.
+            if v.key == "racing" || v.short.starts_with("Game Boy") {
+                continue;
+            }
+            let name = ix.suggest_name(&of(&[(Facet::Family, "racing")], &[(facet, &v.key)]));
+            let read = i18n::tr(&name);
+            if read.contains(" not ") || !read.starts_with("Rennspiel") {
+                english.push(format!("{name} -> {read}"));
+            }
+        }
+    }
+    assert_eq!(english, Vec::<String>::new());
+}
+
+/// A value with an "or" of its own is one word of a shelf's name, and every short name a console can have is known: the plate
+/// says both in German.
+#[test]
+fn a_lens_name_with_an_or_within_or_a_regional_console_reads_in_german() {
+    use super::lens::shelf_shown_name;
+    use crate::i18n::{self, Lang};
+    let ix = index(&CuratorDbFeel);
+    let _language = i18n::for_this_thread(Lang::De);
+    Lang::De.table().expect("the German table");
+    for (picks, not, english, german) in [
+        (&[(Facet::Players, "multi")][..], &[(Facet::System, "gba")][..], "Two or more · not GBA", "Zwei oder mehr · nicht GBA"),
+        (&[(Facet::Setting, "licensed")], &[], "Film or tv tie-in", "Film- oder TV-Lizenz"),
+    ] {
+        let mut lens = Lens::default();
+        picks.iter().for_each(|(f, k)| lens.set(ix.facet(*f), k, Mark::Included));
+        not.iter().for_each(|(f, k)| lens.set(ix.facet(*f), k, Mark::Excluded));
+        assert_eq!(ix.suggest_name(&lens), english);
+        // Also where the library is not read yet, or has other games.
+        for suggested in [Some(english), None] {
+            assert_eq!(i18n::tr(&shelf_shown_name(english, &lens, suggested)), german, "{suggested:?}");
+        }
+    }
+    assert_eq!(i18n::tr("Not Mega-CD"), "Nicht Mega-CD");
+    let regional = crate::region_pairs::PAIRS.iter().flat_map(|p| p.names).map(|n| n.short);
+    for short in crate::systems::SYSTEMS.iter().filter_map(|s| s.short).chain(regional) {
+        assert_eq!(i18n::tr(&format!("Racing · not {short}")), format!("Rennspiel · nicht {short}"));
+        assert_eq!(i18n::tr(&format!("Not {short}")), format!("Nicht {short}"));
+    }
+}
+
+/// A key press on the Lens goes over the filters twice at most, however many there are.
+#[test]
+fn a_look_at_the_lens_goes_over_the_filters_twice_at_most() {
+    let ix = made_up(400);
+    let mut lens = Lens::default();
+    for (f, k, mark) in [(Facet::System, "gba", Mark::Included), (Facet::System, "snes", Mark::Included), (Facet::Family, "sports", Mark::Excluded), (Facet::SubGenre, "kart", Mark::Excluded)] {
+        lens.set(ix.facet(f), k, mark);
+    }
+    let page = crate::curator_page::LensPage::new(lens, None);
+    let before = lens::MASK_PASSES.get();
+    let view = page.view(&ix);
+    assert!(!view.masks.games.is_empty() && lens::MASK_PASSES.get() - before <= 2);
 }

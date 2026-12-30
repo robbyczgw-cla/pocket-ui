@@ -7,6 +7,9 @@ use std::process::{Command, Output};
 
 use pocket_ui::update::{parse_manifest, Manifest};
 
+#[path = "common/executable.rs"]
+mod executable;
+
 const STORE_TOOL: &str = env!("CARGO_BIN_EXE_store-tool");
 const VERSION: &str = "9.9.9";
 
@@ -101,6 +104,44 @@ fn signed_list(site: &Path, public: &[u8; 32]) -> Manifest {
     parse_manifest(&json, &sig, public).expect("the list verifies with the key it was signed with")
 }
 
+/// Every file below `dir`, relative to it, sorted.
+fn files_below(dir: &Path) -> Vec<String> {
+    let (mut found, mut stack) = (Vec::new(), vec![dir.to_path_buf()]);
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            if e.path().is_dir() {
+                stack.push(e.path());
+            } else {
+                found.push(e.path().strip_prefix(dir).unwrap().display().to_string());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn script(name: &str) -> PathBuf {
+    Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join(name)
+}
+
+fn store_tool(args: &[&str]) {
+    let out = Command::new(STORE_TOOL).args(args).output().unwrap();
+    assert!(out.status.success(), "{args:?}: {}", text(&out));
+}
+
+/// scripts/check-channel-sources.py: where a list may send devices.
+fn source_policy(args: &[&str]) -> Output {
+    Command::new("python3").arg("-I").arg(script("scripts/check-channel-sources.py")).args(args).output().unwrap()
+}
+
+/// One of the Python suites next to the packers, with the real store-tool. A skipped test is not a passed one.
+fn python_suite(name: &str, tests: usize) {
+    let out = Command::new("python3").arg("-I").arg(script(name)).env("STORE_TOOL", STORE_TOOL).output().unwrap();
+    let t = text(&out);
+    assert!(out.status.success(), "{t}");
+    assert!(t.contains(&format!("Ran {tests} test")) && !t.contains("skipped"), "{t}");
+}
+
 fn sha(path: &Path) -> String {
     pocket_ui::store::sha256_file(path).unwrap()
 }
@@ -137,6 +178,7 @@ fn app_update_carries_the_xbox_core_and_its_source_and_licences() {
     assert!(!app_unpacked.join("hakux").exists(), "base app OTA must not carry hakux/");
 
     let hakux = manifest.hakux.expect("signed hakux companion entry in update.json");
+    assert!(hakux.url.starts_with("https://github.com/owner/pocket-ui/releases/download/") && hakux.mirrors.is_empty(), "{hakux:?}");
     assert!(!hakux.version.is_empty());
     let hakux_tar = site.join(format!("github/pocket-ui-hakux-{}-aarch64.tar.gz", hakux.version));
     assert_eq!(hakux.sha256, sha(&hakux_tar));
@@ -151,6 +193,19 @@ fn app_update_carries_the_xbox_core_and_its_source_and_licences() {
         assert!(staged.join(item).is_file(), "{item}");
     }
     assert!(Command::new("sha256sum").args(["--check", "SHA256SUMS"]).current_dir(staged).output().unwrap().status.success());
+
+    // Emergency: an update that needs hakuX fails as a whole without it, so its bytes are on the website too.
+    let site = tmp.0.join("site-emergency");
+    let out = run_env(
+        &["--repo", "owner/pocket-ui", "--in", s(&inp), "--out", s(&site), "--key", s(&key), "--allow-foreign-key", "--hakux", s(&bundle), "--direct-app"],
+        &[("HAKUX_TEST_PIN_SHA", &core_sha)],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let mirrored = signed_list(&site, &public).hakux.unwrap();
+    let name = format!("pocket-ui-hakux-{}-aarch64.tar.gz", mirrored.version);
+    assert_eq!(mirrored.url, hakux.url, "GitHub stays the first source");
+    assert_eq!(mirrored.mirrors, [format!("https://pocketui.xyz/updates/stable/{name}")]);
+    assert_eq!(sha(&site.join("updates/stable").join(&name)), mirrored.sha256);
 }
 
 #[test]
@@ -166,11 +221,10 @@ fn builds_a_signed_list_that_names_the_files_of_the_github_release() {
     let base = format!("https://github.com/owner/pocket-ui/releases/download/v{VERSION}");
     let app = m.app.expect("the app update");
     assert_eq!(app.version, VERSION);
-    // The website first (pocket-ui up to 0.2.x downloads only `url`), the same file on GitHub as its signed mirror.
-    assert_eq!(app.url, format!("https://pocketui.xyz/updates/stable/pocket-ui-{VERSION}-aarch64.tar.gz"));
-    assert_eq!(app.mirrors, [format!("{base}/pocket-ui-{VERSION}-aarch64.tar.gz")]);
-    assert_eq!(app.preferred_sources, app.mirrors);
-    assert_eq!(sha(&site.join(format!("updates/stable/pocket-ui-{VERSION}-aarch64.tar.gz"))), app.sha256, "the website's copy goes with the list");
+    // GitHub is the only source; the website carries the signed list and nothing else.
+    assert_eq!(app.url, format!("{base}/pocket-ui-{VERSION}-aarch64.tar.gz"));
+    assert!(app.mirrors.is_empty() && app.preferred_sources.is_empty(), "{:?} {:?}", app.mirrors, app.preferred_sources);
+    assert_eq!(files_below(&site.join("updates")), ["stable/update.json", "stable/update.json.sig"]);
     assert_eq!(app.notes, "Faster menus.", "NOTES.txt");
     let tarball = site.join(format!("github/pocket-ui-{VERSION}-aarch64.tar.gz"));
     assert_eq!(app.sha256, sha(&tarball));
@@ -395,21 +449,25 @@ fn preflight_checks_nested_asset_packages_and_every_mirror() {
     assert!(!out.status.success() && text(&out).contains("CHANGED  asset"), "{}", text(&out));
 }
 
-/// The Brick's list (scripts/brick-publish.sh --public) has its packages in updates/brick/assets/ on the website: before the
-/// deploy, --check takes them from the same place below the list, so the check before the deploy can pass.
+/// A file that is not on the server is missing, also when a copy lies beside the list: a player's device has no such copy.
+/// Only an emergency list, whose archives are deployed with it, may be checked against that folder (`--site-copy`), and a
+/// file GitHub should serve never is.
 #[test]
-fn check_takes_website_packages_below_the_list_before_they_are_live() {
+fn check_takes_a_copy_beside_the_list_only_for_the_website_and_only_when_asked() {
     let tmp = Tmp::new("check-site-assets");
     let (key, _) = throwaway_key(&tmp.0);
     let site_url = format!("file://{}", tmp.0.join("live-site").display());
+    let github = tmp.0.join("github");
     let channel = tmp.0.join("out/updates/brick");
     std::fs::create_dir_all(channel.join("assets")).unwrap();
+    std::fs::create_dir_all(&github).unwrap();
     let asset = channel.join("assets/brick-asset-1.tar.gz");
     std::fs::write(&asset, b"asset").unwrap();
-    let mirror = tmp.0.join("github-asset");
-    std::fs::copy(&asset, &mirror).unwrap();
-    let package = serde_json::json!({"version":"9", "url":format!("{site_url}/updates/brick/assets/brick-asset-1.tar.gz"),
-        "mirrors":[format!("file://{}", mirror.display())], "sha256":sha(&asset), "size":5});
+    std::fs::copy(&asset, channel.join("brick-asset-1.tar.gz")).unwrap();
+    let on_github = github.join("brick-asset-1.tar.gz");
+    std::fs::copy(&asset, &on_github).unwrap();
+    let package = serde_json::json!({"version":"9", "url":format!("file://{}", on_github.display()),
+        "mirrors":[format!("{site_url}/updates/brick/assets/brick-asset-1.tar.gz")], "sha256":sha(&asset), "size":5});
     let src = tmp.0.join("app");
     std::fs::create_dir(&src).unwrap();
     std::fs::write(src.join("asset-packages.json"), serde_json::to_vec(&serde_json::json!({"format":1,
@@ -417,19 +475,37 @@ fn check_takes_website_packages_below_the_list_before_they_are_live() {
     let tar = channel.join("app.tar.gz");
     assert!(Command::new("tar").arg("-czf").arg(&tar).arg("-C").arg(&src).arg(".").status().unwrap().success());
     let list = channel.join("update.json");
-    assert!(Command::new(STORE_TOOL).args(["update", s(&key), s(&list), "app", "9", s(&tar), &format!("{site_url}/updates/brick/app.tar.gz")]).status().unwrap().success());
-    let check = || Command::new("sh").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/release-channel.sh")).args(["--check", s(&list)]).env("STORE_TOOL", STORE_TOOL).env("POCKETUI_SITE_URL", &site_url).output().unwrap();
-    let out = check();
+    store_tool(&["update", s(&key), s(&list), "app", "9", s(&tar), &format!("{site_url}/updates/brick/app.tar.gz")]);
+    let check = |extra: &[&str]| run_env(&[&["--check", s(&list)], extra].concat(), &[("POCKETUI_SITE_URL", &site_url)]);
+
+    let out = check(&[]);
+    assert!(!out.status.success() && text(&out).contains("MISSING  app") && !text(&out).contains("not live yet"), "{}", text(&out));
+    let out = check(&["--site-copy"]);
     assert!(out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("ok       asset 9") && text(&out).matches("not live yet").count() == 2, "{}", text(&out));
-    // A package missing there is still missing.
-    std::fs::remove_file(&asset).unwrap();
-    let out = check();
+    assert_eq!(text(&out).matches("not live yet").count(), 2, "the app and one mirror: {}", text(&out));
+    // The app is live, one package is not: still only with the switch.
+    std::fs::create_dir_all(tmp.0.join("live-site/updates/brick")).unwrap();
+    std::fs::copy(&tar, tmp.0.join("live-site/updates/brick/app.tar.gz")).unwrap();
+    let out = check(&[]);
     assert!(!out.status.success() && text(&out).contains("MISSING  asset"), "{}", text(&out));
+    assert!(check(&["--site-copy"]).status.success());
+    // Gone from GitHub: the same bytes beside the list are no excuse, with or without the switch.
+    std::fs::remove_file(&on_github).unwrap();
+    for extra in [&[][..], &["--site-copy"]] {
+        let out = check(extra);
+        assert!(!out.status.success() && text(&out).contains(&format!("MISSING  asset 9  file://{}", on_github.display())), "{extra:?}: {}", text(&out));
+    }
+    // A package missing beside the list is still missing.
+    std::fs::copy(&asset, &on_github).unwrap();
+    std::fs::remove_file(&asset).unwrap();
+    let out = check(&["--site-copy"]);
+    assert!(!out.status.success() && text(&out).contains("MISSING  asset"), "{}", text(&out));
+    let out = run(&["--site-copy", "--repo", "owner/pocket-ui"]);
+    assert!(!out.status.success() && text(&out).contains("only goes with --check"), "{}", text(&out));
 }
 
 #[test]
-fn a_test_channel_can_keep_the_app_on_github_only() {
+fn the_old_github_only_switch_is_the_default() {
     let tmp = Tmp::new("github-primary");
     let inp = release_out(&tmp.0);
     let (key, public) = throwaway_key(&tmp.0);
@@ -504,7 +580,7 @@ fn every_list_we_write_is_read_by_the_oldest_pocket_ui_in_players_hands() {
     let lists = [
         ("a release", release(&[])),
         ("a release over the live list", release(&["--previous", s(&live)])),
-        ("a test channel", release(&["--github-primary"])),
+        ("an emergency release", release(&["--direct-app"])),
         // What players' 0.2.x read today (pocketui.xyz, 06.11.2026).
         ("the live 0.2.2 list", std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/update-channel/stable-0.2.2.json")).unwrap()),
     ];
@@ -516,18 +592,21 @@ fn every_list_we_write_is_read_by_the_oldest_pocket_ui_in_players_hands() {
         let (app, new) = (old.app.expect(what), now.app.expect(what));
         assert_eq!(old_mirrored.url, new.url, "0.3.0/0.3.1 keep the legacy primary");
         assert_eq!(old_mirrored.mirrors, new.mirrors, "0.3.0/0.3.1 retain their existing fallback");
-        assert_eq!((app.version, app.sha256, app.size), (new.version, new.sha256, new.size), "{what}: both read the same app");
-        if what != "a test channel" {
-            if what != "the live 0.2.2 list" {
-                assert!(!new.preferred_sources.is_empty(), "new clients prefer GitHub while old clients retain the website");
+        assert_eq!((&app.version, &app.sha256, app.size), (&new.version, &new.sha256, new.size), "{what}: both read the same app");
+        // These clients know no other source: whatever `url` says must be a host that serves the archive.
+        match what {
+            "a release" | "a release over the live list" => {
+                let github = format!("https://github.com/owner/pocket-ui/releases/download/v{VERSION}/pocket-ui-{VERSION}-aarch64.tar.gz");
+                assert_eq!(app.url, github, "{what}: the only source an old pocket-ui tries");
+                assert_eq!(new.download_urls("https://pocketui.xyz/updates/stable/update.json"), [github], "{what}: and the only one of a new one");
             }
-            assert!(app.url.starts_with("https://pocketui.xyz/updates/"), "{what}: the only source an old pocket-ui tries: {}", app.url);
+            _ => assert!(app.url.starts_with("https://pocketui.xyz/updates/"), "{what}: {}", app.url),
         }
     }
     // The archive as 0.1.0 to 0.2.5 install it (their untar.rs): only plain files and folders (a link, device or anything else
     // refuses the whole update), pocket-ui and pocket-core at the top, both printing `<name> <version>` (checked on the device).
     let (_, site) = build(&tmp.0, &inp, &key, &[]);
-    let listing = Command::new("tar").arg("-tvzf").arg(site.join(format!("updates/stable/pocket-ui-{VERSION}-aarch64.tar.gz"))).output().unwrap();
+    let listing = Command::new("tar").arg("-tvzf").arg(site.join(format!("github/pocket-ui-{VERSION}-aarch64.tar.gz"))).output().unwrap();
     let listing = String::from_utf8_lossy(&listing.stdout);
     assert!(listing.lines().all(|l| l.starts_with('-') || l.starts_with('d')), "{listing}");
     for program in ["pocket-ui", "pocket-core"] {
@@ -596,14 +675,18 @@ fn check_takes_the_website_copy_next_to_the_list_before_it_is_live() {
     let site_url = format!("file://{}", live_site.display());
     let site = tmp.0.join("site");
     let args = ["--repo", "owner/pocket-ui", "--in", s(&inp), "--out", s(&site), "--key", s(&key), "--allow-foreign-key", "--direct-app", "--base-url", &format!("file://{}", release.display())];
-    let out = Command::new("sh").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/release-channel.sh")).args(args).env("STORE_TOOL", STORE_TOOL).env("POCKETUI_SITE_URL", &site_url).env_remove("POCKETUI_SIGNING_KEY").output().unwrap();
+    let out = Command::new("sh").arg(script("scripts/release-channel.sh")).args(args).env("STORE_TOOL", STORE_TOOL).env("POCKETUI_SITE_URL", &site_url).env_remove("POCKETUI_SIGNING_KEY").output().unwrap();
     assert!(out.status.success(), "{}", text(&out));
     for line in std::fs::read_to_string(site.join("github/assets.txt")).unwrap().lines() {
         std::fs::copy(line, release.join(Path::new(line).file_name().unwrap())).unwrap();
     }
     let list = site.join("updates/stable/update.json");
-    let check = || Command::new("sh").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/release-channel.sh")).args(["--check", s(&list)]).env("STORE_TOOL", STORE_TOOL).env("POCKETUI_SITE_URL", &site_url).output().unwrap();
+    let next = std::fs::read_to_string(site.join("NEXT-STEPS.txt")).unwrap();
+    assert!(next.contains("update.json --site-copy"), "{next}");
+    let check = || run_env(&["--check", s(&list), "--site-copy"], &[("POCKETUI_SITE_URL", &site_url)]);
     // The website is not deployed yet: its app is the copy next to the list; the GitHub mirror is checked for real.
+    let out = run_env(&["--check", s(&list)], &[("POCKETUI_SITE_URL", &site_url)]);
+    assert!(!out.status.success() && text(&out).contains("MISSING  app"), "{}", text(&out));
     let out = check();
     assert!(out.status.success(), "{}", text(&out));
     assert!(text(&out).contains("not live yet"), "{}", text(&out));
@@ -616,27 +699,218 @@ fn check_takes_the_website_copy_next_to_the_list_before_it_is_live() {
 }
 
 #[test]
-fn brick_channel_uses_github_first_and_retains_the_identical_website_copy() {
+fn brick_channel_uses_github_alone_and_the_website_copy_only_in_an_emergency() {
     let tmp = Tmp::new("brick-source-order");
     let inp = release_out(&tmp.0);
     let (key, public) = throwaway_key(&tmp.0);
-    let (out, site) = build(&tmp.0, &inp, &key, &["--channel", "brick"]);
-    assert!(out.status.success(), "{}", text(&out));
-    let path = site.join("updates/brick/update.json");
-    let manifest = parse_manifest(&std::fs::read(&path).unwrap(), &std::fs::read_to_string(path.with_extension("json.sig")).unwrap(), &public).unwrap();
-    let app = manifest.app.unwrap();
     let name = format!("pocket-ui-{VERSION}-aarch64.tar.gz");
-    assert_eq!(app.url, format!("https://github.com/owner/pocket-ui/releases/download/v{VERSION}/{name}"));
-    assert_eq!(app.mirrors, [format!("https://pocketui.xyz/updates/brick/{name}")]);
-    assert_eq!(sha(&site.join("updates/brick").join(&name)), app.sha256);
+    for (extra, mirrors) in [(&[][..], vec![]), (&["--direct-app"], vec![format!("https://pocketui.xyz/updates/brick/{name}")])] {
+        let (out, site) = build(&tmp.0, &inp, &key, &[&["--channel", "brick"], extra].concat());
+        assert!(out.status.success(), "{}", text(&out));
+        let path = site.join("updates/brick/update.json");
+        let app = parse_manifest(&std::fs::read(&path).unwrap(), &std::fs::read_to_string(path.with_extension("json.sig")).unwrap(), &public).unwrap().app.unwrap();
+        assert_eq!(app.url, format!("https://github.com/owner/pocket-ui/releases/download/v{VERSION}/{name}"));
+        assert_eq!(app.mirrors, mirrors, "{extra:?}");
+        let copy = site.join("updates/brick").join(&name);
+        assert_eq!(copy.is_file(), !mirrors.is_empty(), "{extra:?}");
+        if copy.is_file() {
+            assert_eq!(sha(&copy), app.sha256);
+        }
+    }
+}
+
+/// Every reader in players' hands, with three different addresses: which ones it tries, in which order.
+#[test]
+fn every_reader_tries_the_signed_sources_in_its_own_order() {
+    let (preferred, url, mirror) = ("https://preferred.example/a", "https://url.example/a", "https://mirror.example/a");
+    let list = "https://pocketui.xyz/updates/stable/update.json";
+    let entry = |url: &str, preferred: &[&str], mirrors: &[&str]| serde_json::json!({"version":"9", "url":url, "mirrors":mirrors,
+        "preferred_sources":preferred, "sha256":"0".repeat(64), "size":1});
+    let readers = |entry: &serde_json::Value| {
+        let first: oldest_client::Release = serde_json::from_value(entry.clone()).unwrap(); // 0.1.0 to 0.2.5
+        let mirrored: oldest_client::MirroredRelease = serde_json::from_value(entry.clone()).unwrap(); // 0.3.0, 0.3.1
+        let now: pocket_ui::update::Release = serde_json::from_value(entry.clone()).unwrap(); // from 0.3.2 on
+        (vec![first.url], [vec![mirrored.url], mirrored.mirrors].concat(), now.download_urls(list))
+    };
+    let owned = |urls: &[&str]| urls.iter().map(|u| u.to_string()).collect::<Vec<_>>();
+    assert_eq!(readers(&entry(url, &[preferred], &[mirror])), (owned(&[url]), owned(&[url, mirror]), owned(&[preferred, url, mirror])));
+    let github = "https://github.com/robbyczgw-cla/pocket-ui/releases/download/v9/a";
+    assert_eq!(readers(&entry(github, &[], &[])), (owned(&[github]), owned(&[github]), owned(&[github])));
+
+    // An empty `url` can be read, and leaves the oldest pocket-ui without any source: such a list is refused before it is live.
+    let tmp = Tmp::new("empty-url");
+    let path = tmp.0.join("update.json");
+    std::fs::write(&path, serde_json::json!({"format":1, "app":entry("", &[github], &[github])}).to_string()).unwrap();
+    let out = source_policy(&["stable", s(&path)]);
+    assert!(!out.status.success() && text(&out).contains("stable app: url names a source"), "{}", text(&out));
+}
+
+/// The three places an address can stand in, each wrong on its own in an otherwise good signed list.
+const FIELDS: [&str; 3] = ["url", "preferred_sources", "mirrors"];
+
+#[test]
+fn a_list_that_names_the_website_in_any_field_is_refused() {
+    let tmp = Tmp::new("source-policy");
+    let (key, _) = throwaway_key(&tmp.0);
+    let file = tmp.0.join("archive");
+    std::fs::write(&file, b"archive").unwrap();
+    let github = |name: &str| format!("https://github.com/owner/pocket-ui/releases/download/v9/{name}");
+    for (channel, kind) in [("stable", "app"), ("stable", "hakux"), ("stable", "install_zip"), ("brick", "app"), ("darkos", "app")] {
+        let website = format!("https://pocketui.xyz/updates/{channel}/a.tar.gz");
+        for wrong in [None, Some("url"), Some("preferred_sources"), Some("mirrors")] {
+            let list = tmp.0.join(format!("{channel}-{kind}-{}.json", wrong.unwrap_or("good")));
+            let at = |field: &str| if wrong == Some(field) { website.clone() } else { github("a.tar.gz") };
+            store_tool(&["update", s(&key), s(&list), "app", "9", s(&file), &github("a.tar.gz")]);
+            store_tool(&["update", s(&key), s(&list), kind, "9", s(&file), &at("url")]);
+            store_tool(&["prefer", s(&key), s(&list), kind, &at("preferred_sources")]);
+            store_tool(&["mirror", s(&key), s(&list), kind, &at("mirrors")]);
+            let out = source_policy(&[channel, s(&list), "owner/pocket-ui"]);
+            match wrong {
+                None => assert!(out.status.success(), "{channel} {kind}: {}", text(&out)),
+                Some(field) => {
+                    assert!(!out.status.success(), "{channel} {kind}: {field} on the website passed");
+                    assert!(text(&out).contains(&format!("{channel} {kind}: {field} names a source")), "{}", text(&out));
+                    let out = source_policy(&[channel, s(&list), "owner/pocket-ui", "--site-mirror"]);
+                    assert!(out.status.success(), "{channel} {kind} {field}: {}", text(&out));
+                }
+            }
+        }
+    }
+    // The emergency switch opens the channel's own folder and nothing else; GitHub means this repository's release files.
+    let list = tmp.0.join("elsewhere.json");
+    for url in [
+        "https://pocketui.xyz/updates/stable/a.tar.gz",
+        "https://pocketui.xyz/updates/brick/../stable/a.tar.gz",
+        "https://pocketui.xyz.example/updates/brick/a.tar.gz",
+        "http://pocketui.xyz/updates/brick/a.tar.gz",
+        "https://github.com/other/pocket-ui/releases/download/v9/a.tar.gz",
+        "https://github.com/owner/pocket-ui/releases/download/../../../../other/a.tar.gz",
+        "https://github.com/owner/pocket-ui/releases/download/%2e%2e/a.tar.gz",
+        "a.tar.gz",
+    ] {
+        store_tool(&["update", s(&key), s(&list), "app", "9", s(&file), url]);
+        let out = source_policy(&["brick", s(&list), "owner/pocket-ui", "--site-mirror"]);
+        assert!(!out.status.success() && text(&out).contains("brick app: url names a source"), "{url}: {}", text(&out));
+    }
+}
+
+#[test]
+fn an_app_archive_whose_parts_name_the_website_is_refused() {
+    let tmp = Tmp::new("part-policy");
+    let (key, _) = throwaway_key(&tmp.0);
+    let github = "https://github.com/owner/pocket-ui/releases/download/v9";
+    let src = tmp.0.join("src");
+    std::fs::create_dir(&src).unwrap();
+    // One good part and one that is wrong in a single field; the archive is packed, hashed and signed anew each time.
+    let make = |channel: &str, wrong: Option<&str>| {
+        let at = |field: &str| if wrong == Some(field) { format!("https://pocketui.xyz/updates/{channel}/assets/b.tar.gz") } else { format!("{github}/b.tar.gz") };
+        let part = |path: &str, package: serde_json::Value| serde_json::json!({"path":path, "size":1, "sha256":"0".repeat(64), "package":package});
+        let assets = [
+            part("cores/a.so", serde_json::json!({"version":"9", "url":format!("{github}/a.tar.gz"), "mirrors":[], "size":1, "sha256":"0".repeat(64)})),
+            part("cores/b.so", serde_json::json!({"version":"9", "url":at("url"), "preferred_sources":[at("preferred_sources")], "mirrors":[at("mirrors")],
+                "size":1, "sha256":"0".repeat(64)})),
+        ];
+        std::fs::write(src.join("asset-packages.json"), serde_json::json!({"format":1, "assets":assets}).to_string()).unwrap();
+        let tar = tmp.0.join(format!("{channel}-{}.tar.gz", wrong.unwrap_or("good")));
+        assert!(Command::new("tar").arg("-czf").arg(&tar).arg("-C").arg(&src).arg(".").status().unwrap().success());
+        let list = tar.with_extension("json");
+        store_tool(&["update", s(&key), s(&list), "app", "9", s(&tar), &format!("{github}/app.tar.gz")]);
+        (list, tar)
+    };
+    for channel in ["brick", "darkos"] {
+        let (list, good) = make(channel, None);
+        let out = source_policy(&[channel, s(&list), "owner/pocket-ui", "--app", s(&good)]);
+        assert!(out.status.success() && text(&out).contains("(2 parts)"), "{}", text(&out));
+        // The same length and still a readable archive (a byte of gzip's time stamp): only the hash tells.
+        let (altered, mut bytes) = (tmp.0.join("altered.tar.gz"), std::fs::read(&good).unwrap());
+        bytes[4] ^= 1;
+        std::fs::write(&altered, bytes).unwrap();
+        let out = source_policy(&[channel, s(&list), "owner/pocket-ui", "--app", s(&altered)]);
+        assert!(!out.status.success() && text(&out).contains("is not the archive the list names"), "{}", text(&out));
+        for field in FIELDS {
+            let (list, tar) = make(channel, Some(field));
+            let args = [channel, s(&list), "owner/pocket-ui", "--app", s(&tar)];
+            let out = source_policy(&args);
+            assert!(!out.status.success() && text(&out).contains(&format!("{channel} part cores/b.so: {field} names a source")), "{field}: {}", text(&out));
+            assert!(source_policy(&[&args[..], &["--site-mirror"]].concat()).status.success(), "{channel} {field}");
+            // Another archive than the one the list names proves nothing.
+            let out = source_policy(&[channel, s(&list), "owner/pocket-ui", "--app", s(&good)]);
+            assert!(!out.status.success() && text(&out).contains("is not the archive the list names"), "{}", text(&out));
+        }
+    }
+}
+
+/// deploy/darkos/prepare-update.sh with the real store-tool: it verifies with the key built into pocket-ui, so a small
+/// wrapper names the throwaway key there.
+#[test]
+fn a_darkos_update_names_github_alone_and_the_website_only_in_an_emergency() {
+    let tmp = Tmp::new("darkos-sources");
+    let (key, public) = throwaway_key(&tmp.0);
+    let app = tmp.0.join("app");
+    std::fs::create_dir_all(app.join("port-data")).unwrap();
+    for (name, data) in [("DARKOS-PORT", "1\n"), ("RELEASE", "9.9.9\n"), ("start.sh", "#!/bin/sh\n"), ("port-data/systems.py", "x")] {
+        std::fs::write(app.join(name), data).unwrap();
+    }
+    let tool = tmp.0.join("tool.sh");
+    executable::publish(&tool, format!("#!/bin/sh\n[ \"$1\" != verify ] || set -- \"$@\" '{}'\nexec '{STORE_TOOL}' \"$@\"\n", key.display())).unwrap();
+    let parts = "https://github.com/owner/pocket-ui/releases/download/parts-1";
+    let release = "https://github.com/owner/pocket-ui/releases/download/v9.9.9";
+    let prepare = |channel: &str, mirror: Option<&str>| {
+        let out = tmp.0.join(format!("out-{channel}-{}", mirror.unwrap_or("none")));
+        let mut cmd = Command::new("sh");
+        cmd.arg(script("deploy/darkos/prepare-update.sh")).args([s(&app), s(&out), parts])
+            .env("STORE_TOOL", &tool).env("POCKETUI_SIGNING_KEY", &key).env("CHANNEL", channel).env("APP_BASE_URL", release).env_remove("SITE_MIRROR");
+        if let Some(value) = mirror {
+            cmd.env("SITE_MIRROR", value);
+        }
+        (cmd.output().unwrap(), out)
+    };
+    let name = "pocket-ui-darkos-9.9.9.tar.gz";
+    for channel in ["darkos", "darkos-test"] {
+        for mirror in [None, Some("0"), Some("1")] {
+            let (out, dir) = prepare(channel, mirror);
+            assert!(out.status.success(), "{channel} {mirror:?}: {}", text(&out));
+            let list = dir.join("updates").join(channel).join("update.json");
+            let entry = parse_manifest(&std::fs::read(&list).unwrap(), &std::fs::read_to_string(list.with_extension("json.sig")).unwrap(), &public).unwrap().app.unwrap();
+            let tar = dir.join("release").join(name);
+            let unpacked = dir.join("unpacked");
+            pocket_ui::untar::unpack(&std::fs::read(&tar).unwrap(), &unpacked).unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&std::fs::read(unpacked.join("asset-packages.json")).unwrap()).unwrap();
+            let package = &json["assets"][0]["package"];
+            let part = package["url"].as_str().unwrap().strip_prefix(&format!("{parts}/")).expect("GitHub is the first source of a part");
+            assert!(entry.mirrors.is_empty() && entry.preferred_sources.is_empty());
+            let policy = |extra: &[&str]| source_policy(&[&["darkos", s(&list), "owner/pocket-ui", "--app", s(&tar)], extra].concat()).status.success();
+            if mirror == Some("1") {
+                // GitHub has other bytes under this name, so the website is the only source of this archive.
+                assert_eq!(entry.url, format!("https://pocketui.xyz/updates/{channel}/{name}"));
+                assert_eq!(package["mirrors"], serde_json::json!([format!("https://pocketui.xyz/updates/{channel}/assets/{part}")]));
+                assert!(!policy(&[]), "such a list is no normal release");
+                assert_eq!(policy(&["--site-mirror"]), channel == "darkos", "each channel only its own folder");
+            } else {
+                assert_eq!(entry.url, format!("{release}/{name}"));
+                assert_eq!(package["mirrors"], serde_json::json!([]));
+                assert!(policy(&[]));
+            }
+        }
+    }
+    let (out, dir) = prepare("darkos", Some("yes"));
+    assert!(!out.status.success() && !dir.exists(), "{}", text(&out));
 }
 
 #[test]
 fn brick_parts_keep_unchanged_bytes_on_their_existing_github_release() {
-    let out = Command::new("python3")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/test-brick-repoint-parts.py"))
-        .env("STORE_TOOL", STORE_TOOL)
-        .output().unwrap();
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("Ran 1 test"), "{}", text(&out));
+    python_suite("scripts/test-brick-repoint-parts.py", 3);
+}
+
+#[test]
+fn small_update_packages_name_github_alone() {
+    python_suite("scripts/test-brick-update-pack.py", 6);
+}
+
+#[test]
+fn a_published_brick_update_names_github_alone_and_carries_its_sources() {
+    // The publisher is maintainer tooling: a tree without it has nothing to test, one with it must have the suite.
+    if script("scripts/brick-publish.sh").is_file() {
+        python_suite("scripts/test-brick-publish-sources.py", 7);
+    }
 }

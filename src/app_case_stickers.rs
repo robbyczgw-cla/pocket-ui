@@ -110,16 +110,6 @@ impl App {
         stuck
     }
 
-    /// `spine` (`media::spine` at `k`) with the game's first sticker small at its top, above the title.
-    pub(crate) fn stuck_spine(&mut self, mut spine: Pic, m: Medium, k: f32, rom: &Path, case: CaseStickers) -> Pic {
-        if !case.is_empty() {
-            let (_, label_y, _, _) = media::spine_label_rect(m, k);
-            let w = spine.w;
-            case_stickers::on_spine(&mut self.text, &mut spine, &case, (0, 0, w, label_y), seed(rom));
-        }
-        spine
-    }
-
     /// The Stickers sheet closed: what is on the case now against what was when it opened (`before`). In the game box
     /// each sticker put on lands on the case and each one taken off lifts away, in full view now that the sheet is not
     /// over it. Only with the playful animations and the stickers shown on the case, and only where the case is on screen
@@ -238,6 +228,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// All 64 bits of a game's number count: the tilt of its stickers and its film's glare are the ones every shelf has
+    /// shown it with. A number cut to 32 bits on its way to the painter gives other ones.
+    #[test]
+    fn a_games_stickers_and_film_keep_their_places() {
+        let rom = seed(Path::new("/roms/game.gba"));
+        assert_eq!(rom, 0x979f_0015_ca87_9fde);
+        // On a spine, where a sticker leans 0.6 times as far, 2.47 degrees; from the low half alone it is 4.64.
+        assert!((case_stickers::tilt(rom, Kind::Completed) + 4.11).abs() < 0.001, "{}", case_stickers::tilt(rom, Kind::Completed));
+        // The film's glare lies at one of 19 places (`shrink_wrap::band_at`): this game's is the ninth.
+        assert_eq!(rom % 19, 8);
+    }
 
     #[test]
     fn live_fronts_keep_their_unstickered_source_until_the_last_owner_drops() {

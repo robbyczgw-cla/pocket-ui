@@ -45,6 +45,7 @@ mod tests {
     /// there. A new curl needs the Activity's HTTPS on Android (`http`, `update::Tools::bridge`) and a line here.
     const CURL_PLACES: &[(&str, usize, &str)] = &[
         ("achievements/http.rs", 2, "not(target_os = \"android\"): Android asks RaHttp"),
+        ("addons/curl.rs", 1, "`addons` is only built for Linux (`linux_modules.rs`): Android plays media itself and has no add-ons"),
         ("j2me_java.rs", 1, "ROCKNIX's freej2me script only (`needed`); Android's phone games are the player's"),
         ("net_check.rs", 1, "the Wi-Fi step's sign-in check; Android's setup has no Wi-Fi step, `refine` only follows a curl that ran"),
         ("platform/linux.rs", 1, "Linux adapters"),

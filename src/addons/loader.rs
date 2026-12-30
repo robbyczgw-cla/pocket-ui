@@ -1,0 +1,149 @@
+//! From an installed add-on on the card to everything a worker is started with ([`crate::pocket_media_worker`]).
+//!
+//! [`load`] runs once per session, off the UI thread. It checks the signed manifest against this app, this system and the
+//! blocked versions, then takes the engine, the manifest and the app's own player program into sealed memory. From there on
+//! nothing is read from the card again: a file that is changed, exchanged or removed later makes no difference. If any
+//! step fails there is no engine, and no other way to one.
+//!
+//! [`run_worker`] is the other end: the first thing `pocket-core --media-worker` calls. The worker doesn't rely on any of
+//! the checks above and asks [`vouch`] itself before it loads the engine.
+
+use super::catalog::{Invalid, Unfit, MAX_SIG};
+use super::channel::{Known, Refusal};
+use super::proof::{engine_from_proof, EngineProof, FileProof, Manifest, MAX_MANIFEST};
+use crate::fsutil::dirfd::DirFd;
+use crate::pocket_media_worker::seal::SealError;
+use crate::pocket_media_worker::{run_worker_entry, seal_file_to_memfd, seal_proof_memfd, EngineProofRef, Role, SealedMemfd, Start};
+use crate::signed_data::PUBLIC_KEY;
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io;
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+
+pub const MANIFEST_FILE: &str = "manifest.json";
+pub const SIGNATURE_FILE: &str = "manifest.sig";
+
+/// The short clip every version brings along to prove itself with.
+const CLIP_FILE: &str = "selftest.mkv";
+
+/// The name of the program's copy in memory. `pidof pocket-core` also looks at the program file, so under its own name the
+/// copy would pass for a running game.
+const PROGRAM_NAME: &std::ffi::CStr = c"pocket-media";
+
+/// Why there is no engine.
+#[derive(Debug)]
+pub enum NoStart {
+    /// The add-on's files can't be read.
+    Card(io::Error),
+    /// The manifest isn't signed by us, or breaks a rule.
+    Manifest(Invalid),
+    /// This version is blocked, or whether it is can't be told.
+    Channel(Refusal),
+    /// Made for another app version, interface or system.
+    Unfit(Unfit),
+    /// This file is not the one that was signed.
+    File(&'static str, SealError),
+    /// The player program couldn't be taken into memory.
+    Program(io::Error),
+}
+
+/// An add-on's engine, ready for any number of workers. Everything in it is a sealed memory file.
+pub struct Engine {
+    engine: SealedMemfd,
+    proof: SealedMemfd,
+    clip: File,
+    program: PathBuf,
+    /// Keeps `program` alive, which names it by its descriptor.
+    _program: OwnedFd,
+    library_path: OsString,
+}
+
+impl Engine {
+    /// A worker for `media`, a file opened for reading only.
+    pub fn worker<'a>(&'a self, role: Role, media: &'a File) -> Start<'a> {
+        Start { library_path: Some(&self.library_path), ..Start::new(role, &self.program, &self.engine, &self.proof, media) }
+    }
+
+    /// A worker for the add-on's own clip ([`crate::pocket_media_worker::run_selftest`]).
+    pub fn self_test(&self) -> Start<'_> {
+        self.worker(Role::SelfTest, &self.clip)
+    }
+}
+
+/// Loads the version installed in `generation` for this app on this system. `program` is the installed pocket-core.
+pub fn load(generation: &DirFd, program: &Path, known: &Known) -> Result<Engine, NoStart> {
+    load_as(generation, program, known, &PUBLIC_KEY, crate::update::app_version(), this_host())
+}
+
+/// [`load`] for a test, which signs with a key of its own and says which app version and system it stands for. That only
+/// counts here: the worker checks signature and version itself, and pocket-core's knows no key but ours.
+#[doc(hidden)]
+pub fn load_for_test(
+    generation: &DirFd, program: &Path, known: &Known, key: &[u8; 32], app: &str, host: &str,
+) -> Result<Engine, NoStart> {
+    load_as(generation, program, known, key, app, host)
+}
+
+fn load_as(
+    generation: &DirFd, program: &Path, known: &Known, key: &[u8; 32], app: &str, host: &str,
+) -> Result<Engine, NoStart> {
+    let read = |name: &str, most| generation.read_file_bounded(OsStr::new(name), most).map_err(NoStart::Card);
+    let (raw, sig) = (read(MANIFEST_FILE, MAX_MANIFEST)?, read(SIGNATURE_FILE, MAX_SIG)?);
+    let manifest = Manifest::read(&raw, &sig, key).map_err(NoStart::Manifest)?;
+    known.may_start(&manifest.sha256).map_err(NoStart::Channel)?;
+    manifest.needs.check(app, host).map_err(NoStart::Unfit)?;
+    let clip = manifest.files.iter().find(|f| f.name == CLIP_FILE).expect("a manifest names every file of the package");
+    let library_path = library_path(program).map_err(NoStart::Program)?;
+    let copy = crate::showcase::program_in_memory(program, PROGRAM_NAME).map_err(NoStart::Program)?;
+    Ok(Engine {
+        engine: sealed(generation, manifest.engine())?,
+        proof: seal_proof_memfd(&raw, &sig).map_err(|e| NoStart::File(MANIFEST_FILE, e))?,
+        clip: for_reading(&sealed(generation, clip)?).map_err(|e| NoStart::File(CLIP_FILE, e.into()))?,
+        program: format!("/proc/self/fd/{}", copy.as_raw_fd()).into(),
+        _program: copy,
+        library_path,
+    })
+}
+
+/// The name of this system in [`super::catalog::HOSTS`]. Empty, so on no manifest's list, where no engine is released.
+pub fn this_host() -> &'static str {
+    if crate::device::baseos_host() { "baseos" } else { "" }
+}
+
+fn sealed(generation: &DirFd, signed: &FileProof) -> Result<SealedMemfd, NoStart> {
+    let (file, _) = generation.open_file_read(OsStr::new(signed.name)).map_err(NoStart::Card)?;
+    seal_file_to_memfd(&file, signed.size, &signed.sha256).map_err(|e| NoStart::File(signed.name, e))
+}
+
+/// The same memory file, opened anew without the right to write. A worker takes no other kind of media file.
+fn for_reading(sealed: &SealedMemfd) -> io::Result<File> {
+    File::open(format!("/proc/self/fd/{}", sealed.as_fd().as_raw_fd()))
+}
+
+/// Where the worker's program finds its libraries: beside itself on the card, then in the system. The same folders the
+/// card's start script names, but never taken from the environment.
+fn library_path(program: &Path) -> io::Result<OsString> {
+    let app = program.parent().and_then(Path::parent).filter(|_| program.is_absolute());
+    let path = app.map(|app| [app.as_os_str().as_bytes(), b"/lib"].concat());
+    // The loader would read these as the end of a folder's name or as a placeholder.
+    match path.filter(|p| !p.iter().any(|b| b":;$".contains(b))) {
+        Some(mut path) => {
+            path.extend(b":/usr/lib:/usr/lib/aarch64-linux-gnu");
+            Ok(OsString::from_vec(path))
+        }
+        None => Err(io::ErrorKind::InvalidInput.into()),
+    }
+}
+
+/// What the worker asks before it loads an engine: signature, target, interface and the oldest app version it works with.
+pub fn vouch(manifest: &[u8], sig: &[u8], key: &[u8; 32]) -> Option<EngineProofRef> {
+    let EngineProof { size, sha256, abi, target, version: _ } = engine_from_proof(manifest, sig, key).ok()?;
+    Some(EngineProofRef { size, sha256, abi, target })
+}
+
+/// The whole life of `pocket-core --media-worker`. Takes nothing but engines signed by us.
+pub fn run_worker() -> ! {
+    run_worker_entry(|manifest, sig| vouch(manifest, sig, &PUBLIC_KEY))
+}

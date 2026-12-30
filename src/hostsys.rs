@@ -8,7 +8,12 @@
 //! routes verified systems to pocket-core (`host_core`, `route`); the others stay on their default emulator until
 //! they have been checked.
 
+use crate::fsutil;
 use std::path::{Path, PathBuf};
+
+/// PPSSPP's system files ([`prepare_ppsspp`]).
+#[path = "psp_system.rs"]
+pub mod psp_system;
 
 /// ROCKNIX's BIOS folder, the system directory pocket-core gives the cores.
 pub const BIOS_DIR: &str = "/storage/roms/bios";
@@ -118,6 +123,38 @@ pub fn bios_moved() -> bool {
     std::env::var("POCKETUI_BIOS").ok().as_deref().map(str::trim).is_some_and(|v| !v.is_empty())
 }
 
+/// Whether Android's player reads the BIOS (`set_games_roots`): it takes a file under any name of
+/// `document_library::bios_file` and only at its exact size, so the checks count the same files.
+fn player_reads_bios() -> bool {
+    #[cfg(test)]
+    if TEST_GAMES_ROOTS.with(|c| c.borrow().is_some()) {
+        return true;
+    }
+    GAMES_ROOTS.get().is_some()
+}
+
+/// The files in the BIOS folder `dir` that stand for the BIOS `name`, whatever their size ([`bios_fits`]): `name` itself,
+/// for Android's player its other names too. Shared storage finds a name in any case by itself; the placeholders of a
+/// folder read through Android (`android_handheld::picked`) lie in the app's own storage, which doesn't, so they are listed.
+pub(crate) fn bios_candidates(dir: &Path, name: &str) -> Vec<PathBuf> {
+    use crate::document_library::{bios_aliases, bios_file};
+    if player_reads_bios() && bios_file(name).is_some() && crate::android_handheld::picked::is_placeholder(dir) {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten()
+            .filter(|e| bios_file(&e.file_name().to_string_lossy()).is_some_and(|b| b.1 == name))
+            .map(|e| e.path()).filter(|p| p.is_file()).collect();
+        found.sort();
+        return found;
+    }
+    let others = if player_reads_bios() { bios_aliases(name) } else { &[] };
+    std::iter::once(&name).chain(others).map(|n| dir.join(n)).filter(|p| p.is_file()).collect()
+}
+
+/// Whether the start takes `path` as the BIOS `name`: Android's player only at its exact size, the others by its name.
+pub(crate) fn bios_fits(path: &Path, name: &str) -> bool {
+    let size = crate::document_library::bios_file(name).filter(|_| player_reads_bios()).map(|b| b.2 as u64);
+    size.is_none_or(|size| path.metadata().is_ok_and(|m| m.len() == size))
+}
+
 /// One BIOS requirement: any one of `files` (in the bios folder) satisfies it.
 pub struct Bios {
     pub label: &'static str,
@@ -135,7 +172,7 @@ impl Bios {
     /// [`found`](Self::found) in any of `bios_dirs` (Android's, one per games folder: `bios_dirs`).
     pub fn found_in(&self, bios_dirs: &[PathBuf], folders: &[PathBuf]) -> Option<&'static str> {
         self.files.iter().copied().find(|f| {
-            bios_dirs.iter().any(|d| d.join(f).is_file())
+            bios_dirs.iter().any(|d| bios_candidates(d, f).iter().any(|p| bios_fits(p, f)))
                 || self.beside_games
                     && Path::new(f).file_name().is_some_and(|name| folders.iter().any(|d| d.join(name).is_file()))
         })
@@ -798,106 +835,38 @@ fn ppsspp_assets_from(value: Option<&str>) -> PathBuf {
     }
 }
 
-/// The libretro PPSSPP core reads `ppge_atlas.zim`, `vfpu/` and `flash0/` from `<system dir>/PPSSPP` (not
-/// `PPSSPP/assets`). Without them its system dialogs (saving!) stay incomplete and the VFPU falls back to approximations.
-/// This copies what is missing from `src` (ROCKNIX's `/usr/config/ppsspp/assets`) into `<bios_dir>/PPSSPP`, file by
-/// file, each through a temporary file and a rename, and never replaces a file that is there (a player's custom font, an
-/// older `compat.ini`). So an empty folder becomes complete, a half-filled one is repaired and a complete one costs a
-/// stat per file. Does nothing, quietly, when `src` is missing (a system that isn't ROCKNIX). Returns how many files were
-/// copied; one log line says so. These replaceable files never wait for an SD flush. A small ownership record lets
-/// later starts repair missing/short seeded files while keeping untracked files and player replacements.
+/// The libretro PPSSPP core reads `ppge_atlas.zim`, `flash0/` and the rest from `<system dir>/PPSSPP` (not `PPSSPP/assets`).
+/// Without them its system dialogs (saving!) stay incomplete and games lack their workarounds. This brings the set that
+/// belongs to the core in use ([`ppsspp_set`]) into `<bios_dir>/PPSSPP`: what is missing comes, a file of another core
+/// version makes way, and whatever the player put there stays (`psp_system`). Does nothing when `src` is missing (a system
+/// without PPSSPP's files). Returns how many files came; the log says so, and names what the folder still lacks.
 pub fn prepare_ppsspp(src: &Path, bios_dir: &Path) -> usize {
-    if !src.is_dir() {
-        return 0;
-    }
-    let dst = bios_dir.join("PPSSPP");
-    let record = dst.join(".pocket-ui-seeded.json");
-    let mut seeded: std::collections::BTreeMap<String, SeededAsset> = std::fs::read(&record).ok()
-        .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let before = seeded.clone();
-    let (mut copied, mut failed) = (0, 0);
+    let (src, mode) = ppsspp_set(&crate::store::core_path("ppsspp"), src);
     let started = std::time::Instant::now();
-    seed_dir(src, &dst, Path::new(""), 4, &mut seeded, &mut copied, &mut failed);
-    // Replaceable assets need no durability wait. A missing or short owned file is repaired on the next launch.
-    // Never infer ownership from a matching name or size: untracked files and player replacements stay untouched.
-    if seeded != before {
-        if let Ok(json) = serde_json::to_vec(&seeded) {
-            if let Err(err) = crate::fsutil::replace_file(&record, &json) {
-                eprintln!("ppsspp assets: couldn't record seeded files: {err}");
-            }
-        }
+    let report = psp_system::install(&src, bios_dir, &psp_system::set_id(&src), mode);
+    if report.copied() > 0 || !report.failed.is_empty() {
+        println!(
+            "ppsspp files: {} new, {} updated, {} failed from {} into {}/PPSSPP ({} ms)",
+            report.added,
+            report.replaced,
+            report.failed.len(),
+            src.display(),
+            bios_dir.display(),
+            started.elapsed().as_millis()
+        );
     }
-    if copied > 0 || failed > 0 {
-        let failed = if failed > 0 { format!(", {failed} failed") } else { String::new() };
-        println!("ppsspp assets: {copied} file(s) from {} into {}{failed} ({} ms)", src.display(), dst.display(), started.elapsed().as_millis());
+    if !report.missing.is_empty() {
+        eprintln!("ppsspp files: {} missing or empty in {}/PPSSPP. A file that was deleted comes back at the next PSP start.", report.missing.join(", "), bios_dir.display());
     }
-    copied
+    report.copied()
 }
 
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-struct SeededAsset {
-    bytes: u64,
-    dev: u64,
-    ino: u64,
-    modified: i64,
-    nanos: i64,
-}
-
-impl SeededAsset {
-    fn of(m: &std::fs::Metadata) -> Self {
-        use std::os::unix::fs::MetadataExt;
-        Self { bytes: m.len(), dev: m.dev(), ino: m.ino(), modified: m.mtime(), nanos: m.mtime_nsec() }
-    }
-
-    fn same_file(&self, m: &std::fs::Metadata) -> bool {
-        let now = Self::of(m);
-        self.dev == now.dev && self.ino == now.ino && self.modified == now.modified && self.nanos == now.nanos
-    }
-}
-
-/// `depth` folders down at most. Source links (ROCKNIX fonts) become plain files. Destination links/custom files stay.
-fn seed_dir(from: &Path, to: &Path, relative: &Path, depth: u8, seeded: &mut std::collections::BTreeMap<String, SeededAsset>, copied: &mut usize, failed: &mut usize) {
-    let Ok(entries) = std::fs::read_dir(from) else { return };
-    for e in entries.flatten() {
-        let Ok(source) = std::fs::metadata(e.path()) else { continue };
-        let target = to.join(e.file_name());
-        let relative = relative.join(e.file_name());
-        if source.is_dir() {
-            if depth > 0 {
-                seed_dir(&e.path(), &target, &relative, depth - 1, seeded, copied, failed);
-            }
-        } else if source.is_file() {
-            let key = relative.to_string_lossy().into_owned();
-            if let Ok(m) = std::fs::symlink_metadata(&target) {
-                let ours = m.is_file() && seeded.get(&key).is_some_and(|s| s.same_file(&m));
-                if !ours {
-                    seeded.remove(&key);
-                    continue;
-                }
-                if m.len() >= seeded[&key].bytes {
-                    continue;
-                }
-                // Only the unchanged inode we seeded is repairable. A custom/replaced file is never removed.
-                if std::fs::remove_file(&target).is_err() {
-                    *failed += 1;
-                    continue;
-                }
-            }
-            match crate::fsutil::copy_asset_if_absent(&e.path(), &target) {
-                Ok(true) => {
-                    *copied += 1;
-                    if let Ok(m) = std::fs::symlink_metadata(&target) {
-                        seeded.insert(key, SeededAsset::of(&m));
-                    }
-                }
-                Ok(false) => { seeded.remove(&key); }
-                Err(err) => {
-                    eprintln!("ppsspp assets: {}: {err}", target.display());
-                    *failed += 1;
-                }
-            }
-        }
-    }
+/// The files that belong to `core`: a `system/PPSSPP` beside it, else `src`. For a core from the player's folders no file of
+/// another version is replaced, as nobody knows which version it is.
+fn ppsspp_set(core: &Path, src: &Path) -> (PathBuf, psp_system::Mode) {
+    let beside = core.parent().map(|d| d.join("system").join(psp_system::FOLDER)).filter(|d| d.is_dir());
+    let mode = if crate::store::is_players_core(core) { psp_system::Mode::Fill } else { psp_system::Mode::Update };
+    (beside.unwrap_or_else(|| src.to_path_buf()), mode)
 }
 
 /// Whether pocket-core takes this file of the system (`HostSystem::exts`); folders always.
@@ -1834,38 +1803,58 @@ mod tests {
         src
     }
 
+    /// Nothing says any more that a short file is a copy of ours that broke off: it may as well be the player's.
     #[test]
-    fn a_short_seeded_asset_is_repaired_but_a_short_custom_font_is_kept() {
+    fn a_shortened_file_is_kept_and_a_deleted_one_comes_back() {
         let d = TestDir::new("ppsspp-short");
         let (src, bios) = (ppsspp_source(&d), d.join("bios"));
-        let dst = bios.join("PPSSPP");
-        std::fs::create_dir_all(dst.join("flash0/font")).unwrap();
-        std::fs::write(dst.join("flash0/font/ltn0.pgf"), "x").unwrap();
-        assert_eq!(prepare_ppsspp(&src, &bios), 3);
-        let atlas = dst.join("ppge_atlas.zim");
-        let before = std::fs::metadata(&atlas).unwrap().modified().unwrap();
-        // Power loss can leave file metadata but a short body; retain the seeded identity and timestamp.
-        let f = std::fs::File::options().write(true).open(&atlas).unwrap();
-        f.set_len(1).unwrap();
-        f.set_modified(before).unwrap();
-        std::fs::remove_file(dst.join("vfpu/vfpu_sin_lut8192.dat")).unwrap();
-        assert_eq!(prepare_ppsspp(&src, &bios), 2);
-        assert_eq!(std::fs::read_to_string(&atlas).unwrap(), "atlas");
-        assert_eq!(std::fs::read_to_string(dst.join("flash0/font/ltn0.pgf")).unwrap(), "x");
+        assert_eq!(prepare_ppsspp(&src, &bios), 4);
+        let atlas = bios.join("PPSSPP/ppge_atlas.zim");
+        std::fs::write(&atlas, "a").unwrap();
+        std::fs::remove_file(bios.join("PPSSPP/vfpu/vfpu_sin_lut8192.dat")).unwrap();
+        assert_eq!(prepare_ppsspp(&src, &bios), 1);
+        assert_eq!(std::fs::read_to_string(&atlas).unwrap(), "a");
         assert_eq!(prepare_ppsspp(&src, &bios), 0);
     }
 
     #[test]
-    fn a_player_replacing_a_seeded_file_keeps_their_shorter_version() {
-        let d = TestDir::new("ppsspp-replaced");
-        let (src, bios) = (ppsspp_source(&d), d.join("bios"));
-        assert_eq!(prepare_ppsspp(&src, &bios), 4);
-        let font = bios.join("PPSSPP/flash0/font/ltn0.pgf");
-        let custom = d.join("custom-font");
-        std::fs::write(&custom, "x").unwrap();
-        std::fs::rename(custom, &font).unwrap();
-        assert_eq!(prepare_ppsspp(&src, &bios), 0);
-        assert_eq!(std::fs::read_to_string(font).unwrap(), "x");
+    fn a_core_from_a_folder_of_the_players_only_gets_missing_files() {
+        const CHILD: &str = "POCKETUI_TEST_PSP_CORE";
+        if let Ok(core) = std::env::var(CHILD) {
+            let found = crate::store::core_path("ppsspp");
+            assert_eq!(found, Path::new(&core));
+            assert_eq!(ppsspp_set(&found, Path::new("/launcher")).1, psp_system::Mode::Fill);
+            assert_eq!(ppsspp_set(Path::new("/usr/lib/libretro/ppsspp_libretro.so"), Path::new("/launcher")).1, psp_system::Mode::Update);
+            return;
+        }
+        let d = TestDir::new("ppsspp-own-core");
+        let core = d.join("my cores/ppsspp_libretro.so");
+        std::fs::create_dir_all(core.parent().unwrap()).unwrap();
+        std::fs::write(&core, "core").unwrap();
+        for tail in ["", "/"] {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["hostsys::tests::a_core_from_a_folder_of_the_players_only_gets_missing_files", "--exact"])
+                .env(CHILD, &core)
+                .env("POCKETUI_CORES", format!("/nonexistent:{}{tail}", core.parent().unwrap().display()))
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+
+    #[test]
+    fn the_psp_files_follow_the_core() {
+        use psp_system::Mode;
+        let d = TestDir::new("ppsspp-core");
+        let src = d.join("launcher");
+        let image = Path::new("/usr/lib/libretro/ppsspp_libretro.so");
+        assert_eq!(ppsspp_set(image, &src), (src.clone(), Mode::Update));
+        let installed = Path::new(crate::store::CORES_DIR).join("ppsspp_libretro.so");
+        assert_eq!(ppsspp_set(&installed, &src), (src.clone(), Mode::Fill), "the player's core replaces nothing");
+        let beside = d.join("cores/ppsspp/system/PPSSPP");
+        std::fs::create_dir_all(&beside).unwrap();
+        assert_eq!(ppsspp_set(&d.join("cores/ppsspp/ppsspp_libretro.so"), &src), (beside, Mode::Update));
     }
 
     #[test]

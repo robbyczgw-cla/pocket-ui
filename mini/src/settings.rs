@@ -396,6 +396,10 @@ pub struct Settings {
     pub sealed: bool,
     /// Box art for games without any, fetched while Wi-Fi is on (`boxart`).
     pub box_art: bool,
+    /// Settings > pocket-ui covers only: the card's `Imgs/` pictures are passed over, only covers pocket-ui saved show
+    /// (`library::ImgIndex::cover_path_with`). Off by default: `Imgs/` comes first.
+    #[serde(default)]
+    pub ignore_imgs: bool,
     /// Real spines (and covers the libretro collection lacks) from ScreenScraper while Wi-Fi is on (`scraper`).
     pub screenscraper: bool,
     /// Allium's stars were taken over once (the first start); after that our own Favourites are the list.
@@ -442,6 +446,7 @@ impl Default for Settings {
             sounds: true,
             sealed: true,
             box_art: true,
+            ignore_imgs: false,
             screenscraper: true,
             took_allium_stars: false,
             romm_saves: true,
@@ -503,6 +508,8 @@ pub enum Row {
     /// Allium FTP service (`wifi.json` `"ftp"` + `ftp-on.sh`/`ftp-off.sh`).
     Ftp,
     BoxArt,
+    /// pocket-ui's covers instead of the card's `Imgs/` pictures (`Settings::ignore_imgs`); works without Wi-Fi too.
+    OwnBoxArt,
     /// ScreenScraper's spines and covers: switched on and off, the account it asks as.
     ScreenScraper,
     /// RomM: its page (the save sync, the server's games not on the card).
@@ -658,6 +665,9 @@ pub fn category_rows(cat: Category, has: Has) -> Vec<Row> {
             }
             if has.wifi {
                 v.push(Row::BoxArt);
+            }
+            v.push(Row::OwnBoxArt);
+            if has.wifi {
                 if has.screenscraper {
                     v.push(Row::ScreenScraper);
                 }
@@ -727,6 +737,7 @@ impl Row {
             | Row::JustPlayPicks
             | Row::ShelfSpace
             | Row::BoxArt
+            | Row::OwnBoxArt
             | Row::ScreenScraper
             | Row::Romm => Category::Games,
             Row::Wifi | Row::PocketSync | Row::Ssh | Row::WebFileBrowser | Row::Ftp | Row::Clock => Category::Connections,
@@ -789,6 +800,7 @@ impl Row {
             Row::WebFileBrowser => "Web file browser",
             Row::Ftp => "FTP",
             Row::BoxArt => "Box art",
+            Row::OwnBoxArt => "pocket-ui covers only",
             Row::ScreenScraper => "ScreenScraper",
             Row::Romm => "RomM",
             Row::Updates => "Updates",
@@ -826,6 +838,7 @@ impl Row {
             Row::WebFileBrowser => "Browse and copy card files from a web browser",
             Row::Ftp => "Transfer games and saves over FTP",
             Row::BoxArt => "",
+            Row::OwnBoxArt => "Ignore Imgs/ and use pocket-ui covers",
             Row::ScreenScraper => "",
             Row::Romm => "",
             Row::Updates => "",
@@ -913,6 +926,30 @@ mod tests {
         let s = Settings::load(&d);
         assert!(!s.sounds && s.took_allium_stars && s.box_art);
         assert_eq!(s.colours, Colours::Cocoa);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// pocket-ui covers only: off on a new card and for a settings file from before it existed (`Imgs/` stays first), kept once
+    /// chosen, and offered without a Wi-Fi chip too: covers copied onto the card need no network.
+    #[test]
+    fn own_box_art_is_off_until_chosen_and_there_without_wi_fi() {
+        let d = std::env::temp_dir().join(format!("mini-settings-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(!Settings::load(&d).ignore_imgs, "a new card");
+        std::fs::write(d.join("settings.json"), r#"{"lang":"de","sounds":false,"box_art":false,"screenscraper":true}"#).unwrap();
+        let mut s = Settings::load(&d);
+        assert_eq!((s.ignore_imgs, s.lang, s.sounds, s.box_art), (false, Some(Lang::De), false, false), "an older file keeps its choices");
+        s.ignore_imgs = true;
+        s.save();
+        assert!(Settings::load(&d).ignore_imgs);
+        for wifi in [false, true] {
+            for screenscraper in [false, true] {
+                let rows = category_rows(Category::Games, Has { wifi, screenscraper, ..Has::default() });
+                assert_eq!(rows.iter().filter(|r| **r == Row::OwnBoxArt).count(), 1, "Wi-Fi {wifi}");
+            }
+        }
+        assert!(!Row::OwnBoxArt.walks(), "a switch: one step per press");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

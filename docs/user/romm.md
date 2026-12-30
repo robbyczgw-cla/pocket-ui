@@ -140,6 +140,10 @@ pairing says it once: **Saves sync with RomM.** Switch it under Settings → Gam
 - **Played on two Pockets before they synced?** Both saves are kept and the newer one is played on: "Golden Sun: took
   RomM's save, yours is in Older saves" or "Golden Sun: kept yours, RomM's is in Older saves". The game's card →
   Details → **Saves** → **Older saves** brings the other one back. RomM keeps earlier versions too, as many as its owner set.
+- **Two different saves:** sometimes only you can tell which save is the right one, for example when an upload from
+  another evening reaches RomM late. The game's card → **Saves** then shows **Two different saves**. Press **A**, pick
+  **This Pocket's save** or **RomM's save** (each with its date, RomM's also with the handheld it came from) and press **A**
+  again. Until you choose, you play on with the save here and nothing of this game syncs. The other save stays in Older saves.
 - **Played on in Continue after your last in-game save?** If that play is newer than the save on RomM, nothing is
   replaced: you continue where you left off, and RomM's save waits in Older saves ("Golden Sun: your Continue is newer,
   RomM's save is in Older saves"). Your next in-game save goes to RomM as usual.
@@ -156,7 +160,7 @@ pairing says it once: **Saves sync with RomM.** Switch it under Settings → Gam
   apps stay on RomM too: your Pocket says "Only pocket-ui Continue states sync here." and starts from your own Continue.
   Continues sent by older pocket-ui versions still come down to your Pocket.
 - **Only with the same core.** A moment only works in the core that made it, so a Pocket that plays the game with
-  another core (gpSP and armGBA, or melonDS and DSperate) leaves RomM's moment alone and starts from your save as
+  another core (gpSP and arqGBA, or melonDS and DSperate) leaves RomM's moment alone and starts from your save as
   usual. Its own Continue stays as it is.
 - **Your own Continue is kept.** If RomM's moment is newer, the one on this Pocket moves to **Previous quit** in the
   pause menu's Load. If yours is newer, nothing changes and yours goes to RomM after you play.

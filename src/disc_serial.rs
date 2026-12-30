@@ -949,6 +949,19 @@ mod tests {
     use super::*;
     use crate::testutil::TestDir;
 
+    // One function pointer type for every constant answer: `run_until` is generic over `stop`, and each closure of its own
+    // would be compiled as another copy of it.
+    fn never_stop() -> bool {
+        false
+    }
+
+    fn stop_now() -> bool {
+        true
+    }
+
+    const NEVER_STOP: fn() -> bool = never_stop;
+    const STOP_NOW: fn() -> bool = stop_now;
+
     // The ISO 9660 fixtures are built by `test_image` above.
 
     const PS1_CNF: &str = "BOOT = cdrom:\\SLES_556.73;1\r\nTCB = 4\r\nEVENT = 10\r\nSTACK = 801FFF00\r\n";
@@ -1140,22 +1153,22 @@ game (
             asked.borrow_mut().push(dat.to_string());
             Some(PS1_DAT.to_string())
         };
-        let run = run_until(&d, &games, &fetch, true, || false);
+        let run = run_until(&d, &games, &fetch, true, NEVER_STOP);
         assert_eq!(run.names.get(&rom).map(String::as_str), Some("Final Fantasy VII (Europe)"));
         assert_eq!((run.read, run.lists_missing, run.stopped), (1, false, false));
         assert_eq!(*asked.borrow(), vec!["Sony - PlayStation".to_string()]);
         assert_eq!(shelf_name(&run.names[&rom]), "Final Fantasy VII");
         // Later: from the card alone, no image read, nothing fetched.
         assert_eq!(known(&d, &games), run.names);
-        let again = run_until(&d, &games, &|_| panic!("the list is on the SD card"), true, || false);
+        let again = run_until(&d, &games, &|_| panic!("the list is on the SD card"), true, NEVER_STOP);
         assert_eq!((again.read, again.names), (0, run.names));
         // A changed image is read again, and one that left the library leaves the cache.
         let other = d.join("roms/psx/SCES_003.44.iso");
         write(&other, &test_image("BOOT = cdrom:\\SCES_003.44;1\n", 2048));
         let games = vec![("psx".to_string(), rom.clone()), ("psx".to_string(), other.clone())];
-        let run = run_until(&d, &games, &|_| panic!("the list is on the SD card"), true, || false);
+        let run = run_until(&d, &games, &|_| panic!("the list is on the SD card"), true, NEVER_STOP);
         assert_eq!((run.read, run.names[&other].as_str()), (1, "Crash Bandicoot (Europe)"));
-        run_until(&d, &games[..1], &|_| panic!("the list is on the SD card"), true, || false);
+        run_until(&d, &games[..1], &|_| panic!("the list is on the SD card"), true, NEVER_STOP);
         assert_eq!(Cache::load(&d).len(), 1);
     }
 
@@ -1166,15 +1179,15 @@ game (
         write(&rom, &test_image(PS1_CNF, 2048));
         let games = vec![("psx".to_string(), rom.clone())];
         // Offline: the serial is kept, no name, and the list is said to be missing.
-        let run = run_until(&d, &games, &|_| None, true, || false);
+        let run = run_until(&d, &games, &|_| None, true, NEVER_STOP);
         assert!(run.names.is_empty() && run.lists_missing);
         assert_eq!(run.read, 1);
         assert!(known(&d, &games).is_empty());
         // A download that is no DAT is not kept as the list.
-        let run = run_until(&d, &games, &|_| Some("<html>sign in</html>".into()), true, || false);
+        let run = run_until(&d, &games, &|_| Some("<html>sign in</html>".into()), true, NEVER_STOP);
         assert!(run.names.is_empty() && run.lists_missing && !table_path(&d, "Sony - PlayStation").exists());
         // Online later: named without reading the image again.
-        let run = run_until(&d, &games, &|_| Some(PS1_DAT.into()), true, || false);
+        let run = run_until(&d, &games, &|_| Some(PS1_DAT.into()), true, NEVER_STOP);
         assert_eq!((run.read, run.names.len(), run.lists_missing), (0, 1, false));
         // A serial no list knows: nothing.
         assert!(known(&d, &[("psx".to_string(), d.join("roms/psx/SCES_999.99.iso"))]).is_empty());
@@ -1196,7 +1209,7 @@ game (
         });
         assert!(run.stopped);
         assert_eq!((run.read, Cache::load(&d).len()), (0, 0));
-        assert_eq!(run_until(&d, &games, &|_| None, true, || false).read, 1);
+        assert_eq!(run_until(&d, &games, &|_| None, true, NEVER_STOP).read, 1);
     }
 
     #[test]
@@ -1207,8 +1220,8 @@ game (
             write(&rom, &test_image(PS1_CNF, 2048));
             ("psx".to_string(), rom)
         }).collect();
-        assert_eq!(run_until(&d, &games, &|_| None, true, || false).read, 2);
-        let stopped = run_until(&d, &games[..1], &|_| None, true, || true);
+        assert_eq!(run_until(&d, &games, &|_| None, true, NEVER_STOP).read, 2);
+        let stopped = run_until(&d, &games[..1], &|_| None, true, STOP_NOW);
         assert!(stopped.stopped, "a cached file must still observe cancellation");
         assert_eq!(stopped.read, 0);
         assert_eq!(Cache::load(&d).len(), 2, "no pruning from a cancelled pass");
@@ -1225,11 +1238,11 @@ game (
                 ("psx".to_string(), p)
             })
             .collect();
-        assert_eq!(run_until(&d, &games[..2], &|_| None, true, || false).read, 2);
-        let run = run_until(&d, &games, &|_| None, true, || true);
+        assert_eq!(run_until(&d, &games[..2], &|_| None, true, NEVER_STOP).read, 2);
+        let run = run_until(&d, &games, &|_| None, true, STOP_NOW);
         assert!(run.stopped);
         assert_eq!((run.read, Cache::load(&d).len()), (0, 2), "the two completed reads stay cached");
-        assert_eq!(run_until(&d, &games, &|_| None, true, || false).read, 1, "the rest after the game");
+        assert_eq!(run_until(&d, &games, &|_| None, true, NEVER_STOP).read, 1, "the rest after the game");
     }
 
     #[test]
@@ -1239,10 +1252,10 @@ game (
         write(&one, &test_image(PS1_CNF, 2048));
         write(&two, &test_image("BOOT = cdrom:\\SCES_003.44;1\n", 2048));
         let games = vec![("psx".to_string(), one.clone()), ("psx".to_string(), two.clone())];
-        run_until(&d, &games, &|_| Some(PS1_DAT.into()), true, || false);
+        run_until(&d, &games, &|_| Some(PS1_DAT.into()), true, NEVER_STOP);
         forget(&d, &one);
         assert_eq!(Cache::load(&d).len(), 1, "only that disc's serial goes");
-        assert_eq!(run_until(&d, &games, &|_| panic!("the list is on the SD card"), true, || false).read, 1);
+        assert_eq!(run_until(&d, &games, &|_| panic!("the list is on the SD card"), true, NEVER_STOP).read, 1);
         forget(&d, &d.join("roms/psx/Never.iso"));
     }
 
@@ -1253,7 +1266,7 @@ game (
         write(&rom, &test_image(PS1_CNF, 2048));
         let missing = d.join("covers/psx/.missing");
         write(&missing, b"Other\nSLES_556.73.Something\n");
-        run_until(&d, &[("psx".to_string(), rom.clone())], &|_| Some(PS1_DAT.into()), true, || false);
+        run_until(&d, &[("psx".to_string(), rom.clone())], &|_| Some(PS1_DAT.into()), true, NEVER_STOP);
         assert_eq!(std::fs::read_to_string(&missing).unwrap(), "Other\n");
     }
 
@@ -1446,7 +1459,7 @@ game (
         let ps1 = d.join("roms/psx/SLES_556.73.bin");
         write(&ps1, &test_image(PS1_CNF, 2352));
         let games = [("saturn".to_string(), sat.clone()), ("psx".to_string(), ps1.clone())];
-        let named = run_until(&d, &games, &|_| Some(PS1_DAT.into()), true, || false);
+        let named = run_until(&d, &games, &|_| Some(PS1_DAT.into()), true, NEVER_STOP);
         assert_eq!(named.read, 2);
         assert!(named.names.contains_key(&ps1) && !named.names.contains_key(&sat));
         let cache = Cache::load(&d);

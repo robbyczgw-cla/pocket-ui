@@ -281,6 +281,8 @@ pub enum QuickRow {
 /// then the shelf comes up from black and the case glides into its place in the shelf's header.
 pub const EJECT: std::time::Duration = std::time::Duration::from_millis(720);
 pub const EJECT_OUT: std::time::Duration = std::time::Duration::from_millis(260);
+/// How often Home looks for the logos while they are read.
+const LOGO_LOOK: std::time::Duration = std::time::Duration::from_millis(30);
 /// The case's turn on the card (X), either way: eased in and out, the case narrowing to its edge and the other side
 /// widening, a frame on every blank.
 pub const TURN: std::time::Duration = std::time::Duration::from_millis(220);
@@ -327,6 +329,11 @@ pub struct App {
     pub boxart: crate::boxart::BoxArt,
     /// RAM-bounded background neighbor cover and spine preloader for shelf browsing.
     pub preload: crate::preload::Preloader,
+    /// The consoles' logos on Home's books.
+    pub logos: crate::art::Logos,
+    /// What the logos were last asked for: Home's choice, the books on the screen, the picture's size and the revision
+    /// (`schedule_logos`).
+    logos_for: Option<(usize, usize, usize, i32, i32, u64)>,
     /// ScreenScraper's spines and covers, while Wi-Fi is up and after the box art run.
     pub scraper: crate::scraper::Scraper,
     /// pocket-ui's ScreenScraper id is in this build (`scraper::available`): its row is shown.
@@ -392,6 +399,8 @@ pub struct App {
     /// Selected spine on Home, the first visible Home book, and per shelf (Continue, Recent, Favourites, Crate, then the systems).
     pub home_sel: usize,
     pub home_scroll: usize,
+    /// One past the last book of Home on the screen, as last laid out.
+    home_end: usize,
     sel: Vec<usize>,
     /// The first spine shown on the current shelf.
     scroll: Vec<usize>,
@@ -759,6 +768,8 @@ impl App {
             updates: None,
             boxart: Default::default(),
             preload: crate::preload::Preloader::new(),
+            logos: crate::art::Logos::new(data_dir),
+            logos_for: None,
             scraper: Default::default(),
             screenscraper_built: crate::scraper::available(),
             home: None,
@@ -801,6 +812,7 @@ impl App {
             screen: Screen::Home,
             home_sel: 0,
             home_scroll: 0,
+            home_end: 0,
             sel: vec![0; n],
             scroll: vec![0; n],
             start: None,
@@ -893,6 +905,7 @@ impl App {
             return;
         }
         (self.w, self.h, self.k) = (w as i32, h as i32, k);
+        self.forget_logos();
         pocket_ui::media::set_shelf_scale(h as i32);
         self.measure_shelf();
     }
@@ -944,7 +957,7 @@ impl App {
             return;
         }
         let batches = self.downloads(1);
-        self.boxart.tick(on, &self.data_dir, wifi_up, batches, remote);
+        self.boxart.tick(on, !self.settings.ignore_imgs, &self.data_dir, wifi_up, batches, remote);
     }
 
     /// What this handheld and build have, for Settings' categories and rows.
@@ -986,12 +999,18 @@ impl App {
             return;
         }
         let batches = self.downloads(4);
-        self.scraper.tick(on, &self.data_dir, wifi_up, batches, net);
+        self.scraper.tick(on, !self.settings.ignore_imgs, &self.data_dir, wifi_up, batches, net);
     }
 
     /// Pictures ScreenScraper saved since the last look: shelf spines/covers rebuild their cases; box backs and
     /// back-of-box screenshots only invalidate `back_cache` so browsing never stalls. True when the visible screen changed.
+    /// A console's logo touches no game's case or colours: it is read again at once, and `drain_preload` says when Home
+    /// has it to show.
     pub fn take_scraper(&mut self) -> bool {
+        for name in self.scraper.take_logos() {
+            self.logos.forget(&name);
+            self.logos_for = None;
+        }
         let got = self.scraper.take_got();
         let mut shelf_art = false;
         for (face, system, rom) in &got {
@@ -1016,6 +1035,7 @@ impl App {
             self.settings_snap = None;
             self.rev = self.rev.wrapping_add(1);
         }
+        self.schedule_logos();
         shelf_art || (!got.is_empty() && matches!(self.screen, Screen::Back(..)))
     }
 
@@ -1196,7 +1216,7 @@ impl App {
     }
 
     fn make_item(&mut self, system: String, title: String, path: PathBuf) -> Item {
-        let cover = self.imgs.cover_path(&system, &path, &self.data_dir);
+        let cover = self.imgs.cover_path_with(&system, &path, &self.data_dir, !self.settings.ignore_imgs);
         let spine = self.imgs.spine_path(&system, &path, &self.data_dir);
         let sealed = self.sealed(&path);
         let stickers = self.stickers.get(&path).copied().unwrap_or_default();
@@ -1369,13 +1389,14 @@ impl App {
         }
     }
 
-    /// Next instant at which a debounced shelf/home `case_knows` lookup should fire (for `poll()` timeout).
+    /// Next instant at which a debounced shelf/home `case_knows` lookup should fire (for `poll()` timeout), or at which
+    /// Home looks for the logos being read.
     pub fn knows_due(&self) -> Option<std::time::Instant> {
         if self.animating() {
-            None
-        } else {
-            self.knows_due
+            return None;
         }
+        let logos = (self.screen == Screen::Home && self.logos.busy()).then(|| std::time::Instant::now() + LOGO_LOOK);
+        [self.knows_due, logos].into_iter().flatten().min()
     }
 
     /// Fires the debounced `case_knows` lookup once the shelf/home cursor has rested for `knows_delay`.
@@ -2318,6 +2339,23 @@ impl App {
                 } else {
                     self.boxart.stop();
                 }
+            }
+            Row::OwnBoxArt => {
+                self.settings.ignore_imgs = !self.settings.ignore_imgs;
+                // A run on its way looks for covers by the old choice: it ends, and the next one looks at every game again.
+                self.boxart.stop();
+                if self.settings.box_art {
+                    self.boxart.wake();
+                }
+                self.scraper.stop();
+                if self.settings.screenscraper {
+                    self.scraper.wake();
+                }
+                // The caches know a game by its file, not by which cover it shows: everything made or read from the
+                // other covers goes.
+                self.preload.clear();
+                self.art.forget_made();
+                self.art.clear_colours();
             }
             Row::Allium => {
                 // As MENU on Home: Allium's list takes over (main), we come back when it ends or starts a game.
@@ -3630,8 +3668,21 @@ impl App {
         true
     }
 
-    /// Drains any background-preloaded neighbor covers and spines into `Art`'s bounded LRU caches without disk I/O.
+    /// Takes over what the background threads read, without disk I/O: covers and spines (`drain_cases`), and on Home the
+    /// logos once all of them are there, so that its books change once. True when the screen has something new to show.
     pub fn drain_preload(&mut self) -> bool {
+        let cases = self.drain_cases();
+        let logos = self.screen == Screen::Home && !self.logos.reading() && self.logos.take();
+        if logos {
+            // Every book again: any of them may have got its logo.
+            self.pending = true;
+            self.rev = self.rev.wrapping_add(1);
+        }
+        cases || logos
+    }
+
+    /// Drains any background-preloaded neighbor covers and spines into `Art`'s bounded LRU caches without disk I/O.
+    fn drain_cases(&mut self) -> bool {
         let ready = self.preload.drain();
         if ready.is_empty() {
             return false;
@@ -3653,6 +3704,7 @@ impl App {
     /// Schedules the selected item, visible spines, and `±3` neighbor covers/spines for non-blocking background
     /// decoding on the worker thread so interactive scrolling never decodes PNGs on the main thread.
     pub fn schedule_preload(&mut self) {
+        self.schedule_logos();
         if self.animating() {
             self.preload.clear_queue();
             return;
@@ -3800,7 +3852,7 @@ impl App {
             if let Some(p) = self.art.front_if_made(it, k) {
                 return p;
             }
-            if self.drain_preload() {
+            if self.drain_cases() {
                 if let Some(p) = self.art.front_if_made(it, k) {
                     return p;
                 }
@@ -3808,8 +3860,56 @@ impl App {
             self.pending = true;
             return Rc::new(self.art.stand_in_titled(&mut self.text, it, k));
         }
-        self.drain_preload();
+        self.drain_cases();
         self.art.front(&mut self.text, it, k)
+    }
+
+    /// The logos of Home's books read on their thread, those nearest to the chosen book first and no more than are
+    /// held: of the books on the screen, then of those nearest to its edges, so that a step brings one new logo at most.
+    /// Off Home too, so that they are there on the way back; looked through again only when something changed.
+    fn schedule_logos(&mut self) {
+        if self.animating() {
+            self.logos.rest();
+            self.logos_for = None;
+            return;
+        }
+        let now = (self.home_sel, self.home_scroll, self.home_end, self.w, self.h, self.rev);
+        if self.logos_for.replace(now) == Some(now) {
+            return;
+        }
+        let entries = self.home_entries();
+        let off = |at: usize| self.home_scroll.saturating_sub(at) + (at + 1).saturating_sub(self.home_end);
+        let mut books: Vec<(usize, usize, usize)> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(at, e)| if let Shelf::System(i) = e { Some((off(at), at.abs_diff(self.home_sel), *i)) } else { None })
+            .collect();
+        books.sort_unstable();
+        let (w, h) = self.book_room();
+        let wanted = books.iter().filter_map(|(_, _, i)| self.logo_of(*i)).take(crate::art::Logos::room_for(w, h)).collect();
+        self.logos.ask(wanted);
+    }
+
+    /// Every logo dropped (another size, or a scene needs the memory); read again after the next paint.
+    fn forget_logos(&mut self) {
+        self.logos.clear();
+        self.logos_for = None;
+    }
+
+    /// Room for the words or the logo on a book of Home.
+    fn book_room(&self) -> (i32, i32) {
+        (self.s(40) - 2 * self.s(3), self.s(BOOK_H) - self.s(40))
+    }
+
+    /// The colour of system `i`'s book.
+    fn book_paper(&self, i: usize) -> u32 {
+        mix(pocket_ui::bezel::system_colour(&self.systems[i].name), 0x101010, 150)
+    }
+
+    /// The logo system `i`'s book shows, if there is one.
+    fn logo_of(&self, i: usize) -> Option<crate::art::LogoKey> {
+        let (w, h) = self.book_room();
+        Some(crate::art::LogoKey { name: crate::library::logo_key(&self.systems[i].name)?, w, h, paper: self.book_paper(i) })
     }
 
     /// Clears cached canvas state (after SIGCONT, OSD overlay, or asynchronous worker update).
@@ -4849,6 +4949,13 @@ impl App {
         c.rect(x, y, sw, sh, 0x0d0a08);
         c.rect(x + edge, y + edge, sw - 2 * edge, sh - 2 * edge, mix(colour, 0x101010, 150));
         c.rect(x + edge, y + edge, sw - 2 * edge, cap, mix(colour, 0xffffff, 190));
+        if let Shelf::System(j) = e {
+            // The console's logo in place of its name, once it is read.
+            if let Some(logo) = self.logo_of(j).and_then(|key| self.logos.get(&key)) {
+                art_fx::blit(c, &logo, x + edge, y + title_top, 256, (0, self.h));
+                return;
+            }
+        }
         let spine_h = sh - self.s(40);
         let name = self.spine_name(e);
         let px = self.px(21);
@@ -4961,6 +5068,7 @@ impl App {
             x += w + gap;
         }
         let has_left = entries[..first].iter().any(|&e| self.home_entry_dim(e, continue_it).is_some());
+        self.home_end = visible.last().map_or(first, |(i, ..)| i + 1);
         HomeRow { first, visible, books_end: x, has_left, has_right }
     }
 
@@ -5015,8 +5123,11 @@ impl App {
         }
         let sel = self.home_sel.min(entries.len() - 1);
         let continue_it = self.selected(Shelf::Continue);
+        if self.logos.take() {
+            return None;
+        }
         let row = self.layout_home_row(&entries, continue_it.as_ref(), sel);
-        let drained = self.drain_preload();
+        let drained = self.drain_cases();
         let arrived = std::mem::take(&mut self.preload_arrived) || drained;
         let arrival = prev.pending && (!self.defer || arrived);
         if sel == prev.home_sel && row.first == prev.home_scroll && !arrival {
@@ -5167,6 +5278,7 @@ impl App {
 
     fn paint_home(&mut self, c: &mut Canvas) {
         let p = self.pal();
+        self.logos.take();
         let entries = self.home_entries();
         let (l, right, board) = (self.s(LEFT), self.w - self.s(28), self.board_y());
         // The quiet line about an update, at the top left (the clock is at the right).
@@ -5358,7 +5470,7 @@ impl App {
         let it = &items[sel];
         let starred = self.favourites.contains(&it.path);
         let completed = self.completed.has(&it.path);
-        let drained = self.drain_preload();
+        let drained = self.drain_cases();
         let arrived = std::mem::take(&mut self.preload_arrived) || drained;
         let arrival = prev.pending && (!self.defer || arrived);
         if sel == prev.shelf_sel && first == prev.shelf_scroll && !arrival && starred == prev.shelf_starred && completed == prev.shelf_completed {
@@ -7469,6 +7581,7 @@ impl App {
             Row::PocketSync => t("Open"),
             Row::Romm => self.romm_value(),
             Row::BoxArt => self.boxart.value(self.settings.box_art),
+            Row::OwnBoxArt => onoff(self.settings.ignore_imgs),
             Row::ScreenScraper => self.scraper.value(self.settings.screenscraper, &self.data_dir),
             Row::Home => if self.home_is_on() { "pocket-ui mini".to_string() } else { "Allium".to_string() },
             Row::Updates => self.updates.as_ref().map_or_else(|| format!("{} {}", t("Version"), env!("CARGO_PKG_VERSION")), |u| u.value()),
@@ -8498,7 +8611,7 @@ impl App {
         let Some(snap) = &self.settings_snap else {
             return match (row, &self.updates) {
                 (Row::Updates, Some(u)) => u.about(self.wifi, self.onion),
-                (Row::BoxArt, _) => self.boxart.about(self.settings.box_art),
+                (Row::BoxArt, _) => self.boxart.about(self.settings.box_art, !self.settings.ignore_imgs),
                 (Row::ScreenScraper, _) => self.scraper.about(self.settings.screenscraper),
                 (Row::Home, _) => self.home_about(),
                 (Row::Wifi, _) => self.wifi_about(),
@@ -8511,7 +8624,7 @@ impl App {
         };
         match (row, &self.updates) {
             (Row::Updates, Some(u)) => u.about(self.wifi, self.onion),
-            (Row::BoxArt, _) => self.boxart.about(self.settings.box_art),
+            (Row::BoxArt, _) => self.boxart.about(self.settings.box_art, !self.settings.ignore_imgs),
             (Row::ScreenScraper, _) => self.scraper.about(self.settings.screenscraper),
             (Row::Home, _) => {
                 if let Some(e) = &self.home_error {
@@ -8847,6 +8960,13 @@ impl App {
             crate::parity::chrome_select(c, l - self.s(8), y, self.w - 2 * l + self.s(16), h - self.s(4), self.s(6), self.retro_u(), p.chip, p.ink, self.is_retro(), false);
         }
         let ink = if chosen { p.ink } else { p.text };
+        let value = self.settings_row_display_value(row);
+        let max_vw = (self.w - 2 * l) * 52 / 100;
+        let value_px = self.value_px(&value, value_px, max_vw);
+        let value = self.text.fit(Face::Body, value_px, &value, max_vw);
+        let vw = self.text.width(Face::Body, value_px, &value);
+        // The name may be smaller than the value beside it; both stand on the line the text size sets.
+        let (name, shown_px) = self.row_name(row, name_px, self.w - 2 * l - vw - self.s(26));
         let (name_base, about_base) = if large {
             let nb = y + self.s(8) + self.ink_up(Face::Title, name_px);
             (nb, nb + self.ink_down(Face::Title, name_px) + self.s(6) + self.ink_up(Face::Body, small))
@@ -8854,16 +8974,9 @@ impl App {
             (y + self.s(28), y + self.s(50))
         };
         if chosen {
-            self.row_cursor(c, l - self.s(8), name_base, name_px);
+            self.row_cursor(c, l - self.s(8), name_base, shown_px);
         }
-        let value = self.settings_row_display_value(row);
-        let max_vw = (self.w - 2 * l) * 52 / 100;
-        let value_px = self.value_px(&value, value_px, max_vw);
-        let value = self.text.fit(Face::Body, value_px, &value, max_vw);
-        let vw = self.text.width(Face::Body, value_px, &value);
-        let label = self.row_label(row);
-        let name = self.text.fit(Face::Title, name_px, &label, (self.w - 2 * l - vw - self.s(26)).max(self.s(80)));
-        self.text.draw(c, Face::Title, name_px, l + self.s(6), name_base, ink, &name);
+        self.text.draw(c, Face::Title, shown_px, l + self.s(6), name_base, ink, &name);
         self.text.draw_right(c, Face::Body, value_px, self.w - l - self.s(6), name_base, if chosen { p.ink } else { p.amber }, &value);
         let about = self.setting_about_cached(row);
         if !about.is_empty() {
@@ -8872,6 +8985,14 @@ impl App {
             let about = self.text.fit(Face::Body, px, &about, room);
             self.text.draw(c, Face::Body, px, l + self.s(6), about_base, if chosen { p.label_dust } else { p.dust }, &about);
         }
+    }
+
+    /// A Settings row's name as it stands beside its value, `room` wide, and its size: `want` (the text size's), or the
+    /// Normal size where the name is too long for that (Retro's Large letters are wide), so it shows whole where it can.
+    fn row_name(&mut self, row: Row, want: u32, room: i32) -> (String, u32) {
+        let (label, normal, room) = (self.row_label(row), self.px(28), room.max(self.s(80)));
+        let px = if want > normal && self.text.width(Face::Title, want, &label) > room { normal } else { want };
+        (self.text.fit(Face::Title, px, &label, room), px)
     }
 
     /// The size of a Settings row's line under its name: `small` (the text size's), or the Normal size when the line
@@ -9165,6 +9286,7 @@ impl App {
             self.text.forget_narrow();
             self.art.forget_made();
             self.preload.clear();
+            self.forget_logos();
             self.home_books.clear();
             self.back_cache = None;
             self.console_preview = None;
@@ -9384,8 +9506,14 @@ impl App {
             Key::Left | Key::Right | Key::A => {
                 let sys_id = self.systems[idx].name.clone();
                 let dir = if key == Key::Left { -1 } else { 1 };
+                let logo = crate::library::logo_key(&sys_id);
                 if !crate::parity::step_console_look(&mut self.settings, &sys_id, dir) {
                     return false;
+                }
+                if self.settings.screenscraper && crate::library::logo_key(&sys_id) != logo {
+                    // Another name, another logo: the run on its way, or already over, didn't look for it.
+                    self.scraper.stop();
+                    self.scraper.wake();
                 }
                 for s in std::sync::Arc::make_mut(&mut self.systems) {
                     s.fullname = crate::parity::system_full_name(&s.name);
@@ -9864,6 +9992,142 @@ mod tests {
         let wrapped = sealed.art.spine(&mut sealed.text, &it, k);
         let bare = sealed.art.spine(&mut sealed.text, &Item { sealed: false, ..it.clone() }, k);
         assert!(wrapped.px != bare.px, "the film is over the photo");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Settings > pocket-ui covers only, switched while the shelf's pictures are made: the case front, the painted spine
+    /// and the spine's colours are the other cover's at once, both ways, and still after the next start. The game has both an
+    /// `Imgs/` picture and a saved cover, so nothing but the file behind the cover changes.
+    #[test]
+    fn own_box_art_changes_the_case_and_its_spine_at_once_and_for_the_next_start() {
+        const IMGS: [u8; 3] = [210, 30, 40];
+        const OWN: [u8; 3] = [30, 60, 210];
+        let _lang = pocket_ui::i18n::for_this_thread(pocket_ui::i18n::Lang::En);
+        let d = temp("own-box-art");
+        let data = d.join("data");
+        let names = ["Advance Wars", "Golden Sun", "Metroid Fusion"];
+        let systems = gba_card(&d, &names);
+        for n in names {
+            solid_png(&d.join(format!("Roms/GBA/Imgs/{n}.png")), 128, 128, IMGS);
+            solid_png(&pocket_ui::covers::cover_path(&data, "gba", &d.join(format!("Roms/GBA/{n}.gba"))), 128, 128, OWN);
+        }
+        // Metroid has a real spine photo on the card: it stands there whatever cover shows.
+        solid_png(&d.join("Roms/GBA/spines/Metroid Fusion.png"), 40, 400, [250, 0, 250]);
+        // More red or more blue pixels, on the front, on the spine and over the whole shelf page.
+        let tint = |px: &[u32]| {
+            let far = |a: u32, b: u32| a > b + 60;
+            let (r, b) = (|p: &u32| (p >> 16) & 0xff, |p: &u32| p & 0xff);
+            (px.iter().filter(|p| far(r(p), b(p))).count(), px.iter().filter(|p| far(b(p), r(p))).count())
+        };
+        let shows = |app: &mut App, own: bool, when: &str| {
+            app.screen = Screen::Shelf(Shelf::System(0));
+            app.defer = false;
+            app.drain_preload();
+            let page = painted(app);
+            app.schedule_preload();
+            app.preload.settle(5000);
+            app.drain_preload();
+            let after = painted(app);
+            let items = app.items(Shelf::System(0));
+            let k = app.spine_k(pocket_ui::media::Medium::Gba).0;
+            for it in items.iter() {
+                assert_eq!(it.cover.as_ref().unwrap().starts_with(&data), own, "{when}: {}", it.title);
+                let front = app.art.front(&mut app.text, it, 1.0);
+                let (red, blue) = tint(&front.px);
+                assert!(if own { blue > 4 * red } else { red > 4 * blue }, "{when}: {}'s front has {red} red and {blue} blue pixels", it.title);
+                let spine = app.art.spine(&mut app.text, it, k);
+                if it.spine.is_some() {
+                    let magenta = spine.px.iter().filter(|p| (*p >> 16) & 0xff > 180 && (*p >> 8) & 0xff < 60 && *p & 0xff > 180).count();
+                    assert!(magenta * 2 > spine.px.len(), "{when}: the card's own spine photo stays");
+                    continue;
+                }
+                let (red, blue) = tint(&spine.px);
+                assert!(if own { blue > 4 * red } else { red > 4 * blue }, "{when}: {}'s spine has {red} red and {blue} blue pixels", it.title);
+            }
+            (page, after)
+        };
+        // Switched with pictures of the shelf decoded ahead and not yet taken over: they are the old cover's.
+        let flip = |app: &mut App| {
+            app.art.forget_made();
+            app.schedule_preload();
+            app.preload.settle(5000);
+            assert!(app.preload.busy(), "pictures wait to be taken over");
+            app.screen = cat_row(app.has(), Row::OwnBoxArt);
+            assert!(app.key(Key::A));
+        };
+        let mut app = App::new(systems.clone(), &data);
+        app.settings.sealed = false;
+        app.settings.save();
+        app.remake();
+        assert_eq!(app.setting_value(Row::OwnBoxArt), t("Off"));
+        let before = shows(&mut app, false, "off");
+        flip(&mut app);
+        assert_eq!(app.setting_value(Row::OwnBoxArt), t("On"));
+        let on = shows(&mut app, true, "on");
+        assert!(before.0 != on.0 && before.1 != on.1, "the shelf page itself changes");
+        flip(&mut app);
+        assert!(shows(&mut app, false, "off again") == before, "the page as it was");
+        // Switched on and closed before the shelf was seen again: the next start reads no old colours from the card.
+        flip(&mut app);
+        drop(app);
+        let mut next = App::new(systems, &data);
+        assert!(shows(&mut next, true, "the next start") == on, "the page as it was with the setting on");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The finished box art run looked at every game with the `Imgs/` pictures counted; switching to pocket-ui's own
+    /// covers starts another at the next tick, and the cover it brings is on the case. With Box art off nothing starts.
+    #[test]
+    fn own_box_art_gets_the_missing_covers_at_the_next_tick() {
+        struct Collection;
+        impl crate::boxart::Remote for Collection {
+            fn open(&self, url: &str) -> crate::boxart::Reply {
+                let body = if url.ends_with("/Named_Boxarts/") {
+                    br#"<a href="Advance%20Wars.png">x</a>"#.to_vec()
+                } else if url.ends_with("/Advance%20Wars.png") {
+                    let mut out = Vec::new();
+                    let mut e = png::Encoder::new(&mut out, 64, 64);
+                    e.set_color(png::ColorType::Rgb);
+                    e.write_header().unwrap().write_image_data(&[90; 64 * 64 * 3]).unwrap();
+                    out
+                } else {
+                    return crate::boxart::Reply::NotThere;
+                };
+                crate::boxart::Reply::Body(Box::new(std::io::Cursor::new(body)))
+            }
+        }
+        let d = temp("own-fetch");
+        let data = d.join("data");
+        let mut app = App::new(gba_card(&d, &["Advance Wars"]), &data);
+        solid_png(&d.join("Roms/GBA/Imgs/Advance Wars.png"), 64, 64, [210, 30, 40]);
+        app.wifi = true;
+        app.settings.screenscraper = false;
+        let run = |app: &mut App| {
+            crate::memory::SAMPLE.with(|s| s.set(Some((128 << 20, 100 << 20, 8 << 20))));
+            app.tick_boxart(&|| true, || Box::new(Collection));
+            crate::memory::SAMPLE.with(|s| s.set(None));
+            let t0 = std::time::Instant::now();
+            while app.boxart.busy() {
+                assert!(t0.elapsed() < std::time::Duration::from_secs(10), "the run ends");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            app.take_boxart()
+        };
+        let cover = |app: &mut App| app.items(Shelf::System(0))[0].cover.clone();
+        assert!(!run(&mut app), "the game has its Imgs/ picture");
+        assert!(!run(&mut app));
+        assert_eq!(app.boxart.runs, 1, "a finished run waits for the next start");
+        app.screen = cat_row(app.has(), Row::OwnBoxArt);
+        assert!(app.key(Key::A));
+        assert_eq!(cover(&mut app), None, "no cover saved yet: the painted case");
+        assert!(run(&mut app), "the cover came");
+        assert_eq!(app.boxart.runs, 2);
+        assert_eq!(cover(&mut app), Some(pocket_ui::covers::cover_path(&data, "gba", &d.join("Roms/GBA/Advance Wars.gba"))));
+        app.settings.box_art = false;
+        assert!(app.key(Key::A));
+        assert!(!run(&mut app));
+        assert_eq!(app.boxart.runs, 2, "Box art is off: nothing goes online");
+        assert_eq!(cover(&mut app), Some(d.join("Roms/GBA/Imgs/Advance Wars.png")));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -10780,7 +11044,7 @@ mod tests {
         let d = temp("home-row");
         let base = d.join(".allium");
         std::fs::create_dir_all(base.join("bin")).unwrap();
-        std::fs::write(base.join("bin/allium-launcher"), b"\x7fELF Allium's own launcher").unwrap();
+        std::fs::write(base.join("bin/allium-launcher"), b"#!/bin/sh\nexec true\n").unwrap();
         let mut app = App::new(gba_card(&d, &["A"]), &d.join("data"));
         assert!(!crate::settings::rows(app.has()).contains(&Row::Home), "no Allium: no row");
         app.home = Some(base.clone());
@@ -10808,7 +11072,7 @@ mod tests {
         let _ = painted(&mut app);
         assert!(app.key(Key::A));
         assert!(!crate::home::is_on(&base));
-        assert_eq!(std::fs::read(base.join("bin/allium-launcher")).unwrap(), b"\x7fELF Allium's own launcher");
+        assert_eq!(std::fs::read(base.join("bin/allium-launcher")).unwrap(), b"#!/bin/sh\nexec true\n");
         assert!(!base.join("bin/allium-launcher.allium").exists());
         assert_eq!(std::fs::read_to_string(crate::theme::state(&base)).unwrap(), "Allium Dark", "Allium's theme back");
         std::fs::remove_dir_all(&d).unwrap();
@@ -11380,6 +11644,61 @@ mod tests {
         words::set(pocket_ui::i18n::Lang::En);
         cut.dedup();
         assert!(cut.is_empty(), "{} lines cut:\n{}", cut.len(), cut.join("\n"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// "pocket-ui covers only" speaks every language of the mini, and its name, its value and its line are whole beside
+    /// each other, On and Off, on both screens, in both letter styles and text sizes; so is Box art's line that names the
+    /// covers' folder.
+    #[test]
+    fn the_covers_only_row_is_translated_and_whole_in_every_language() {
+        use crate::settings::{Style, TextSize};
+        let d = temp("covers-only-words");
+        let mut app = App::new(gba_card(&d, &["Advance Wars"]), &d.join("data"));
+        app.settings.box_art = false;
+        let mut cut = Vec::new();
+        for lang in words::CHOICES.into_iter().flatten() {
+            let _lang = pocket_ui::i18n::for_this_thread(lang);
+            words::set(lang);
+            for s in [Row::OwnBoxArt.name(true), Row::OwnBoxArt.about(true), "Only covers in .pocket-mini/covers/ show"] {
+                assert_eq!(t(s) == s, lang == pocket_ui::i18n::Lang::En, "{lang:?}: {s}");
+            }
+            for (w, h) in [(W, H), (640, 480)] {
+                app.set_screen(w, h);
+                for (style, size) in [Style::Retro, Style::Barlow].into_iter().flat_map(|s| [TextSize::Normal, TextSize::Large].map(|z| (s, z))) {
+                    (app.settings.style, app.settings.text_size) = (style, size);
+                    app.restyle();
+                    let page = app.w - 2 * app.s(LEFT);
+                    for on in [false, true] {
+                        app.settings.ignore_imgs = on;
+                        let what = format!("{lang:?} {w}x{h} {style:?} {size:?} on {on}");
+                        let value = app.settings_row_display_value(Row::OwnBoxArt);
+                        let want = app.tpx(Face::Body, 23);
+                        let px = app.value_px(&value, want, page * 52 / 100);
+                        let vw = app.text.width(Face::Body, px, &value);
+                        if vw > page * 52 / 100 {
+                            cut.push(format!("{what}: {value:?}"));
+                        }
+                        let want = app.tpx(Face::Title, 28);
+                        let (name, _) = app.row_name(Row::OwnBoxArt, want, page - vw - app.s(26));
+                        if name != app.row_label(Row::OwnBoxArt) {
+                            cut.push(format!("{what}: {name:?}"));
+                        }
+                        for row in [Row::OwnBoxArt, Row::BoxArt] {
+                            let about = app.setting_about_cached(row);
+                            let small = app.tpx(Face::Body, 19);
+                            let room = page - app.s(12);
+                            let px = app.about_px(&about, small, room);
+                            if app.text.width(Face::Body, px, &about) > room && !(row == Row::BoxArt && !on) {
+                                cut.push(format!("{what}: {about:?}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        words::set(pocket_ui::i18n::Lang::En);
+        assert!(cut.is_empty(), "{} cut:\n{}", cut.len(), cut.join("\n"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -14982,7 +15301,7 @@ mod tests {
         let game = crate::romm::Remote { id: 2, system: "gba".into(), file: "Mother 3.gba".into(), name: "Mother 3".into(), size: 1 << 20, md5: None };
         *app.romm.list.lock().unwrap() = Some(crate::romm::List { games: vec![game.clone()], skipped: 0 });
         *app.romm.status.lock().unwrap() = crate::romm::Status::Ready { synced: None };
-        app.romm.config = Some(crate::romm::Config { server: "http://192.0.2.10:8080".into(), auth: crate::romm::Auth::Token("rmm_x".into()) });
+        app.romm.config = Some(crate::romm::Config { server: "http://192.0.2.10:8080".into(), auth: crate::romm::Auth::Token("rmm_x".into()), device_id: None });
         app.screen = Screen::Romm(1);
         let mut seen = std::collections::HashSet::new();
         for lang in words::CHOICES.into_iter().flatten() {
@@ -16360,6 +16679,409 @@ mod tests {
                 }
             }
         }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    // ---- the consoles' logos on Home's books ---------------------------------------------------------------------
+
+    /// A logo of `w` x `h` in one colour, see-through at its corners and through its middle.
+    fn logo_png(w: u32, h: u32, [r, g, b]: [u8; 3]) -> Vec<u8> {
+        let solid = |x: u32, y: u32| !((x < w / 8 && y < h / 4) || (y > h * 2 / 5 && y < h * 3 / 5 && x > w / 4 && x < w * 3 / 4));
+        let px: Vec<u8> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).flat_map(|(x, y)| if solid(x, y) { [r, g, b, 255] } else { [0; 4] }).collect();
+        let mut out = Vec::new();
+        let mut e = png::Encoder::new(&mut out, w, h);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        e.write_header().unwrap().write_image_data(&px).unwrap();
+        out
+    }
+
+    const PINK: [u8; 3] = [255, 150, 240];
+    const AQUA: [u8; 3] = [120, 255, 250];
+
+    /// The player's own logo of `key` on the card.
+    fn own_logo(data: &Path, key: &str, png: &[u8]) {
+        let path = pocket_ui::media::system_spine::own_path(data, key);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, png).unwrap();
+    }
+
+    /// As the main loop does between two paints: what is wanted read on its thread, then taken over.
+    fn logos_in(app: &mut App) -> bool {
+        app.schedule_preload();
+        app.logos.settle();
+        app.drain_preload()
+    }
+
+    /// Home's picture and the room for the words on the book of system `i`.
+    fn book(app: &App, page: &[u32], i: usize) -> Vec<u32> {
+        let at = app.home_entries().iter().position(|e| *e == Shelf::System(i)).unwrap() - app.home_scroll;
+        let (x, y, _, _) = app.laid_spines[at];
+        let (w, h) = app.book_room();
+        let (x, y) = (x + app.s(3), y + app.s(34));
+        (y..y + h).flat_map(|y| page[(y * app.w + x) as usize..][..w as usize].iter().copied()).collect()
+    }
+
+    fn of_colour(px: &[u32], c: [u8; 3]) -> usize {
+        let near = |p: u32| c.iter().zip([16, 8, 0]).all(|(c, at)| ((p >> at) as u8).abs_diff(*c) < 24);
+        px.iter().filter(|p| near(**p)).count()
+    }
+
+    fn three_consoles(d: &Path) -> Vec<System> {
+        let mut systems = card_of(d, "gba", "GBA", "gba", &["Golden Sun"]);
+        systems.extend(card_of(d, "gb", "GB", "gb", &["Tetris"]));
+        systems.extend(card_of(d, "megadrive", "MD", "md", &["Sonic the Hedgehog"]));
+        systems
+    }
+
+    /// The player's own logo stands on its console's book without Wi-Fi, in a dark and in the light look; a console
+    /// without a readable one keeps its name, and nothing else on Home changes. Painting never reads the card for it.
+    #[test]
+    fn a_console_s_logo_stands_on_its_book_and_the_others_keep_their_names() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lang = pocket_ui::i18n::for_this_thread(pocket_ui::i18n::Lang::En);
+        let d = temp("logo-own");
+        let data = d.join("data");
+        for colours in [crate::settings::Colours::Cocoa, crate::settings::Colours::Light] {
+            own_logo(&data, "gba", &logo_png(300, 90, PINK));
+            own_logo(&data, "gb", b"no picture");
+            let mut app = App::new(three_consoles(&d), &data);
+            assert!(!app.wifi);
+            app.settings.colours = colours;
+            app.defer = true;
+            let names = painted(&mut app);
+            assert_eq!(app.logos.reads(), 0, "the first page waits for no logo");
+            assert_eq!(of_colour(&book(&app, &names, 0), PINK), 0);
+            assert!(logos_in(&mut app) && app.pending, "the page is painted again");
+            let mut page = names.clone();
+            app.paint_dirty(&mut Canvas::new(&mut page, W, H), true);
+            assert!(of_colour(&book(&app, &page, 0), PINK) > 400, "{colours:?}: the logo is on the book");
+            for (i, what) in [(1, "a broken picture"), (2, "no picture")] {
+                assert!(book(&app, &page, i) == book(&app, &names, i), "{colours:?}: the name stays with {what}");
+            }
+            let (x, y, w, h) = app.laid_spines[app.home_entries().iter().position(|e| *e == Shelf::System(0)).unwrap()];
+            let outside = |at: usize| !((x..x + w).contains(&(at as i32 % app.w)) && (y..y + h).contains(&(at as i32 / app.w)));
+            assert!((0..page.len()).filter(|at| outside(*at)).all(|at| page[at] == names[at]), "only its book changes");
+            assert!(!app.pending && app.knows_due().is_none(), "nothing is left to wait for");
+
+            // Warm: the pictures gone from the card, Home walked through and painted whole, a shelf and back.
+            std::fs::remove_dir_all(data.join("system-spines")).unwrap();
+            let reads = app.logos.reads();
+            let first = app.home_sel;
+            for key in [Key::Right, Key::Right, Key::Right, Key::Left, Key::Left, Key::Left] {
+                app.key(key);
+                app.paint_dirty(&mut Canvas::new(&mut page, W, H), true);
+                assert!(of_colour(&book(&app, &page, 0), PINK) > 400);
+                assert!(!logos_in(&mut app));
+            }
+            assert_eq!(app.home_sel, first);
+            app.screen = Screen::Shelf(Shelf::System(0));
+            assert_eq!(of_colour(&painted(&mut app), PINK), 0, "a shelf of games shows no console logo");
+            app.screen = Screen::Home;
+            let back = painted(&mut app);
+            assert!(of_colour(&book(&app, &back, 0), PINK) > 400);
+            assert_eq!(app.logos.reads(), reads, "{colours:?}: read once");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Mega Drive shown as Genesis (Console details) has the Genesis logo, and the other way round.
+    #[test]
+    fn a_console_shown_under_its_other_name_has_that_name_s_logo() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = temp("logo-region");
+        let data = d.join("data");
+        own_logo(&data, "megadrive", &logo_png(300, 60, PINK));
+        own_logo(&data, "genesis", &logo_png(260, 80, AQUA));
+        let mut app = App::new(three_consoles(&d), &data);
+        app.settings.screenscraper = false;
+        let shows = |app: &mut App, logo: [u8; 3], not: [u8; 3]| {
+            app.screen = Screen::Home;
+            let _ = painted(app);
+            logos_in(app);
+            let page = painted(app);
+            let book = book(app, &page, 2);
+            assert!(of_colour(&book, logo) > 300 && of_colour(&book, not) == 0);
+        };
+        shows(&mut app, PINK, AQUA);
+        for (logo, not) in [(AQUA, PINK), (PINK, AQUA)] {
+            app.screen = Screen::Console(2);
+            assert!(app.key(Key::Right));
+            shows(&mut app, logo, not);
+        }
+        app.settings.console_names.clear();
+        crate::parity::apply_console_looks(&app.settings);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Another picture size: the logos are made again at it, the same as after a start at that size.
+    #[test]
+    fn another_screen_size_makes_the_logos_again() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = temp("logo-size");
+        let data = d.join("data");
+        own_logo(&data, "gba", &logo_png(300, 90, PINK));
+        let start = |w, h| {
+            let mut app = App::new(three_consoles(&d), &data);
+            app.header_time = Some("12:00");
+            app.set_screen(w, h);
+            let _ = painted_at(&mut app);
+            assert!(logos_in(&mut app));
+            app
+        };
+        let mut app = start(W, H);
+        let _ = painted_at(&mut app);
+        for (w, h) in [(640, 480), (W, H)] {
+            app.set_screen(w, h);
+            assert_eq!(app.logos.held(), (0, 0));
+            let _ = painted_at(&mut app);
+            assert!(logos_in(&mut app));
+            let page = painted_at(&mut app);
+            assert!(of_colour(&book(&app, &page, 0), PINK) > 250, "{w}x{h}");
+            assert!(page == painted_at(&mut start(w, h)), "{w}x{h}: as after a start at it");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A game's start gives the logos' memory back, also what is being read; back on Home they are there again.
+    #[test]
+    fn a_game_s_start_drops_the_logos_and_home_has_them_again() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = temp("logo-start");
+        let data = d.join("data");
+        own_logo(&data, "gba", &logo_png(300, 90, PINK));
+        let mut app = App::new(three_consoles(&d), &data);
+        app.header_time = Some("12:00");
+        to_system(&mut app, 0);
+        let _ = painted(&mut app);
+        assert!(logos_in(&mut app));
+        let home = painted(&mut app);
+        assert!(app.logos.held().1 > 0);
+        app.key(Key::A);
+        let _ = painted(&mut app);
+        app.logos.forget("gba");
+        app.schedule_logos();
+        app.key(Key::A);
+        app.clock = Some(std::time::Duration::ZERO);
+        let _ = painted(&mut app);
+        assert!(app.insert.is_some());
+        app.schedule_preload();
+        app.logos.settle();
+        assert!(!app.logos.busy() && app.logos.held() == (0, 0), "nothing held or read during the scene");
+        // The start failed, or the game has ended.
+        app.insert = None;
+        app.clock = None;
+        app.screen = Screen::Home;
+        app.remake();
+        let _ = painted(&mut app);
+        assert!(logos_in(&mut app));
+        assert!(painted(&mut app) == home, "Home as before the start");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// More consoles than logos are held: walked through from end to end and back, every book on the screen has its
+    /// logo and the cache keeps to its count and its bytes; the console whose picture is too large keeps its name.
+    #[test]
+    fn thirty_consoles_keep_the_logo_cache_within_its_bounds() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = temp("logo-many");
+        let data = d.join("data");
+        const HUGE: usize = 4;
+        let mut systems = Vec::new();
+        for i in 0..30 {
+            let name = format!("console{i:02}");
+            own_logo(&data, &name, &if i == HUGE { logo_png(1200, 100, PINK) } else { logo_png(120, 36, PINK) });
+            systems.extend(card_of(&d, &name, &name, "bin", &["Game"]));
+        }
+        let mut app = App::new(systems, &data);
+        let last = app.home_entries().len() - 1;
+        for sel in (0..=last).chain((0..last).rev()) {
+            app.home_sel = sel;
+            let _ = painted(&mut app);
+            logos_in(&mut app);
+            let (count, bytes) = app.logos.held();
+            assert!(count <= 24 && bytes <= 2 << 20, "{count} logos in {bytes} bytes");
+            let page = painted(&mut app);
+            let entries = app.home_entries();
+            for at in app.home_scroll..app.home_scroll + app.laid_spines.len() {
+                let Shelf::System(i) = entries[at] else { continue };
+                assert_eq!(of_colour(&book(&app, &page, i), PINK) > 100, i != HUGE, "console {i} with entry {sel} chosen");
+            }
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A step on Home among more logos than are held reads the one logo that comes near and is quiet then: no logo that
+    /// is still wanted makes room for another, and Home is painted again once at most. The same after a jump.
+    #[test]
+    fn a_step_among_thirty_logos_reads_one_and_is_quiet() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = temp("logo-step");
+        let data = d.join("data");
+        let mut systems = Vec::new();
+        for i in 0..30 {
+            let name = format!("console{i:02}");
+            own_logo(&data, &name, &logo_png(120, 36, PINK));
+            systems.extend(card_of(&d, &name, &name, "bin", &["Game"]));
+        }
+        for (w, h) in [(W, H), (640, 480), (1920, 1080)] {
+            let mut app = App::new(systems.clone(), &data);
+            app.set_screen(w, h);
+            let entries = app.home_entries();
+            let last = entries.len() - 1;
+            // Chooses `sel` and goes on as the main loop does until nothing comes any more: the logos read for it and
+            // how often Home had to be painted again.
+            let choose = |app: &mut App, sel: usize| {
+                let before = app.logos.reads();
+                app.home_sel = sel;
+                let mut again = 0;
+                for quiet in 0.. {
+                    let _ = painted_at(app);
+                    let came = logos_in(app);
+                    let (count, bytes) = app.logos.held();
+                    assert!(count <= 24 && bytes <= 2 << 20, "{w}x{h}: {count} logos in {bytes} bytes");
+                    again += usize::from(came);
+                    if !came && !app.logos.busy() {
+                        break;
+                    }
+                    assert!(quiet < 40, "{w}x{h}: entry {sel} never comes to rest");
+                }
+                let page = painted_at(app);
+                for at in app.home_scroll..app.home_scroll + app.laid_spines.len() {
+                    let Shelf::System(i) = entries[at] else { continue };
+                    assert!(of_colour(&book(app, &page, i), PINK) > 100, "{w}x{h}: console {i} with entry {sel} chosen");
+                }
+                (app.logos.reads() - before, again)
+            };
+            assert_eq!(choose(&mut app, 0), (24, 1), "{w}x{h}: as many as are held");
+            for sel in (1..=last).chain((0..last).rev()) {
+                let (reads, again) = choose(&mut app, sel);
+                assert!(reads <= 1 && again == reads, "{w}x{h}: the step to entry {sel} reads {reads} logos and paints {again} times");
+            }
+            for sel in [last, 0] {
+                assert_eq!(choose(&mut app, sel), (6, 1), "{w}x{h}: the jump to entry {sel} reads what is not held");
+            }
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// ScreenScraper as a folder with one console's logo in it and an account that has said the day's limit.
+    fn logo_server(d: &Path, data: &Path, id: u32, media: &str, png: &[u8]) -> PathBuf {
+        let answers = d.join("answers");
+        std::fs::create_dir_all(answers.join(format!("systems/{id}"))).unwrap();
+        std::fs::write(answers.join(format!("systems/{id}/{media}.png")), png).unwrap();
+        let user = r#"{"response":{"ssuser":{"id":"robo","maxthreads":"1","maxdownloadspeed":"0","maxrequestspermin":"6000","maxrequestsperday":"20000","maxrequestskoperday":"2000","requeststoday":"0","requestskotoday":"0"}}}"#;
+        std::fs::write(answers.join("ssuserInfos.json"), user).unwrap();
+        std::fs::create_dir_all(data).unwrap();
+        std::fs::write(data.join(crate::scraper::ACCOUNT_FILE), r#"{"user":"robo","password":"pw"}"#).unwrap();
+        answers
+    }
+
+    /// A run of ScreenScraper to its end, as the main loop starts it.
+    fn scraped(app: &mut App, answers: &Path) {
+        crate::memory::SAMPLE.with(|s| s.set(Some((128 << 20, 100 << 20, 8 << 20))));
+        app.tick_scraper(&|| true, || Box::new(crate::scraper::Replay(answers.to_path_buf())));
+        crate::memory::SAMPLE.with(|s| s.set(None));
+        let t0 = std::time::Instant::now();
+        while app.scraper.busy() {
+            assert!(t0.elapsed() < std::time::Duration::from_secs(20), "the run ends");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// A logo that comes while the name stands on the book takes its place at once, for that console alone; the games'
+    /// colours, in memory and on the card, stay as they are. As Genesis the console gets another run for that logo.
+    #[test]
+    fn a_logo_that_comes_takes_the_name_s_place_and_leaves_the_games_colours_alone() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = temp("logo-comes");
+        let data = d.join("data");
+        let answers = logo_server(&d, &data, 1, "wheel(wor)", &logo_png(300, 90, PINK));
+        std::fs::write(answers.join("systems/1/logo-monochrome(us).png"), logo_png(300, 60, [0; 3])).unwrap();
+        std::fs::rename(answers.join("systems/1/logo-monochrome(us).png"), d.join("genesis.png")).unwrap();
+        std::env::set_var("POCKET_MINI_SCREENSCRAPER_REPLAY", &answers);
+        let systems = three_consoles(&d);
+        for s in &systems {
+            let rom = &s.games[0].path;
+            solid_png(&rom.with_file_name("Imgs").join(rom.with_extension("png").file_name().unwrap()), 64, 64, [210, 30, 40]);
+        }
+        let mut app = App::new(systems, &data);
+        app.wifi = true;
+        app.settings.box_art = false;
+        app.settings.screenscraper = true;
+        for i in 0..3 {
+            app.screen = Screen::Shelf(Shelf::System(i));
+            let _ = painted(&mut app);
+        }
+        let colours = std::fs::read(data.join("colours.tsv")).unwrap();
+        assert_eq!(app.art.colour_entries(), 3);
+        app.screen = Screen::Home;
+        let _ = painted(&mut app);
+        assert!(!logos_in(&mut app), "no logo yet");
+        let names = painted(&mut app);
+
+        scraped(&mut app, &answers);
+        app.take_scraper();
+        assert!(app.knows_due().is_some(), "Home looks for it soon");
+        app.logos.settle();
+        assert!(app.drain_preload() && app.pending);
+        let mut page = names.clone();
+        app.paint_dirty(&mut Canvas::new(&mut page, W, H), true);
+        assert!(of_colour(&book(&app, &page, 2), PINK) > 400, "the logo is on the Mega Drive's book");
+        assert!((0..2).all(|i| book(&app, &page, i) == book(&app, &names, i)), "the others keep their names");
+        assert_eq!(app.art.colour_entries(), 3, "no game's colours are forgotten");
+        assert!(std::fs::read(data.join("colours.tsv")).unwrap() == colours, "colours.tsv is the same file");
+
+        // Shown as Genesis: a finished run is no reason to wait for the next start.
+        std::fs::rename(d.join("genesis.png"), answers.join("systems/1/logo-monochrome(us).png")).unwrap();
+        let runs = app.scraper.runs;
+        app.screen = Screen::Console(2);
+        assert!(app.key(Key::Right));
+        scraped(&mut app, &answers);
+        assert_eq!(app.scraper.runs, runs + 1);
+        assert!(pocket_ui::media::system_spine::cache_path(&data, "genesis").is_file());
+        app.settings.console_names.clear();
+        crate::parity::apply_console_looks(&app.settings);
+        std::env::remove_var("POCKET_MINI_SCREENSCRAPER_REPLAY");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Settings > pocket-ui covers only is about the pictures in `Imgs/`: switched on, off and on for the next start,
+    /// the console's logo (the player's own or ScreenScraper's) and a game's own spine stay where they are.
+    #[test]
+    fn covers_only_leaves_the_consoles_logos_and_the_games_own_spines() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = temp("logo-covers-only");
+        let data = d.join("data");
+        let systems = three_consoles(&d);
+        solid_png(&d.join("Roms/GBA/Imgs/Golden Sun.png"), 64, 64, [210, 30, 40]);
+        solid_png(&d.join("Roms/GBA/spines/Golden Sun.png"), 40, 400, [250, 0, 250]);
+        own_logo(&data, "gba", &logo_png(300, 90, PINK));
+        pocket_ui::media::system_spine::keep(&data, "gb", pocket_ui::media::system_spine::Source::Wheel, "wor", &logo_png(200, 70, AQUA)).unwrap();
+        let shows = |app: &mut App, when: &str| {
+            app.screen = Screen::Home;
+            let _ = painted(app);
+            logos_in(app);
+            let page = painted(app);
+            assert!(of_colour(&book(app, &page, 0), PINK) > 400, "{when}: the player's own logo");
+            assert!(of_colour(&book(app, &page, 1), AQUA) > 400, "{when}: ScreenScraper's logo");
+            let game = app.items(Shelf::System(0))[0].clone();
+            assert_eq!(game.cover.is_some(), !app.settings.ignore_imgs, "{when}: the Imgs/ cover");
+            assert!(game.spine.is_some_and(|p| p.ends_with("spines/Golden Sun.png")), "{when}: the game's own spine");
+        };
+        let mut app = App::new(systems.clone(), &data);
+        app.settings.screenscraper = false;
+        app.settings.box_art = false;
+        shows(&mut app, "off");
+        for when in ["on", "off again", "on again"] {
+            app.screen = cat_row(app.has(), Row::OwnBoxArt);
+            assert!(app.key(Key::A));
+            shows(&mut app, when);
+        }
+        drop(app);
+        let mut next = App::new(systems, &data);
+        assert!(next.settings.ignore_imgs);
+        shows(&mut next, "the next start");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

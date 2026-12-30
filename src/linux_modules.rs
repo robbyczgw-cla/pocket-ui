@@ -51,6 +51,7 @@ pub mod big_shelf;
 // slot, never under a name the next quit removes), and the gate tests its rules.
 pub mod frozen_phone;
 pub mod save_transfer;
+pub mod save_import;
 pub mod save_copy;
 /// Visible Android save mirror (`pocket-ui/`) with read-safe standalone emulator snapshots.
 pub mod android_save_mirror;
@@ -232,6 +233,10 @@ pub mod emu_menu;
 /// Core options only a new start applies: the pause menu's reload of the running game.
 pub mod core_reload;
 pub mod slots;
+/// How far a core's boot is, before it is handed or asked for a moment.
+pub mod resume_gate;
+/// The one owner of a game's Continue and everything that was one: claiming, saving, setting aside.
+pub mod moments;
 pub mod state_file;
 // The pause menu: the Disc row of multi-disc games, and Save and Load only where they do something.
 pub mod disc;
@@ -384,6 +389,7 @@ pub mod share_shelf;
 // Stickers on a game's case (Completed, 100 %, Favourite, Playing now, Game of the year): kept, painted on fronts and spines.
 pub mod case_stickers;
 pub mod shrink_wrap;
+pub mod shelf_bake;
 // The CRT TV on the Cabinet showing the selected game's screenshot (its own thread, cached, crossfaded).
 pub mod cabinet_tv;
 // The Cabinet's TV plays the real game, and A goes on with it (`showcase`).
@@ -422,6 +428,7 @@ pub mod case_knows;
 pub mod case_knows_card;
 pub mod case_knows_card_paint;
 mod case_knows_portable;
+mod case_knows_retro;
 pub mod case_knows_ps1;
 pub mod case_knows_read;
 /// Photos of big moments in the game's case, taken when its save shows a step (`album`).
@@ -442,6 +449,8 @@ pub mod chd;
 pub mod disc_image;
 pub mod library_meta;
 pub mod library_sync;
+/// `library.json`, `favorites.json` and `curator.json` after a start that could not read them (`list_guard`).
+pub mod list_guard;
 pub mod game_box;
 /// The game's box turned by a finger on a two-screen handheld's lower touch screen (Lower screen: Game box).
 pub mod box_spin;
@@ -650,6 +659,9 @@ pub mod darkos;
 pub mod baseos;
 #[cfg(feature = "brick")]
 pub mod paperplane;
+#[cfg(not(feature = "brick"))]
+#[path = "paperplane_elsewhere.rs"]
+pub mod paperplane;
 #[cfg(feature = "brick")]
 pub mod brick_gl;
 #[cfg(feature = "brick")]
@@ -687,3 +699,14 @@ pub mod phone_corner;
 pub mod android_controls;
 /// Auto-Dock mode (Handheld <-> TV): non-destructive TV profile overlay and display detection.
 pub mod dock_mode;
+/// A write that must survive a power cut: syncs that say what they prove, and the writer for two places (`durable`).
+pub mod durable;
+/// Optional add-ons: the signed list, the signed manifest of an installed one, and the way both reach the card.
+/// Linux only: Android plays media with its own player and has no add-ons.
+#[cfg(any(target_os = "linux", test))]
+pub mod addons;
+/// Pocket Media: which file is playing, where it stopped, the formats, playlists and subtitles around it, and what the app
+/// and its engine agreed on (`pocket_media`). On Android too: a backup holds the saved places on every system.
+pub mod pocket_media;
+#[cfg(any(target_os = "linux", test))] pub mod pocket_media_worker;
+#[cfg(any(target_os = "linux", test))] pub mod pocket_media_host;

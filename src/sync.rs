@@ -13,12 +13,16 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::paperplane::{self, services};
+
 pub const CONFIG_XML: &str = "/storage/.config/syncthing/config.xml";
 pub const CERT_PEM: &str = "/storage/.config/syncthing/cert.pem";
 pub const ROMS_DIR: &str = "/storage/roms";
 pub const GUI_PORT: u16 = 8384;
 /// The web interface login; ROCKNIX's own script uses `root`.
 pub const GUI_USER: &str = "pocket";
+const NO_ANSWER: &str = "Syncthing did not answer";
+const NO_WIFI: &str = "Connect to Wi-Fi first.";
 /// How long after a rescan we wait for the other devices to have what we have.
 pub const SETTLE: Duration = Duration::from_secs(6);
 /// Our files: the web interface password and the script the service runs.
@@ -104,7 +108,8 @@ const STATES: Dir = Dir {
     // anything on the device that played them. An Xbox state on its way (`hakux::TRANSIT_SLOTS`, 15 to 250+ MiB) and one
     // that never finished (`.failed-<time>`) are no states to share either. A `.stignore` of the player's own decides
     // instead (`write_ignore_at`).
-    ignore: &["*.pstate.earlier*", "*.pstate.started*", "/xbox/*.state95*", "/xbox/*.state96*", "/xbox/*.state97.new*"],
+    // Nor are a Continue's own bookkeeping: files under private names, and the mark that is true for the file beside it.
+    ignore: &[".pui-*", "*.pstate.auto.z.held", "*.pstate.earlier*", "*.pstate.started*", "/xbox/*.state95*", "/xbox/*.state96*", "/xbox/*.state97.new*"],
     wait_for_root: false,
 };
 
@@ -350,7 +355,14 @@ impl Config {
     pub fn read() -> Result<Config, String> {
         let xml = std::fs::read_to_string(on_card(CONFIG_XML)).map_err(|e| format!("{CONFIG_XML}: {e}"))?;
         let cert = std::fs::read_to_string(on_card(CERT_PEM)).unwrap_or_default();
-        Ok(Config::parse(&xml)?.with_cert(&cert))
+        let mut cfg = Config::parse(&xml)?.with_cert(&cert);
+        // PaperPlane gives Syncthing a new key at every start and keeps it in RAM; the one in the file is never used.
+        if paperplane::host() {
+            if let Ok(key) = std::fs::read_to_string(services::Place::here().run_file(&services::SYNCTHING, "apikey")) {
+                cfg.api_key = key.trim().to_string();
+            }
+        }
+        Ok(cfg)
     }
 
     fn scheme(&self) -> &'static str {
@@ -715,6 +727,11 @@ pub fn held_now() -> Vec<String> {
 fn on_card(path: &'static str) -> PathBuf {
     match std::env::var_os("POCKETUI_SYNC_ROOT").filter(|_| crate::proc::mock()) {
         Some(root) => Path::new(&root).join(path.trim_start_matches("/storage/")),
+        // PaperPlane's Syncthing keeps its files on GAMES itself.
+        None if paperplane::host() && matches!(path, CONFIG_XML | CERT_PEM) => {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            services::Place::here().games_file(&services::SYNCTHING, name)
+        }
         None => PathBuf::from(path),
     }
 }
@@ -987,9 +1004,35 @@ pub fn after_game(prefs: Prefs, cfg: Option<Config>, game: PathBuf, api: impl Ap
         .name("sync-after-game".into())
         .spawn(move || {
             let mut api = api;
+            if paperplane::host() {
+                return done(after_game_on_paperplane(&prefs, &game, &held));
+            }
             done(run_after_game(&prefs, cfg.as_ref(), &game, &mut api, SETTLE, &held));
         })
         .is_ok()
+}
+
+/// PaperPlane starts and stops Syncthing with the network. One that waited for the game's end starts first; its key is a new
+/// one, so the configuration is read only now. Without a network the saves wait here, as they do when no other device is there.
+fn after_game_on_paperplane(prefs: &Prefs, game: &Path, held: &Path) -> Outcome {
+    services::keeper().wait_for_start();
+    let place = services::Place::here();
+    let outcome = match Config::read() {
+        Ok(cfg) if place.running(&services::SYNCTHING) => run_after_game(prefs, Some(&cfg), game, &mut CurlApi::new(&cfg), SETTLE, held),
+        _ => Outcome::Skipped(Skip::NotRunning),
+    };
+    match outcome {
+        Outcome::Skipped(Skip::NotRunning) if !prefs.after_play => Outcome::Skipped(Skip::AfterPlayOff),
+        Outcome::Skipped(Skip::NotRunning) if !place.failed(&services::SYNCTHING) => Outcome::Waiting,
+        o => o,
+    }
+}
+
+/// No game runs any more (PaperPlane): Syncthing goes on, unless a restore still needs it still.
+pub fn game_ended() {
+    if paperplane::host() {
+        services::keeper().release(services::Why::Game);
+    }
 }
 
 // --- talking to Syncthing --------------------------------------------------------------------------------------
@@ -1082,6 +1125,7 @@ impl CurlApi {
             running: true,
             peers,
             outstanding,
+            offline: false,
         }
     }
 
@@ -1221,11 +1265,12 @@ pub fn folder_json(dir: &Dir, own: &str, others: &[String]) -> String {
         .chain(others.iter().map(String::as_str))
         .map(|id| serde_json::json!({ "deviceID": id }))
         .collect();
+    let path = if paperplane::host() { services::Place::synced_path(dir.path) } else { dir.path.to_string() };
     #[allow(unused_mut)]
     let mut json = serde_json::json!({
         "id": dir.id,
         "label": dir.label,
-        "path": dir.path,
+        "path": path,
         "type": "sendreceive",
         "devices": devices,
         "rescanIntervalS": 3600,
@@ -1306,6 +1351,8 @@ pub struct Snapshot {
     pub running: bool,
     pub peers: Peers,
     pub outstanding: u64,
+    /// It is on and starts with the network, and there is none (PaperPlane).
+    pub offline: bool,
 }
 
 /// "Up to date", "Syncing 3 files", "Not connected" ...
@@ -1314,7 +1361,9 @@ pub fn status_line(enabled: bool, snap: Option<&Snapshot>) -> String {
         return "Off".into();
     }
     let Some(s) = snap else { return "Starting".into() };
-    if !s.running {
+    if !s.running && s.offline {
+        crate::tailscale::NO_NETWORK.into()
+    } else if !s.running {
         "Not running".into()
     } else if s.peers.connected == 0 {
         "Not connected".into()
@@ -1376,6 +1425,9 @@ mod imp {
 
     /// The service is up (a process alive is enough; the REST API says more).
     pub fn running() -> bool {
+        if paperplane::host() {
+            return services::Place::here().running(&services::SYNCTHING);
+        }
         crate::proc::status_with_timeout(Command::new("systemctl").args(["is-active", "--quiet", "syncthing"]), crate::proc::HELPER).is_ok_and(|s| s.success())
     }
 
@@ -1402,6 +1454,12 @@ mod imp {
             return Err(RESTORE_BUSY.into());
         }
         let pw = crate::secret::load_or_create(Path::new(PASSWORD_PATH)).map_err(|e| e.to_string())?;
+        if paperplane::host() {
+            if services::keeper().holds_any() {
+                return Err(PLAYING.into());
+            }
+            return enable_on_paperplane(&services::Place::here(), Path::new(PASSWORD_PATH)).map(|()| pw);
+        }
         crate::fsutil::write_atomic(Path::new(SCRIPT_PATH), start_script().as_bytes()).map_err(|e| e.to_string())?;
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1415,7 +1473,43 @@ mod imp {
         Ok(pw)
     }
 
+    /// The system's own Syncthing. The login it makes is the same on every PaperPlane, so ours is in its file before the first
+    /// start: at no moment does anyone else's open the web interface. When it doesn't come up, Syncthing goes off again.
+    pub(crate) fn enable_on_paperplane(place: &services::Place, password: &Path) -> Result<(), String> {
+        if place.running(&services::SYNCTHING) {
+            place.switch(&services::SYNCTHING, false)?;
+        }
+        place.sync_login(GUI_USER, password)?;
+        place.switch(&services::SYNCTHING, true)?;
+        let result = wait_for_start(place);
+        if result.is_err() {
+            let _ = place.switch(&services::SYNCTHING, false);
+        }
+        result
+    }
+
+    fn wait_for_start(place: &services::Place) -> Result<(), String> {
+        // After Wi-Fi has come up the system asks for the time first, 9 s at most.
+        let limit = Instant::now() + Duration::from_secs(20);
+        while !place.running(&services::SYNCTHING) {
+            if place.failed(&services::SYNCTHING) {
+                return Err(services::SYNC_DID_NOT_START.into());
+            }
+            if !crate::tailscale::network_up(Path::new("/sys/class/net")) {
+                return Err(NO_WIFI.into());
+            }
+            if Instant::now() >= limit {
+                return Err(services::SYNC_DID_NOT_START.into());
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        Ok(())
+    }
+
     pub fn disable() -> Result<(), String> {
+        if paperplane::host() {
+            return services::Place::here().switch(&services::SYNCTHING, false);
+        }
         crate::system_cfg::set("syncthing.enabled", "0");
         sh("systemctl stop syncthing", Duration::from_secs(30))
     }
@@ -1448,6 +1542,21 @@ mod imp {
 }
 
 pub use imp::{disable, enable, password, running};
+#[cfg(all(test, target_os = "linux", feature = "brick"))]
+pub(crate) use imp::enable_on_paperplane;
+
+/// The switch on the page: the service, then the folders the player chose. On PaperPlane the system keeps the switch, so it goes
+/// off again when the folders fail, as the page then says.
+pub fn switch_on(prefs: &Prefs) -> Result<String, String> {
+    let password = enable()?;
+    if let Err(e) = apply_folders(prefs) {
+        if paperplane::host() {
+            let _ = disable();
+        }
+        return Err(e);
+    }
+    Ok(password)
+}
 
 /// After the service is up: makes the folders the user chose exist in Syncthing and removes the ones they
 /// switched off. Waits up to 30 s for the REST API.
@@ -1461,7 +1570,7 @@ pub fn apply_folders(prefs: &Prefs) -> Result<(), String> {
             }
         }
         if Instant::now() >= deadline {
-            return Err("Syncthing did not answer".into());
+            return Err(NO_ANSWER.into());
         }
         std::thread::sleep(Duration::from_millis(500));
     };
@@ -1497,27 +1606,44 @@ fn put_dir(api: &mut CurlApi, dir: &Dir, others: &[String]) -> Result<(), String
     api.put_folder(dir, others)
 }
 
-/// Switches one share on or off while Syncthing runs.
+/// Switches one share on or off while Syncthing runs. The choice counts, and is saved, only once this went through.
 pub fn apply_share(share: Share, on: bool) -> Result<(), String> {
     let _one = APPLYING.lock();
     if restore_hold_active() {
         return Err(RESTORE_BUSY.into());
     }
+    if paperplane::host() && !crate::proc::mock() {
+        // Standing still, Syncthing would take the change in only later, when the page has long said that it failed.
+        if services::keeper().holds_any() {
+            return Err(PLAYING.into());
+        }
+        if !running() {
+            return Err(if crate::tailscale::network_up(Path::new("/sys/class/net")) { NO_ANSWER } else { NO_WIFI }.into());
+        }
+    }
     let cfg = Config::read()?;
     let mut api = CurlApi::new(&cfg);
     let others = if on { api.other_devices()? } else { Vec::new() };
-    for dir in share.dirs() {
-        if on {
-            put_dir(&mut api, dir, &others)?;
-        } else {
-            api.delete_folder(dir.id)?;
+    whole_share(share, on, &cfg, |dir, on| if on { put_dir(&mut api, dir, &others) } else { api.delete_folder(dir.id) })
+}
+
+/// Every folder of a share, or none: when one can't be added the page goes on saying Not shared, so none stays behind.
+fn whole_share(share: Share, on: bool, cfg: &Config, mut change: impl FnMut(&Dir, bool) -> Result<(), String>) -> Result<(), String> {
+    let result = share.dirs().iter().try_for_each(|dir| change(dir, on));
+    if on && result.is_err() {
+        for dir in share.dirs().iter().filter(|d| cfg.folder(d.id).is_none()) {
+            let _ = change(dir, false);
         }
     }
-    Ok(())
+    result
 }
 
 /// What Settings > Sync shows: read from Syncthing (or its config file), not from memory.
 pub fn snapshot(prefs: &Prefs) -> Snapshot {
+    if paperplane::host() && !crate::proc::mock() && !running() {
+        let offline = !crate::tailscale::network_up(Path::new("/sys/class/net"));
+        return Snapshot { offline, ..Snapshot::default() };
+    }
     let Ok(cfg) = Config::read() else { return Snapshot::default() };
     let folders: Vec<String> = Share::ALL
         .iter()
@@ -1541,7 +1667,7 @@ pub fn resume(share: Share) -> Result<usize, String> {
     let playing = || WANT_HELD.lock().is_ok_and(|w| !w.is_empty()) || (!crate::proc::mock() && crate::standalone::emulator_running());
     let resumed = resume_share_checked(&mut api, &mut cfg, share, &on_card(HELD_PATH), playing, restore_hold_active)?;
     #[cfg(feature = "brick")]
-    if resumed > 0 && !crate::proc::mock() {
+    if resumed > 0 && !crate::proc::mock() && !paperplane::host() {
         let _ = flush_brick_syncthing_config(&[]);
     }
     Ok(resumed)
@@ -1549,7 +1675,17 @@ pub fn resume(share: Share) -> Result<usize, String> {
 
 /// A game of `system` starts: pauses the folders it writes (its battery saves and states, and a standalone
 /// emulator's own), on a thread (it returns at once).
+///
+/// On PaperPlane all of Syncthing stands still, whatever is shared: the system starts it at any moment, also in the middle of
+/// a game when Wi-Fi comes back, and then nobody would have paused its folders.
 pub fn hold_for_game(prefs: &Prefs, system: &str) {
+    if paperplane::host() {
+        want_held(prefs, Some(system));
+        if let Err(e) = services::keeper().hold(services::Why::Game, false) {
+            println!("sync: {e}");
+        }
+        return;
+    }
     if want_held(prefs, Some(system)).is_empty() {
         return;
     }
@@ -1590,6 +1726,12 @@ fn syncthing_process_alive() -> bool {
 /// At start: folders still paused from a game pocket-ui never saw end are resumed once that emulator has ended
 /// (it outlives a pocket-ui that stopped) and Syncthing answers.
 pub fn release_leftover_holds() {
+    if paperplane::host() {
+        if !crate::proc::mock() {
+            services::keeper().recover(restore_hold_active());
+        }
+        return;
+    }
     if !holds_left(Path::new(HELD_PATH)) {
         return;
     }
@@ -1654,6 +1796,16 @@ fn resolve_overlap_path(raw: &Path) -> PathBuf {
 pub fn configured_folder_roots() -> Result<Vec<PathBuf>, String> {
     if crate::proc::mock() {
         return Ok(Vec::new());
+    }
+    if paperplane::host() {
+        // The file, not Syncthing: it stands still while a game or a restore asks, and writes every change to the file at once.
+        let place = services::Place::here();
+        let file = place.games_file(&services::SYNCTHING, "config.xml");
+        return match Config::read() {
+            Ok(cfg) => Ok(cfg.folders.iter().filter(|f| !f.path.trim().is_empty()).map(|f| resolve_overlap_path(Path::new(&f.path))).collect()),
+            Err(_) if !place.running(&services::SYNCTHING) && matches!(file.try_exists(), Ok(false)) => Ok(Vec::new()),
+            Err(e) => Err(format!("could not read Syncthing config: {e}")),
+        };
     }
     let alive = syncthing_process_alive();
     let boot_enabled = syncthing_boot_enabled()?;
@@ -1809,11 +1961,17 @@ fn release_restore_hold_with(api: &mut dyn Api, cfg: &mut Config, held_path: &Pa
 /// when a restore journal remains pending on disk so Syncthing stays paused until recovery succeeds).
 pub struct RestoreHold {
     active: bool,
+    /// All of Syncthing stands still for it (PaperPlane), not folders of it.
+    still: bool,
     in_progress: bool,
 }
 
 impl RestoreHold {
     fn release_now(&mut self) {
+        if self.still {
+            services::keeper().release(services::Why::Restore);
+            return;
+        }
         if let Ok(mut cfg) = Config::read() {
             let mut api = CurlApi::new(&cfg);
             if api.health() {
@@ -1884,13 +2042,19 @@ fn syncthing_boot_enabled() -> Result<bool, String> {
 /// queried or paused.
 pub fn hold_for_restore(targets: &[&Path], had_pending_journal: bool) -> Result<RestoreHold, String> {
     if crate::proc::mock() {
-        return Ok(RestoreHold { active: false, in_progress: false });
+        return Ok(RestoreHold { active: false, still: false, in_progress: false });
     }
     {
         let _one = APPLYING.lock();
         RESTORE_IN_PROGRESS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
-    let mut guard = RestoreHold { active: false, in_progress: true };
+    let mut guard = RestoreHold { active: false, still: false, in_progress: true };
+    if paperplane::host() {
+        // Works without a network too, where Syncthing doesn't run and the system could start it at any moment.
+        services::keeper().hold(services::Why::Restore, true)?;
+        (guard.active, guard.still) = (true, true);
+        return Ok(guard);
+    }
     let alive = syncthing_process_alive();
     let boot_enabled = syncthing_boot_enabled()?;
     let must_pause = alive || boot_enabled;
@@ -2254,8 +2418,34 @@ mod tests {
     // --- status line ----------------------------------------------------------------------------------------
 
     #[test]
+    fn a_share_of_two_folders_is_added_whole_or_not_at_all() {
+        let dirs = Share::Dolphin.dirs();
+        assert_eq!(dirs.len(), 2);
+        let mut cfg = Config::parse(POCKET).unwrap();
+        cfg.folders.retain(|f| dirs.iter().all(|d| d.id != f.id));
+        let calls = |cfg: &Config, on| {
+            let mut calls = Vec::new();
+            let result = whole_share(Share::Dolphin, on, cfg, |d, on| {
+                calls.push((d.id, on));
+                if d.id == dirs[1].id && on { Err("no".into()) } else { Ok(()) }
+            });
+            (result.is_ok(), calls)
+        };
+        let (one, two) = (dirs[0].id, dirs[1].id);
+        assert_eq!(calls(&cfg, true), (false, vec![(one, true), (two, true), (one, false), (two, false)]));
+        // What was shared before stays.
+        cfg.folders.push(Folder { id: one.into(), label: String::new(), path: dirs[0].path.into(), paused: false });
+        assert_eq!(calls(&cfg, true), (false, vec![(one, true), (two, true), (two, false)]));
+        assert_eq!(calls(&cfg, false), (true, vec![(one, false), (two, false)]));
+    }
+
+    #[test]
     fn the_status_line_says_what_is_going_on() {
+        let offline = Snapshot { offline: true, ..Snapshot::default() };
+        assert_eq!(status_line(true, Some(&offline)), "No network yet");
+        assert_eq!(status_line(false, Some(&offline)), "Off");
         let snap = |running, configured, connected, outstanding| Snapshot {
+            offline: false,
             running,
             peers: Peers { configured, connected },
             outstanding,
@@ -2949,7 +3139,7 @@ mod tests {
         // Even with no folders paused (e.g. Syncthing stopped at start), `RestoreHold` keeps
         // `RESTORE_IN_PROGRESS` armed so `enable`/`apply_share`/`resume` stay blocked until finish.
         RESTORE_IN_PROGRESS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        let in_flight = RestoreHold { active: false, in_progress: true };
+        let in_flight = RestoreHold { active: false, still: false, in_progress: true };
         assert_eq!(
             resume_share(&mut Resumer::default(), &mut share_cfg, Share::Saves, &held, || false),
             Err(RESTORE_BUSY.into())

@@ -26,10 +26,11 @@
 //!   the save it was played with, which the save sync brought just before; and one goes up only once its save is on
 //!   RomM. Otherwise it waits for the next sync.
 //! * **Nothing lost.** A Continue that RomM's newer one replaces becomes the game's Previous quit (under Load), as a Quit
-//!   on this Pocket would make it. A download is checked whole (size, MD5, an old one's own checksums), packed as the
-//!   card keeps a Continue and written beside it first; only a rename puts it in place, and only while no game runs
-//!   ([`romm_saves::Gate`]). A Continue that is still in use (taken by a start that didn't end, a crash's retry, a
-//!   moment whose in-game save didn't reach the card) or that another core or emulator made is never replaced.
+//!   on this Pocket would make it. A download is checked whole (size, MD5, an old one's own checksums) and packed as the
+//!   card keeps a Continue before anything beside the moments is touched, and it goes in only while no game runs and only
+//!   if everything there is still what the sync decided on, byte for byte (`moments::outside`). A Continue that is still
+//!   in use (taken by a start that didn't end, a crash's retry, a moment whose in-game save didn't reach the card) or
+//!   that another core or emulator made is never replaced.
 //! * **Its disc.** A Continue of a game of several files names the file it was played from ([`FILE_ID`]: RomM's id of
 //!   the launched disc sheet or playlist). A start of another file of the game (another disc, a Pocket whose system
 //!   picks another start file) never takes it, nor a snapshot bank state of the same id: RomM keeps it, and the sync
@@ -51,6 +52,9 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::frozen::Mark;
+use crate::fsutil::owned::{look, Look};
+use crate::moments::outside::{self, Exclusion, Installed, Seen, Way};
+use crate::moments::Packed;
 use crate::romm::{Failure, Fetched};
 use crate::romm_saves::{self, Ctx};
 
@@ -293,13 +297,13 @@ impl Moments {
     }
 
     /// Other names of a Continue that mean it is in use or unsure: taken by a start, a crash's retry, an older
-    /// player's, a moment whose in-game save didn't reach the card. None of them is ever replaced.
+    /// player's, a moment whose in-game save didn't reach the card. None of them is ever replaced. Can't say is yes.
     fn busy(&self) -> bool {
         let auto = self.auto();
         let mut names = crate::slots::auto_candidates(&auto, true);
         names.retain(|p| *p != auto);
         names.push(suffixed(&auto, ".battery-unsaved"));
-        names.iter().any(|p| std::fs::symlink_metadata(p).is_ok())
+        names.iter().any(|p| !matches!(look(p), Look::Free))
     }
 }
 
@@ -344,15 +348,9 @@ struct Here {
 }
 
 impl Here {
-    fn of(auto: &Path, size: u64) -> Option<Here> {
-        let bytes = match (size <= MAX_STATE).then(|| read_at_most(auto, MAX_STATE)) {
-            Some(read) => read.ok()?,
-            None => None,
-        };
-        let Some(bytes) = bytes else { return Some(Here { file: crate::md5::file_hex(auto).ok()?, moment: None }) };
-        let file = crate::md5::hex(&bytes);
-        let moment = moment_of(&bytes).map(|raw| crate::md5::hex(&raw));
-        Some(Here { file, moment })
+    /// `bytes`: the whole file.
+    fn of(bytes: &[u8]) -> Here {
+        Here { file: crate::md5::hex(bytes), moment: moment_of(bytes).map(|raw| crate::md5::hex(&raw)) }
     }
 
     fn is(&self, md5: &str) -> bool {
@@ -738,6 +736,10 @@ pub fn send_pending_for(
     if switched_off() {
         return Up::Nothing;
     }
+    // Which save goes on isn't known yet: a Continue that goes with one of them stays here.
+    if romm_saves::undecided(ctx.data_dir, rom_id) {
+        return Up::Held;
+    }
     let drop = |why: String| {
         update_book(ctx.data_dir, |b| {
             if let Some(g) = b.games.get_mut(&rom_id) {
@@ -797,6 +799,10 @@ pub fn send_pending_for(
         let _ = std::fs::remove_file(&file);
         return Up::Nothing;
     }
+    if romm_saves::undecided(ctx.data_dir, rom_id) {
+        let _ = std::fs::remove_file(&file);
+        return Up::Held;
+    }
     let a = ctx.net.upload(&url, ctx.token, "stateFile", &file_name(&p.core), &file);
     let _ = std::fs::remove_file(&file);
     // Switched off while it went up: not even its labels follow (without them no Pocket takes it).
@@ -824,6 +830,10 @@ pub fn send_pending_for(
     // The last word before the labels make it a Continue other Pockets take.
     if switched_off() {
         return Up::Nothing;
+    }
+    // Without labels no Pocket takes it. It goes again once the save is decided.
+    if romm_saves::undecided(ctx.data_dir, rom_id) {
+        return Up::Held;
     }
     let put = ctx.net.call("PUT", &api(ctx.server, &format!("/api/states/{}/labels", row.id)), Some(ctx.token), Some(&body));
     // A RomM whose states take no labels: no Pocket would ever take this Continue, so it isn't sent again either.
@@ -937,29 +947,37 @@ pub fn before_start_report(
         return plain(Down::Skipped(Skip::Off));
     }
     let Some(ticket) = ctx.gate.ticket() else { return plain(Down::Late) };
-    let auto = m.auto();
-    let here = stamp(&auto);
+    if romm_saves::undecided(ctx.data_dir, rom_id) {
+        return plain(Down::Skipped(Skip::OtherSave));
+    }
     if m.busy() {
         return plain(Down::Skipped(Skip::InUse));
     }
-    let local = here.and_then(|(size, _)| Here::of(&auto, size));
     let agreed = Book::load(ctx.data_dir).games.get(&rom_id).and_then(|g| g.agreed.get(core).cloned());
-    let ours = local.as_ref().zip(agreed.as_deref()).is_some_and(|(l, a)| l.is(a));
-    if !maker_is(core, m, recents, here.is_some(), ours) {
+    // The marks alone may say already that the Continue here is another maker's: RomM isn't asked then.
+    let there = !matches!(look(&m.auto()), Look::Free);
+    if !maker_is(core, m, recents, there, agreed.is_some()) {
         return plain(Down::Skipped(Skip::OtherMaker));
-    }
-    if !still_allowed(ctx, began) {
-        return plain(Down::Skipped(Skip::Off));
     }
     let found = match server_states(ctx, rom_id, rom_file, core) {
         Ok(found) => found,
         Err(f) => return plain(Down::Waiting(f)),
     };
+    // The decision and what it is made on, in one look at the card. What comes later is compared with exactly this.
+    let Local { here, played, seen } = match look_here(ctx, m) {
+        Ok(l) => l,
+        Err(down) => return DownReport { down, foreign_states: found.foreign_states },
+    };
+    let mut seen = Some(seen);
+    let ours = here.as_ref().zip(agreed.as_deref()).is_some_and(|(l, a)| l.is(a));
+    if !maker_is(core, m, recents, here.is_some(), ours) {
+        return plain(Down::Skipped(Skip::OtherMaker));
+    }
     let foreign_states = found.foreign_states;
     // Why the ones that didn't fit didn't come (the first of them).
     let mut passed: Option<Down> = None;
     for s in found.candidates {
-        if local.as_ref().is_some_and(|l| l.is(&s.md5)) {
+        if here.as_ref().is_some_and(|l| l.is(&s.md5)) {
             if agreed.as_deref() != Some(s.md5.as_str()) {
                 update_book(ctx.data_dir, |b| {
                     b.games.entry(rom_id).or_default().agreed.insert(core.to_string(), s.md5.clone());
@@ -971,7 +989,7 @@ pub fn before_start_report(
         if agreed.as_deref() == Some(s.md5.as_str()) {
             return DownReport { down: Down::Skipped(Skip::NotNewer), foreign_states };
         }
-        if here.is_some_and(|(_, t)| romm_saves::ours_newer(t, s.played)) {
+        if played.is_some_and(|t| romm_saves::ours_newer(t, s.played)) {
             return DownReport { down: Down::Skipped(Skip::NotNewer), foreign_states };
         }
         if s.save != save {
@@ -986,7 +1004,10 @@ pub fn before_start_report(
             return DownReport { down: Down::Skipped(Skip::Off), foreign_states };
         }
         match download(ctx, &s, stop) {
-            Ok(bytes) => return DownReport { down: take(ctx, rom_id, core, m, ticket, here, &s, bytes, began), foreign_states },
+            Ok(bytes) => {
+                let down = seen.take().map_or(Down::Late, |seen| take(ctx, rom_id, core, m, ticket, seen, &s, bytes, began));
+                return DownReport { down, foreign_states };
+            }
             // Not whole, not what its labels say, or gone from RomM since the list was read: the next one may be.
             Err(d @ Down::Waiting(Failure::WrongSize | Failure::Gone)) => {
                 passed.get_or_insert(d);
@@ -1000,10 +1021,32 @@ pub fn before_start_report(
     }
 }
 
-/// RomM's Continue `s` (its bytes, checked whole) goes in place of the one here (`here`, as the sync found it).
+/// This Pocket's side of the decision.
+struct Local {
+    here: Option<Here>,
+    /// When the Continue here was played.
+    played: Option<u64>,
+    seen: Seen,
+}
+
+/// Reads the Continue and Previous quit here whole, while no game of these files runs.
+fn look_here(ctx: &Ctx, m: &Moments) -> Result<Local, Down> {
+    let failed = |e: std::io::Error| Down::Failed(e.to_string());
+    let Some(lock) = crate::moments::outside::lock(ctx.data_dir, &m.base).map_err(failed)? else { return Err(Down::Late) };
+    if m.busy() {
+        return Err(Down::Skipped(Skip::InUse));
+    }
+    let exclusion = Exclusion::of(&lock);
+    let glance = outside::glance(&m.base, &exclusion).map_err(failed)?;
+    let here = glance.auto().map(|a| Here::of(&a.file));
+    let played = glance.auto().and_then(|a| a.at?.duration_since(std::time::UNIX_EPOCH).ok()).map(|t| t.as_secs());
+    Ok(Local { here, played, seen: glance.load().map_err(failed)? })
+}
+
+/// RomM's Continue `s` (its bytes, checked whole) goes in place of the one here, if everything there still is what the
+/// sync decided on (`seen`).
 #[allow(clippy::too_many_arguments)]
-fn take(ctx: &Ctx, rom_id: u64, core: &str, m: &Moments, ticket: u64, here: Option<(u64, u64)>, s: &ServerState, bytes: Vec<u8>, began: u64) -> Down {
-    let auto = m.auto();
+fn take(ctx: &Ctx, rom_id: u64, core: &str, m: &Moments, ticket: u64, seen: Seen, s: &ServerState, bytes: Vec<u8>, began: u64) -> Down {
     // The moment as the core wrote it is packed as the card keeps a Continue (`state_file`), and must unpack to the very
     // bytes RomM had; a 0.10 or 0.11 Pocket's is that file already (unpacked whole by `download`).
     let bytes = if s.packed {
@@ -1015,6 +1058,11 @@ fn take(ctx: &Ctx, rom_id: u64, core: &str, m: &Moments, ticket: u64, here: Opti
             Err(e) => return Down::Failed(e.to_string()),
         }
     };
+    let at = (s.played >= romm_saves::CLOCK_SET).then(|| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s.played));
+    let new = match Packed::from_file(bytes, at) {
+        Ok(new) => new,
+        Err(e) => return Down::Failed(e.to_string()),
+    };
     // The mark of the game's file here, worked out before anything moves (it reads the file).
     let mark = if m.mark_beside {
         match Mark::new(EMULATOR, core, &m.rom, None) {
@@ -1024,49 +1072,48 @@ fn take(ctx: &Ctx, rom_id: u64, core: &str, m: &Moments, ticket: u64, here: Opti
     } else {
         None
     };
-    // Written beside the Continue first, whole and read back; only a rename puts it in place.
-    let staged = auto.with_file_name(format!(".pocket-ui-romm-{rom_id}.part"));
-    if let Err(e) = stage(&staged, &bytes, s.played) {
-        let _ = std::fs::remove_file(&staged);
-        return Down::Failed(e.to_string());
+    let off = || !crate::settings::romm_states(ctx.data_dir) || epoch(ctx.data_dir) != began;
+    let ended = || if off() { Down::Skipped(Skip::Off) } else { Down::Late };
+    // A quick no when a game started since. What keeps the game's own files apart is its lock: a start waits for it.
+    if romm_saves::gate_write(ctx.gate, ticket, || ()).is_none() {
+        return ended();
     }
-    std::mem::drop(bytes);
-    // The one here is kept aside for Previous quit before the gate (a second name; a copy on a card without links). When
-    // it can't be kept, it stays the Continue: this Pocket's own play is never replaced without it.
-    let mut prev = match crate::slots::prepare_prev_kept(&auto) {
-        Ok(plan) => plan,
-        Err(e) => {
-            let _ = std::fs::remove_file(&staged);
-            return Down::Failed(format!("the Continue here couldn't be kept as Previous quit: {e}"));
-        }
+    let lock = match crate::moments::outside::lock(ctx.data_dir, &m.base) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => return ended(),
+        Err(e) => return Down::Failed(e.to_string()),
     };
-    let put = romm_saves::gate_write(ctx.gate, ticket, || {
-        // Still the Continue the sync decided on, still wanted by the sync that began it.
-        if !still_allowed(ctx, began) || stamp(&auto) != here || m.busy() {
-            return Err(None);
+    // Still wanted by the sync that began it, and nobody uses what is here.
+    if !still_allowed(ctx, began) || m.busy() {
+        return ended();
+    }
+    if romm_saves::undecided(ctx.data_dir, rom_id) {
+        return Down::Skipped(Skip::OtherSave);
+    }
+    match outside::replace(seen, &Exclusion::of(&lock), new, Way::Follows) {
+        Installed::Done => {}
+        Installed::Late => return ended(),
+        Installed::Nothing(why) => return Down::Failed(why.to_string()),
+        Installed::Unconfirmed(why) => {
+            if let Some(mark) = &mark {
+                crate::frozen_phone::write_mark(&m.base, mark);
+            }
+            return Down::Failed(format!("the card didn't confirm the Continue: {why}"));
         }
-        install(&auto, &staged, &m.base, mark.as_ref(), prev.take()).map_err(Some)
+    }
+    if let Some(mark) = &mark {
+        crate::frozen_phone::write_mark(&m.base, mark);
+    }
+    drop(lock);
+    update_book(ctx.data_dir, |b| {
+        let g = b.games.entry(rom_id).or_default();
+        g.agreed.insert(core.to_string(), s.md5.clone());
+        // The moment that waited to go up is Previous quit now; RomM's is newer.
+        if g.pending.as_ref().is_some_and(|p| p.core == core) {
+            g.pending = None;
+        }
     });
-    if let Some(plan) = prev {
-        crate::slots::abort_prev(plan);
-    }
-    let _ = std::fs::remove_file(&staged);
-    match put {
-        None | Some(Err(None)) if !crate::settings::romm_states(ctx.data_dir) || epoch(ctx.data_dir) != began => Down::Skipped(Skip::Off),
-        None | Some(Err(None)) => Down::Late,
-        Some(Err(Some(e))) => Down::Failed(e.to_string()),
-        Some(Ok(())) => {
-            update_book(ctx.data_dir, |b| {
-                let g = b.games.entry(rom_id).or_default();
-                g.agreed.insert(core.to_string(), s.md5.clone());
-                // The moment that waited to go up is Previous quit now; RomM's is newer.
-                if g.pending.as_ref().is_some_and(|p| p.core == core) {
-                    g.pending = None;
-                }
-            });
-            Down::Came
-        }
-    }
+    Down::Came
 }
 
 /// RomM's Continue `s`, whole: its size, its MD5, and the file's own checksums. A part that broke off stays for the
@@ -1116,68 +1163,6 @@ fn download(ctx: &Ctx, s: &ServerState, stop: &AtomicBool) -> Result<Vec<u8>, Do
         return Err(Down::Waiting(Failure::WrongSize));
     }
     Ok(bytes)
-}
-
-fn sync_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::File::open(dir)?.sync_all()
-}
-
-/// `bytes` at `path`, on the card and read back as written, with the time it was played.
-fn stage(path: &Path, bytes: &[u8], played: u64) -> std::io::Result<()> {
-    use std::io::Write;
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let _ = std::fs::remove_file(path);
-    let mut f = std::fs::File::options().write(true).create_new(true).open(path)?;
-    f.write_all(bytes)?;
-    if played >= romm_saves::CLOCK_SET {
-        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(played))?;
-    }
-    f.sync_all()?;
-    drop(f);
-    if std::fs::read(path)? != bytes {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "the Continue didn't read back as written"));
-    }
-    Ok(())
-}
-
-/// Puts the staged Continue in place by one rename over the one here, which `prev` (`slots::prepare_prev_kept`) set aside
-/// under a second name first and which becomes Previous quit only once the new one is there, with its picture, as a Quit
-/// makes it. The mark (when kept beside) goes first. Should the rename fail, the mark is put back and what was set aside
-/// goes: the Continue and Previous quit stay as they were. At no point is there no Continue here. Only renames: quick
-/// under the gate.
-fn install(auto: &Path, staged: &Path, base: &Path, mark: Option<&Mark>, prev: Option<crate::slots::PrevPlan>) -> std::io::Result<()> {
-    let mark_file = crate::frozen_phone::mark_path(base);
-    let old_mark = mark.map(|_| std::fs::read(&mark_file).ok());
-    if let Some(mark) = mark {
-        crate::frozen_phone::write_mark(base, mark);
-    }
-    if let Err(e) = std::fs::rename(staged, auto) {
-        match old_mark {
-            Some(Some(bytes)) => {
-                let _ = crate::fsutil::write_atomic(&mark_file, &bytes);
-            }
-            Some(None) => {
-                let _ = std::fs::remove_file(&mark_file);
-            }
-            None => {}
-        }
-        if let Some(plan) = prev {
-            crate::slots::abort_prev(plan);
-        }
-        return Err(e);
-    }
-    // Nothing set aside (no Continue here, or no room for its copy): a Previous quit of an older moment stays.
-    if let Some(plan) = prev {
-        crate::slots::commit_prev(auto, plan);
-    }
-    // A picture of an older moment isn't this one's.
-    let _ = std::fs::remove_file(crate::slots::preview_path(auto));
-    if let Some(d) = auto.parent() {
-        sync_dir(d)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

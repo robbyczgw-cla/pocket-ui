@@ -29,7 +29,7 @@ served it.
 Before downloading, pocket-ui verifies you have enough SD card headroom plus space for saves ("The SD card is too full
 for this update: it needs … MB more. Nothing was changed."). If your handheld's clock is way off after a dead battery,
 HTTPS fails and it explains: "The clock looks wrong, so the update server can't be checked. Set it in Settings › System
-› Time, or wait for network time over Wi-Fi."
+› Advanced › Time, or wait for network time over Wi-Fi."
 
 ## No Wi-Fi? Update from the card
 

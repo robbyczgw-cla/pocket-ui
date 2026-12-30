@@ -155,10 +155,15 @@ if [ -f "$mute" ] || [ -n "$hold" ]; then pct=0; fi
 level=0
 if [ "$pct" -gt 0 ]; then level=$((2 + ((pct-1)*29 + 49)/99)); fi
 mix() { "${BRICK_AMIXER:-amixer}" -q -c Codec cset "name=$1" "$2"; }
+# Stands while the codec is silent. pocket-core reads it (src/audio_target.rs).
+silent=$XDG_RUNTIME_DIR/codec-silent
 if [ "$level" = 0 ]; then
-    # Silent: the level first, so nothing clicks, then the amplifier. Line Out
-    # stays on, or the chip's clock stops and a running game hangs. It goes off
-    # only when the other two don't bring silence.
+    # Silent: the level first, so nothing clicks, then the amplifier. With it the
+    # chip's clock stops, and a stream that is opened now is never read: the mark
+    # tells a game not to wait for that. Line Out stays on, or the clock would
+    # stand with headphones in too. It goes off only when the other two don't
+    # bring silence.
+    true >"$silent" || :
     lineout=on dac=on failed=0
     mix 'Line Out Playback Volume' 0 || lineout=off
     mix 'Speaker Switch' off || lineout=off
@@ -172,6 +177,7 @@ if [ "$level" = 0 ]; then
     [ "$dac" = on ] || failed=1
     exit "$failed"
 else
+    rm -f "$silent" || :
     speaker=on
     if [ "$(cat "$BRICK_HEADPHONES" 2>/dev/null)" = 1 ]; then speaker=off; fi
     mix 'DAC Playback Volume' 63

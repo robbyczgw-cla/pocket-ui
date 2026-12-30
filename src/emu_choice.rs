@@ -623,7 +623,7 @@ pub fn core_label(core: &str) -> String {
     let known = match core {
         "mgba" => "mGBA",
         "gpsp" => "gpSP",
-        "armgba" => "armGBA",
+        "armgba" => "arqGBA",
         "gba_ds" => "GBA DS",
         "vbam" => "VBA-M",
         "vba_next" => "VBA Next",
@@ -796,9 +796,9 @@ pub fn note(r: &Runner, system: &str) -> String {
     if system=="nds"&&r.kind()==Kind::PocketCore {
         return "Saved moments stay with the emulator that made them. Choose melonDS to load existing melonDS moments. In-game saves are shared.".into();
     }
-    // armGBA keeps its own moments (`armgba`): the line says so before the player switches.
+    // arqGBA keeps its own moments (`armgba`): the line says so before the player switches.
     if r.kind()==Kind::PocketCore && r.core==crate::armgba::CORE {
-        return "pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. \
+        return "pocket-ui's own host with arqGBA: continues where you left off, eight save slots, Options and achievements. \
              Saved moments stay with the emulator that made them; in-game saves are shared."
             .into();
     }
@@ -1557,7 +1557,7 @@ mod tests {
         assert_eq!(run(&resolve(&legacy, &cfg, Some("Alien Hominid.gba"))), ("retroarch", "mgba", From::Console));
     }
 
-    /// 01.12.2026: armGBA is a choice beside the usual core, for a console or for one game; a saved armGBA on a
+    /// 01.12.2026: arqGBA is a choice beside the usual core, for a console or for one game; a saved arqGBA on a
     /// handheld without it is named at the start (`swap_note`), never dropped quietly. 05.12.2026 ("armGBA ok"): it
     /// is the Game Boy Advance default where the handheld says so (`h700_gba::armgba_default`, the Brick), and gpSP and
     /// mGBA stay choices there; the other handhelds keep their usual core until measured.
@@ -1579,7 +1579,7 @@ mod tests {
             assert_eq!(run(&resolve(&c, &cfg, Some(other))), (POCKET_CORE, usual, From::Default), "{system}: the other games stay");
             assert_eq!(dropped_choice(&c, &cfg, Some(game)), None);
         }
-        assert_eq!(label(&Runner::new(POCKET_CORE, "armgba"), &[]), "pocket-core · armGBA");
+        assert_eq!(label(&Runner::new(POCKET_CORE, "armgba"), &[]), "pocket-core · arqGBA");
         assert!(note(&Runner::new(POCKET_CORE, "armgba"), "gba").contains("in-game saves are shared"));
         let gba = emulators("gba");
         let without = ctx("gba", &gba, Some("mgba"));
@@ -1587,7 +1587,7 @@ mod tests {
         assert_eq!(resolve(&without, &cfg, Some("Game.gba")).runner, Runner::new(POCKET_CORE, "mgba"));
         assert_eq!(dropped_choice(&without, &cfg, Some("Game.gba")), Some(Dropped::Core("armgba".into())));
         assert!(!choices(&without).contains(&Runner::new(POCKET_CORE, "armgba")));
-        // The Brick: armGBA the default, gpSP and mGBA (its card's cores) chosen for the console or a game.
+        // The Brick: arqGBA the default, gpSP and mGBA (its card's cores) chosen for the console or a game.
         let brick = Ctx { pocket_cores: crate::armgba::with_armgba(crate::h700_gba::CORES), ..ctx("gba", &gba, Some("armgba")) };
         assert_eq!(run(&resolve(&brick, &Cfg::default(), Some("Game.gba"))), (POCKET_CORE, "armgba", From::Default));
         for core in ["gpsp", "mgba"] {

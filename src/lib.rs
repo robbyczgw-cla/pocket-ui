@@ -46,6 +46,8 @@ pub mod video_basics;
 pub mod state_policy;
 /// Pocket-to-Pocket sync, the core: version vectors, matching saves across devices, the plan (docs/SYNC-OWN.md).
 pub mod pocket_sync;
+/// Fallback helpers for `RENAME_NOREPLACE` and `RENAME_EXCHANGE` on filesystems that lack them (such as Linux 4.9 exFAT).
+pub(crate) mod exfat_rename;
 /// Automatic battery-save history (Option A, 0.8.1): isolated versioned copies of in-game saves with crash-safe restore.
 pub mod save_history;
 /// Hosts where pocket-ui is the card's only frontend (`card_host::here`); false outside the `brick` build.
@@ -117,11 +119,17 @@ mod case_knows_card_tests;
 #[cfg(test)]
 mod case_knows_portable_tests;
 
+#[cfg(test)]
+mod case_knows_retro_tests;
+
 #[cfg(all(test, target_os = "linux"))]
 mod pad_axes_tests;
 
+/// Android's render module, once for both Android test suites: they share its process-wide state and its lock.
 #[cfg(all(test, target_os = "linux"))]
-mod input_corpus_tests;
+#[allow(dead_code)]
+#[path = "platform/android_hw_render.rs"]
+mod android_test_hw;
 
 #[cfg(all(test, target_os = "linux"))]
 mod android_gles_tests;
@@ -130,6 +138,8 @@ mod android_gles_tests;
 mod android_video_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod android_speed_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod android_pocket_media_tests;
 
 /// Shared play evidence for film, labels and discovery.
 pub mod play_evidence;

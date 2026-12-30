@@ -129,3 +129,16 @@ Leaves the switch inactive.	Lässt den Schalter ohne Funktion.
 Warm slow candlelight glow while Desk charge mode is on; turns off at once with the FN switch.	Warmes, langsames Kerzenlicht im Tisch-Lademodus; der FN-Schalter schaltet es sofort aus.
 Keeps your chosen light while Desk charge mode is on; turns off at once with the FN switch.	Behält dein gewähltes Licht im Tisch-Lademodus bei; der FN-Schalter schaltet es sofort aus.
 Turns the lights off while Desk charge mode is on, and restores them when you wake the shelf.	Schaltet die Lichter im Tisch-Lademodus aus und stellt sie beim Wecken des Regals wieder her.
+Whoever has the password can read, change and delete everything on this Pocket. Turn it on only on a Wi-Fi you trust.	Wer das Passwort hat, kann alles auf diesem Pocket lesen, ändern und löschen. Schalte ihn nur in einem WLAN ein, dem du vertraust.
+Show password	Passwort zeigen
+Hide password	Passwort ausblenden
+Port	Port
+26 characters, no spaces. It hides itself after 60 seconds.	26 Zeichen, keine Leerzeichen. Nach 60 Sekunden wird es ausgeblendet.
+The system is still starting. Try again in a moment.	Das System startet noch. Versuch es gleich noch einmal.
+Screenshots can't be blocked right now. Try again in a moment.	Bildschirmfotos lassen sich gerade nicht sperren. Versuch es gleich noch einmal.
+Remote access is busy. Try again in a moment.	Der Fernzugriff ist gerade beschäftigt. Versuch es gleich noch einmal.
+Remote access didn't start. It is off again.	Der Fernzugriff ist nicht gestartet. Er ist wieder aus.
+The server has stopped, but the setting wasn't saved. Check the card, then turn it off again.	Der Server ist gestoppt, aber die Einstellung wurde nicht gespeichert. Prüfe die Karte und schalte ihn dann noch einmal aus.
+Turning it off isn't confirmed. Restart the Pocket to be sure.	Das Ausschalten ist nicht bestätigt. Starte den Pocket neu, um sicherzugehen.
+Couldn't read the state of remote access.	Der Zustand des Fernzugriffs ließ sich nicht lesen.
+Remote access isn't available on this system.	Fernzugriff gibt es auf diesem System nicht.

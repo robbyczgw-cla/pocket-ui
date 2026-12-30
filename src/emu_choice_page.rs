@@ -456,7 +456,7 @@ impl EmuChoicePage {
     pub fn runner_label(&self, r: &Runner) -> String {
         if let Some(phone) = &self.subject.phone {
             return match phone.labels.iter().find(|(package, _)| *package == r.emulator) {
-                // Consoles with named built-in cores (DS, PlayStation with SwanStation, Game Boys with armGBA / GBA DS, optional Azahar / Dolphin): each says its name.
+                // Consoles with named built-in cores (DS, PlayStation with SwanStation, Game Boys with arqGBA / GBA DS, optional Azahar / Dolphin): each says its name.
                 _ if r.is_pocket_core() && !r.core.is_empty() && (self.subject.system=="nds" || !self.subject.pocket_cores.is_empty()) => format!("pocket-ui · {}",emu_choice::core_label(&r.core)),
                 _ if r.is_pocket_core() => "pocket-ui player".to_string(),
                 Some((_, name)) => name.clone(),
@@ -1921,7 +1921,7 @@ mod tests {
             }),
         };
         let mut p = EmuChoicePage::new(subject, Cfg::default(), Cfg::default(), |_| true);
-        assert_eq!(p.value(Row::RunsOn), "Default (pocket-ui · armGBA)");
+        assert_eq!(p.value(Row::RunsOn), "Default (pocket-ui · arqGBA)");
         let mut labels = vec![p.value(Row::RunsOn)];
         for _ in 0..4 {
             press(&mut p, Button::Right);
@@ -2125,7 +2125,7 @@ mod tests {
         let p_nds = EmuChoicePage::new(dual_nds, Cfg::default(), Cfg::default(), |_| true);
         assert!(!p_nds.rows().contains(&Row::PlayOn), "NDS must hide Play on");
 
-        // Dual-screen Android on GBA: Play on is visible on armGBA and disappears dynamically when switching to GBA DS!
+        // Dual-screen Android on GBA: Play on is visible on arqGBA and disappears dynamically when switching to GBA DS!
         let dual_gba = Subject {
             system: "gba".into(),
             system_name: "Game Boy Advance".into(),
@@ -2145,7 +2145,7 @@ mod tests {
             }),
         };
         let mut p_gba = EmuChoicePage::new(dual_gba, Cfg::default(), Cfg::default(), |_| true);
-        assert!(p_gba.rows().contains(&Row::PlayOn), "GBA on armGBA offers Play on");
+        assert!(p_gba.rows().contains(&Row::PlayOn), "GBA on arqGBA offers Play on");
         while p_gba.value(Row::RunsOn) != "pocket-ui · GBA DS" {
             press(&mut p_gba, Button::Right);
         }

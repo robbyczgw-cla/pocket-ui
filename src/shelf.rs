@@ -14,8 +14,9 @@ pub enum FirstGameTip {
 }
 
 impl FirstGameTip {
-    /// The bar keeps Play or Open and Back. The 3D box turns with the arrows.
-    pub(crate) fn hints(self, boxed: bool, play: &'static str) -> Vec<(&'static str, &'static str)> {
+    /// The bar keeps Play or Open and Back. The 3D box turns with the arrows. `shelves`: what Up and Down go to on the shelf
+    /// (`App::shelf_tip_shelves`), None where they do something else.
+    pub(crate) fn hints(self, boxed: bool, play: &'static str, shelves: Option<&'static str>) -> Vec<(&'static str, &'static str)> {
         let action = match self {
             Self::Details => ("X", "See game details"),
             Self::Status => ("Y", "Set status and stars"),
@@ -24,6 +25,8 @@ impl FirstGameTip {
         let mut hints = vec![action, ("B", "Skip tips"), ("A", play)];
         if boxed && self == Self::Status {
             hints.push(("< >", "Turn over"));
+        } else if let Some(to) = shelves {
+            hints.push(("Up/Down", to));
         }
         hints
     }
@@ -32,8 +35,8 @@ impl FirstGameTip {
 /// The name of Home's one-press entry, in one place (a rename is this line, `assets/i18n` and the docs). `feat/big-shelf`
 /// calls a whole look by this name; which one keeps it is a product decision.
 pub const JUST_PLAY: &str = "Just Play";
-/// Its line under the name.
-pub const JUST_PLAY_LINE: &str = "Less browsing. More playing.";
+/// Its line under the name: what the press does. It is no second Continue.
+pub const JUST_PLAY_LINE: &str = "Picks a game for you and starts it.";
 /// Its short text where a look has room for one word or two (Split's panel, a card, a spine).
 pub const JUST_PLAY_SIDE: &str = "One press";
 
@@ -56,6 +59,9 @@ pub enum Item {
     /// "PC streaming" (Moonlight), on Home while Moonlight is installed. An app, not a game: no pause menu,
     /// no recents, no star.
     Streaming,
+    /// "Pocket Media" (`app_media`), the player's films and music, while it is installed. An app like PC streaming: none of
+    /// what it plays is a game.
+    Media,
     /// "Curator" on Home after Favorites: the Lens, the smart shelves and the stickers (docs/CURATOR.md).
     Curator,
     /// The Lens, first in the Curator list.
@@ -103,6 +109,15 @@ impl Item {
         if streaming && !items.contains(&Item::Streaming) {
             let at = items.iter().position(|i| matches!(i, Item::System(_))).unwrap_or(items.len());
             items.insert(at, Item::Streaming);
+        }
+        items
+    }
+
+    /// Adds "Pocket Media" the same way, after PC streaming.
+    pub fn with_media(mut items: Vec<Item>, on: bool) -> Vec<Item> {
+        if on && !items.contains(&Item::Media) {
+            let at = items.iter().position(|i| matches!(i, Item::System(_))).unwrap_or(items.len());
+            items.insert(at, Item::Media);
         }
         items
     }
@@ -169,8 +184,15 @@ impl Item {
     }
 
     /// The row Home opens on: the one after the rows on top of it (Curator, Search, the Lens, Just Play), else the first.
+    /// With nothing to continue and no star yet that is the first console (or series), past the apps, the crate, History
+    /// and the year's cards before it: a new player's games come first.
     pub fn first_row(items: &[Item]) -> usize {
         let top = items.iter().take_while(|i| matches!(i, Item::Curator | Item::Search | Item::Lens | Item::JustPlay)).count();
+        if matches!(items.get(top), Some(Item::Streaming | Item::Media | Item::Crate | Item::History | Item::Review(_))) {
+            if let Some(console) = items.iter().position(|i| matches!(i, Item::System(_) | Item::Series(_))) {
+                return console;
+            }
+        }
         if top < items.len() {
             top
         } else {
@@ -219,6 +241,16 @@ where
     favs
 }
 
+/// Where a console shelf's bookend stands: before the first game that is not a favourite, while Favourites first keeps the
+/// starred ones in front of it (`order_console_games`). None when only one of the two groups is there. `favourites` says
+/// of each game along the shelf whether it is starred; it is asked only up to the first that isn't.
+pub fn bookend_before(favourites_first: bool, mut favourites: impl Iterator<Item = bool>) -> Option<usize> {
+    if !favourites_first {
+        return None;
+    }
+    favourites.position(|starred| !starred).filter(|&i| i > 0)
+}
+
 /// Hides `id`, or shows it again if it was hidden. `with_games`: the systems that have games; the last one of
 /// them still on the shelf can't be hidden, or the shelf would be empty.
 pub fn toggle_hidden(hidden: &mut Vec<String>, id: &str, with_games: &[&str]) -> Toggle {
@@ -260,7 +292,7 @@ pub fn hints(selected: Option<Item>, home: bool, starred: bool, system_page: boo
 /// [`hints`] with an explicit Quick settings key label (for platform-matrix tests).
 pub fn hints_with_quick_key(selected: Option<Item>, home: bool, starred: bool, system_page: bool, search: bool, quick_key: &'static str) -> Vec<(&'static str, &'static str)> {
     let action = match selected {
-        Some(Item::System(_) | Item::Series(_) | Item::Favorites | Item::Crate | Item::Search | Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover | Item::MysteryBox) => "Open",
+        Some(Item::System(_) | Item::Series(_) | Item::Favorites | Item::Media | Item::Crate | Item::Search | Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover | Item::MysteryBox) => "Open",
         Some(Item::Streaming) => "Start",
         _ => "Play",
     };
@@ -367,11 +399,13 @@ mod tests {
                             (FirstGameTip::Options, false, Button::Start, "Open"),
                             (FirstGameTip::Options, true, Button::Start, "Play"),
                         ] {
-                            let mut hints = tip.hints(boxed, play);
+                            let shelves = (tip == FirstGameTip::Details).then_some("Consoles");
+                            let mut hints = tip.hints(boxed, play, shelves);
                             let case = format!("{panel:?} {lang:?} {font:?} {letters:?} {size:?} {tip:?} boxed={boxed}");
                             if lang != Lang::En {
                                 for (_, label) in &hints {
-                                    assert_ne!(i18n::tr(label), *label, "{case}: untranslated {label}");
+                                    // By its entry, not by its letters: "Consoles" is the French and Portuguese word too.
+                                    assert!(lang.table().is_some_and(|t| t.exact(label).is_some()), "{case}: untranslated {label}");
                                 }
                             }
                             let mut area = None;
@@ -380,7 +414,7 @@ mod tests {
                                 kit::page_hints(c, &mut text, &hints);
                             });
                             frame.render_as(Paint::Native, &mut pixels, panel, &mut |c| {
-                                let hits = kit::first_game_hints(c, &mut text, tip, boxed, play);
+                                let hits = kit::first_game_hints(c, &mut text, tip, boxed, play, shelves);
                                 for b in [key, Button::South, Button::East] {
                                     let hit = hits.iter().find(|h| h.1 == b).unwrap_or_else(|| panic!("{case}: missing {b:?}"));
                                     assert!(hit.0.x >= 0 && hit.0.x + hit.0.w <= c.w && hit.0.y + hit.0.h <= c.h, "{case}");
@@ -449,6 +483,28 @@ mod tests {
         let curator = Item::with_curator(home.clone(), vec![Item::Curator], true);
         assert_eq!(Item::with_lens(curator.clone(), true), curator);
         assert_eq!(Item::with_lens(home.clone(), false), home);
+    }
+
+    /// A new player's Home opens on the first console: the Lens, Just Play, an app, the crate or History before it is no
+    /// game of theirs. With a game to continue, a star or a shelf of their own it opens there.
+    #[test]
+    fn home_opens_on_the_first_console_while_nothing_was_played() {
+        let new = |crate_on: bool, streaming: bool, rows: Vec<Item>| {
+            let home = Item::with_curator(Item::with_crate(Item::with_apps(Item::home(std::iter::empty(), false, 0..3), streaming), crate_on), rows, false);
+            Item::with_just_play(Item::with_lens(home, true), true)
+        };
+        for list in [new(false, false, vec![]), new(true, false, vec![]), new(false, true, vec![]), new(true, true, vec![Item::History, Item::Review(2026)])] {
+            assert_eq!(&list[..2], &[Item::Lens, Item::JustPlay], "both stay above: {list:?}");
+            assert_eq!(list[Item::first_row(&list)], Item::System(0), "{list:?}");
+        }
+        let by_series = [Item::Lens, Item::JustPlay, Item::Crate, Item::Series(0), Item::System(1)];
+        assert_eq!(Item::first_row(&by_series), 3);
+        let starred = Item::with_just_play(Item::with_crate(Item::home(std::iter::empty(), true, 0..2), true), true);
+        assert_eq!(starred[Item::first_row(&starred)], Item::Favorites);
+        let pinned = [Item::Curator, Item::Search, Item::JustPlay, Item::SmartShelf(0), Item::System(0)];
+        assert_eq!(Item::first_row(&pinned), 3, "a shelf the player pinned to Home");
+        // Apps and nothing else: the first of them.
+        assert_eq!(Item::first_row(&[Item::JustPlay, Item::Streaming]), 1);
     }
 
     #[test]
@@ -724,5 +780,15 @@ mod tests {
         assert_eq!(order_console_games(indices.clone(), true, is_fav), vec![2, 4, 0, 1, 3]);
         assert_eq!(order_console_games(indices.clone(), true, |_| false), vec![0, 1, 2, 3, 4]);
         assert_eq!(order_console_games(indices, true, |_| true), vec![0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn a_bookend_stands_only_between_favourites_and_other_games() {
+        let before = |on: bool, stars: &[bool]| bookend_before(on, stars.iter().copied());
+        assert_eq!(before(true, &[true, true, false, false]), Some(2));
+        assert_eq!(before(true, &[true, true]), None, "favourites alone");
+        assert_eq!(before(true, &[false, false]), None, "no favourite");
+        assert_eq!(before(true, &[]), None);
+        assert_eq!(before(false, &[true, false]), None, "Favourites first is off: one group from A to Z");
     }
 }

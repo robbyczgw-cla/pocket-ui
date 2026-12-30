@@ -129,3 +129,16 @@ Leaves the switch inactive.	Deja el interruptor inactivo.
 Warm slow candlelight glow while Desk charge mode is on; turns off at once with the FN switch.	Suave brillo cálido de vela en modo de carga de escritorio; se apaga al instante con el interruptor FN.
 Keeps your chosen light while Desk charge mode is on; turns off at once with the FN switch.	Mantiene tu luz elegida en modo de carga de escritorio; se apaga al instante con el interruptor FN.
 Turns the lights off while Desk charge mode is on, and restores them when you wake the shelf.	Apaga las luces en el modo de carga de escritorio y las recupera al despertar el estante.
+Whoever has the password can read, change and delete everything on this Pocket. Turn it on only on a Wi-Fi you trust.	Quien tenga la contraseña puede leer, cambiar y borrar todo en este Pocket. Actívalo solo en una red Wi-Fi de confianza.
+Show password	Mostrar contraseña
+Hide password	Ocultar contraseña
+Port	Puerto
+26 characters, no spaces. It hides itself after 60 seconds.	26 caracteres, sin espacios. Se oculta sola a los 60 segundos.
+The system is still starting. Try again in a moment.	El sistema todavía se está iniciando. Inténtalo de nuevo en un momento.
+Screenshots can't be blocked right now. Try again in a moment.	Ahora no se pueden bloquear las capturas de pantalla. Inténtalo de nuevo en un momento.
+Remote access is busy. Try again in a moment.	El acceso remoto está ocupado. Inténtalo de nuevo en un momento.
+Remote access didn't start. It is off again.	El acceso remoto no se ha iniciado. Vuelve a estar desactivado.
+The server has stopped, but the setting wasn't saved. Check the card, then turn it off again.	El servidor se ha detenido, pero el ajuste no se ha guardado. Revisa la tarjeta y vuelve a desactivarlo.
+Turning it off isn't confirmed. Restart the Pocket to be sure.	No se ha confirmado la desactivación. Reinicia el Pocket para estar seguro.
+Couldn't read the state of remote access.	No se ha podido leer el estado del acceso remoto.
+Remote access isn't available on this system.	El acceso remoto no está disponible en este sistema.

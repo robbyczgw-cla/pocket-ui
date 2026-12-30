@@ -1,6 +1,5 @@
 //! Android core pictures through the production GLES compositor.
-#[path = "platform/android_hw_render.rs"]
-mod android_hw_render;
+use crate::android_test_hw as android_hw_render;
 #[path = "../android/player/src/player_graphics.rs"]
 mod graphics;
 #[path = "../android/player/src/player_video.rs"]
@@ -100,6 +99,7 @@ fn read() -> Vec<u8> {
 #[test]
 fn android_shared_gles_picture_holds_across_pause_rotation_continue_and_core_switch() {
     use graphics::GamePicture;
+    let _turn = android_hw_render::test_turn();
     let Some((mut gfx, context, _fbo)) = compositor() else { return };
     let gl = current_gl();
     let dir = crate::testutil::TestDir::new("android-shared-picture");
@@ -313,10 +313,10 @@ fn continue_in_a_fresh_player_process() {
             if frame.is_some() { last = frame; }
         }
         assert!(last.unwrap().to_rgb().iter().any(|b| *b != 0), "the test must save a visible scene");
-        crate::state_file::write(&crate::slots::auto_path(&base), &core.save_state().unwrap()).unwrap();
+        crate::state_file::lay_out(&crate::slots::auto_path(&base), &core.save_state().unwrap()).unwrap();
         return;
     }
-    assert_eq!(core.resume(&crate::slots::auto_path(&base)), crate::libretro::Resume::Resumed);
+    assert_eq!(crate::libretro::resume_at(&mut core, &crate::slots::auto_path(&base)), crate::libretro::Resume::Resumed);
     let (after, ..) = core.run(0);
     assert!(after.as_ref().expect("the next run must redraw the restored scene").to_rgb().iter().any(|b| *b != 0),
         "the first frame after unserialize must not be black for this visible saved scene");
@@ -1245,6 +1245,7 @@ fn android_linux_parity_ledger_accounts_for_every_hidden_item_and_excluded_value
         ("pocket_tv_live", "Pocket TV live gameplay demos run pocket-core --showcase; Android uses the CRT slideshow"),
         ("game_table", "In-game Manual & notes reader is Linux pocket-core only"),
         ("clock_format", "The status corner follows Android's own 12/24-hour setting (phone_corner)"),
+        ("addons", "Pocket Media is built into the Android app; Linux installs it as an add-on"),
     ];
     // The other way round: every page only Android has is hidden on Linux, shown on Android and documented.
     for &key in device::ANDROID_ONLY {

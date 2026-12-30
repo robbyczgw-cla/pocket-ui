@@ -125,3 +125,16 @@ Leaves the switch inactive.	Tắt chức năng của công tắc.
 Warm slow candlelight glow while Desk charge mode is on; turns off at once with the FN switch.	Ánh nến ấm áp chậm rãi khi bật chế độ sạc để bàn; tắt ngay khi gạt công tắc FN.
 Keeps your chosen light while Desk charge mode is on; turns off at once with the FN switch.	Giữ nguyên đèn đã chọn khi bật chế độ sạc để bàn; tắt ngay khi gạt công tắc FN.
 Turns the lights off while Desk charge mode is on, and restores them when you wake the shelf.	Tắt đèn khi bật chế độ sạc để bàn và khôi phục khi đánh thức kệ.
+Whoever has the password can read, change and delete everything on this Pocket. Turn it on only on a Wi-Fi you trust.	Ai có mật khẩu đều có thể đọc, sửa và xóa mọi thứ trên Pocket này. Chỉ bật trên mạng Wi-Fi bạn tin tưởng.
+Show password	Hiện mật khẩu
+Hide password	Ẩn mật khẩu
+Port	Cổng
+26 characters, no spaces. It hides itself after 60 seconds.	26 ký tự, không có dấu cách. Mật khẩu tự ẩn sau 60 giây.
+The system is still starting. Try again in a moment.	Hệ thống vẫn đang khởi động. Hãy thử lại sau giây lát.
+Screenshots can't be blocked right now. Try again in a moment.	Hiện không thể chặn chụp màn hình. Hãy thử lại sau giây lát.
+Remote access is busy. Try again in a moment.	Truy cập từ xa đang bận. Hãy thử lại sau giây lát.
+Remote access didn't start. It is off again.	Truy cập từ xa không khởi động được. Mục này đã tắt lại.
+The server has stopped, but the setting wasn't saved. Check the card, then turn it off again.	Máy chủ đã dừng nhưng cài đặt chưa được lưu. Kiểm tra thẻ rồi tắt lại lần nữa.
+Turning it off isn't confirmed. Restart the Pocket to be sure.	Chưa xác nhận được là đã tắt. Hãy khởi động lại Pocket cho chắc.
+Couldn't read the state of remote access.	Không đọc được trạng thái truy cập từ xa.
+Remote access isn't available on this system.	Hệ thống này không có truy cập từ xa.

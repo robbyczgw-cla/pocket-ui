@@ -97,8 +97,10 @@ fn cover_more(w: i32, h: i32, side: i32) -> i32 {
 
 /// Where the facts start: beside the cover as it came out (a tall box is narrower than its room), or the player's lines
 /// if they are wider, and never further right than beside a full left column.
-fn facts_x(w: i32, side: i32, cover_w: i32, your_w: i32) -> i32 {
-    side + cover_w.max(your_w).min(left_w(w, side)) + GAP
+/// `more` is how far the player's lines may go past that column where they need it ([`cover_more`]).
+fn facts_x(w: i32, side: i32, cover_w: i32, your_w: i32, more: i32) -> i32 {
+    let left = left_w(w, side);
+    side + cover_w.min(left).max(your_w.min(left + more)) + GAP
 }
 
 /// The player's own lines: what the box's back says under "Your game", and a note when there is one.
@@ -230,7 +232,10 @@ impl InfoView {
         let (tx, mut ty, tw) = if narrow(c.w) {
             (side, top + fh + 24, c.w - 2 * side)
         } else {
-            let rx = facts_x(c.w, side, fw, your_w(text, &your));
+            // Only what the facts beside them don't need: their keys, and the longest word of a value ("EmulationStation").
+            let beside = c.w - 2 * side - left_w(c.w, side) - GAP;
+            let more = cover_more(c.w, c.h, side).min(beside - facts_need(text, &facts(d), beside)).max(0);
+            let rx = facts_x(c.w, side, fw, your_w(text, &your, left_w(c.w, side), more), more);
             (rx, top, c.w - side - rx)
         };
         let (yx, yw) = if narrow(c.w) { (side, tw) } else { (side, tx - GAP - side) };
@@ -341,24 +346,29 @@ impl InfoView {
             }
             ty += row - type_scale::line(28, 8);
         } else {
-            let key_w = keys_w(text, facts.iter().map(|(k, _)| *k), tw / 2);
+            let (key_px, key_w) = fact_keys(text, facts.iter().map(|(k, _)| *k), tw / 2);
             for (i, (k, v)) in facts.iter().enumerate() {
-                // A key wider than its column (German at Large) is shortened, never run into its value.
-                let (px, k) = text.fit_sizes(Face::Body, &[28, 24], k, key_w - 24);
-                text.draw(c, Face::Body, px, tx, ty, pal().dust, &k);
+                // A key wider than its column goes on a second line, all of them in one size: one of them a step smaller
+                // stood out beside its neighbours (Retro's Large, where 24 is half a pixel step under 28).
+                let row_top = ty;
+                let key = text.wrap_prose_at_most(Face::Body, key_px, k, key_w - 24, 2);
+                for (n, line) in key.iter().enumerate() {
+                    text.draw_name(c, Face::Body, key_px, tx, ty + n as i32 * type_scale::line(28, 8), pal().dust, line);
+                }
                 // A developer, series or genre the player has other games of: an arrow after it, a pill when selected.
                 match d.links.iter().position(|(f, _)| *f == i) {
                     Some(l) => {
                         let colors = (pal().chalk, pal().dust, pal().select, pal().ink);
                         // As a plain value: one that doesn't fit goes on a second line (the arrow and the pill on the last).
+                        // The lines are translated as a whole; a piece ("Systems" of a developer's name) never is.
                         let room = tw - key_w - type_scale::wide(10, 28) - 26;
                         let lines = text.wrap_prose_at_most(Face::Body, 28, v, room, 2);
                         if let [first, last] = lines.as_slice() {
                             let step = type_scale::line(28, 8);
-                            text.draw(c, Face::Body, 28, tx + key_w, ty, pal().chalk, first);
+                            text.draw_name(c, Face::Body, 28, tx + key_w, ty, pal().chalk, first);
                             ty += step;
                             self.link_rects[l] = (tx + key_w - 14, ty - row * 3 / 4, tw - key_w + 14, row);
-                            crate::kit::link_value(c, text, (tx + key_w, ty, tw - key_w), last, self.link == Some(l), colors);
+                            text.literal(|text| crate::kit::link_value(c, text, (tx + key_w, ty, tw - key_w), last, self.link == Some(l), colors));
                         } else {
                             self.link_rects[l] = (tx + key_w - 14, ty - row * 3 / 4, tw - key_w + 14, row);
                             crate::kit::link_value(c, text, (tx + key_w, ty, tw - key_w), v, self.link == Some(l), colors);
@@ -369,12 +379,12 @@ impl InfoView {
                         // rather than ending in "…" (new-user test 2026-10-30); only the second may be cut.
                         let lines = text.wrap_prose_at_most(Face::Body, 28, v, tw - key_w, 2);
                         for (n, line) in lines.iter().enumerate() {
-                            text.draw(c, Face::Body, 28, tx + key_w, ty + n as i32 * type_scale::line(28, 8), pal().chalk, line);
+                            text.draw_name(c, Face::Body, 28, tx + key_w, ty + n as i32 * type_scale::line(28, 8), pal().chalk, line);
                         }
                         ty += (lines.len().max(1) as i32 - 1) * type_scale::line(28, 8);
                     }
                 }
-                ty += row;
+                ty = ty.max(row_top + (key.len().max(1) as i32 - 1) * type_scale::line(28, 8)) + row;
             }
         }
         ty
@@ -387,22 +397,116 @@ fn keys_w<'a>(text: &mut Text, keys: impl Iterator<Item = &'a str>, max: i32) ->
     keys.map(|k| text.width(Face::Body, 28, k)).max().unwrap_or(0).saturating_add(24).min(max)
 }
 
-/// How wide the player's lines are with nothing cut short.
-fn your_w(text: &mut Text, rows: &[(&'static str, Val)]) -> i32 {
-    let key_w = keys_w(text, rows.iter().map(|(k, _)| *k), i32::MAX);
+/// How much of a column `w` wide the facts need so that no word of a value is cut.
+fn facts_need(text: &mut Text, facts: &[(&'static str, String)], w: i32) -> i32 {
+    let mut longest = 0;
+    for (_, v) in facts {
+        let v = text.translated(v).to_string();
+        // Chinese, Japanese and Korean lines break within what has no spaces.
+        for (_, word) in crate::text::line_units(&v).into_iter().filter(|(_, s)| s.chars().all(|c| (c as u32) < 0x1100)) {
+            longest = longest.max(text.width_plain(Face::Body, 28, word));
+        }
+    }
+    fact_keys(text, facts.iter().map(|(k, _)| *k), w / 2).1 + longest
+}
+
+/// The size all the facts' keys are painted in and how wide their column is (a gap of 24 with it), at most `max`: the
+/// largest size at which each of them is whole in at most two lines.
+fn fact_keys<'a>(text: &mut Text, keys: impl Iterator<Item = &'a str> + Clone, max: i32) -> (u32, i32) {
+    let widest = keys_w(text, keys.clone(), i32::MAX);
+    if widest <= max {
+        return (28, widest);
+    }
+    for px in [28, 24] {
+        let mut column = 0;
+        let whole = keys.clone().all(|k| {
+            let lines = text.wrap_prose(Face::Body, px, k, max - 24);
+            column = lines.iter().map(|l| text.width_plain(Face::Body, px, l)).max().unwrap_or(0).max(column);
+            // A word wider than the column is torn: more lines than the key has words' gaps.
+            lines.len() <= 2 && lines.join(" ") == *text.translated(k)
+        });
+        if whole && column <= max - 24 {
+            return (px, column + 24);
+        }
+    }
+    (24, max)
+}
+
+/// The rating's line for a game without one, and what it says where that is too long.
+const UNRATED: (&str, &str) = ("None. Press Y", "None · Y");
+
+/// The same for the save slots of a game without a save, over the picture of the empty slots.
+const UNSAVED: (&str, &str) = ("All empty", "Empty");
+
+/// Between a key and a value at the column's other edge, at least.
+const LEDGER_GAP: i32 = 24;
+
+/// How the player's lines stand in their column: one size for every key and value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct YourFit {
+    px: u32,
+    /// Where the values start; none: each ends at the column's right edge, where they need the room beside a short key.
+    values_at: Option<i32>,
+    /// The short words of [`UNRATED`] and [`UNSAVED`].
+    short: bool,
+}
+
+/// A value's words as `short` has them.
+fn quiet(s: &'static str, short: bool) -> &'static str {
+    [UNRATED, UNSAVED].into_iter().find(|(long, _)| short && s == *long).map_or(s, |(_, brief)| brief)
+}
+
+/// How wide a value is in `px`.
+fn val_w(text: &mut Text, v: &Val, px: u32, short: bool) -> i32 {
+    match v {
+        Val::Text(s) => text.width(Face::Body, px, s),
+        Val::Line(s) => text.width_plain(Face::Body, 28, s),
+        Val::Strip(..) => 0,
+        Val::Quiet(s) => text.width(Face::Body, px, quiet(s, short)),
+        Val::Status(s) => 32 + text.width(Face::Body, 28, s.label()),
+        Val::Stars(_) => type_scale::wide(13, 28) * 10,
+        // As wide as it comes out in a column of the room's width (never wider than that).
+        Val::Medium(s) => medium_layout(s, 430).1.w,
+    }
+}
+
+/// The largest size in which every key and value is whole in `w`: the values in a column of their own, or against the right
+/// edge. A note is the player's own text and may be cut; none of the others are while a size is left.
+fn your_fit(text: &mut Text, rows: &[(&'static str, Val)], w: i32) -> YourFit {
+    // Retro's 28 and 24 can share a pixel grid: 21 is then the next visibly smaller step.
+    let sizes: &[u32] = if crate::retro::on() { &[28, 24, 21] } else { &[28, 24] };
+    let keyed: Vec<&(&'static str, Val)> = rows.iter().filter(|(k, _)| !k.is_empty() && *k != "Note").collect();
+    for &px in sizes {
+        let key_w = rows.iter().map(|(k, _)| text.width(Face::Body, px, k)).max().unwrap_or(0) + 24;
+        for ledger in [false, true] {
+            for short in [false, true] {
+                let whole = keyed.iter().all(|(k, v)| {
+                    let before = if ledger { text.width(Face::Body, px, k) + LEDGER_GAP } else { key_w };
+                    before + val_w(text, v, px, short) <= w
+                });
+                if whole {
+                    return YourFit { px, values_at: (!ledger).then_some(key_w), short };
+                }
+            }
+        }
+    }
+    let px = *sizes.last().unwrap();
+    YourFit { px, values_at: Some(keys_w(text, rows.iter().map(|(k, _)| *k), w / 2)), short: true }
+}
+
+/// How wide the player's lines are, for a column `w` wide that may give them up to `more`.
+fn your_w(text: &mut Text, rows: &[(&'static str, Val)], w: i32, more: i32) -> i32 {
+    let fit = your_fit(text, rows, w + more);
     rows.iter()
         .map(|(k, v)| {
-            let at = if k.is_empty() { 0 } else { key_w };
-            at + match v {
-                Val::Text(s) => text.width(Face::Body, 28, s),
-                Val::Line(s) => text.width_plain(Face::Body, 28, s),
-                Val::Strip(..) => 0,
-                Val::Quiet(s) => text.width(Face::Body, 28, s),
-                Val::Status(s) => 32 + text.width(Face::Body, 28, s.label()),
-                Val::Stars(_) => type_scale::wide(13, 28) * 10,
-                // As wide as it comes out in a column of the room's width (never wider than that).
-                Val::Medium(s) => medium_layout(s, 430).1.w,
-            }
+            let at = match fit.values_at {
+                _ if k.is_empty() => 0,
+                Some(at) => at,
+                None => text.width(Face::Body, fit.px, k) + LEDGER_GAP,
+            };
+            let end = at + val_w(text, v, fit.px, fit.short);
+            // Where the player is and their note are cut in any column: no room of the facts' for them.
+            if matches!(v, Val::Line(_)) || *k == "Note" { end.min(w) } else { end }
         })
         .max()
         .unwrap_or(0)
@@ -411,20 +515,24 @@ fn your_w(text: &mut Text, rows: &[(&'static str, Val)]) -> i32 {
 /// The player's lines from baseline `y` in the column (x, w); returns the baseline after them.
 fn paint_your(c: &mut Canvas, text: &mut Text, rows: &[(&'static str, Val)], cover: Option<&Rc<Image>>, (x, w): (i32, i32), mut y: i32) -> i32 {
     let row = type_scale::row(44, 28);
-    let key_w = keys_w(text, rows.iter().map(|(k, _)| *k), w / 2);
-    // Retro's 28/24 can share a pixel grid: 21 is then the next visibly smaller step. Keep the value column intact.
-    let sizes: &[u32] = if crate::retro::on() { &[28, 24, 21] } else { &[28, 24] };
+    let fit = your_fit(text, rows, w);
     for (k, v) in rows {
         // A line without a key (a port's notes) runs under the value before it, across the column.
-        let (vx, vw) = if k.is_empty() { (x, w) } else { (x + key_w, w - key_w) };
-        if !k.is_empty() {
-            let (px, k) = text.fit_sizes(Face::Body, sizes, k, key_w - 20);
-            text.draw(c, Face::Body, px, x, y, pal().dust, &k);
-        }
+        let (vx, vw) = if k.is_empty() {
+            (x, w)
+        } else {
+            let key = text.fit(Face::Body, fit.px, k, fit.values_at.unwrap_or(w) - 20);
+            text.draw(c, Face::Body, fit.px, x, y, pal().dust, &key);
+            let at = fit.values_at.unwrap_or_else(|| {
+                let least = text.width(Face::Body, fit.px, k) + LEDGER_GAP;
+                (w - val_w(text, v, fit.px, fit.short)).max(least)
+            });
+            (x + at, w - at)
+        };
         match v {
             Val::Text(s) => {
-                let s = text.fit(Face::Body, 28, s, vw);
-                text.draw(c, Face::Body, 28, vx, y, pal().chalk, &s);
+                let s = text.fit(Face::Body, fit.px, s, vw);
+                text.draw(c, Face::Body, fit.px, vx, y, pal().chalk, &s);
             }
             Val::Line(s) => {
                 let s = crate::case_knows_read::fit(text, Face::Body, 28, s, vw);
@@ -436,9 +544,8 @@ fn paint_your(c: &mut Canvas, text: &mut Text, rows: &[(&'static str, Val)], cov
                 crate::case_knows_art::paint_strip(c, art.as_deref(), *meter, (vx, top, vw), k, (pal().chalk, pal().dust, pal().void));
             }
             Val::Quiet(s) => {
-                // Keep the rating's action whole even when Retro's next size shares the same pixel grid.
-                let source = if *s == "None. Press Y" && text.width(Face::Body, 24, s) > vw { "None · Y" } else { s };
-                let (px, s) = text.fit_sizes(Face::Body, sizes, source, vw);
+                // A line of its own (a port's note) may take a smaller size; one beside a key has the block's.
+                let (px, s) = if k.is_empty() { text.fit_sizes(Face::Body, &[28, 24, 21], s, vw) } else { (fit.px, text.fit(Face::Body, fit.px, quiet(s, fit.short), vw)) };
                 text.draw(c, Face::Body, px, vx, y, pal().dust, &s);
             }
             Val::Status(s) => {
@@ -483,7 +590,7 @@ fn paint_about(c: &mut Canvas, text: &mut Text, d: &CardData, (x, w): (i32, i32)
     match about {
         Some(about) => {
             for l in text.wrap_prose(Face::Body, 28, &about, w) {
-                text.draw(c, Face::Body, 28, x, y, pal().chalk, &l);
+                text.draw_name(c, Face::Body, 28, x, y, pal().chalk, &l);
                 y += type_scale::line(28, 12);
             }
         }
@@ -496,7 +603,7 @@ fn paint_about(c: &mut Canvas, text: &mut Text, d: &CardData, (x, w): (i32, i32)
     }
     if let Some(credit) = credit {
         for l in text.wrap_prose(Face::Body, 24, &credit, w) {
-            text.draw(c, Face::Body, 24, x, y, pal().dust, &l);
+            text.draw_name(c, Face::Body, 24, x, y, pal().dust, &l);
             y += type_scale::line(24, 8);
         }
     }
@@ -645,7 +752,7 @@ mod tests {
             let cover = (cw * 3 / 4).min(ch) as f32 / h as f32;
             assert!(cover >= least, "{w}x{h}: a 4:3 cover is {cover:.3} of the height");
             // A wider column cut "Community rating" short beside it, so only the gap gives way.
-            let facts = facts_x(w, side, cw, 0);
+            let facts = facts_x(w, side, cw, 0, cover_more(w, h, side));
             assert!(facts <= side + (w - 2 * side) * 2 / 5 + 48, "{w}x{h}: the facts start at {facts}");
             assert!(facts - side - cw >= 24, "{w}x{h}: the cover ends {} before the facts", facts - side - cw);
         }

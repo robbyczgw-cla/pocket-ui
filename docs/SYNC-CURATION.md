@@ -62,12 +62,17 @@ while the old device's folder stays and is read like any other.
 - **Keys, not paths.** A game is keyed by its system folder and file name (`library_sync::game_key`): `gb/Tetris
   (World) (Rev 1).gb`, also for a game in a subfolder (`psx/FF7 (Disc 1).chd`). Paths are per device; the key is the
   same on every Pocket. On applying, the key is found again on this device: the path it already uses for the game,
-  else a game of the game list with that key, else `/storage/roms/<key>`, else the other device's path. Two files with
+  else the whole path in the record if that game is here, else a game of the game list with that key, else
+  `/storage/roms/<key>`, else the other device's path. Two files with
   one key on one device (the same file name in two subfolders of a system) are left out of sync on that device rather
-  than mixed up.
+  than mixed up, and what another device set for that key is not written down there as this device's own.
 - **Fields.** Per game `favorite`, `status`, `note`, `rating`, `hidden` and one `sticker:<name>` per sticker on it.
   Stickers and smart shelves are keyed by their name in lower case (both are unique regardless of case); sticker ids
   are per device and never leave it. A sticker renamed is the old name removed and the new one made.
+- **Smart shelves that exclude something** (X on a value in the Lens) are in `smart-shelves.json` and in a field of their own,
+  `lenses`: `live`, each saved state under a random mark, and `gone`, the marks that were replaced or deleted. They merge by
+  union instead of by time (`curator::store`). pocket-ui 1.0 doesn't know the field, so it neither shows such a shelf without its
+  exclusions nor writes it back without them.
 - **Every value has a time and a device** (`t`: Unix milliseconds, `d`: the device folder). `null` is "removed" or
   "back to the default" (unstarred, note cleared, not rated, shown again, shelf deleted): a **tombstone** that beats an
   older value and loses to a newer one.
@@ -79,20 +84,27 @@ while the old device's folder stays and is read like any other.
 
 `library_sync::pass`, on the `library-sync` thread:
 
-1. Read this device's files as they are (`library.json`, `favorites.json`, `curator.json`) and turn them into fields.
+1. Read this device's files as they are (`library.json`, `favorites.json`, `curator.json`, `smart-shelves.json`) and turn them into fields.
 2. Read the own folder's `library.json`, the state written after the last pass. **Every field whose value differs is a
    change made here since**: it gets the value, the time its file was last written (its mtime, never later than now)
    and this device's folder. That is how edits are found without touching every place in pocket-ui that edits: the
-   card, the web companion, Curator, Hide and Delete on the card all keep writing the files they always wrote.
+   card, the web companion, Curator, Hide and Delete on the card all keep writing the files they always wrote. A file that
+   is missing or was damaged removes nothing ([When something is wrong](#when-something-is-wrong)).
 3. Read every other device's `library.json` and take, **field by field, the newest value** (last writer wins; on the
    same millisecond the larger device folder, then the larger value, so every device picks the same).
 4. What differs from this device's files are the **changes** to apply here.
 
 The UI thread then applies the changes (`library_sync::apply`) like any other edit and saves the files once. A change
 whose value on this device changed since the pass read it (the player edited meanwhile) is **skipped**: the next pass
-finds that edit as a change of this device, newer, and sends it on. Only once the UI has applied the result does the
-thread write the own folder (`library_sync::store`). A pass that was never applied (pocket-ui stopped in between) has
-written nothing and is simply done again.
+finds that edit as a change of this device, newer, and sends it on. A file the card refuses takes its changes back with
+it, so pocket-ui never shows as there what is not saved. Only once the UI is done with the result does the thread write
+the own folder (`library_sync::store`). A pass that was never applied (pocket-ui stopped in between) has written nothing
+and is simply done again.
+
+**The own folder says only what the files on the card hold.** Whatever it says and a file lacks is a removal to the next
+pass, on every device. So `store` does not believe that a change was saved: it reads the three files again, and a field
+they do not hold as merged is written as this device had it before the merge. The next pass finds the change again, five
+minutes later at the latest.
 
 A file that is unchanged is not written again, so Syncthing has nothing to send while nothing changes.
 
@@ -147,7 +159,36 @@ list is read again on a thread when a game was hidden or shown).
 - **A newer pocket-ui's values**: a field this version doesn't know (or a value it can't hold, such as a new status) is
   never applied, never overwritten and carried on in this device's file, so a third device of the newer version
   still gets it.
-- **The own file damaged**: read from its last good copy (`.bak`, `fsutil::read_json_or_backup`), else as empty, in
+- **`library.json`, `favorites.json` or `curator.json` of this device missing or damaged.** What such a file lacks is no
+  removal. The pass makes no tombstone from it, and everything comes back from the own folder and the other devices.
+  From a last good copy (`.bak`, also when only the file itself is gone) only values newer than the own folder's count, by
+  that copy's time. A file counts as missing only when the card says there is none, not when it gives no answer.
+  If the player changes something before that, the app saves lists that began empty or older (`src/list_guard.rs`): a
+  file and a copy that can't be read are set aside first as `<name>.damaged` (then `<name>.damaged-2`, never over an earlier
+  one), and `<name>.partial` notes that the new file's gaps are still no removals, also after a restart. It also holds the
+  last good copy the list began from with its time, so a value that is still as it was there keeps its age and never
+  passes for an edit of today. The note goes once `store` has read the file from the card and found everything in it, not
+  before: a write the card refused leaves it there. Games that share a key count too: what is missing belongs to the one
+  whose whole path (`info.path`) the record names, comes back to that one only, and as long as it is missing the note stays.
+  A game the card gives no answer about is not gone: its record stays as it is, and the pass is done again later.
+  The `.bak` has to hold the same list as well. `store` writes it again if it doesn't, and while the card refuses that,
+  the note stays: an older list in the `.bak` has the time of its last save and would pass for new after another accident.
+  The same can happen to a list that was fine: before `apply` saves other devices' values in one, it notes the values they
+  replace (`Guard::before_synced_save`), with the time of the `.bak` that has them. Such a note says nothing about gaps, a
+  removal stays one. Only if that very `.bak` is read later do the noted values count as older than any other, and `store`
+  takes the note away once the `.bak` is renewed. If the damaged file can't be set aside, or a folder is in its place, the
+  save is refused. So is a save while the note about a `.bak` that is behind can't be read or brought up to date: it could write
+  the very list the note calls old. The one save the values were noted for goes on, and if the card refuses it, that says nothing
+  for the next one: over a damaged or missing list with that `.bak` beside it only a sync saves. It does so in the running app,
+  also when that `.bak` lacks what it brings back (nothing is replaced then), and when nothing differs at all
+  (`list_guard::waits_for_sync`): until then every change the player makes in that list (a switch of Settings › Curator too) is refused and taken back in
+  memory, so none of it reaches the card with a later save. When the card gives no answer
+  about the note or about how old a list is, that list sits out the pass, its note stays, and the pass is done again later even
+  if nothing else is open.
+  A reset of the settings writes `curator.json` anew without the smart shelves and leaves the same note: they come back. A
+  reset that fails takes the note away only once the old `curator.json` is back.
+  The price: something the player removes between the accident and that pass comes back once.
+- **The own folder's file damaged**: read from its last good copy (`.bak`, `fsutil::read_json_or_backup`), else as empty, in
   which case this device's current values are taken as its edits at the time their files were written.
 - **No Syncthing device ID yet** (Syncthing never started): no pass, tried again later.
 - **Switched off**: nothing in the folder is read or written, and the other devices' sessions leave the pages. What

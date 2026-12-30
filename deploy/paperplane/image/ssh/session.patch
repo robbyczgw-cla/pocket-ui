@@ -1,0 +1,194 @@
+# Dropbear 2025.89 (MIT) for the PaperPlaneOS image: it listens and lets somebody in only while SSH is open on the
+# device. The checks are in session.c, which build.sh puts beside it as src/ssh-gate.c.
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -51,7 +51,7 @@
+ _SVROBJS=svr-kex.o svr-auth.o sshpty.o \
+ 		svr-authpasswd.o svr-authpubkey.o svr-authpubkeyoptions.o svr-session.o svr-service.o \
+ 		svr-chansession.o svr-runopts.o svr-agentfwd.o svr-main.o svr-x11fwd.o\
+-		svr-tcpfwd.o svr-authpam.o
++		svr-tcpfwd.o svr-authpam.o ssh-gate.o
+ SVROBJS = $(patsubst %,$(OBJ_DIR)/%,$(_SVROBJS))
+ 
+ _CLIOBJS=cli-main.o cli-auth.o cli-authpasswd.o cli-kex.o \
+--- a/src/common-session.c
++++ b/src/common-session.c
+@@ -547,6 +547,11 @@
+ 	time_t now;
+ 	now = monotonic_now();
+ 
++	/* PaperPlaneOS: also for a client that has not said anything yet */
++	if (IS_DROPBEAR_SERVER) {
++		svr_end_when_closed();
++	}
++
+ 	if (IS_DROPBEAR_SERVER && ses.connect_time != 0
+ 		&& elapsed(now, ses.connect_time) >= AUTH_TIMEOUT) {
+ 			dropbear_close("Timeout before auth");
+@@ -632,6 +637,11 @@
+ 	update_timeout(opts.idle_timeout_secs, now, ses.last_packet_time_idle,
+ 		&timeout);
+ 
++	/* PaperPlaneOS: checktimeouts looks once a second whether SSH is still open */
++	if (IS_DROPBEAR_SERVER) {
++		timeout = MIN(timeout, 1);
++	}
++
+ 	/* clamp negative timeouts to zero - event has already triggered */
+ 	return MAX(timeout, 0);
+ }
+--- a/src/session.h
++++ b/src/session.h
+@@ -348,6 +348,13 @@
+ 	pid_t proxy_cmd_pid;
+ };
+ 
++/* PaperPlaneOS: SSH only while it is open on the device (ssh-gate.c). */
++const char *gate_enter(void);
++int gate_listening(void);
++int gate_open(void);
++int gate_password(const char *given, unsigned int len);
++void svr_end_when_closed(void);
++
+ /* Global structs storing the state */
+ extern struct sshsession ses;
+ 
+--- a/src/svr-auth.c
++++ b/src/svr-auth.c
+@@ -41,9 +41,6 @@
+ /* initialise the first time for a session, resetting all parameters */
+ void svr_authinitialise() {
+ 	memset(&ses.authstate, 0, sizeof(ses.authstate));
+-#if DROPBEAR_SVR_PUBKEY_AUTH
+-	ses.authstate.authtypes |= AUTH_TYPE_PUBKEY;
+-#endif
+ #if DROPBEAR_SVR_PASSWORD_AUTH || DROPBEAR_SVR_PAM_AUTH
+ 	if (!svr_opts.noauthpass) {
+ 		ses.authstate.authtypes |= AUTH_TYPE_PASSWORD;
+@@ -170,15 +167,7 @@
+ 	}
+ #endif
+ 
+-#if DROPBEAR_SVR_PUBKEY_AUTH
+-	/* user wants to try pubkey auth */
+-	if (methodlen == AUTH_METHOD_PUBKEY_LEN &&
+-			strncmp(methodname, AUTH_METHOD_PUBKEY,
+-				AUTH_METHOD_PUBKEY_LEN) == 0) {
+-		svr_auth_pubkey(valid_user);
+-		goto out;
+-	}
+-#endif
++	/* PaperPlaneOS: no keys. ppssh copies them from the card, and a card is no proof of who asks. */
+ 
+ 	/* nothing matched, we just fail with a delay */
+ 	send_msg_userauth_failure(0, 1);
+--- a/src/svr-authpasswd.c
++++ b/src/svr-authpasswd.c
+@@ -66,9 +66,9 @@
+ 
+ 	password = buf_getstring(ses.payload, &passwordlen);
+ 	if (valid_user && passwordlen <= DROPBEAR_MAX_PASSWORD_LEN) {
+-		/* the first bytes of passwdcrypt are the salt */
+-		passwdcrypt = ses.authstate.pw_passwd;
+-		testcrypt = crypt(password, passwdcrypt);
++		/* PaperPlaneOS: only root, and only with the password of this opening. The account's own is never looked at. */
++		passwdcrypt = "open";
++		testcrypt = ses.authstate.pw_uid == 0 && gate_password(password, passwordlen) ? "open" : "closed";
+ 	}
+ 	m_burn(password, passwordlen);
+ 	m_free(password);
+--- a/src/svr-chansession.c
++++ b/src/svr-chansession.c
+@@ -84,6 +84,33 @@
+ 	return chansess->pid == 0 || chansess->exit.exitpid != -1;
+ }
+ 
++/* PaperPlaneOS: when SSH is switched off, or the frontend that opened it is gone, the connection ends with what runs in
++ * it. Commands without a terminal are in this process's group, those with one lead a group of their own. */
++void svr_end_when_closed(void) {
++	static time_t looked;
++	const time_t now = monotonic_now();
++	unsigned int i;
++	int sig;
++
++	if (now == looked) {
++		return;
++	}
++	looked = now;
++	if (gate_open()) {
++		return;
++	}
++	signal(SIGTERM, SIG_IGN);
++	for (sig = SIGTERM; ; sig = SIGKILL) {
++		for (i = 0; i < svr_ses.childpidsize; i++) {
++			if (svr_ses.childpids[i].pid > 0) {
++				kill(-svr_ses.childpids[i].pid, sig);
++			}
++		}
++		kill(0, sig);
++		usleep(50000);
++	}
++}
++
+ /* Handler for childs exiting, store the state for return to the client */
+ 
+ /* There's a particular race we have to watch out for: if the forked child
+--- a/src/svr-main.c
++++ b/src/svr-main.c
+@@ -154,6 +154,18 @@
+ 	}
+ 	memset(preauth_addrs, 0x0, sizeof(preauth_addrs));
+ 
++	/* PaperPlaneOS: the one known port, no login without a password, and the opening checked under the lock */
++	if (svr_opts.portcount != 1 || strcmp(svr_opts.ports[0], "22") != 0 || svr_opts.addresses[0][0] != '\0'
++			|| svr_opts.allowblankpass) {
++		dropbear_exit("Only port 22 with a password");
++	}
++	{
++		const char *closed = gate_enter();
++		if (closed) {
++			dropbear_exit("%s", closed);
++		}
++	}
++
+ 	/* Set up the listening sockets */
+ 	listensockcount = listensockets(listensocks, MAX_LISTEN_ADDR, &maxsock);
+ 	if (listensockcount == 0)
+@@ -204,8 +216,14 @@
+ 		fclose(pidfile);
+ 	}
+ 
++	if (!gate_listening()) {
++		unlink(svr_opts.pidfile);
++		dropbear_exit("SSH was switched off");
++	}
++
+ 	/* incoming connection select loop */
+ 	for(;;) {
++		struct timeval second = { 1, 0 };
+ 
+ 		DROPBEAR_FD_ZERO(&fds);
+ 
+@@ -222,15 +240,20 @@
+ 			}
+ 		}
+ 
+-		val = select(maxsock+1, &fds, NULL, NULL, NULL);
++		val = select(maxsock+1, &fds, NULL, NULL, &second);
+ 
+ 		if (ses.exitflag) {
+ 			unlink(svr_opts.pidfile);
+ 			dropbear_close("Terminated by signal");
+ 		}
+ 
++		if (!gate_open()) {
++			unlink(svr_opts.pidfile);
++			dropbear_close("SSH was switched off");
++		}
++
+ 		if (val == 0) {
+-			/* timeout reached - shouldn't happen. eh */
++			/* a second without a connection */
+ 			continue;
+ 		}
+ 

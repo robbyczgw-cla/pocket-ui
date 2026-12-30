@@ -210,7 +210,7 @@ impl Profile {
         match self {
             Profile::Simple => "Clean shelf, ready out of the box.",
             Profile::JustPlay => "One big case at a time, zero clutter.",
-            Profile::Enthusiast => "Curator picks, play stats, Pixel Path and frames, all on.",
+            Profile::Enthusiast => "Curator picks, play stats, Pixel Path and frames.",
             Profile::Choose => "Pick each feature with a preview: on, off, or later.",
             Profile::Child => "One big, safe shelf with only the games you pick, PIN-locked.",
         }
@@ -1756,6 +1756,70 @@ pub static FEATURES: &[Feature] = &[
         todo: None,
         try_it: None,
     },
+    Feature {
+        id: "lens_110",
+        title: "Lens & smart shelves",
+        plain: "Lens & smart shelves",
+        line: "Press X on a value to leave its games out, or build a shelf in the Web companion.",
+        place: "Settings › Games › Curator",
+        guide: "curator.md#lens",
+        since: "1.1.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::lens,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "box_backs_110",
+        title: "More Living Box Backs",
+        plain: "More Living Box Backs",
+        line: "Wario Land 4, Sonic Advance and four more Game Boy Advance games show your progress.",
+        place: "Game details › SELECT",
+        guide: "library.md#where-you-are-in-the-game",
+        since: "1.1.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::spin_the_box,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "box_art_110",
+        title: "Bigger 4:3 box art",
+        plain: "Bigger 4:3 box art",
+        line: "On 4:3 screens, covers are bigger in Cabinet, Split and Easy, and in Shelf with Large text.",
+        place: "Settings › Look › Layout",
+        guide: "playing.md#looks",
+        since: "1.1.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::look_choice,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "romm_110",
+        title: "RomM pairing & save choices",
+        plain: "RomM pairing & save choices",
+        line: "Pair RomM 5.0 or newer in the Web companion, and choose which save to keep on a save conflict.",
+        place: "Settings › Games › RomM",
+        guide: "romm.md#pair-the-pocket",
+        since: "1.1.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::sync,
+        todo: None,
+        try_it: None,
+    },
 ];
 
 /// The Settings row a card stands or falls with, where the card's id is not the row's own key: hidden there, the card is
@@ -1766,8 +1830,16 @@ fn row_key(id: &'static str) -> &'static str {
         "custom_themes_100" => "web",
         "migrate_100" => "migrate",
         "dock_mode_100" => "dock_mode",
+        "lens_110" => "web",
+        "romm_110" => "romm",
         id => id,
     }
+}
+
+/// Whether a card is hidden where `hides` answers for a Settings row: with its own row (`row_key`), and RomM's pairing in the
+/// browser with the Web companion's too.
+fn card_hidden(id: &'static str, hides: impl Fn(&str) -> bool) -> bool {
+    hides(row_key(id)) || (id == "romm_110" && hides("web"))
 }
 
 /// The wired entries this device offers, as in Settings: no Stick lights without sticks, and services owned by
@@ -1785,7 +1857,7 @@ pub fn available() -> impl Iterator<Item = (usize, &'static Feature)> {
 /// [`available`] for device `d` (`device::hides_on`).
 #[cfg(feature = "brick")]
 pub fn available_with(d: &crate::device::Device, standalone: bool, pictures_out: bool) -> impl Iterator<Item = (usize, &'static Feature)> + '_ {
-    FEATURES.iter().enumerate().filter(move |(_, f)| f.todo.is_none() && !crate::device::hides_on(d, row_key(f.id), standalone, pictures_out))
+    FEATURES.iter().enumerate().filter(move |(_, f)| f.todo.is_none() && !card_hidden(f.id, |key| crate::device::hides_on(d, key, standalone, pictures_out)))
 }
 
 pub fn available_on(sticks: bool, nextui_owned: bool) -> impl Iterator<Item = (usize, &'static Feature)> {
@@ -1794,7 +1866,7 @@ pub fn available_on(sticks: bool, nextui_owned: bool) -> impl Iterator<Item = (u
 
 /// [`available_on`] with Android's profile given.
 pub fn available_in(sticks: bool, nextui_owned: bool, android: bool) -> impl Iterator<Item = (usize, &'static Feature)> {
-    FEATURES.iter().enumerate().filter(move |(_, f)| f.todo.is_none() && !crate::device::hides_in(row_key(f.id), sticks, nextui_owned, android))
+    FEATURES.iter().enumerate().filter(move |(_, f)| f.todo.is_none() && !card_hidden(f.id, |key| crate::device::hides_in(key, sticks, nextui_owned, android)))
 }
 
 pub fn by_id(id: &str) -> Option<usize> {
@@ -2236,6 +2308,13 @@ impl Cards {
             (None, Some(false)) => 1,
             _ => 0,
         };
+    }
+
+    /// `correct` on the switches here: the card refused a change these cards made, after they went on to the next one. That one
+    /// opened on the refused change, so it opens again on what is set: A on it changes nothing.
+    pub fn correct(&mut self, correct: impl FnOnce(&mut Switches)) {
+        correct(&mut self.switches);
+        self.show(self.at);
     }
 
     /// The Real box pictures card after an update (owner 27.11.2026): instead of On, Off and Later, the four kinds of
@@ -2861,83 +2940,25 @@ fn half(px: &[u32], w: usize, h: usize) -> Image {
 /// Width of the preview beside the profiles on a large screen.
 const PROFILE_PREVIEW_W: i32 = 320;
 
-/// "How do you like to play?": the three profiles as rows, the selected one paper, and under them what it turns on
-/// and off (from the registry, so it can't say anything the switches don't do).
-/// `later`: opened from Settings → Help & tools, where choosing a way sets its switches over what is there now.
-pub fn paint_profiles(c: &mut Canvas, text: &mut Text, sel: usize, profiles: &[Profile], later: bool, previews: &[Image]) -> Hits {
-    c.clear(pal().void);
-    let mut hits = Hits { sel, ..Default::default() };
-    // A short screen (768 lines) takes the heading and the five rows closer, so the last row clears the hint bar (the pill
-    // is as tall as on 1080 lines: its top is at 648); the Smart Pro's 720 lines (pill top 600) closer again.
-    let short = crate::kit::short_screen(c.h);
-    let (head, sub, first, pitch, row_h) = if short && c.h < 768 {
-        (88, 130, 150, 86, 80)
-    } else if short {
-        (96, 142, 162, 94, 86)
-    } else {
-        (140, 192, 230, 124, 112)
-    };
-    // Larger text grows the name and the line under it: on a short screen's rows the row grows with them, as the cozy
-    // page's rows do (`cozy_level::paint`), so the name stays in its row (Large stood out of the Brick's 86-px rows). The 112-px rows of 960 lines and more hold it as they are (five grown rows reached the hint bar there).
-    // Half of each one's growth is enough for the name (its line has its own room under the name); the whole of it took
-    // 44 lines from what the selected way turns on and off under the rows.
-    let extra = if short { crate::type_scale::grow(46) / 2 + crate::type_scale::grow(24) / 2 } else { 0 };
-    let (pitch, row_h) = (pitch + extra, row_h + extra);
-    let full = c.w - 2 * MARGIN;
-    // A little smaller where they would not fit: Retro's wider letters ran both off a 1024-wide screen (the Brick).
-    let (px, title) = text.fit_sizes(Face::Title, &[67, 60, 54], "How do you like to play?", full);
-    text.draw(c, Face::Title, px, MARGIN, head, pal().chalk, &title);
-    let (px, line) = text.fit_sizes(Face::Body, &[28, 25, 22], "Pick a starting vibe. You can toggle every option in Settings.", full);
-    text.draw(c, Face::Body, px, MARGIN, sub, pal().dust, &line);
-    // A small live preview beside the rows (the look step's pictures: Easy's case for its row, the shelf for
-    // The shelf and Enthusiast): shown on screens at least 1000x1000 and on native short screens (TrimUI Brick
-    // 1024x768 and Smart Pro 1280x720). On small panels drawn at 960 lines (640x480), rows fill the full width
-    // so descriptions stay uncut.
-    let pw = if c.w < 1100 { 256 } else { PROFILE_PREVIEW_W };
-    let ph = pw * c.h / c.w.max(1);
-    let default_idx = crate::settings::Theme::ALL.iter().position(|t| *t == crate::settings::Theme::default()).unwrap_or(0);
-    let easy_idx = crate::settings::Theme::ALL.iter().position(|t| *t == crate::settings::Theme::Big).unwrap_or(2);
-    let preview = c.w >= 1000 && (c.h >= 1000 || short) && previews.len() > default_idx.max(easy_idx);
-    let (px, py) = (c.w - MARGIN - pw - 8, first + 8);
-    let width = if preview { full - (pw + 16) - 24 } else { full };
-    if preview {
-        crate::retro::pill(c, px - 8, py - 8, pw + 16, ph + 16, 12, pal().keycap);
-        match profiles[sel.min(profiles.len() - 1)] {
-            Profile::JustPlay => c.blit_scaled(&previews[easy_idx], px, py, pw, ph),
-            Profile::Simple | Profile::Enthusiast => c.blit_scaled(&previews[default_idx], px, py, pw, ph),
-            // Nothing to show for these two: the choice's own name, not an empty frame.
-            other => {
-                c.rect(px, py, pw, ph, pal().spine);
-                // In the preview's frame, as small as the pictures: not a wide page's larger type (`type_scale::wide_page`).
-                let _frame = crate::type_scale::drawing();
-                let name = text.fit(Face::Title, 37, other.name(), pw - 24);
-                text.draw(c, Face::Title, 37, px + 12, py + ph / 2, pal().dust, &name);
-            }
-        }
-    }
-    for (i, p) in profiles.iter().enumerate() {
-        let y = first + i as i32 * pitch;
-        let selected = i == sel;
-        c.rect(MARGIN, y, width, row_h, if selected { pal().label } else { pal().spine });
-        if selected {
-            crate::game_card::lift_shadow(c, MARGIN, y + row_h, width, pal().t);
-            crate::nav_probe::focus(c, (MARGIN, y, width, row_h));
-        }
-        let (fg, dim) = if selected { (pal().ink, pal().label_dust) } else { (pal().chalk, pal().dust) };
-        // Nearly all of what the row grew goes over the name: half was a line short on the Smart Pro's 80-line rows.
-        text.draw(c, Face::Title, 46, MARGIN + 28, y + (row_h - extra) * 50 / 112 + extra * 7 / 8, fg, p.name());
-        let blurb = text.fit(Face::Body, 24, p.blurb(), width - 56);
-        // Lower by what Large text adds to it: on a short screen's rows (92 px) the grown line touched the name above
-        // (Retro, Spanish, 1024x768, 2026-11-07).
-        // Stacked Vietnamese marks (and hangul, hanzi) stand taller: down by the difference, clear of the name; the row
-        // has the room below (`Text::cjk_rise`, 0 for Latin text).
-        let rise = text.cjk_rise(Face::Body, 24, &blurb);
-        text.draw(c, Face::Body, 24, MARGIN + 28, y + row_h * 90 / 112 + crate::type_scale::grow(24) + rise, dim, &blurb);
-        hits.choices.push((Area::new(MARGIN, y, width, row_h), i));
-    }
-    let mut y = first + profiles.len() as i32 * pitch + if short { 22 } else { 30 };
-    let p = profiles[sel.min(profiles.len() - 1)];
-    let lines: Vec<(String, u32)> = match p {
+/// Where [`paint_profiles`] puts things: the baselines of the heading and its line, the rows, and in a row its name and line.
+struct PlayLayout {
+    head: i32,
+    sub: i32,
+    first: i32,
+    pitch: i32,
+    row_h: i32,
+    name_y: i32,
+    line_y: i32,
+    /// The one size of every row's line.
+    line_px: u32,
+    /// The size of what the selected way sets, under the rows, and how far its first baseline is under the last row's pitch.
+    words_px: u32,
+    gap: i32,
+}
+
+/// What the selected way brings or sets back, a sentence each, with its colour; at most `most` things turned on, then "and more".
+fn play_words(p: Profile, later: bool, most: usize) -> Vec<(String, u32)> {
+    match p {
         Profile::Child => vec![
             ("Next: set a PIN, pick games, choose Blue or Pink, plus optional limits.".to_string(), pal().chalk),
             ("Your own settings and saves stay untouched until you exit Kids Mode.".to_string(), pal().dust),
@@ -2950,7 +2971,11 @@ pub fn paint_profiles(c: &mut Canvas, text: &mut Text, sel: usize, profiles: &[P
             ("Press START to skip the rest; what you haven't picked stays as it is.".to_string(), pal().dust),
         ],
         _ => {
-            let (on, off) = profile_summary(p);
+            let (mut on, off) = profile_summary(p);
+            if on.len() > most {
+                on.truncate(most);
+                on.push("and more");
+            }
             let mut v = vec![(format!("On: {}.", on.join(", ")), pal().chalk)];
             // Not the same as skipping once the first start is over: it sets the switches back (On start and Screen frames
             // among them, which the Off line only counts as "and more").
@@ -2968,24 +2993,238 @@ pub fn paint_profiles(c: &mut Canvas, text: &mut Text, sel: usize, profiles: &[P
             }
             v
         }
+    }
+}
+
+/// From one line of [`play_words`] to the next, and what stands between two of its sentences: nothing on a short screen,
+/// whose colours tell them apart.
+fn play_step(px: u32) -> i32 {
+    crate::type_scale::line(px, 10)
+}
+
+fn play_between(short: bool) -> i32 {
+    if short { 0 } else { 10 }
+}
+
+/// The most things [`play_words`] can name as turned on (up to `usize::MAX`: all of them) with every sentence whole in `px`
+/// from baseline `y` down to the hint bar, or how many sentences are whole if not even three of them leave room for the rest.
+fn play_room(text: &mut Text, p: Profile, later: bool, (px, full): (u32, i32), y: i32, h: i32) -> Result<usize, usize> {
+    let short = crate::kit::short_screen(h);
+    let last = play_words_end(h, px);
+    let mut whole = 0;
+    for most in std::iter::once(usize::MAX).chain((3..profile_summary(p).0.len()).rev()) {
+        let words = play_words(p, later, most);
+        let mut y = y;
+        whole = words
+            .iter()
+            .take_while(|(line, _)| {
+                let end = y + (text.wrap_prose(Face::Body, px, line, full).len() as i32 - 1) * play_step(px);
+                y = end + play_step(px) + play_between(short);
+                end <= last
+            })
+            .count();
+        if whole == words.len() {
+            return Ok(most);
+        }
+    }
+    Err(whole)
+}
+
+/// The lowest baseline of [`play_words`] over the hint bar.
+fn play_words_end(h: i32, px: u32) -> i32 {
+    crate::kit::hint_bar_top(h) - 10 - crate::type_scale::px(px) as i32 / 4
+}
+
+/// [`play_layout`]'s sentences: all whole, and all whole with a shorter list.
+const ALL: usize = usize::MAX;
+const LISTED: usize = usize::MAX - 1;
+
+/// The page's places for these rows, `full` the page's width and `width` a row's. The same whichever row is selected.
+fn play_layout(text: &mut Text, (full, width): (i32, i32), h: i32, profiles: &[Profile], later: bool) -> PlayLayout {
+    let short = crate::kit::short_screen(h);
+    let n = profiles.len().max(1) as i32;
+    let grow = crate::type_scale::grow;
+    // The largest of `sizes` in which every row's line is whole.
+    let line_size = |text: &mut Text, sizes: &[u32]| {
+        sizes.iter().copied().find(|&px| profiles.iter().all(|p| text.width(Face::Body, px, p.blurb()) <= width - 56)).unwrap_or(*sizes.last().unwrap())
     };
-    // As many lines as stay clear of the hints, the last cut with "…" (larger text on the Mini V1's 960 lines,
-    // docs/DEVICES.md; on 1080 lines everything fits). Below the preview box, lines use the full page width.
-    let summary_w = if preview && y < py + ph + 16 { width } else { full };
-    let (step, last) = (crate::type_scale::line(24, 10), crate::kit::hint_bar_top(c.h) - 16 - crate::type_scale::grow(24));
-    for (line, colour) in lines {
-        // Five rows on 960 lines leave no room: the rows say enough.
-        if y > last {
+    // How well the sentences under the rows fit from baseline `y` on, for every way: all of them, all with a shorter list of
+    // what is turned on, or the first few.
+    let sentences = |text: &mut Text, px: u32, y: i32| {
+        let one = |text: &mut Text, p: Profile| match play_room(text, p, later, (px, full), y, h) {
+            Ok(usize::MAX) => ALL,
+            Ok(_) => LISTED,
+            Err(n) => n,
+        };
+        profiles.iter().map(|p| one(text, *p)).min().unwrap_or(0)
+    };
+    if short {
+        let (head, sub, first, pitch, row_h) = if h < 768 { (88, 130, 150, 86, 80) } else { (96, 142, 162, 94, 86) };
+        // Larger text grows the name and the line under it: the row grows with them, as the cozy page's rows do
+        // (`cozy_level::paint`), so the name stays in its row (Large stood out of the Brick's 86-px rows). Half of each
+        // one's growth is enough (the line has its own room under the name); the whole of it took 44 lines from what the
+        // selected way turns on and off under the rows.
+        let extra = grow(46) / 2 + grow(24) / 2;
+        let (pitch, row_h) = (pitch + extra, row_h + extra);
+        let line_px = line_size(text, &[24, 22, 20]);
+        // The words' first line clears the last row, in hanzi and hangul too, which reach higher than Latin letters.
+        let gap = |text: &mut Text, px: u32| {
+            let top = profiles.iter().map(|p| { let line = text.translated(p.blurb()).to_string(); text.ink_top(Face::Body, px, &line) }).max().unwrap_or(0);
+            22.max(top + 6 - (pitch - row_h))
+        };
+        let said = |text: &mut Text, px: u32| { let y = first + n * pitch + gap(text, px); sentences(text, px, y) };
+        // A shorter list in 24 before the whole of it in letters too small to read.
+        let words_px = [24, 22, 20].into_iter().find(|&px| said(text, px) >= LISTED);
+        let words_px = words_px.unwrap_or_else(|| [24, 22, 20].into_iter().max_by_key(|&px| (said(text, px), px)).unwrap());
+        let gap = gap(text, words_px);
+        // Nearly all of what the row grew goes over the name: half was a line short on the Smart Pro's 80-line rows. The
+        // line under it is lower by what Large text adds to it: the grown line touched the name (Retro, Spanish, 1024x768).
+        return PlayLayout { head, sub, first, pitch, row_h, name_y: (row_h - extra) * 50 / 112 + extra * 7 / 8, line_y: row_h * 90 / 112 + grow(24), line_px, words_px, gap };
+    }
+    // A row is as tall as the name and the line under it are, in the type they are painted in, with the same room over and
+    // under them: fixed rows of 112 left the grown name at the row's top edge (1920x1080 in Barlow's Large).
+    let cap = |px: u32| crate::type_scale::px(px) as i32 * 72 / 100;
+    let foot = |px: u32| crate::type_scale::px(px) as i32 / 4;
+    let layout = |line_px: u32, words_px: u32, close: bool, pad: Option<i32>| {
+        let (head, sub, first) = if close { (112, 160, 192) } else { (140, 192, 230) };
+        let (room, apart) = if close { (10, 8) } else { (17, 12) };
+        let pad = pad.unwrap_or(room);
+        let words = cap(46) + foot(46) + 12 + cap(line_px);
+        let row_h = pad + words + foot(line_px) + pad;
+        PlayLayout { head, sub, first, pitch: row_h + apart, row_h, name_y: pad + cap(46), line_y: pad + words, line_px, words_px, gap: cap(words_px) + if close { 6 } else { 13 } }
+    };
+    // Large text is a size larger here than Normal's growth alone: Retro paints 24 on the pixel step under 28's, so only the
+    // hint bar looked larger than in Normal. Where the page has no room for that, the rows stand closer, then the words
+    // under them are smaller, then the rows' lines.
+    let sizes: &[(u32, u32)] = if crate::type_scale::is_large_scaled() { &[(28, 28), (28, 24), (24, 24), (24, 22), (24, 20)] } else { &[(24, 24), (24, 22), (24, 20)] };
+    let bottom = crate::kit::hint_bar_top(h) - 8;
+    let mut best: Option<(usize, PlayLayout)> = None;
+    for &(line_px, words_px) in sizes {
+        // A shorter list in 24 before the whole of it in letters too small to read.
+        if words_px < 24 && best.as_ref().is_some_and(|(said, _)| *said == LISTED) {
             break;
         }
-        let room = ((last - y) / step + 1).max(0) as usize;
-        for l in text.wrap_prose_at_most(Face::Body, 24, &line, summary_w, room) {
-            text.draw(c, Face::Body, 24, MARGIN, y, colour, &l);
-            y += step;
+        let line_px = line_size(text, &[line_px, 24, 22, 20]);
+        for close in [false, true] {
+            let l = layout(line_px, words_px, close, None);
+            if l.first + n * l.pitch - (l.pitch - l.row_h) > bottom {
+                continue;
+            }
+            let said = sentences(text, words_px, l.first + n * l.pitch + l.gap);
+            if said == ALL {
+                return l;
+            }
+            if best.as_ref().is_none_or(|(most, _)| said > *most) {
+                best = Some((said, l));
+            }
         }
-        // A short screen's rows grow with Large text: the Off line keeps its second line there without the gap (it was cut
-        // with "…" under the grown rows); the two read apart by their colours.
-        y += if short { 0 } else { 10 };
+    }
+    best.map(|(_, l)| l).unwrap_or_else(|| {
+        // No room for the rows as they should be: what is left over and under their words, evenly.
+        let l = layout(24, 20, true, Some(0));
+        layout(24, 20, true, Some((((bottom - l.first) / n - l.pitch) / 2).max(0)))
+    })
+}
+
+/// "How do you like to play?": the three profiles as rows, the selected one paper, and under them what it turns on
+/// and off (from the registry, so it can't say anything the switches don't do).
+/// `later`: opened from Settings → Help & tools, where choosing a way sets its switches over what is there now.
+pub fn paint_profiles(c: &mut Canvas, text: &mut Text, sel: usize, profiles: &[Profile], later: bool, previews: &[Image]) -> Hits {
+    c.clear(pal().void);
+    let mut hits = Hits { sel, ..Default::default() };
+    // A short screen (768 lines) takes the heading and the five rows closer, so the last row clears the hint bar (the pill
+    // is as tall as on 1080 lines: its top is at 648); the Smart Pro's 720 lines (pill top 600) closer again.
+    let short = crate::kit::short_screen(c.h);
+    let full = c.w - 2 * MARGIN;
+    // A small live preview beside the rows (the look step's pictures: Easy's case for its row, the shelf for
+    // The shelf and Enthusiast): shown on screens at least 1000x1000 and on native short screens (TrimUI Brick
+    // 1024x768 and Smart Pro 1280x720). On small panels drawn at 960 lines (640x480), rows fill the full width
+    // so descriptions stay uncut.
+    let pw = if c.w < 1100 { 256 } else { PROFILE_PREVIEW_W };
+    let ph = pw * c.h / c.w.max(1);
+    let default_idx = crate::settings::Theme::ALL.iter().position(|t| *t == crate::settings::Theme::default()).unwrap_or(0);
+    let easy_idx = crate::settings::Theme::ALL.iter().position(|t| *t == crate::settings::Theme::Big).unwrap_or(2);
+    let mut preview = c.w >= 1000 && (c.h >= 1000 || short) && previews.len() > default_idx.max(easy_idx);
+    // Beside it the rows may be too narrow for their lines: the words come before the picture. Large text keeps its size;
+    // Normal may go down to 20, but not to letters a whole pixel step smaller (Departure Mono's).
+    if preview {
+        let room = full - (pw + 16) - 24 - 56;
+        let sizes: &[u32] = if crate::type_scale::is_large_scaled() { &[24] } else { &[24, 22, 20] };
+        let widest = |text: &mut Text, px: u32| profiles.iter().map(|p| text.width(Face::Body, px, p.blurb())).max().unwrap_or(0);
+        let normal = widest(text, 24);
+        preview = sizes.iter().map(|&px| widest(text, px)).find(|&w| w <= room).is_some_and(|w| w * 4 >= normal * 3);
+    }
+    let width = if preview { full - (pw + 16) - 24 } else { full };
+    let PlayLayout { head, sub, first, pitch, row_h, name_y, line_y, line_px, words_px, gap } = play_layout(text, (full, width), c.h, profiles, later);
+    // A little smaller where they would not fit: Retro's wider letters ran both off a 1024-wide screen (the Brick).
+    let (title_px, title) = text.fit_sizes(Face::Title, &[67, 60, 54, 48, 42, 36], "How do you like to play?", full);
+    text.draw(c, Face::Title, title_px, MARGIN, head, pal().chalk, &title);
+    let (px, line) = text.fit_sizes(Face::Body, &[28, 25, 22, 20], "Pick a starting point. You can change every option in Settings.", full);
+    // Hanzi are as tall as their line: with less than 8 between the two the line goes lower, at most halfway to the rows.
+    let lower = text.lower_under_name((Face::Title, title_px, &title), (Face::Body, px, &line), sub - head - 8).min((first - sub) / 2);
+    text.draw(c, Face::Body, px, MARGIN, sub + lower, pal().dust, &line);
+    let (px, py) = (c.w - MARGIN - pw - 8, first + 8);
+    if preview {
+        crate::retro::pill(c, px - 8, py - 8, pw + 16, ph + 16, 12, pal().keycap);
+        match profiles[sel.min(profiles.len() - 1)] {
+            Profile::JustPlay => c.blit_scaled(&previews[easy_idx], px, py, pw, ph),
+            Profile::Simple | Profile::Enthusiast => c.blit_scaled(&previews[default_idx], px, py, pw, ph),
+            // Nothing to show for these two: the choice's own name, not an empty frame.
+            other => {
+                c.rect(px, py, pw, ph, pal().spine);
+                // In the preview's frame, as small as the pictures: not a wide page's larger type (`type_scale::wide_page`).
+                let _frame = crate::type_scale::drawing();
+                // Whole, on two lines where one is too short for it ("Choose for yourself" in every letter but Barlow's).
+                let wrap = |text: &mut Text, size: u32| text.wrap_prose(Face::Title, size, other.name(), pw - 24);
+                let size = [37, 31, 26].into_iter().find(|&size| wrap(text, size).iter().all(|l| text.width(Face::Title, size, l) <= pw - 24)).unwrap_or(26);
+                let (lines, step) = (wrap(text, size), crate::type_scale::line(size, 6));
+                let mut y = py + ph / 2 - (lines.len() as i32 - 1) * step / 2;
+                for l in lines {
+                    text.draw(c, Face::Title, size, px + 12, y, pal().dust, &l);
+                    y += step;
+                }
+            }
+        }
+    }
+    // The rows' names, all in the largest size that stays under a row's top edge: hanzi, kana and hangul reach higher.
+    let name_top = |text: &mut Text, px: u32| {
+        profiles.iter().map(|p| { let name = text.translated(p.name()).to_string(); text.ink_top(Face::Title, px, &name) }).max().unwrap_or(0)
+    };
+    let name_px = [46, 42, 38, 34, 30].into_iter().find(|&px| name_top(text, px) <= name_y).unwrap_or(26);
+    for (i, p) in profiles.iter().enumerate() {
+        let y = first + i as i32 * pitch;
+        let selected = i == sel;
+        c.rect(MARGIN, y, width, row_h, if selected { pal().label } else { pal().spine });
+        if selected {
+            crate::game_card::lift_shadow(c, MARGIN, y + row_h, width, pal().t);
+            crate::nav_probe::focus(c, (MARGIN, y, width, row_h));
+        }
+        let (fg, dim) = if selected { (pal().ink, pal().label_dust) } else { (pal().chalk, pal().dust) };
+        text.draw(c, Face::Title, name_px, MARGIN + 28, y + name_y, fg, p.name());
+        let blurb = text.fit(Face::Body, line_px, p.blurb(), width - 56);
+        // Stacked Vietnamese marks (and hangul, hanzi) stand taller: down by the difference, clear of the name; the row
+        // has the room below (`Text::cjk_rise`, 0 for Latin text).
+        let rise = text.cjk_rise(Face::Body, line_px, &blurb);
+        text.draw(c, Face::Body, line_px, MARGIN + 28, y + line_y + rise, dim, &blurb);
+        hits.choices.push((Area::new(MARGIN, y, width, row_h), i));
+    }
+    let mut y = first + profiles.len() as i32 * pitch + gap;
+    // Below the preview box, lines use the full page width. A sentence that would run into the hints is left out whole,
+    // never broken off with "…": the rows say enough (five of them on 960 lines leave no room).
+    let summary_w = if preview && y < py + ph + 16 { width } else { full };
+    let last = play_words_end(c.h, words_px);
+    let way = profiles[sel.min(profiles.len() - 1)];
+    let most = play_room(text, way, later, (words_px, summary_w), y, c.h).unwrap_or(usize::MAX);
+    for (line, colour) in play_words(way, later, most) {
+        let lines = text.wrap_prose(Face::Body, words_px, &line, summary_w);
+        if y + (lines.len() as i32 - 1) * play_step(words_px) > last {
+            break;
+        }
+        for l in lines {
+            text.draw(c, Face::Body, words_px, MARGIN, y, colour, &l);
+            y += play_step(words_px);
+        }
+        y += play_between(short);
     }
     hits.buttons = crate::setup::hints(c, text, &[("Up/Down", "Choose"), ("A", "Take this"), ("B", "Back"), ("START", "Skip")]);
     hits
@@ -3460,6 +3699,51 @@ mod tests {
         assert_eq!(c.press(Button::East), Out::Done);
     }
 
+    /// A card that opened on a change the SD card then refused stands on what is set again, whatever it asks: a switch, several
+    /// values, the kinds of Real box pictures, the Tour's last card.
+    #[test]
+    fn a_card_opened_on_a_refused_change_stands_on_what_is_set_again() {
+        use crate::update_tour::{names, set_value};
+        let new = || Mode::New { version: "9.9.9".into() };
+        let last = *tour_list().last().expect("the reading choice");
+        let mut kinds: Vec<(Mode, usize, usize)> = vec![(Mode::Tour, last, last - BASICS.len())];
+        for (i, _) in FEATURES.iter().enumerate().filter(|(_, f)| f.switch.is_some() || f.values.is_some()) {
+            kinds.extend([(Mode::First, i, i), (new(), i, i)]);
+        }
+        for (mode, card, i) in kinds {
+            let f = &FEATURES[i];
+            let set_to = |v: usize| {
+                let mut s = Switches::default();
+                set_value(f, &mut s, v);
+                s
+            };
+            let open = |s: &Switches| Cards::new(mode.clone(), vec![card], s.clone(), Vec::new());
+            let mut moved = false;
+            for (is, refused) in (0..names(f).len()).flat_map(|a| (0..names(f).len()).map(move |b| (a, b))) {
+                let (is, refused) = (set_to(is), set_to(refused));
+                let mut c = open(&refused);
+                moved |= c.choice() != open(&is).choice();
+                c.correct(|s| *s = is.clone());
+                assert_eq!((c.choice(), &c.switches), (open(&is).choice(), &is), "{mode:?}, {}", f.id);
+                if !c.picker() {
+                    c.press(Button::East);
+                    assert!(c.take_switches().is_none(), "{mode:?}, {}: A alone changed a switch", f.id);
+                }
+            }
+            assert!(moved || open(&set_to(0)).picker(), "{mode:?}, {}: every value opens on the same row", f.id);
+        }
+        // The Real box pictures: the kinds ticked are the ones set.
+        for mode in [new(), Mode::Pictures] {
+            let is = Switches::default();
+            let mut refused = is.clone();
+            refused.screenscraper_show.flip(0);
+            let mut c = Cards::new(mode, vec![by_id("screenscraper").unwrap()], refused, Vec::new());
+            assert!(c.picker() && c.picks() != is.screenscraper_show);
+            c.correct(|s| *s = is.clone());
+            assert_eq!(c.picks(), is.screenscraper_show);
+        }
+    }
+
     #[test]
     fn a_card_of_several_values_starts_on_the_one_set_and_takes_only_a_choice() {
         // The text_size entry is not wired yet (`todo`), so only this test opens its card: a setting of several values.
@@ -3674,7 +3958,7 @@ mod tests {
         // Guards Cargo.toml's current version automatically whenever it is bumped to a minor/major X.Y.0 release.
         check_release_has_tour(env!("CARGO_PKG_VERSION")).expect("current package version must satisfy release tour guard");
         // All shipped/planned minor releases from 0.9.0 onwards have entries on Linux and Android.
-        for v in ["0.9.0", "0.10.0", "0.11.0", "0.12.0", "1.0.0"] {
+        for v in ["0.9.0", "0.10.0", "0.11.0", "0.12.0", "1.0.0", "1.1.0-beta.1", "1.1.0"] {
             check_release_has_tour(v).unwrap_or_else(|e| panic!("{e}"));
         }
         // Patch releases are optional and never fail the minor/major guard.
@@ -3854,5 +4138,41 @@ mod tests {
                 assert!(due_all(Some(seen), now).is_empty(), "{seen} -> {now} shows it again");
             }
         }
+    }
+
+    /// 1.0.2 to 1.1: the same four lines on Linux and on Android, in every language, once from the first beta on.
+    #[test]
+    fn the_1_1_update_is_four_lines_on_linux_and_android() {
+        let four = ["lens_110", "box_backs_110", "box_art_110", "romm_110"];
+        for android in [false, true] {
+            let got: Vec<&str> = available_in(true, false, android)
+                .filter(|(_, f)| newer(f.since, "1.0.2") && !newer(f.since, "1.1.0") && in_this_build_for(f, android, false, false, false, false, false))
+                .map(|(_, f)| f.id)
+                .collect();
+            assert_eq!(got, four, "android {android}");
+        }
+        for f in FEATURES.iter().filter(|f| f.since == "1.1.0") {
+            assert_eq!((f.simple, f.enthusiast), (Pick::Keep, Pick::Keep), "{}: a profile must not choose it", f.id);
+            assert!(f.switch.is_none() && f.values.is_none(), "{}: nothing to switch", f.id);
+            assert!(f.line.len() <= 120, "{}: line too long ({})", f.id, f.line.len());
+            for lang in crate::i18n::Lang::ALL {
+                for text in [f.title, f.line, f.place] {
+                    let shown = crate::i18n::tr_in(lang, text);
+                    assert!(!shown.contains(['\u{2014}', '\u{2013}']), "{}: dash in {shown:?}", f.id);
+                    assert!(lang == crate::i18n::Lang::En || shown != text, "{} has no {lang:?} line for {text:?}", f.id);
+                }
+            }
+        }
+        for seen in ["1.1.0-beta.1", "1.1.0-android.1", "1.1.0"] {
+            assert!(due_all(Some(seen), "1.1.0").is_empty(), "{seen} -> 1.1.0 shows it again");
+        }
+    }
+
+    /// The lines that send players to RomM or the Web companion stay away where those pages are missing.
+    #[test]
+    fn a_1_1_card_is_hidden_without_the_pages_it_names() {
+        let hidden = |id, missing: &str| card_hidden(id, |key| key == missing);
+        assert!(hidden("romm_110", "romm") && hidden("romm_110", "web") && hidden("lens_110", "web"));
+        assert!(!hidden("lens_110", "romm") && !hidden("box_backs_110", "web") && !hidden("box_art_110", "web"));
     }
 }

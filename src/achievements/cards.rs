@@ -58,6 +58,7 @@ impl Cards {
                 Notice::Ready { .. } => {}
                 Notice::Completed { .. } => self.notes.push("Every achievement of this game unlocked".into()),
                 Notice::SignInAgain => self.notes.push("RetroAchievements: sign in again in Settings".into()),
+                Notice::Unsaved(why) => self.notes.push(why.line().into()),
             }
         }
     }
@@ -161,6 +162,20 @@ mod tests {
             assert!(crate::i18n::Lang::Pt.table().and_then(|t| t.translate(line)).is_some(), "Portuguese: {line}");
             assert!(crate::i18n::Lang::Fr.table().and_then(|t| t.translate(line)).is_some(), "French: {line}");
             assert!(crate::i18n::Lang::It.table().and_then(|t| t.translate(line)).is_some(), "Italian: {line}");
+        }
+    }
+
+    /// An unlock the card didn't take is said over the game in the player's language, on a full card with what helps.
+    #[test]
+    fn an_unlock_that_is_not_on_the_card_is_said() {
+        use crate::save_trouble::Trouble;
+        let mut c = Cards::default();
+        c.feed(vec![Notice::Unsaved(Trouble::Full), Notice::Unsaved(Trouble::Unwritable)], Instant::now());
+        let notes = c.take_notes();
+        assert_eq!(notes, ["Couldn't save: the SD card is full. Free some space.", "Couldn't save to the SD card. Trying again."]);
+        for note in &notes {
+            assert!(crate::i18n::german().translate(note).is_some(), "German: {note}");
+            assert!(crate::i18n::Lang::Es.table().and_then(|t| t.translate(note)).is_some(), "Spanish: {note}");
         }
     }
 }

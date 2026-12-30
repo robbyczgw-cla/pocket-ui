@@ -97,7 +97,7 @@ pub(crate) fn android_lines() -> Vec<String> {
     .collect()
 }
 
-type StartedDemo = Option<(std::process::Child, PathBuf, bool)>;
+type StartedDemo = super::app_cabinet_tv::Started;
 
 /// Running `pocket-core --showcase` child owned exclusively by Pocket TV (at most 1 at any time).
 struct LiveDemo {
@@ -105,7 +105,8 @@ struct LiveDemo {
     rom: PathBuf,
     child: std::process::Child,
     core: PathBuf,
-    may: bool,
+    /// What it plays, fixed before it started; None: a game that A starts the usual way.
+    origin: Option<pocket_ui::showcase::Origin>,
     reader: pocket_ui::showcase::Reader,
     file: PathBuf,
     pic: Option<Rc<Pic>>,
@@ -213,14 +214,14 @@ impl PocketTvUi {
     fn poll_starting(&mut self) -> bool {
         let Some((_, _, _, rx)) = &self.starting else { return false };
         match rx.try_recv() {
-            Ok(Some((child, core, may))) => {
+            Ok(Some((child, core, origin))) => {
                 let (system, rom, file, _) = self.starting.take().unwrap();
                 self.live = Some(LiveDemo {
                     system,
                     rom,
                     child,
                     core,
-                    may,
+                    origin,
                     reader: pocket_ui::showcase::Reader::new(&file),
                     file,
                     pic: None,
@@ -586,7 +587,8 @@ impl App {
         let file = pocket_ui::showcase::next_frame_file(std::process::id());
         clear_run_files(&file);
         let (tx, rx) = std::sync::mpsc::channel();
-        let (bin, out, sys, rom) = (
+        let (data, bin, out, sys, rom) = (
+            self.data_dir.clone(),
             PathBuf::from(super::host_bin()),
             file.clone(),
             entry.system.clone(),
@@ -595,6 +597,7 @@ impl App {
         let (sw, sh) = if pocket_ui::device::small_memory() { (320, 240) } else { (384, 288) };
         let secs = u64::from(self.pocket_tv.config().interval_secs).clamp(10, 120) + 4;
         std::thread::spawn(move || {
+            let origin = pocket_ui::showcase::Origin::of(&data, &out, &sys, &rom, &core).ok();
             let log = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -617,8 +620,7 @@ impl App {
             cmd.env_remove("POCKETUI_TRACE").env_remove("POCKETUI_FRAME_DUMP");
             let child = cmd.spawn().map_err(|e| eprintln!("pocket-tv showcase: {e}")).ok();
             drop(spawn);
-            let may = pocket_ui::showcase::may_continue(&sys, &rom);
-            let _ = tx.send(child.map(|c| (c, core, may)));
+            let _ = tx.send(child.map(|c| (c, core, origin)));
         });
         self.pocket_tv_ui.starting = Some((entry.system, entry.path, file, rx));
         Some(now + Duration::from_millis(16))
@@ -632,21 +634,20 @@ impl App {
         let can = self.pocket_tv_ui.live.as_ref().is_some_and(|live| {
             live.rom == path
                 && live.pic.is_some()
-                && pocket_ui::showcase::usual_way(
-                    live.may,
-                    pocket_ui::store::core_path(core) == live.core,
-                    sealed,
-                )
-                .is_none()
+                && {
+                    let now = pocket_ui::showcase::Origin::of(&self.data_dir, &live.file, &live.system, path, &pocket_ui::store::core_path(core));
+                    let why = pocket_ui::showcase::usual_way(live.origin.as_ref(), &now, sealed);
+                    if let Some(why) = why {
+                        println!("pocket-tv: A starts {} the usual way ({why})", path.display());
+                    }
+                    why.is_none()
+                }
         });
         if !can {
             self.pocket_tv_ui.showcase_stop();
             return false;
         }
-        let Some(live) = self.pocket_tv_ui.live.take() else {
-            return false;
-        };
-        let Some(pic) = live.pic else {
+        let Some(LiveDemo { system, child, file, origin: Some(origin), pic: Some(pic), .. }) = self.pocket_tv_ui.live.take() else {
             return false;
         };
         let view = self.screen_size();
@@ -655,7 +656,7 @@ impl App {
             .last_glass
             .unwrap_or_else(|| stage_glass_rect((0, 0, view.0 as i32, view.1 as i32)));
         // Already full screen inside the TV glass, so hand straight into the live game with 500 ms audio FadeIn.
-        if !self.install_showcase_handover(live.system, path, live.child, live.file, from, pic, Duration::ZERO) {
+        if !self.install_showcase_handover(system, path, child, file, origin, from, pic, Duration::ZERO) {
             self.pocket_tv_ui.failed_rom = Some(path.to_path_buf());
             return false;
         }
@@ -806,6 +807,7 @@ impl App {
             static_alpha: show_static.then_some(0.65),
             fav_osd: show_fav.then_some(pocket_tv::FavOsd {
                 starred: true,
+                refused: false,
                 until: now + Duration::from_secs(10),
             }),
             unplayed_fallback: fallback_note,
@@ -951,7 +953,7 @@ mod tests {
             rom: PathBuf::from("/roms/snes/Test.sfc"),
             child,
             core: PathBuf::from("/cores/snes9x_libretro.so"),
-            may: true,
+            origin: None,
             reader: pocket_ui::showcase::Reader::new(&frame),
             file: frame.clone(),
             pic: None,
@@ -987,7 +989,7 @@ mod tests {
             rom: PathBuf::from("/roms/snes/Crash.sfc"),
             child: exiting,
             core: PathBuf::from("/cores/snes9x_libretro.so"),
-            may: true,
+            origin: None,
             reader: pocket_ui::showcase::Reader::new(&file1),
             file: file1.clone(),
             pic: Some(Rc::new(pocket_ui::cabinet_art::Pic::new(4, 4, 0xff112233))),
@@ -1005,7 +1007,7 @@ mod tests {
             rom: PathBuf::from("/roms/gb/First.gb"),
             child: sleeper,
             core: PathBuf::from("/cores/gambatte_libretro.so"),
-            may: true,
+            origin: None,
             reader: pocket_ui::showcase::Reader::new(&file2),
             file: file2.clone(),
             pic: None,
@@ -1067,7 +1069,7 @@ mod tests {
             .arg("30")
             .spawn()
             .expect("spawn late sleep");
-        tx.send(Some((late_child, PathBuf::from("/cores/snes9x_libretro.so"), true)))
+        tx.send(Some((late_child, PathBuf::from("/cores/snes9x_libretro.so"), None)))
             .unwrap();
         cab.reap_children(Instant::now());
         // The late child was just SIGTERMed and moved into `cab.reap`; wait until it exits cleanly.

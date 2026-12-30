@@ -71,7 +71,8 @@ The system-asset installer also has a host-only Java test (no SDK or device): co
 `android/java/xyz/pocketui/app/SystemAssets.java` and `scripts/android/test/SystemAssetsTest.java`
 with `javac --release 8 -d <temporary classes folder>`, then run
 `java -cp <temporary classes folder> xyz.pocketui.app.SystemAssetsTest`.
-It checks interrupted copies, first-start fonts, completing a partial folder and preserving existing files.
+It checks interrupted copies, a folder of its own for each start and leaving foreign files alone. What becomes of a player's
+files in the folder the core reads is decided and tested in `src/psp_system.rs`.
 `python3 -I scripts/android/test-release-check.py` additionally rejects missing/damaged PSP assets in APKs.
 
 ## Direct document loading
@@ -96,6 +97,14 @@ analog triggers of a Bluetooth/USB pad, any name/vendor/product, driven line by 
 `zig cc -target aarch64-linux-musl -O2 -static vpad.c -o vpad`, push to `/data/local/tmp`, remove afterwards.
 `NetworkRuleTest.java` (with `NetworkRule.java` and the SDK's `android.jar` on both class paths) runs on the JVM: the download rule
 for updates and cores (unmetered Wi-Fi or Ethernet, a VPN on it included, never mobile data).
+`LaunchAttemptsTest.java` runs on the JVM, by `launch-attempts.sh` (and `java-reader-rule.sh`): a game's start with the app's
+own `PocketBase`, `EmulatorIntents` and `Extras`, compiled against android.jar, and a UI thread and an Android of the
+test's (`launch/`, `jvm/`). The package list, `startActivity`, the provider and the storage hang when the test says so (`rename-hangs.c`:
+a rename that waits in the kernel, under a game's copy). Without an SDK it
+says that nothing was tested.
+`FolderPickTest.java` runs with it: Android's folder picker (`chooseFolderAt`, `onActivityResult`, `scanLibrary`) on a device
+without one, left with Back, without a lasting grant and with a folder of more than 50,000 entries, each a word for the view.
+
 `StickKeysTest.java` (with `StickKeys.java`) runs on the JVM, by `java-reader-rule.sh` or alone: `javac -d out android/java/xyz/pocketui/app/StickKeys.java
 scripts/android/test/StickKeysTest.java && java -cp out xyz.pocketui.app.StickKeysTest`.
 

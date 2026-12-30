@@ -13,9 +13,19 @@
 //!   devices (last writer wins; the device folder breaks a tie). What differs from this device's files comes back as
 //!   [`Change`]s, which the App applies on the UI thread like any other edit ([`apply`]); only after that is the own
 //!   `library.json` written ([`store`]), so a pass that never got applied is simply done again.
+//! * **The own `library.json` says only what this device's files hold.** What it says and a file lacks is a removal to the next
+//!   pass, on every device. So [`store`] reads the files once more, and what a card that refused a write does not have is not
+//!   written down as if it had.
+//! * **Smart shelves with exclusions are versions, not fields** ([`State::lenses`], `curator::store`). pocket-ui 1.0 skips that part
+//!   of the file, so it can't lose them. Merging is a union without what a player removed, whatever the clocks say.
+//! * **A shelf of `curator.json` is removed only by the player's word** (`CuratorStore::dropped`), and that word is just younger than
+//!   the version it is about ([`stamp`]). When one device replaced a shelf's filters without having seen the ones here, these stay
+//!   as a shelf of their own ([`rescues`]).
 //! * **Play history is a union.** `history.json` holds every session and status change the device knows (its own play
 //!   log's and the other devices'), de-duplicated by game and start. The other devices' sessions are shown with the
 //!   own log (`play_log::set_extra`), never written into this device's play log.
+//! * **A damaged file removes nothing.** What a missing or unreadable `library.json`, `favorites.json` or `curator.json`
+//!   lacks is no removal ([`Partial`], `list_guard`): it comes back from the own folder and the other devices.
 //! * **Nothing foreign can break the local data.** A file that is missing, cut off, damaged or from a newer version is
 //!   skipped (and said in the log); fields this version doesn't know are carried along untouched.
 //!
@@ -32,17 +42,27 @@ use serde_json::Value;
 use crate::case_stickers::CaseStickers;
 use crate::curator::prefs::{Prefs as CuratorPrefs, SmartShelf};
 use crate::favorites::Favorites;
+use crate::curator::prefs::SHELF_NAME_MAX;
+use crate::curator::store::{self, Lenses, Version};
 use crate::library_meta::{GameMeta, LibraryMeta, Status, Sticker, RATING_MAX};
+use crate::list_guard::{self, Reading, Replaced};
 use crate::play_log::{self, Log};
 
 /// The Syncthing folder below the data directory (Settings → Sync's "Pocket library data").
-pub const FOLDER: &str = "library-sync";
+pub const FOLDER: &str = crate::list_guard::SYNC_FOLDER;
 /// A device's curation, field by field with times.
 pub const STATE_FILE: &str = "library.json";
 /// A device's play history: every session it knows.
 pub const HISTORY_FILE: &str = "history.json";
+/// This device's own notes and favourites, in the data directory.
+const LIBRARY_FILE: &str = "library.json";
+const FAVORITES_FILE: &str = "favorites.json";
+/// The values the App is given to apply, with their times, until the own folder has them ([`Pending`]). In no backup.
+const PENDING_FILE: &str = "library-sync-pending.json";
 /// The version written now.
 pub const VERSION: u32 = 1;
+/// After the device in a shelf's filters: set by a version that notes what it replaced ([`rescues`]).
+const NOTES_REPLACED: char = '+';
 /// A file from another device larger than this is not read (it is no file of ours).
 pub const MAX_FILE: u64 = 64 << 20;
 
@@ -146,7 +166,21 @@ pub struct State {
     /// Smart shelves by name in lower case: `lens`, `pinned`, `order`.
     #[serde(default)]
     pub shelves: BTreeMap<String, Rec>,
+    /// The smart shelves with exclusions, and what is gone of them and of the filters in `shelves` ([`mark`]).
+    #[serde(default, deserialize_with = "Lenses::lenient", skip_serializing_if = "Lenses::is_empty")]
+    pub lenses: Lenses,
+    /// Which filters in `shelves` ([`mark`]) which devices with an older version had in their lists ([`Seen`]). Always written:
+    /// an older version drops it, and that is how its file is told from one of this version.
+    #[serde(default)]
+    pub seen: Option<Seen>,
 }
+
+/// By the mark of the filters: the folders of the devices that had them.
+pub type Seen = BTreeMap<String, BTreeSet<String>>;
+
+/// In [`Seen`] in place of a folder: the filters had not been sent when an older version's took their place. A card that refuses the
+/// shelf they become doesn't make them older for the next pass.
+const NOBODY: &str = "-";
 
 /// One session in `history.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -205,6 +239,8 @@ pub enum Space {
     Game,
     Sticker,
     Shelf,
+    /// [`State::lenses`]: no fields with times, so only a [`Change`] can be in it.
+    Lens,
 }
 
 /// A game as this device has it.
@@ -223,8 +259,16 @@ pub struct Local {
     pub shelves: BTreeMap<String, Fields>,
     /// The shelves' names as the player wrote them, by key.
     pub shelf_names: BTreeMap<String, String>,
-    /// Keys two of this device's games share (the same file name in two folders of one system): left out of sync.
-    pub ambiguous: BTreeSet<String>,
+    /// Keys two of this device's games share (the same file name in two folders of one system), with those games: left out of sync.
+    pub ambiguous: BTreeMap<String, BTreeSet<PathBuf>>,
+    /// Those of them of which the card doesn't say whether the other game is there: nothing is changed in them until it does.
+    unclear: BTreeSet<String>,
+    pub lenses: Lenses,
+    /// Keys of the shelves the player took out of `curator.json`.
+    pub dropped: BTreeSet<String>,
+    /// Keys of shelves the sync leaves alone until the player renames them: older versions could make two with one key, and names
+    /// longer than another device takes.
+    pub unshared: BTreeSet<String>,
 }
 
 const GAME_FIELDS: [&str; 6] = ["favorite", "status", "note", "rating", "hidden", "case"];
@@ -236,13 +280,12 @@ fn known(space: Space, field: &str) -> bool {
         Space::Game => GAME_FIELDS.contains(&field) || field.strip_prefix(STICKER_PREFIX).is_some_and(|s| !s.is_empty()),
         Space::Sticker => matches!(field, "name" | "pinned"),
         Space::Shelf => matches!(field, "lens" | "pinned" | "order"),
+        Space::Lens => false,
     }
 }
 
-/// A sticker's or shelf's key: its name in lower case (names are unique regardless of case).
-pub fn name_key(name: &str) -> String {
-    name.to_lowercase()
-}
+/// A sticker's or shelf's key (names are unique regardless of case).
+pub use crate::curator::prefs::name_key;
 
 fn status_value(s: Status) -> Value {
     serde_json::to_value(s).unwrap_or(Value::Null)
@@ -324,7 +367,7 @@ impl Local {
         }
         for (key, set) in paths {
             if set.len() > 1 {
-                local.ambiguous.insert(key);
+                local.ambiguous.insert(key, set);
                 continue;
             }
             let Some(path) = set.into_iter().next() else { continue };
@@ -345,11 +388,54 @@ impl Local {
         for s in stickers {
             local.stickers.insert(name_key(&s.name), sticker_fields(s));
         }
-        for s in &prefs.shelves {
-            local.shelves.insert(name_key(&s.name), shelf_fields(s));
+        for s in prefs.shelves.iter().filter(|s| s.is_plain()) {
+            let twin = local.shelves.insert(name_key(&s.name), shelf_fields(s)).is_some();
+            if twin || s.name.chars().count() > SHELF_NAME_MAX {
+                local.unshared.insert(name_key(&s.name));
+            }
             local.shelf_names.insert(name_key(&s.name), s.name.clone());
         }
+        local.lenses = prefs.store.lenses().clone();
+        local.dropped = prefs.store.dropped().clone();
         local
+    }
+
+    /// For lists that may lack games: a game here with the key of another one, which `own` names by its whole path and which is on
+    /// this device too, is not that one. They share the key, also while the lists have only one of them. Only a card that says the
+    /// other one is gone settles it the other way: while it gives no answer, the own record stays that game's.
+    fn set_apart(&mut self, own: &State) {
+        for (key, rec) in &own.games {
+            let named = Path::new(&rec.info.path);
+            let another = match (self.games.get(key), self.ambiguous.get(key)) {
+                (Some(e), _) => e.path != named,
+                (None, Some(paths)) => !paths.contains(named),
+                (None, None) => false,
+            };
+            if !another || game_key(named).as_ref() != Some(key) {
+                continue;
+            }
+            match list_guard::there(named) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    eprintln!("library sync: {}: {e}; what the lists lack of it stays guarded", named.display());
+                    self.unclear.insert(key.clone());
+                }
+            }
+            let paths = self.ambiguous.entry(key.clone()).or_default();
+            paths.extend(self.games.remove(key).map(|e| e.path));
+            paths.insert(named.to_path_buf());
+        }
+    }
+
+    fn value(&self, space: Space, key: &str, field: &str) -> Option<&Value> {
+        let fields = match space {
+            Space::Game => &self.games.get(key)?.fields,
+            Space::Sticker => self.stickers.get(key)?,
+            Space::Shelf => self.shelves.get(key)?,
+            Space::Lens => return None,
+        };
+        fields.get(field)
     }
 
     fn space(&self, space: Space) -> BTreeMap<&str, &Fields> {
@@ -357,6 +443,7 @@ impl Local {
             Space::Game => self.games.iter().map(|(k, e)| (k.as_str(), &e.fields)).collect(),
             Space::Sticker => self.stickers.iter().map(|(k, f)| (k.as_str(), f)).collect(),
             Space::Shelf => self.shelves.iter().map(|(k, f)| (k.as_str(), f)).collect(),
+            Space::Lens => BTreeMap::new(),
         }
     }
 }
@@ -383,6 +470,8 @@ fn normalize(space: Space, field: &str, v: &Value) -> Option<Value> {
         (Space::Sticker, "name") => v.as_str().filter(|s| !s.trim().is_empty()).map(|s| Value::String(s.to_string())),
         (Space::Shelf, "lens") => serde_json::from_value::<crate::curator::lens::Lens>(v.clone())
             .ok()
+            // Made by hand: nobody sends exclusions here, where older versions would drop them.
+            .filter(|l| !l.excludes())
             .and_then(|l| serde_json::to_value(l).ok()),
         (Space::Shelf, "pinned") => v.as_bool().map(Value::Bool),
         (Space::Shelf, "order") => serde_json::from_value::<crate::curator::sort::Order>(v.clone()).ok().map(|o| {
@@ -402,7 +491,7 @@ fn space_of(state: &State, space: Space) -> &BTreeMap<String, Rec> {
     match space {
         Space::Game => &state.games,
         Space::Sticker => &state.stickers,
-        Space::Shelf => &state.shelves,
+        Space::Shelf | Space::Lens => &state.shelves,
     }
 }
 
@@ -410,67 +499,225 @@ fn space_mut(state: &mut State, space: Space) -> &mut BTreeMap<String, Rec> {
     match space {
         Space::Game => &mut state.games,
         Space::Sticker => &mut state.stickers,
-        Space::Shelf => &mut state.shelves,
+        Space::Shelf | Space::Lens => &mut state.shelves,
     }
 }
 
 const SPACES: [Space; 3] = [Space::Game, Space::Sticker, Space::Shelf];
 
-/// When this device's files were last written (Unix milliseconds): the time a change found in them is given.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Times {
-    /// `library.json`: status, note, rating, hidden, stickers.
-    pub library: u64,
-    /// `favorites.json`.
-    pub favorites: u64,
-    /// `curator.json`: the smart shelves.
-    pub curator: u64,
+/// This device's three files: `library.json` (status, note, rating, hidden, stickers), `favorites.json`, and `curator.json` (the
+/// smart shelves). `smart-shelves.json` goes with the last one, but what it lacks never says anything.
+const LISTS: [&str; 3] = [LIBRARY_FILE, FAVORITES_FILE, crate::curator::prefs::FILE];
+
+/// Which of [`LISTS`] holds a field.
+fn list_of(space: Space, field: &str) -> usize {
+    match (space, field) {
+        (Space::Game, "favorite") => 1,
+        (Space::Shelf | Space::Lens, _) => 2,
+        _ => 0,
+    }
 }
 
-impl Times {
-    /// The modification times of the three files in `data_dir` (0 for a missing one), none later than `now`.
-    pub fn of(data_dir: &Path, now: u64) -> Times {
-        let t = |name: &str| -> u64 {
-            std::fs::metadata(data_dir.join(name))
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_millis() as u64)
-                .min(now)
-        };
-        Times {
-            library: t("library.json"),
-            favorites: t("favorites.json"),
-            curator: t(crate::curator::prefs::FILE),
+/// This device's files as the card has them now.
+struct Lists {
+    meta: LibraryMeta,
+    favs: Favorites,
+    prefs: CuratorPrefs,
+    /// The shelves are as a save left them. Else one is still going on, or failed and could not be taken back, and what the files
+    /// say of them must not reach another device.
+    settled: bool,
+}
+
+/// How often and after how long the shelves are read again while they are being saved.
+const SAVING: (u32, std::time::Duration) = (40, std::time::Duration::from_millis(25));
+
+impl Lists {
+    fn read(data_dir: &Path) -> Lists {
+        let (mut prefs, mut settled) = (None, false);
+        for attempt in 0..SAVING.0 {
+            if attempt > 0 {
+                std::thread::sleep(SAVING.1);
+            }
+            let before = store::settled(data_dir);
+            prefs = Some(CuratorPrefs::load(data_dir));
+            settled = before.is_some() && before == store::settled(data_dir);
+            if settled {
+                break;
+            }
         }
+        Lists { meta: LibraryMeta::load(data_dir), favs: Favorites::load(data_dir), prefs: prefs.unwrap_or_default(), settled }
     }
 
-    fn of_field(&self, space: Space, field: &str) -> u64 {
-        match (space, field) {
-            (Space::Game, "favorite") => self.favorites,
-            (Space::Shelf, _) => self.curator,
-            _ => self.library,
+    /// What they hold; `own` is what this device wrote down before, `partial` which of them may lack something.
+    fn local(&self, own: &State, partial: &[bool; 3]) -> Local {
+        let mut local = Local::of(&self.meta, &self.favs, &self.prefs);
+        if partial.contains(&true) {
+            local.set_apart(own);
+        }
+        local
+    }
+
+    /// Where `state` differs from these lists in the games that share a key, which [`changes`] leaves out. The key doesn't say
+    /// which of them a value belongs to, the whole path in its record does. Without one of ours there, it may be any of them, and
+    /// all have to hold it.
+    fn shared(&self, local: &Local, state: &State) -> Vec<Change> {
+        let mut out = Vec::new();
+        for (key, paths) in &local.ambiguous {
+            let Some(rec) = state.games.get(key) else { continue };
+            let named = Path::new(&rec.info.path);
+            let games: Vec<(&Path, Fields)> = paths
+                .iter()
+                .map(PathBuf::as_path)
+                .filter(|p| *p == named || !paths.contains(named))
+                .map(|p| (p, game_fields(&self.meta.get(p), self.favs.contains(p), self.meta.stickers())))
+                .collect();
+            for (field, reg) in rec.f.iter().filter(|(f, _)| known(Space::Game, f)) {
+                let Some(to) = normalize(Space::Game, field, &reg.v) else { continue };
+                let held = |f: &Fields| f.get(field).cloned().unwrap_or(Value::Null);
+                if let Some((path, fields)) = games.iter().find(|(_, f)| held(f) != to) {
+                    out.push(Change {
+                        space: Space::Game,
+                        key: key.clone(),
+                        field: field.clone(),
+                        from: held(fields),
+                        to,
+                        path: path.to_path_buf(),
+                        info: rec.info.clone(),
+                        sticker: sticker_name(state, field),
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    fn readings(&self) -> [Reading; 3] {
+        [self.meta.reading(), self.favs.reading(), self.prefs.reading()]
+    }
+}
+
+/// How old what is in one of [`LISTS`] is, and what its gaps mean (`list_guard`).
+#[derive(Clone, Debug, Default)]
+pub struct Age {
+    /// When the file, or the last good copy read in its place, was written (Unix milliseconds): the time a change found in it is
+    /// given.
+    pub written: u64,
+    /// The file may lack what the player never removed: missing, unreadable, read from the last good copy, or saved from such a
+    /// start since. What it lacks is no removal and becomes no tombstone; it comes back from the own folder and the other devices.
+    pub partial: bool,
+    /// The last good copies the list began from, oldest first, with their times: what is still as it was there is that old.
+    layers: Vec<(u64, Local, Vec<Replaced>)>,
+    /// Of the last good copy that was read: what another device's newer value had replaced already.
+    replaced: Vec<Replaced>,
+    /// How old the oldest layer's values are (without a layer: any value) nobody knows.
+    lost: bool,
+    /// The card gave no answer about where the list came from or how old it is: nothing in it is taken for a change and nothing is changed in it.
+    unknown: bool,
+}
+
+/// The [`Age`] of each of [`LISTS`].
+pub type Ages = [Age; 3];
+
+impl Age {
+    /// For the file `list` in `data_dir`, read as `reading` says; no time is later than `now`. Call it after the file was read:
+    /// whoever saves a partial list notes that first.
+    fn read(data_dir: &Path, list: usize, reading: Reading, now: u64) -> Age {
+        let file = data_dir.join(LISTS[list]);
+        let origin = match list_guard::origin(&file, reading) {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("library sync: {}: {e}; left alone this time", file.display());
+                return Age { partial: true, unknown: true, ..Age::default() };
+            }
+        };
+        let (mut layers, mut lost) = (Vec::new(), origin.lost);
+        for layer in &origin.layers {
+            match layer_fields(list, &layer.list) {
+                Some(l) => layers.push((layer.t.min(now), l, layer.replaced.clone())),
+                // Not a list of ours: as good as a note that can't be read.
+                None => (lost, layers) = (true, Vec::new()),
+            }
+        }
+        Age { written: origin.written.min(now), partial: origin.partial, layers, replaced: origin.replaced, lost, unknown: false }
+    }
+
+    /// When the value `v` of a field got into the list, as far as that is known (0: nobody knows, so any other value wins).
+    fn of(&self, space: Space, key: &str, field: &str, v: &Value) -> u64 {
+        let old = |replaced: &[Replaced]| replaced.iter().any(|r| r.v == *v && r.at == place(space, key, field));
+        if old(&self.replaced) {
+            return 0;
+        }
+        let mut t = self.written;
+        for (at, layer, replaced) in self.layers.iter().rev() {
+            let ambiguous = space == Space::Game && layer.ambiguous.contains_key(key);
+            if !ambiguous && layer.value(space, key, field) != Some(v) {
+                return t;
+            }
+            if old(replaced) {
+                return 0;
+            }
+            t = t.min(*at);
+        }
+        if self.lost {
+            0
+        } else {
+            t
         }
     }
+}
+
+/// Where a value is, for [`Replaced`].
+fn place(space: Space, key: &str, field: &str) -> [String; 3] {
+    [format!("{space:?}"), key.to_string(), field.to_string()]
+}
+
+/// The fields of one of [`LISTS`] from the JSON of its last good copy.
+fn layer_fields(list: usize, json: &Value) -> Option<Local> {
+    let (mut meta, mut favs, mut prefs) = (LibraryMeta::default(), Favorites::default(), CuratorPrefs::default());
+    match list {
+        0 => meta = LibraryMeta::of_json(json)?,
+        1 => favs = Favorites::of_json(json)?,
+        _ => prefs = CuratorPrefs::deserialize(json).ok()?,
+    }
+    Some(Local::of(&meta, &favs, &prefs))
 }
 
 /// `own` with what changed on this device since it was written: every field whose value in `local` differs from the
 /// one in `own` gets that value, stamped with the time its file was written and with `me`. A game whose every field
 /// was cleared gets tombstones. Ambiguous games and fields this version doesn't know or can't hold are left as they are.
-pub fn stamp(local: &Local, own: &State, times: &Times, me: &str) -> State {
+/// From a partial file ([`Age`]) only values count, with their own age, and only those newer than the one in `own`: a gap is no
+/// removal, and an older copy's value no edit of today.
+///
+/// Shelves of `curator.json` have rules of their own, which older versions can follow without knowing them. One that is gone here
+/// is a removal only when the player removed it ([`Local::dropped`]), and then one millisecond younger than the version it is about:
+/// an edit nobody saw here wins, whenever it was made. An edit is two younger at least, so it wins over such a removal. And what
+/// filters it replaces is noted ([`mark`]).
+/// `pending`: values of other devices that are here already keep their time ([`Pending`]).
+pub fn stamp(local: &Local, own: &State, ages: &Ages, me: &str, pending: &Pending) -> State {
     let mut out = own.clone();
+    out.lenses.merge(&local.lenses);
     out.version = VERSION;
     out.device = me.to_string();
     for space in SPACES {
         let local_space = local.space(space);
         let keys: BTreeSet<String> = local_space.keys().map(|k| k.to_string()).chain(space_of(own, space).keys().cloned()).collect();
         for key in keys {
-            if space == Space::Game && local.ambiguous.contains(&key) {
+            if space == Space::Game && local.ambiguous.contains_key(&key) {
+                continue;
+            }
+            let removed = space == Space::Shelf && !local_space.contains_key(key.as_str());
+            if space == Space::Shelf && (local.unshared.contains(&key) || removed && !local.dropped.contains(&key) && !pending.has(space, &key)) {
                 continue;
             }
             let empty = Fields::new();
             let lf = local_space.get(key.as_str()).copied().unwrap_or(&empty);
-            let rec = space_mut(&mut out, space).entry(key.clone()).or_default();
+            let State { games, stickers, shelves, lenses, .. } = &mut out;
+            let rec = match space {
+                Space::Game => games,
+                Space::Sticker => stickers,
+                Space::Shelf | Space::Lens => shelves,
+            };
+            let rec = rec.entry(key.clone()).or_default();
             let fields: BTreeSet<String> = lf.keys().chain(rec.f.keys()).filter(|f| known(space, f)).cloned().collect();
             for field in fields {
                 let lv = lf.get(&field).cloned().unwrap_or(Value::Null);
@@ -483,8 +730,34 @@ pub fn stamp(local: &Local, own: &State, times: &Times, me: &str) -> State {
                     None => Value::Null,
                 };
                 if lv != held {
-                    let t = times.of_field(space, &field);
-                    rec.f.insert(field, Reg { v: lv, t, d: me.to_string() });
+                    let age = &ages[list_of(space, &field)];
+                    let old = rec.f.get(&field);
+                    if let Some(reg) = pending.of(space, &key, &field, &lv).filter(|r| !age.unknown && old.is_none_or(|old| r.beats(old))) {
+                        rec.f.insert(field, reg.clone());
+                        continue;
+                    }
+                    let mut t = age.of(space, &key, &field, &lv);
+                    if age.unknown || age.partial && (lv.is_null() || old.is_some_and(|r| r.t >= t)) {
+                        continue;
+                    }
+                    let mut d = me.to_string();
+                    if space == Space::Shelf {
+                        if removed && !local.dropped.contains(&key) {
+                            continue;
+                        }
+                        match old {
+                            Some(old) if removed => t = old.t.saturating_add(1),
+                            Some(old) if !age.partial && t == age.written => t = t.max(old.t.saturating_add(2)),
+                            _ => {}
+                        }
+                        if field == "lens" {
+                            d.push(NOTES_REPLACED);
+                            // Not one that was rescued: that shelf is there now.
+                            let replaced = old.filter(|old| !old.v.is_null()).map(|old| mark(&key, old));
+                            lenses.gone.extend(replaced.filter(|m| !lenses.live.contains_key(m)));
+                        }
+                    }
+                    rec.f.insert(field, Reg { v: lv, t, d });
                 }
             }
             // This device's own info, else what was known.
@@ -514,8 +787,139 @@ pub fn stamp(local: &Local, own: &State, times: &Times, me: &str) -> State {
     out
 }
 
+/// Which filters of a shelf a register holds: every device works out the same mark, as registers are passed on as they are.
+fn mark(key: &str, reg: &Reg) -> String {
+    store::mark_of_register([key, &reg.t.to_string(), &reg.d, &reg.v.to_string()])
+}
+
+/// Takes into `seen` what `theirs`, the file of device `d`, shows of the filters set by this version, if an older one wrote it: that
+/// device had them in its lists then. The others say themselves what they saw ([`NOTES_REPLACED`]), and pass on what they know here.
+fn note_seen(seen: &mut Seen, theirs: &State, d: &str) {
+    if let Some(known) = &theirs.seen {
+        for (id, devices) in known {
+            seen.entry(id.clone()).or_default().extend(devices.iter().cloned());
+        }
+        return;
+    }
+    for (key, reg) in filters_noted(theirs) {
+        seen.entry(mark(key, reg)).or_default().insert(d.to_string());
+    }
+}
+
+/// The filters in `state` set by a version that notes what it replaces.
+fn filters_noted(state: &State) -> impl Iterator<Item = (&String, &Reg)> {
+    state.shelves.iter().filter_map(|(key, rec)| Some((key, rec.f.get("lens")?))).filter(|(_, reg)| !reg.v.is_null() && reg.d.ends_with(NOTES_REPLACED))
+}
+
+/// The filters of shelves here that `merged` replaces or removes without the device that did so having seen them: each becomes a
+/// shelf of its own, the same one on every device.
+///
+/// A device of this version says what it saw. An older one doesn't, so the device that set the filters (`me`) looks after them:
+/// * the other had them in its lists (`seen`): it meant them, and they are gone, for every device;
+/// * this pass is the first to send them: nobody saw them, they stay;
+/// * they were sent, and nobody noticed whether they arrived before the other one's change: they stay when it is a deletion, which
+///   would lose them. When it is an edit the newer filters go, as ever.
+fn rescues(local: &Local, own: &State, stamped: &State, merged: &mut State, seen: &mut Seen, me: &str) -> Vec<Change> {
+    let mut out = Vec::new();
+    let mut gone = Vec::new();
+    for (key, fields) in local.shelves.iter().filter(|(key, _)| !local.unshared.contains(*key)) {
+        let filters = |s: &State| s.shelves.get(key).and_then(|r| r.f.get("lens")).cloned();
+        let (Some(ours), Some(theirs)) = (filters(stamped), filters(merged)) else { continue };
+        let Some(to) = normalize(Space::Shelf, "lens", &theirs.v) else { continue };
+        let id = mark(key, &ours);
+        let here = fields.get("lens");
+        if here == Some(&to) || here != normalize(Space::Shelf, "lens", &ours.v).as_ref() || merged.lenses.gone.contains(&id) || merged.lenses.live.contains_key(&id) {
+            continue;
+        }
+        if !theirs.d.ends_with(NOTES_REPLACED) {
+            if ours.d.strip_suffix(NOTES_REPLACED) != Some(me) {
+                continue;
+            }
+            let had = |d: &str| seen.get(&id).is_some_and(|devices| devices.contains(d));
+            if had(&theirs.d) {
+                gone.push(id);
+                continue;
+            }
+            let sent = own.shelves.get(key).and_then(|r| r.f.get("lens")) == Some(&ours);
+            if sent && !had(NOBODY) && !to.is_null() {
+                continue;
+            }
+            if !sent {
+                seen.entry(id.clone()).or_default().insert(NOBODY.to_string());
+            }
+        }
+        let Ok(lens) = serde_json::from_value(ours.v.clone()) else { continue };
+        let shelf = SmartShelf {
+            name: local.shelf_names.get(key).unwrap_or(key).clone(),
+            lens,
+            pinned: fields.get("pinned").and_then(Value::as_bool).unwrap_or(true),
+            order: fields.get("order").and_then(|o| serde_json::from_value(o.clone()).ok()).unwrap_or_default(),
+            tags: Vec::new(),
+        };
+        let mut rescued = Lenses::default();
+        rescued.live.insert(id, Version::of(&shelf, None, vec![format!("={key}")]));
+        out.push(Change::lenses(key, here.cloned().unwrap_or_default(), &rescued));
+    }
+    merged.lenses.gone.extend(gone);
+    out
+}
+
+/// Values of other devices given to the App to apply. Should the power go after the lists were saved and before the own folder
+/// was, they are in the lists with the time of that save: without this note they would pass for the player's own edits, newer
+/// than what a third device has set since.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Pending(Vec<Given>);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Given {
+    at: [String; 3],
+    reg: Reg,
+}
+
+impl Pending {
+    fn read(data_dir: &Path) -> Pending {
+        crate::fsutil::read_json_or_backup(&data_dir.join(PENDING_FILE)).unwrap_or_default()
+    }
+
+    fn has(&self, space: Space, key: &str) -> bool {
+        !self.0.is_empty() && self.0.iter().any(|g| g.at[..2] == place(space, key, "")[..2])
+    }
+
+    fn of(&self, space: Space, key: &str, field: &str, v: &Value) -> Option<&Reg> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let at = place(space, key, field);
+        self.0.iter().find(|g| g.at == at).map(|g| &g.reg).filter(|r| normalize(space, field, &r.v).as_ref() == Some(v))
+    }
+
+    /// Notes what `changes` bring of `merged`, beside what is noted already: that may be in the lists, and not in the own folder.
+    fn give(mut self, data_dir: &Path, changes: &[Change], merged: &State) -> io::Result<()> {
+        let before = self.clone();
+        for c in changes.iter().filter(|c| c.space != Space::Lens) {
+            let Some(reg) = space_of(merged, c.space).get(&c.key).and_then(|r| r.f.get(&c.field)) else { continue };
+            let at = place(c.space, &c.key, &c.field);
+            match self.0.iter_mut().find(|g| g.at == at) {
+                Some(given) => given.reg = reg.clone(),
+                None => self.0.push(Given { at, reg: reg.clone() }),
+            }
+        }
+        if self == before { Ok(()) } else { crate::fsutil::write_atomic(&data_dir.join(PENDING_FILE), &serde_json::to_vec(&self)?) }
+    }
+
+    /// The own folder has them now.
+    fn done(data_dir: &Path) {
+        match std::fs::remove_file(data_dir.join(PENDING_FILE)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => eprintln!("library sync: {PENDING_FILE} stays: {e}"),
+            _ => {}
+        }
+    }
+}
+
 /// Takes into `into`, field by field, every value of `other` that is newer.
 pub fn merge(into: &mut State, other: &State) {
+    into.lenses.merge(&other.lenses);
     for space in SPACES {
         let mine = space_mut(into, space);
         for (key, rec) in space_of(other, space) {
@@ -563,23 +967,55 @@ impl Change {
             sticker: String::new(),
         }
     }
+
+    /// Shelves with exclusions to take in; with the `key` of a shelf of `curator.json`, only while that has the filters `from`.
+    fn lenses(key: &str, from: Value, to: &Lenses) -> Self {
+        Change {
+            space: Space::Lens,
+            key: key.to_string(),
+            field: "lenses".into(),
+            from,
+            to: serde_json::to_value(to).unwrap_or_default(),
+            path: PathBuf::new(),
+            info: Info::default(),
+            sticker: String::new(),
+        }
+    }
 }
 
-/// Finds a game's file on this device by its key: the path this device already uses for it, else a game of the
-/// library with that key (`find`, from the game list), else `/storage/roms/<key>` when that file exists, else the path
-/// on the device that wrote it (the same on every Pocket unless the folders differ).
+/// Finds a game's file on this device by its key: the path this device already uses for it, else the whole path in the record
+/// (this device's own if it ever had the game, else the one of the device that wrote it) unless the card says it isn't there,
+/// else a game of the library with that key (`find`, from the game list), else `/storage/roms/<key>` when that file exists,
+/// else the record's path all the same. Two games can share a key, and only a whole path tells them apart.
 fn resolve(key: &str, info: &Info, local: &Local, find: &dyn Fn(&str) -> Option<PathBuf>) -> PathBuf {
     if let Some(e) = local.games.get(key) {
         return e.path.clone();
+    }
+    let named = Path::new(&info.path);
+    if game_key(named).as_deref() == Some(key) && list_guard::there(named).unwrap_or(true) {
+        return named.to_path_buf();
     }
     if let Some(p) = find(key) {
         return p;
     }
     let guess = Path::new(crate::sync::ROMS_DIR).join(key);
-    if guess.is_file() || info.path.is_empty() {
+    if list_guard::there(&guess).unwrap_or(false) || info.path.is_empty() {
         return guess;
     }
-    PathBuf::from(&info.path)
+    named.to_path_buf()
+}
+
+/// For a game's field that is a sticker: the sticker's name as `state` has it; else nothing.
+fn sticker_name(state: &State, field: &str) -> String {
+    let Some(key) = field.strip_prefix(STICKER_PREFIX) else { return String::new() };
+    state.stickers.get(key).map(|r| r.info.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| key.to_string())
+}
+
+/// Whether a record can become a shelf on a device without one of its key: it has filters, and its name, cut to what a name may
+/// have, still has this key. Another would be a shelf of another key here, and its own would pass for removed.
+fn makes_a_shelf(key: &str, rec: &Rec) -> bool {
+    let name = if rec.info.name.is_empty() { key } else { rec.info.name.as_str() };
+    rec.f.get("lens").is_some_and(|r| !r.v.is_null()) && name_key(&name.chars().take(SHELF_NAME_MAX).collect::<String>()) == key
 }
 
 /// What differs between this device and the merged state: the changes to apply here.
@@ -588,7 +1024,10 @@ pub fn changes(local: &Local, merged: &State, find: &dyn Fn(&str) -> Option<Path
     for space in SPACES {
         let local_space = local.space(space);
         for (key, rec) in space_of(merged, space) {
-            if space == Space::Game && local.ambiguous.contains(key) {
+            if space == Space::Game && local.ambiguous.contains_key(key) {
+                continue;
+            }
+            if space == Space::Shelf && !local_space.contains_key(key.as_str()) && !makes_a_shelf(key, rec) || local.unshared.contains(key) && space == Space::Shelf {
                 continue;
             }
             let empty = Fields::new();
@@ -602,15 +1041,6 @@ pub fn changes(local: &Local, merged: &State, find: &dyn Fn(&str) -> Option<Path
                     } else {
                         PathBuf::new()
                     };
-                    let sticker = field
-                        .strip_prefix(STICKER_PREFIX)
-                        .map(|k| {
-                            merged
-                                .stickers
-                                .get(k)
-                                .map_or_else(|| k.to_string(), |r| if r.info.name.is_empty() { k.to_string() } else { r.info.name.clone() })
-                        })
-                        .unwrap_or_default();
                     out.push(Change {
                         space,
                         key: key.clone(),
@@ -619,7 +1049,7 @@ pub fn changes(local: &Local, merged: &State, find: &dyn Fn(&str) -> Option<Path
                         to,
                         path,
                         info: rec.info.clone(),
-                        sticker,
+                        sticker: sticker_name(merged, field),
                     });
                 }
             }
@@ -630,17 +1060,24 @@ pub fn changes(local: &Local, merged: &State, find: &dyn Fn(&str) -> Option<Path
 
 // ---- applying -----------------------------------------------------------------------------------------------------
 
-/// What [`apply`] did.
+/// What [`apply`] did, and what of it is on the card.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Applied {
     pub applied: usize,
     /// Changed on this device meanwhile: left as the player set it (the next pass sends it on).
     pub skipped: usize,
+    /// Taken back, because the card refused the file: the next pass finds them again.
+    pub refused: usize,
     pub library: bool,
     pub favorites: bool,
     pub shelves: bool,
     /// A game was hidden or shown: the lists are read again.
     pub hidden: bool,
+}
+
+/// Where the shelf of `curator.json` with this key is in the list.
+fn plain_shelf(prefs: &CuratorPrefs, key: &str) -> Option<usize> {
+    prefs.shelves.iter().position(|s| s.is_plain() && name_key(&s.name) == key)
 }
 
 /// The value a change's field has on this device now.
@@ -653,7 +1090,10 @@ fn current(c: &Change, meta: &LibraryMeta, favs: &Favorites, prefs: &CuratorPref
             .find(|s| name_key(&s.name) == c.key)
             .map(sticker_fields)
             .unwrap_or_default(),
-        Space::Shelf => prefs.shelves.iter().find(|s| name_key(&s.name) == c.key).map(shelf_fields).unwrap_or_default(),
+        Space::Shelf => plain_shelf(prefs, &c.key).map(|i| shelf_fields(&prefs.shelves[i])).unwrap_or_default(),
+        // A union with whatever is here by now; a rescue only while its shelf is as the pass read it.
+        Space::Lens if c.key.is_empty() => return c.from.clone(),
+        Space::Lens => return plain_shelf(prefs, &c.key).and_then(|i| shelf_fields(&prefs.shelves[i]).remove("lens")).unwrap_or(Value::Null),
     };
     f.get(&c.field).cloned().unwrap_or(Value::Null)
 }
@@ -670,18 +1110,79 @@ fn sticker_id(meta: &mut LibraryMeta, key: &str, name: &str) -> u32 {
     id
 }
 
-/// Applies the changes of a pass to the App's copies, skipping any whose value changed on this device since the pass
-/// read it (all are checked before the first is applied, so a shelf made by one change takes its pin from the next).
-/// Saves `library.json` and `favorites.json` when they changed (the caller saves `curator.json` when `shelves` says
-/// so: the App does that with its own refresh). Sticker definitions go first, then shelves and games, then the stickers
-/// removed (only when no game holds one any more).
-pub fn apply(changes: &[Change], meta: &mut LibraryMeta, favs: &mut Favorites, prefs: &mut CuratorPrefs) -> (Applied, io::Result<()>) {
+/// Applies the changes of a pass to the App's copies and saves the files they are in, below `data_dir`. A change whose value is
+/// no longer the one the pass read is skipped, but its file is saved when the App has the new value already: the card, which is
+/// what the pass read, does not. A file the card refuses takes its changes back with it, so the App never shows as there what
+/// is not on the card, and the next pass brings them again. Before a file is saved, the values it loses are noted: its last good
+/// copy may keep them (`list_guard::Guard::before_synced_save`). A list that only a sync can save is saved also without a change
+/// (`list_guard::waits_for_sync`).
+pub fn apply(changes: &[Change], meta: &mut LibraryMeta, favs: &mut Favorites, prefs: &mut CuratorPrefs, data_dir: &Path) -> (Applied, io::Result<()>) {
+    let lost = LISTS.map(|name| waits_for_sync(&data_dir.join(name)));
+    let touched = |list: usize| lost[list] || changes.iter().any(|c| list_of(c.space, &c.field) == list);
+    let (old_meta, old_favs, old_prefs) = (touched(0).then(|| meta.clone()), touched(1).then(|| favs.clone()), touched(2).then(|| (prefs.shelves.clone(), prefs.lens_row, prefs.store.clone())));
+    let mut unsaved = lost;
+    for c in changes.iter().filter(|c| current(c, meta, favs, prefs) == c.to) {
+        unsaved[list_of(c.space, &c.field)] = true;
+    }
+    let (mut done, applied) = take(changes, meta, favs, prefs);
+    let mut result = Ok(());
+    // Whether list `i` is on the card now; if not, its changes count as refused.
+    let mut on_card = |i: usize, saved: io::Result<()>| {
+        let Err(e) = saved else { return true };
+        done.applied -= applied[i];
+        done.refused += applied[i];
+        if result.is_ok() {
+            result = Err(io::Error::new(e.kind(), format!("{}: {e}", LISTS[i])));
+        }
+        false
+    };
+    let replaced = |i: usize| -> Vec<Replaced> {
+        let lost = changes.iter().filter(|c| c.space != Space::Lens && list_of(c.space, &c.field) == i && !c.from.is_null());
+        lost.map(|c| Replaced { at: place(c.space, &c.key, &c.field), v: c.from.clone() }).collect()
+    };
+    let changed = [done.library, done.favorites, done.shelves];
+    let save = |i: usize| changed[i] || unsaved[i];
+    if save(0) && !on_card(0, meta.save_synced(replaced(0))) {
+        if let Some(old) = old_meta {
+            meta.put_back(old);
+        }
+        (done.library, done.hidden) = (false, false);
+    }
+    if save(1) && !on_card(1, favs.save_synced(replaced(1))) {
+        if let Some(old) = old_favs {
+            *favs = old;
+        }
+        done.favorites = false;
+    }
+    if save(2) {
+        prefs.curator_stays();
+    }
+    if save(2) && !on_card(2, prefs.save_synced(data_dir, replaced(2))) {
+        if let Some(old) = old_prefs {
+            (prefs.shelves, prefs.lens_row, prefs.store) = old;
+        }
+        done.shelves = false;
+    }
+    (done, result)
+}
+
+/// Whether only a sync can save this list now; false as well when the card doesn't say.
+fn waits_for_sync(file: &Path) -> bool {
+    list_guard::waits_for_sync(file).unwrap_or(false)
+}
+
+/// [`apply`] without the card: what was done, and how many changes in each of [`LISTS`]. All changes are checked before the first
+/// is applied, so a shelf made by one change takes its pin from the next. Sticker definitions go first, then shelves (those with
+/// exclusions before the others) and games, then the stickers removed (only when no game holds one any more).
+fn take(changes: &[Change], meta: &mut LibraryMeta, favs: &mut Favorites, prefs: &mut CuratorPrefs) -> (Applied, [usize; 3]) {
     let mut done = Applied::default();
+    let mut lists = [0; 3];
     let order = |c: &Change| match (c.space, c.to.is_null()) {
         (Space::Sticker, false) => 0,
-        (Space::Shelf, _) => 1,
-        (Space::Game, _) => 2,
-        (Space::Sticker, true) => 3,
+        (Space::Lens, _) => 1,
+        (Space::Shelf, _) => 2,
+        (Space::Game, _) => 3,
+        (Space::Sticker, true) => 4,
     };
     let mut valid: Vec<&Change> = changes.iter().filter(|c| current(c, meta, favs, prefs) == c.from).collect();
     done.skipped = changes.len() - valid.len();
@@ -691,21 +1192,21 @@ pub fn apply(changes: &[Change], meta: &mut LibraryMeta, favs: &mut Favorites, p
             Space::Game => apply_game(c, meta, favs, &mut done),
             Space::Sticker => apply_sticker(c, meta, &mut done),
             Space::Shelf => apply_shelf(c, prefs, &mut done),
+            Space::Lens => match Lenses::deserialize(&c.to) {
+                Ok(theirs) => {
+                    prefs.take_lenses(&theirs);
+                    done.shelves = true;
+                    true
+                }
+                Err(_) => false,
+            },
         };
         if ok {
             done.applied += 1;
+            lists[list_of(c.space, &c.field)] += 1;
         }
     }
-    let mut result = Ok(());
-    if done.library {
-        result = meta.save_now();
-    }
-    if done.favorites {
-        if let Err(e) = favs.save_now() {
-            result = result.and(Err(e));
-        }
-    }
-    (done, result)
+    (done, lists)
 }
 
 fn apply_game(c: &Change, meta: &mut LibraryMeta, favs: &mut Favorites, done: &mut Applied) -> bool {
@@ -810,7 +1311,7 @@ fn apply_sticker(c: &Change, meta: &mut LibraryMeta, done: &mut Applied) -> bool
 }
 
 fn apply_shelf(c: &Change, prefs: &mut CuratorPrefs, done: &mut Applied) -> bool {
-    let at = prefs.shelves.iter().position(|s| name_key(&s.name) == c.key);
+    let at = plain_shelf(prefs, &c.key);
     match (c.field.as_str(), at) {
         ("lens", _) if c.to.is_null() => {
             if let Some(i) = at {
@@ -824,12 +1325,13 @@ fn apply_shelf(c: &Change, prefs: &mut CuratorPrefs, done: &mut Applied) -> bool
         ("lens", None) => match serde_json::from_value(c.to.clone()) {
             Ok(lens) => {
                 let name = if c.info.name.is_empty() { c.key.clone() } else { c.info.name.clone() };
-                let name: String = name.chars().take(crate::curator::prefs::SHELF_NAME_MAX).collect();
+                let name: String = name.chars().take(SHELF_NAME_MAX).collect();
                 prefs.shelves.push(SmartShelf {
                     name,
                     lens,
                     pinned: true,
                     order: Default::default(),
+                    tags: Vec::new(),
                 });
             }
             Err(_) => return false,
@@ -1001,7 +1503,7 @@ pub struct Setup<'a> {
 pub struct Outcome {
     /// Set by the caller: which pass this is, to write its files only once its changes are applied.
     pub number: u64,
-    /// The merged state: this device's `library.json` once the changes are applied.
+    /// The merged state: this device's `library.json` once the changes are applied and on the card.
     pub state: State,
     /// The merged history (None with Play history off).
     pub history: Option<History>,
@@ -1011,11 +1513,28 @@ pub struct Outcome {
     pub extra: Option<play_log::Extra>,
     /// The other devices' folders that were read.
     pub devices: Vec<String>,
+    /// This device's own state with its changes, before the other devices' were taken in: what [`store`] writes for a field the
+    /// card does not have as merged.
+    pub stamped: State,
+    /// Which of this device's lists may lack what the player never removed ([`Age::partial`]).
+    pub partial: [bool; 3],
+    /// Which of them the card didn't say enough about ([`Age::unknown`]): an edit in it may be left out, and no [`Change`] says so.
+    /// [`store`] ends no guard of such a list, and another pass is due.
+    pub unclear: [bool; 3],
     /// Files that could not be read (for the log; never shown as an error).
     pub problems: Vec<String>,
     /// `state` differs from the file on the card.
     pub state_changed: bool,
     pub history_changed: bool,
+    /// Only a sync can save one of this device's lists now (`list_guard::waits_for_sync`).
+    pub lost: bool,
+}
+
+impl Outcome {
+    /// Whether there is anything for [`apply`]: changes, or a list that only a sync can save, also when nothing in it differs.
+    pub fn to_apply(&self) -> bool {
+        self.lost || !self.changes.is_empty()
+    }
 }
 
 /// Reads a JSON file of another device: None (and why, in `problems`) when it is missing, too big or not ours.
@@ -1059,17 +1578,32 @@ pub fn devices(root: &Path, me: &str) -> Vec<String> {
 }
 
 /// One pass: this device's files as they are, the own folder's state, every other device's; the merged result and what
-/// to change here. Reads only; [`store`] writes the own folder once the changes are applied.
+/// to change here. It only notes what it gives to apply ([`Pending`]); [`store`] writes the own folder once the changes are applied.
 pub fn pass(s: &Setup) -> Outcome {
     let mut out = Outcome::default();
-    let meta = LibraryMeta::load(s.data_dir);
-    let favs = Favorites::load(s.data_dir);
-    let prefs = CuratorPrefs::load(s.data_dir);
-    let times = Times::of(s.data_dir, s.now);
-    let local = Local::of(&meta, &favs, &prefs);
+    let lists = Lists::read(s.data_dir);
+    let readings = lists.readings();
+    let mut ages: Ages = std::array::from_fn(|i| Age::read(s.data_dir, i, readings[i], s.now));
+    if !lists.settled {
+        out.problems.push(format!("{}: the smart shelves are being saved; left alone this time", s.data_dir.display()));
+        ages[2] = Age { partial: true, unknown: true, ..Age::default() };
+    }
+    for (i, name) in LISTS.iter().enumerate() {
+        if matches!(readings[i], Reading::Backup | Reading::Unreadable) {
+            out.problems.push(format!("{}: damaged on this device; nothing it lacks is removed anywhere", s.data_dir.join(name).display()));
+        }
+        out.partial[i] = ages[i].partial;
+        out.unclear[i] = ages[i].unknown;
+    }
     let own_dir = s.root.join(s.me);
     let own: State = crate::fsutil::read_json_or_backup(&own_dir.join(STATE_FILE)).unwrap_or_default();
-    let mut merged = stamp(&local, &own, &times, s.me);
+    let mut local = lists.local(&own, &out.partial);
+    if !lists.settled {
+        local.lenses = Lenses::default();
+    }
+    let pending = Pending::read(s.data_dir);
+    out.stamped = stamp(&local, &own, &ages, s.me, &pending);
+    let mut merged = out.stamped.clone();
     let own_history: Option<History> = s
         .log
         .as_ref()
@@ -1081,10 +1615,12 @@ pub fn pass(s: &Setup) -> Outcome {
         }
         h
     });
+    let mut seen = own.seen.clone().unwrap_or_default();
     for d in devices(s.root, s.me) {
         let dir = s.root.join(&d);
         let mut read_any = false;
         if let Some(state) = read_foreign::<State>(&dir.join(STATE_FILE), &mut out.problems) {
+            note_seen(&mut seen, &state, &d);
             merge(&mut merged, &state);
             read_any = true;
         }
@@ -1099,6 +1635,25 @@ pub fn pass(s: &Setup) -> Outcome {
         }
     }
     out.changes = changes(&local, &merged, s.find);
+    out.changes.extend(lists.shared(&local, &merged).into_iter().filter(|c| comes_back(c, &out.partial) && !local.unclear.contains(&c.key)));
+    out.changes.extend(rescues(&local, &own, &out.stamped, &mut merged, &mut seen, s.me));
+    // Only of filters that still are somewhere here: those a card refuses to give up are decided on again.
+    let current: BTreeSet<String> = [&merged, &out.stamped].into_iter().flat_map(filters_noted).map(|(key, reg)| mark(key, reg)).collect();
+    seen.retain(|id, _| current.contains(id));
+    merged.seen = Some(seen);
+    // Also the marks this device just made itself: an older version on it would drop them from its folder.
+    if merged.lenses.live != local.lenses.live || !merged.lenses.gone.is_subset(&local.lenses.gone) {
+        out.changes.push(Change::lenses("", Value::Null, &merged.lenses));
+    }
+    out.changes.retain(|c| !ages[list_of(c.space, &c.field)].unknown);
+    if let Err(e) = pending.give(s.data_dir, &out.changes, &merged) {
+        // Without the note a power cut would make them this player's own edits, so they wait for the next pass.
+        out.problems.push(format!("{PENDING_FILE}: {e}; nothing of the other devices is taken in this time"));
+        for c in std::mem::take(&mut out.changes) {
+            out.unclear[list_of(c.space, &c.field)] = true;
+        }
+    }
+    out.lost = LISTS.iter().any(|name| waits_for_sync(&s.data_dir.join(name)));
     out.state_changed = merged != own;
     if let (Some(h), Some(log)) = (history.as_mut(), s.log.as_ref()) {
         h.version = VERSION;
@@ -1111,16 +1666,101 @@ pub fn pass(s: &Setup) -> Outcome {
     out
 }
 
-/// Writes the own folder: `library.json` and `history.json` when they changed (Syncthing then sends them on).
-pub fn store(root: &Path, me: &str, out: &Outcome) -> io::Result<()> {
-    let dir = root.join(me);
-    if out.state_changed {
-        crate::fsutil::write_json(&dir.join(STATE_FILE), &out.state)?;
+/// Of [`Lists::shared`]: what a partial list lacks comes back also for a game that shares its key, to the one with the record's
+/// path, no other.
+fn comes_back(c: &Change, partial: &[bool; 3]) -> bool {
+    partial[list_of(c.space, &c.field)] && c.from.is_null() && c.path == Path::new(&c.info.path)
+}
+
+/// What `state` says and `lists`, read from the card, could hold but do not: changes not applied yet, or refused by the card. A
+/// change that changes nothing here (a shelf's pin without the shelf) is none.
+fn open_changes(lists: &Lists, local: &Local, state: &State) -> Vec<Change> {
+    let mut open = changes(local, state, &|_| None);
+    if !open.is_empty() {
+        let (mut meta, mut favs, mut prefs) = (lists.meta.clone(), lists.favs.clone(), lists.prefs.clone());
+        take(&open, &mut meta, &mut favs, &mut prefs);
+        let after = Local::of(&meta, &favs, &prefs);
+        open.retain(|c| after.value(c.space, &c.key, &c.field).unwrap_or(&Value::Null) != &c.from);
     }
+    open
+}
+
+/// Writes the own folder: `library.json` and `history.json` when they changed (Syncthing then sends them on). Call it once the
+/// changes of `out` were applied, whether or not the card took them: this device's files are read again, and a field they do
+/// not hold as the pass merged it is written as this device had it before the merge, so its absence is never taken for a
+/// removal. The same goes for games that share a key: what another device set for that key is not on this card. A partial list whose
+/// file on the card is seen to hold everything, theirs too, is whole again. A last good copy that may be behind its list is
+/// renewed. Returns how much is still open: changes, lists the pass could not tell the age of, and lists that only a sync can save.
+/// Not 0: another pass is due.
+pub fn store(data_dir: &Path, root: &Path, me: &str, out: &Outcome) -> io::Result<usize> {
+    let dir = root.join(me);
     if let (true, Some(h)) = (out.history_changed, out.history.as_ref()) {
         crate::fsutil::write_json(&dir.join(HISTORY_FILE), h)?;
     }
-    Ok(())
+    // The notes before the lists: one that is still the same afterwards belongs to the list that was read.
+    let files = LISTS.map(|name| data_dir.join(name));
+    let notes = std::array::from_fn::<_, 3, _>(|i| list_guard::note(&files[i]).ok().flatten().filter(|n| out.partial[i] || list_guard::only_copy(n)));
+    if !out.state_changed && !out.partial.contains(&true) && !out.unclear.contains(&true) && notes.iter().all(Option::is_none) {
+        Pending::done(data_dir);
+        return Ok(0);
+    }
+    let lists = Lists::read(data_dir);
+    if !lists.settled {
+        return Ok(1);
+    }
+    let local = lists.local(&out.stamped, &out.partial);
+    let open = open_changes(&lists, &local, &out.state);
+    let mut lenses = out.state.lenses.clone();
+    lenses.merge(&local.lenses);
+    let lenses_open = usize::from(lenses.live != local.lenses.live || !lenses.gone.is_subset(&local.lenses.gone));
+    let full = State { lenses, ..out.state.clone() };
+    let shared = lists.shared(&local, &out.state);
+    let missing = || open.iter().chain(&shared);
+    if out.state_changed {
+        let file = dir.join(STATE_FILE);
+        if missing().next().is_none() {
+            crate::fsutil::write_json(&file, &full)?;
+        } else {
+            let state = without(&full, missing(), &out.stamped);
+            // Nothing for Syncthing to send while a card goes on refusing.
+            if crate::fsutil::read_json_or_backup::<State>(&file).as_ref() != Some(&state) {
+                crate::fsutil::write_json(&file, &state)?;
+            }
+        }
+    }
+    Pending::done(data_dir);
+    let readings = lists.readings();
+    let unclear = lenses_open + out.unclear.iter().filter(|u| **u).count() + files.iter().filter(|f| waits_for_sync(f)).count();
+    let mut result = Ok(open.len() + shared.iter().filter(|c| comes_back(c, &out.partial)).count() + unclear);
+    for (i, file) in files.iter().enumerate() {
+        let Some(seen) = &notes[i] else { continue };
+        let lacks = || out.partial[i] && missing().any(|c| list_of(c.space, &c.field) == i);
+        if readings[i] == Reading::Good && !out.unclear[i] && !lacks() {
+            // One list's trouble is not the others'.
+            if let Err(e) = list_guard::whole_again(file, seen) {
+                result = Err(io::Error::new(e.kind(), format!("{}: {e}", LISTS[i])));
+            }
+        }
+    }
+    result
+}
+
+/// `state` with the fields of `open` as they are in `before`.
+fn without<'a>(state: &State, open: impl Iterator<Item = &'a Change>, before: &State) -> State {
+    let mut out = state.clone();
+    for c in open {
+        let space = space_mut(&mut out, c.space);
+        let old = space_of(before, c.space).get(&c.key);
+        let Some(rec) = space.get_mut(&c.key) else { continue };
+        match old.and_then(|r| r.f.get(&c.field)) {
+            Some(reg) => rec.f.insert(c.field.clone(), reg.clone()),
+            None => rec.f.remove(&c.field),
+        };
+        if rec.f.is_empty() && old.is_none() {
+            space.remove(&c.key);
+        }
+    }
+    out
 }
 
 /// A map of the library's games by key for [`Setup::find`]; a key two games share is left out.

@@ -964,6 +964,16 @@ pub struct Audio {
     pw_stats: Option<crate::audio_pw_stats::Collector>,
 }
 
+/// How long a full queue at the start waits for an output that may stand.
+const STANDING_CLOCK: std::time::Duration = std::time::Duration::from_millis(60);
+
+fn codec_may_stand() -> bool {
+    #[cfg(feature = "brick")]
+    return crate::audio_target::codec_may_stand();
+    #[cfg(not(feature = "brick"))]
+    false
+}
+
 /// Queue observations are separate from device xruns. Startup/refill waits and intentional silence must stay
 /// visible even when the old playing-only `underruns` counter is zero.
 #[derive(Default)]
@@ -988,6 +998,8 @@ struct QueueHealth {
     output_stalled: std::sync::atomic::AtomicBool,
     recovery_pending: std::sync::atomic::AtomicBool,
     output_stalls: AtomicU64,
+    /// When the writer had its first samples and went to the output with them.
+    first_write: std::sync::OnceLock<std::time::Instant>,
     /// Stored as fill + 1 so the default zero means there has not yet been a playing pop.
     min_playing_fill: AtomicU64,
     state: AtomicU64,
@@ -1034,7 +1046,10 @@ impl QueueHealth {
     /// Feed the complete first PCM in bounded pieces and let the writer make room. Cutting the
     /// prefix here skipped hundreds of milliseconds on a slow link; keeping an unbounded backlog
     /// instead would merely move that skip to the first active overflow check.
-    fn enqueue_startup(&self, queue: &Mutex<VecDeque<i16>>, samples: &[i16], target: usize, restart: usize) -> usize {
+    /// `may_stand`: the output is silent and its clock may stand. Then a full queue is given up soon. A clock that
+    /// runs makes room every few milliseconds and never gets there, so an outdated answer costs no sound. The time
+    /// counts from the first write: a writer that still waits for this queue would never write again if it were emptied.
+    fn enqueue_startup(&self, queue: &Mutex<VecDeque<i16>>, samples: &[i16], target: usize, restart: usize, may_stand: impl Fn() -> bool) -> usize {
         let mut remaining = samples;
         let mut progress = std::time::Instant::now();
         while !remaining.is_empty() {
@@ -1054,7 +1069,9 @@ impl QueueHealth {
             }
             // A broken/closed output must not trap the emulation loop. Keep the loss visible,
             // as with the active overflow counter, rather than claim an intact PCM stream.
-            if self.state.load(Ordering::Relaxed) == 4 || progress.elapsed() >= std::time::Duration::from_secs(2) {
+            let waited = progress.elapsed();
+            if self.state.load(Ordering::Relaxed) == 4 || waited >= std::time::Duration::from_secs(2)
+                || waited >= STANDING_CLOCK && self.first_write.get().is_some_and(|t| t.elapsed() >= STANDING_CLOCK) && may_stand() {
                 // Serialize the timeout and write acknowledgement with queue access. Otherwise a
                 // returning writer could clear the stall just before we retained stale muted PCM.
                 let mut q = queue.lock().unwrap();
@@ -1543,6 +1560,7 @@ impl Audio {
                         }
                     }
                 }
+                let _ = health.first_write.set(std::time::Instant::now());
                 // Prime immediately before consuming PCM: doing this before the queue waits
                 // lets a newly running server drain its silence and burst-read the first PCM.
                 // If sleep (`hold`) arrived before the first sample, skip priming so the stream closes at once.
@@ -2001,7 +2019,7 @@ impl Audio {
         self.queue_health.resampled_frames.fetch_add(self.scratch.len() as u64 / 2, Ordering::Relaxed);
         let restart = restart_frames(target, self.delivery.load(Ordering::Relaxed));
         let dropped = if self.starting || !self.playing.load(Ordering::Relaxed) {
-            let dropped = self.queue_health.enqueue_startup(&self.queue, &self.scratch, target, restart);
+            let dropped = self.queue_health.enqueue_startup(&self.queue, &self.scratch, target, restart, codec_may_stand);
             // Keep flow control through the first playing pop. The producer may have queued for
             // 48 ms before the keeper chose 20 ms; the next call must drain that valid prefix,
             // not feed it to the active overflow cap. Recheck the live target after the wait.
@@ -2090,6 +2108,1086 @@ impl Audio {
     /// Audio still in the server (PipeWire and the sound card) at the last measurement.
     pub fn server_ms(&self) -> f64 {
         self.server_latency_us.load(Ordering::Relaxed) as f64 / 1000.0
+    }
+}
+
+/// The sound of films and music (Pocket Media): one to one. Nothing is resampled, stretched or dropped to fit a queue, and the writer
+/// keeps the time of the film (`pocket_media_host::clock`). A game's sound has none of this and goes its own way above.
+///
+/// One thread owns the output. It opens it, writes, throws away what is no longer wanted and closes it, so there is never a second
+/// stream beside one that hangs in the driver. Every jump, change of track or other film has a new `gen`. The writer looks at it between
+/// any two parts the driver takes, and `View::silent` says when nothing older can be heard any more.
+#[cfg(any(target_os = "linux", test))]
+pub mod media {
+    use super::{apply_block_gain, apply_gain, CHUNK_FRAMES};
+    use crate::pocket_media_host::clock::{frames_to_us, now_us, us_to_frames, AudioClock, Heard};
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
+    use std::time::Duration;
+
+    /// Sound kept ready for the writer.
+    const STOCK_US: i64 = 200_000;
+    /// As much must be ready before sound starts again after it ran out.
+    const RESTART_US: i64 = 100_000;
+    /// Sound comes and goes over this long instead of with a click.
+    const FADE_US: i64 = 10_000;
+    /// The driver is asked for its delay after this many writes, about every 43 ms.
+    const ASK_EVERY: u32 = 8;
+    /// An output that doesn't open or fails is tried this often, this far apart.
+    const TRIES: u32 = 3;
+    const TRY_EVERY: Duration = Duration::from_secs(1);
+
+    /// How a write ended.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Wrote {
+        All,
+        /// Its sound is no longer wanted; the rest was not written.
+        Unwanted,
+        /// The output has to be opened again.
+        Failed,
+    }
+
+    /// Where the sound goes: stereo at the rate of `MediaAudio::rate`. Only the writer's thread uses it; dropping it closes it.
+    pub trait Output {
+        /// Writes and waits for room. Returns the frames taken; `wanted` is asked between any two parts.
+        fn write(&mut self, samples: &[i16], wanted: &dyn Fn() -> bool) -> (usize, Wrote);
+        /// What is written and not yet heard; None when the driver doesn't say.
+        fn delay_us(&mut self) -> Option<u64>;
+        /// Throws that away. False: not confirmed.
+        fn discard(&mut self) -> bool;
+        fn gain(&self) -> f32 {
+            1.0
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Output for super::Sink {
+        fn write(&mut self, samples: &[i16], wanted: &dyn Fn() -> bool) -> (usize, Wrote) {
+            self.write_while(samples, wanted)
+        }
+
+        fn delay_us(&mut self) -> Option<u64> {
+            self.known_latency_us()
+        }
+
+        fn discard(&mut self) -> bool {
+            super::Sink::discard(self)
+        }
+
+        #[cfg(feature = "brick")]
+        fn gain(&self) -> f32 {
+            super::effective_gain_for(self.opened_target().as_ref())
+        }
+
+        #[cfg(not(feature = "brick"))]
+        fn gain(&self) -> f32 {
+            super::effective_gain()
+        }
+    }
+
+    struct State {
+        queue: VecDeque<i16>,
+        /// The film's time where this `gen`'s sound starts, and the frames taken out of the queue since.
+        start_us: i64,
+        taken: i64,
+        /// Taken by the driver last, in case it closes before it was heard.
+        last: VecDeque<i16>,
+        clock: AudioClock,
+        play: bool,
+        /// Silent whatever the film wants ([`Hush`]).
+        hushed: bool,
+        /// No more sound comes in this `gen`.
+        ended: bool,
+        running: bool,
+        /// Nothing older than this `gen` can be heard any more.
+        silent: u64,
+        open: bool,
+        reopen: bool,
+        fails: u32,
+        stop: bool,
+        /// The film runs by another clock until its first sound: where it was, and when.
+        lead: Option<(i64, i64)>,
+        /// No more can come before some of what waits is heard.
+        go: bool,
+        /// The writer is in the driver since then.
+        inside: Option<i64>,
+        /// The writer has something to write, and the driver took nothing since then.
+        owed: Option<i64>,
+        /// The driver took sound since then and hasn't said once what is heard.
+        deaf: Option<i64>,
+    }
+
+    impl State {
+        fn plays(&self) -> bool {
+            self.play && !self.hushed
+        }
+
+        /// Sound has to be written now: `restart` frames are enough to begin with, or all there are when no more can come.
+        fn due(&self, restart: usize) -> bool {
+            let ready = self.queue.len() / 2;
+            let enough = self.running || ready >= restart || self.ended || self.go;
+            self.plays() && self.fails < TRIES && (self.lead.is_some() || ready > 0 && enough)
+        }
+
+        /// Silenced, and the writer is out of the driver and writes nothing more: how much of what it wrote is still to be heard. None:
+        /// not yet, or nobody knows. `gen` is the one there is now.
+        fn fades_us(&self, gen: u64, at_us: i64) -> Option<i64> {
+            if !self.hushed || self.running || self.inside.is_some() {
+                None
+            } else if !self.open {
+                Some(0)
+            } else if self.silent != gen {
+                // The driver still has sound from before a jump.
+                None
+            } else if self.clock.is_empty() {
+                Some(0)
+            } else {
+                self.clock.ahead_us(at_us)
+            }
+        }
+    }
+
+    struct Shared {
+        rate: u32,
+        /// Frames that must be ready before sound starts (again).
+        restart: usize,
+        gen: AtomicU64,
+        state: Mutex<State>,
+        wake: Condvar,
+    }
+
+    impl Shared {
+        fn lock(&self) -> MutexGuard<'_, State> {
+            self.state.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// After any change of what there is to write.
+        fn changed(&self, s: &mut State) {
+            s.owed = if s.due(self.restart) { s.owed.or_else(|| Some(now_us())) } else { None };
+            self.wake.notify_all();
+        }
+    }
+
+    /// What the writer is up to.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct View {
+        pub heard: Heard,
+        /// Frames waiting for the writer, and how many more it takes.
+        pub queued: usize,
+        pub room: usize,
+        /// Sound is being written.
+        pub running: bool,
+        /// Nothing of an earlier `gen` can be heard any more: it was thrown away, or its output closed.
+        pub silent: bool,
+        /// The film's sound is heard, not silence before it.
+        pub sounds: bool,
+        /// It should play, and there is nothing to write, or too little to begin with.
+        pub starved: bool,
+        /// For so long the sound doesn't get on: the writer waits in the driver (which opens, writes, throws away or closes), has sound
+        /// to write and the driver takes none, or the driver doesn't say what is heard.
+        pub stuck_us: i64,
+        /// The output didn't open or failed again and again; `play` tries anew.
+        pub lost: bool,
+    }
+
+    pub struct MediaAudio {
+        shared: Arc<Shared>,
+        ended: mpsc::Receiver<()>,
+    }
+
+    /// Silences the output from another thread, whatever the film's own thread waits for.
+    #[derive(Clone)]
+    pub struct Hush(Arc<Shared>);
+
+    impl Hush {
+        /// On: a short fade, then nothing is written. Off: the sound goes on where it was, if the film plays.
+        pub fn set(&self, on: bool) {
+            let mut s = self.0.lock();
+            s.hushed = on;
+            self.0.changed(&mut s);
+        }
+
+        /// Waits until the writer is out of the driver, and says how long what it wrote is still heard: Bluetooth headphones are behind by
+        /// hundreds of milliseconds. None: not `within` this time, or it was taken back. The output may hang in its driver.
+        pub fn rest(&self, within: Duration) -> Option<Duration> {
+            self.wait(within, |_| true)
+        }
+
+        /// Waits until the silence is certain. False: not `within` this time, or it was taken back. The output may hang in its driver,
+        /// and then something may still be heard.
+        pub fn proven(&self, within: Duration) -> bool {
+            self.wait(within, |left| left.is_zero()).is_some()
+        }
+
+        fn wait(&self, within: Duration, is: impl Fn(Duration) -> bool) -> Option<Duration> {
+            let until = now_us() + within.as_micros() as i64;
+            loop {
+                let now = now_us();
+                let s = self.0.lock();
+                if !s.hushed {
+                    return None;
+                }
+                let left = s.fades_us(self.0.gen.load(Ordering::Acquire), now).map(|us| Duration::from_micros(us.max(0) as u64));
+                if let Some(left) = left.filter(|left| is(*left)) {
+                    return Some(left);
+                }
+                drop(s);
+                if now >= until {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+
+    impl MediaAudio {
+        pub fn hush(&self) -> Hush {
+            Hush(self.shared.clone())
+        }
+
+        /// The device's output, opened with the first sound.
+        #[cfg(target_os = "linux")]
+        pub fn open() -> MediaAudio {
+            // The long buffer: a film needs no short way to the ear, only an even one.
+            MediaAudio::with_output(super::out_rate(), || super::open_sink(super::Ring::Cycle).map(|sink| Box::new(sink) as Box<dyn Output>))
+        }
+
+        pub fn with_output(rate: u32, open: impl FnMut() -> Option<Box<dyn Output>> + Send + 'static) -> MediaAudio {
+            let state = State {
+                queue: VecDeque::new(), start_us: 0, taken: 0, last: VecDeque::new(), clock: AudioClock::new(rate), play: false, hushed: false, ended: false,
+                running: false, silent: 0, open: false, reopen: false, fails: 0, stop: false, lead: None, go: false,
+                inside: None, owed: None, deaf: None,
+            };
+            let restart = us_to_frames(RESTART_US, rate) as usize;
+            let shared = Arc::new(Shared { rate, restart, gen: AtomicU64::new(0), state: Mutex::new(state), wake: Condvar::new() });
+            let (done, ended) = mpsc::channel();
+            let theirs = shared.clone();
+            std::thread::spawn(move || {
+                Writer { shared: theirs, out: None, gen: 0, gain: 1.0, fade_in: true, writes: 0 }.run(open);
+                let _ = done.send(());
+            });
+            MediaAudio { shared, ended }
+        }
+
+        pub fn rate(&self) -> u32 {
+            self.shared.rate
+        }
+
+        /// Other sound from now on, starting at `start_us` in the film: what waits goes at once, what the driver has when the writer gets
+        /// to it (`View::silent`). It plays only after the next `play`.
+        pub fn flush(&self, gen: u64, start_us: i64) {
+            let mut s = self.shared.lock();
+            self.shared.gen.store(gen, Ordering::Release);
+            s.queue.clear();
+            s.last.clear();
+            (s.start_us, s.taken, s.play, s.ended, s.running) = (start_us, 0, false, false, false);
+            (s.lead, s.go, s.deaf) = (None, false, None);
+            s.clock.restart(start_us);
+            if !s.open {
+                s.silent = gen;
+            }
+            self.shared.changed(&mut s);
+        }
+
+        /// This `gen`'s first sound is still to come, and until it is heard the film runs by itself: it is at `film_us` at `at_us`. The
+        /// output gets silence meanwhile, so that the first sound is heard at its own time (`starts_at`). Once that is written, this does
+        /// nothing.
+        pub fn lead(&self, film_us: i64, at_us: i64) {
+            let mut s = self.shared.lock();
+            if s.taken == 0 && !(s.ended && s.queue.is_empty()) {
+                s.lead = Some((film_us, at_us));
+                self.shared.changed(&mut s);
+            }
+        }
+
+        /// The first sound of `gen` belongs to `pts_us`. Only before any of it was pushed.
+        pub fn starts_at(&self, gen: u64, pts_us: i64) {
+            let mut s = self.shared.lock();
+            if self.shared.gen.load(Ordering::Acquire) == gen && s.taken == 0 && s.queue.is_empty() {
+                s.start_us = pts_us;
+            }
+        }
+
+        /// No more sound can come before some of what waits is heard: it starts with what there is.
+        pub fn go(&self) {
+            let mut s = self.shared.lock();
+            if !s.go {
+                s.go = true;
+                self.shared.changed(&mut s);
+            }
+        }
+
+        /// The next stereo samples of `gen`, right after the last ones. Returns the frames taken: the rest has to come again. Nothing is
+        /// ever thrown away here, and nothing of another `gen` taken.
+        pub fn push(&self, gen: u64, samples: &[i16]) -> usize {
+            let mut s = self.shared.lock();
+            if self.shared.gen.load(Ordering::Acquire) != gen {
+                return 0;
+            }
+            let frames = (samples.len() / 2).min(self.room(&s));
+            s.queue.extend(&samples[..frames * 2]);
+            self.shared.changed(&mut s);
+            frames
+        }
+
+        fn room(&self, s: &State) -> usize {
+            (us_to_frames(STOCK_US, self.shared.rate) as usize).saturating_sub(s.queue.len() / 2)
+        }
+
+        /// This `gen` has no more sound: the rest plays, however short.
+        pub fn end(&self) {
+            let mut s = self.shared.lock();
+            s.ended = true;
+            if s.taken == 0 && s.queue.is_empty() {
+                s.lead = None;
+            }
+            self.shared.changed(&mut s);
+        }
+
+        /// Sound on, or off with a short fade. What waits stays where it is.
+        pub fn play(&self, on: bool) {
+            let mut s = self.shared.lock();
+            if on && !s.play {
+                (s.fails, s.deaf) = (0, None);
+            }
+            s.play = on;
+            self.shared.changed(&mut s);
+        }
+
+        /// Another output is the right one now (headphones, a TV): the old one is closed, then the sound goes on there from what was
+        /// heard last.
+        pub fn reopen(&self) {
+            let mut s = self.shared.lock();
+            (s.reopen, s.fails, s.owed, s.deaf) = (true, 0, None, None);
+            self.shared.changed(&mut s);
+        }
+
+        pub fn view(&self, at_us: i64) -> View {
+            let s = self.shared.lock();
+            // An output that fails is tried again after a while; that is no hang, and it ends as `lost`.
+            let owed = s.owed.filter(|_| s.fails == 0);
+            let stuck = [s.inside, owed, s.deaf.filter(|_| s.plays())].into_iter().flatten().min();
+            View {
+                heard: s.clock.heard(at_us),
+                queued: s.queue.len() / 2,
+                room: self.room(&s),
+                running: s.running,
+                silent: s.silent == self.shared.gen.load(Ordering::Acquire),
+                sounds: s.clock.sounds(at_us),
+                starved: s.plays() && !s.running && s.fails == 0 && !s.due(self.shared.restart),
+                stuck_us: stuck.map_or(0, |since| at_us - since),
+                lost: s.fails >= TRIES,
+            }
+        }
+
+        /// Ends the writer. True: the output is closed. False: it hangs in the driver, and only the end of this process closes it.
+        pub fn close(self) -> bool {
+            self.stop();
+            self.ended.recv_timeout(super::STOP_WAIT).is_ok()
+        }
+
+        fn stop(&self) {
+            self.shared.lock().stop = true;
+            self.shared.wake.notify_all();
+        }
+    }
+
+    impl Drop for MediaAudio {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    struct Writer {
+        shared: Arc<Shared>,
+        out: Option<Box<dyn Output>>,
+        gen: u64,
+        gain: f32,
+        fade_in: bool,
+        writes: u32,
+    }
+
+    impl Writer {
+        /// A call that can hang in the driver, without the lock and with the time it began.
+        fn inside<T>(&mut self, mut s: MutexGuard<'_, State>, call: impl FnOnce(&mut Writer) -> T) -> T {
+            s.inside = Some(now_us());
+            drop(s);
+            let got = call(self);
+            self.shared.lock().inside = None;
+            got
+        }
+
+        /// Closes the output. What it had and nobody heard goes back into the queue, unless its `gen` is over.
+        fn close(&mut self, mut s: MutexGuard<'_, State>) {
+            if self.shared.gen.load(Ordering::Acquire) == self.gen && s.open {
+                let at = now_us();
+                let heard = s.clock.heard(at).pts_us;
+                let back = (s.clock.unheard(at) * 2).min(s.last.len());
+                let from = s.last.len() - back;
+                let s = &mut *s;
+                for sample in s.last.drain(from..).rev() {
+                    s.queue.push_front(sample);
+                }
+                s.last.clear();
+                s.taken -= (back / 2) as i64;
+                s.clock.restart(heard);
+            }
+            s.running = false;
+            self.fade_in = true;
+            self.inside(s, |w| w.out = None);
+            self.shared.lock().open = false;
+        }
+
+        fn run(mut self, mut open: impl FnMut() -> Option<Box<dyn Output>>) {
+            let shared = self.shared.clone();
+            let rate = shared.rate;
+            let restart = shared.restart;
+            let fade = us_to_frames(FADE_US, rate) as usize;
+            let mut chunk = Vec::with_capacity(fade.max(CHUNK_FRAMES) * 2);
+            loop {
+                let mut s = shared.lock();
+                if s.stop {
+                    return;
+                }
+                let gen = shared.gen.load(Ordering::Acquire);
+                if gen != self.gen {
+                    if self.out.is_none() {
+                        drop(s);
+                    } else if !self.inside(s, |w| w.out.as_mut().is_none_or(|out| out.discard())) {
+                        self.close(shared.lock());
+                    }
+                    (self.gen, self.fade_in) = (gen, true);
+                    shared.lock().silent = gen;
+                    continue;
+                }
+                if s.reopen {
+                    s.reopen = false;
+                    self.close(s);
+                    continue;
+                }
+                let ready = s.queue.len() / 2;
+                let fades_out = !s.plays() && s.running && ready > 0 && s.lead.is_none();
+                if !s.due(restart) && !fades_out {
+                    if s.running {
+                        // What the driver still plays may last until more comes: then that follows without a gap.
+                        let left = if s.plays() && !s.ended { s.clock.ahead_us(now_us()).unwrap_or(0) } else { 0 };
+                        if left > 0 {
+                            drop(shared.wake.wait_timeout(s, Duration::from_micros(left as u64)).unwrap_or_else(|e| e.into_inner()));
+                            continue;
+                        }
+                        (s.running, s.go) = (false, false);
+                        s.clock.idle();
+                        self.fade_in = true;
+                    }
+                    if s.hushed && self.out.is_some() && !s.clock.is_empty() && s.clock.wants_delay() {
+                        // It has to be silent, and the driver doesn't say when it is. Closed it is for certain.
+                        self.close(s);
+                        continue;
+                    }
+                    drop(shared.wake.wait(s).unwrap_or_else(|e| e.into_inner()));
+                    continue;
+                }
+                if self.out.is_none() {
+                    // At once after the first failure (a USB DAC was unplugged), then with some time between.
+                    if s.fails >= 2 {
+                        drop(s);
+                        if !self.still_wanted_later() {
+                            continue;
+                        }
+                        s = shared.lock();
+                    }
+                    // From here on there may be a stream: nothing proves that it is silent before this has come back.
+                    s.open = true;
+                    let (out, gain) = self.inside(s, |_| {
+                        let out = open();
+                        let gain = out.as_ref().map_or(1.0, |out| out.gain());
+                        (out, gain)
+                    });
+                    (self.out, self.gain) = (out, gain);
+                    if self.out.is_none() {
+                        let mut s = shared.lock();
+                        s.open = false;
+                        s.fails += 1;
+                    }
+                    continue;
+                }
+                let silence = match s.lead {
+                    Some((film_us, at_us)) => {
+                        // Silence until the next frame is heard when the first sound belongs.
+                        let now = now_us();
+                        let wait = s.clock.ahead_us(now).filter(|_| ready > 0).map(|ahead| s.start_us - (film_us + now - at_us + ahead));
+                        wait.map_or(CHUNK_FRAMES, |us| us_to_frames(us.max(0), rate).min(CHUNK_FRAMES as i64) as usize)
+                    }
+                    // A driver may start only with a full buffer: less sound than that gets silence before it.
+                    None if !s.running => restart.saturating_sub(ready),
+                    None => 0,
+                };
+                let leads = s.lead.is_some() && silence > 0;
+                let frames = if silence > 0 { silence } else { ready.min(if fades_out || self.fade_in { fade } else { CHUNK_FRAMES }) };
+                chunk.clear();
+                if silence > 0 {
+                    chunk.resize(frames * 2, 0);
+                } else {
+                    s.lead = None;
+                    chunk.extend(s.queue.iter().take(frames * 2));
+                }
+                s.running = true;
+                let asks = leads || s.clock.wants_delay() || self.writes % ASK_EVERY == 0;
+                if fades_out {
+                    apply_gain(&mut chunk, 1.0, 0.0);
+                } else if self.fade_in {
+                    apply_gain(&mut chunk, 0.0, 1.0);
+                }
+                let ((took, how), delay, at) = self.inside(s, |w| {
+                    let Some(out) = w.out.as_mut() else { return ((0, Wrote::Failed), None, now_us()) };
+                    let target = out.gain();
+                    apply_block_gain(&mut chunk, &mut w.gain, target);
+                    let wrote = out.write(&chunk, &|| shared.gen.load(Ordering::Acquire) == gen);
+                    // One moment for what was written and what of it is still to be heard.
+                    let delay = if asks && wrote.1 == Wrote::All { out.delay_us() } else { None };
+                    (wrote, delay, now_us())
+                });
+                self.writes = self.writes.wrapping_add(1);
+                let mut s = shared.lock();
+                if shared.gen.load(Ordering::Acquire) != gen {
+                    continue;
+                }
+                let took = took.min(frames);
+                if silence > 0 {
+                    s.clock.silence(took, at);
+                } else {
+                    let pts_us = s.start_us + frames_to_us(s.taken, rate);
+                    let s = &mut *s;
+                    s.last.extend(s.queue.drain(..took * 2));
+                    let over = s.last.len().saturating_sub(2 * us_to_frames(STOCK_US, rate) as usize);
+                    s.last.drain(..over);
+                    s.taken += took as i64;
+                    s.clock.accepted(pts_us, took, at);
+                    if took > 0 {
+                        self.fade_in = false;
+                    }
+                }
+                s.clock.delay(delay, at);
+                s.deaf = if s.clock.wants_delay() { s.deaf.or((took > 0).then_some(at)) } else { None };
+                if fades_out {
+                    s.running = false;
+                    s.clock.idle();
+                    self.fade_in = true;
+                }
+                if how == Wrote::Failed {
+                    s.fails += 1;
+                    self.close(s);
+                    continue;
+                }
+                if took > 0 {
+                    (s.fails, s.owed) = (0, None);
+                }
+                shared.changed(&mut s);
+            }
+        }
+
+        /// Waits for the next try to open the output. False when there is something else to do meanwhile.
+        fn still_wanted_later(&self) -> bool {
+            let wanted = |s: &mut State| !s.stop && s.play && !s.reopen && self.shared.gen.load(Ordering::Acquire) == self.gen;
+            let (_s, waited) = self.shared.wake.wait_timeout_while(self.shared.lock(), TRY_EVERY, wanted).unwrap_or_else(|e| e.into_inner());
+            waited.timed_out()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) mod tests {
+        use super::*;
+        use std::time::Instant;
+
+        /// A sound card for tests: what was written, and what the driver is told to do.
+        #[derive(Default)]
+        pub(crate) struct Card {
+            pub heard: Vec<i16>,
+            pub opened: usize,
+            pub closed: usize,
+            pub discards: usize,
+            /// The driver takes at most this many frames at once.
+            pub most: Option<usize>,
+            /// The next write, open or discard fails.
+            pub fail_writes: usize,
+            pub fail_opens: usize,
+            pub cannot_discard: bool,
+            /// A write waits as long as this is set.
+            pub hangs: bool,
+            /// A write is waiting.
+            pub hanging: bool,
+            /// Written and not yet played, as the driver says it.
+            pub delay_us: Option<u64>,
+            /// Real time a full write takes, or none.
+            pub paced: bool,
+            /// Opening waits as long as this is set, and is waiting.
+            pub hangs_open: bool,
+            pub opening: bool,
+            /// Every write comes back at once and has taken nothing.
+            pub takes_nothing: bool,
+            /// A buffer of this many frames, as a real driver has: it starts when that is full, plays in real time, stops when it is empty,
+            /// and says itself what is still to be heard. 0: none of this.
+            pub ring: usize,
+            /// What it plays is heard so much later (Bluetooth).
+            pub later_us: i64,
+            /// Plays since then, from this frame on; frames played before.
+            plays: Option<(i64, usize)>,
+            played: usize,
+            /// From this frame on it was heard from this moment on.
+            starts: Vec<(usize, i64)>,
+        }
+
+        impl Card {
+            fn run(&mut self, now: i64) {
+                if let Some((since, from)) = self.plays {
+                    self.played = from + us_to_frames(now - since, 48_000) as usize;
+                    if self.played >= self.heard.len() / 2 {
+                        (self.plays, self.played) = (None, self.heard.len() / 2);
+                    }
+                }
+            }
+
+            fn take(&mut self, samples: &[i16]) -> usize {
+                let now = now_us();
+                self.run(now);
+                let n = (samples.len() / 2).min(self.ring - (self.heard.len() / 2 - self.played));
+                self.heard.extend(&samples[..n * 2]);
+                if self.plays.is_none() && self.heard.len() / 2 - self.played == self.ring {
+                    self.plays = Some((now, self.played));
+                    self.starts.push((self.played, now + self.later_us));
+                }
+                n
+            }
+
+            /// The left sample of every frame played, with the moment it was heard.
+            pub fn at_the_ear(&mut self) -> Vec<(i64, i16)> {
+                self.run(now_us());
+                let when = |frame: usize| self.starts.iter().rfind(|s| s.0 <= frame).map(|s| s.1 + frames_to_us((frame - s.0) as i64, 48_000));
+                (0..self.played).filter_map(|i| Some((when(i)?, self.heard[i * 2]))).collect()
+            }
+        }
+
+        #[derive(Clone, Default)]
+        pub(crate) struct Desk(pub Arc<(Mutex<Card>, Condvar)>);
+
+        impl Desk {
+            pub fn card(&self) -> MutexGuard<'_, Card> {
+                self.0 .0.lock().unwrap()
+            }
+
+            pub fn change(&self, change: impl FnOnce(&mut Card)) {
+                change(&mut self.card());
+                self.0 .1.notify_all();
+            }
+
+            pub fn audio(&self) -> MediaAudio {
+                let desk = self.clone();
+                MediaAudio::with_output(48_000, move || {
+                    let mut card = desk.card();
+                    if card.hangs_open {
+                        card.opening = true;
+                        card = desk.0 .1.wait_while(card, |c| c.hangs_open).unwrap();
+                        card.opening = false;
+                    }
+                    if card.fail_opens > 0 {
+                        card.fail_opens -= 1;
+                        return None;
+                    }
+                    card.opened += 1;
+                    Some(Box::new(Opened(desk.clone())) as Box<dyn Output>)
+                })
+            }
+        }
+
+        struct Opened(Desk);
+
+        impl Output for Opened {
+            fn write(&mut self, samples: &[i16], wanted: &dyn Fn() -> bool) -> (usize, Wrote) {
+                let mut took = 0;
+                while took < samples.len() / 2 {
+                    if !wanted() {
+                        return (took, Wrote::Unwanted);
+                    }
+                    let mut card = self.0.card();
+                    if card.hangs {
+                        card.hanging = true;
+                        card = self.0 .0 .1.wait_while(card, |c| c.hangs).unwrap();
+                        card.hanging = false;
+                    }
+                    if card.fail_writes > 0 {
+                        card.fail_writes -= 1;
+                        return (took, Wrote::Failed);
+                    }
+                    if card.takes_nothing {
+                        drop(card);
+                        std::thread::sleep(Duration::from_millis(1));
+                        return (took, Wrote::All);
+                    }
+                    if card.ring > 0 {
+                        let n = card.take(&samples[took * 2..]);
+                        drop(card);
+                        if n == 0 {
+                            std::thread::sleep(Duration::from_micros(500));
+                        }
+                        took += n;
+                        continue;
+                    }
+                    let n = (samples.len() / 2 - took).min(card.most.unwrap_or(usize::MAX));
+                    card.heard.extend(&samples[took * 2..][..n * 2]);
+                    let paced = card.paced;
+                    drop(card);
+                    if paced {
+                        std::thread::sleep(Duration::from_micros(frames_to_us(n as i64, 48_000) as u64));
+                    }
+                    took += n;
+                }
+                (took, Wrote::All)
+            }
+
+            fn delay_us(&mut self) -> Option<u64> {
+                let mut card = self.0.card();
+                if card.ring == 0 {
+                    return card.delay_us;
+                }
+                card.run(now_us());
+                Some((frames_to_us((card.heard.len() / 2 - card.played) as i64, 48_000) + card.later_us) as u64)
+            }
+
+            fn discard(&mut self) -> bool {
+                let mut card = self.0.card();
+                card.discards += 1;
+                if card.ring > 0 {
+                    card.run(now_us());
+                    let played = card.played;
+                    card.heard.truncate(played * 2);
+                    card.plays = None;
+                }
+                !card.cannot_discard
+            }
+        }
+
+        impl Drop for Opened {
+            fn drop(&mut self) {
+                self.0.card().closed += 1;
+            }
+        }
+
+        pub(crate) fn wait_for(what: &str, mut is: impl FnMut() -> bool) {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !is() {
+                assert!(Instant::now() < until, "never: {what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// `frames` of sound that all carry their number (from `first` on), in both channels.
+        fn numbered(first: usize, frames: usize) -> Vec<i16> {
+            (first..first + frames).flat_map(|i| [i as i16; 2]).collect()
+        }
+
+        /// The numbers heard, without those in a fade.
+        fn numbers(card: &Card, fade: usize) -> Vec<i16> {
+            card.heard.chunks(2).skip(fade).map(|f| f[0]).collect()
+        }
+
+        #[test]
+        fn a_films_sound_arrives_one_to_one_however_the_driver_takes_it() {
+            let desk = Desk::default();
+            // In real time: a card that swallowed it at once would run dry, and the sound would fade in again.
+            desk.change(|c| (c.most, c.delay_us, c.paced) = (Some(77), Some(0), true));
+            let audio = desk.audio();
+            audio.flush(1, 0);
+            audio.play(true);
+            let all = numbered(0, 20_000);
+            let mut at = 0;
+            wait_for("all of it taken", || {
+                at += audio.push(1, &all[at * 2..]);
+                at == 20_000
+            });
+            audio.end();
+            wait_for("all of it heard", || desk.card().heard.len() == all.len());
+            assert_eq!(numbers(&desk.card(), 480), (480..20_000).map(|i| i as i16).collect::<Vec<_>>());
+            wait_for("the writer back from the driver", || audio.view(now_us()).queued == 0);
+            let view = audio.view(now_us());
+            assert_eq!((view.heard.pts_us, view.heard.all, view.queued), (416_666, true, 0));
+            assert!(audio.close());
+            assert_eq!(desk.card().closed, 1);
+        }
+
+        #[test]
+        fn a_full_stock_takes_no_more_and_loses_nothing() {
+            let audio = Desk::default().audio();
+            audio.flush(3, 0);
+            assert_eq!(audio.push(3, &numbered(0, 9_000)), 9_000);
+            assert_eq!(audio.push(3, &numbered(9_000, 9_000)), 600, "200 ms");
+            assert_eq!(audio.push(3, &numbered(9_600, 100)), 0);
+            assert_eq!(audio.push(2, &numbered(0, 100)), 0, "sound of an earlier gen");
+            assert_eq!(audio.view(now_us()).queued, 9_600);
+        }
+
+        #[test]
+        fn a_hushed_output_stays_silent_whatever_the_film_wants_and_goes_on_where_it_was() {
+            let desk = Desk::default();
+            desk.change(|c| (c.most, c.paced, c.delay_us) = (Some(48), true, Some(0)));
+            let audio = desk.audio();
+            let hush = audio.hush();
+            audio.flush(1, 0);
+            audio.push(1, &[1_000; 9_600 * 2]);
+            audio.play(true);
+            wait_for("sound", || desk.card().heard.len() > 2_000);
+            std::thread::spawn(move || {
+                hush.set(true);
+                hush
+            })
+            .join()
+            .map(|hush| {
+                // The fade is what still comes.
+                std::thread::sleep(Duration::from_millis(50));
+                let (heard, left) = (desk.card().heard.len(), audio.view(now_us()).queued);
+                assert!(left > 0, "the film isn't over");
+                audio.play(false);
+                audio.play(true);
+                std::thread::sleep(Duration::from_millis(100));
+                assert_eq!((desk.card().heard.len(), audio.view(now_us()).queued), (heard, left), "the film wants to play");
+                assert_eq!(audio.view(now_us()).stuck_us, 0, "that is no hang");
+                hush.set(false);
+                wait_for("the sound again", || desk.card().heard.len() > heard + 2_000);
+            })
+            .unwrap();
+        }
+
+        #[test]
+        fn a_silence_is_proven_only_once_the_writer_is_out_of_the_driver_and_its_fade_is_heard() {
+            let desk = Desk::default();
+            desk.change(|c| (c.most, c.paced, c.delay_us) = (Some(48), true, Some(30_000)));
+            let audio = desk.audio();
+            let hush = audio.hush();
+            hush.set(true);
+            assert!(hush.proven(Duration::ZERO), "nothing was ever opened");
+            hush.set(false);
+            assert!(!hush.proven(Duration::ZERO), "it may sound at any moment");
+            audio.flush(1, 0);
+            audio.push(1, &[1_000; 9_600 * 2]);
+            audio.play(true);
+            wait_for("sound", || desk.card().heard.len() > 2_000);
+            desk.change(|c| c.hangs = true);
+            wait_for("the writer in the driver", || desk.card().hanging);
+            hush.set(true);
+            assert!(!hush.proven(Duration::from_millis(150)), "the driver may still play what it was given");
+            desk.change(|c| c.hangs = false);
+            assert!(hush.proven(Duration::from_secs(5)));
+            let heard = desk.card().heard.len();
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(desk.card().heard.len(), heard, "and nothing more is written");
+        }
+
+        /// What is on its way to Bluetooth headphones is heard, however long the driver has been given nothing more.
+        #[test]
+        fn a_rest_the_driver_knows_of_is_waited_for_to_its_end() {
+            let desk = Desk::default();
+            desk.change(|c| (c.paced, c.delay_us) = (true, Some(400_000)));
+            let audio = desk.audio();
+            let hush = audio.hush();
+            audio.flush(1, 0);
+            audio.push(1, &[1_000; 9_600 * 2]);
+            audio.play(true);
+            wait_for("sound", || desk.card().heard.len() > 2_000);
+            let began = Instant::now();
+            hush.set(true);
+            let rest = hush.rest(Duration::from_millis(250)).expect("the driver is well");
+            assert!((Duration::from_millis(300)..=Duration::from_millis(400)).contains(&rest), "{rest:?}");
+            assert!(!hush.proven(Duration::from_millis(200)), "it is still heard");
+            assert!(hush.proven(Duration::from_secs(5)));
+            assert!(began.elapsed() >= Duration::from_millis(330), "{:?}", began.elapsed());
+            assert_eq!(desk.card().closed, 0);
+        }
+
+        /// A driver that never says how much it still has to play: closed it is silent for certain, and the sound goes on later.
+        #[test]
+        fn an_output_that_does_not_say_what_is_still_heard_is_silent_only_once_it_is_closed() {
+            let desk = Desk::default();
+            desk.change(|c| (c.paced, c.delay_us) = (true, None));
+            let audio = desk.audio();
+            let hush = audio.hush();
+            audio.flush(1, 0);
+            audio.push(1, &[1_000; 9_600 * 2]);
+            audio.play(true);
+            wait_for("sound", || desk.card().heard.len() > 2_000);
+            hush.set(true);
+            assert!(hush.proven(Duration::from_secs(5)));
+            assert_eq!(desk.card().closed, 1);
+            let heard = desk.card().heard.len();
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(desk.card().heard.len(), heard);
+            hush.set(false);
+            wait_for("the sound again", || desk.card().heard.len() > heard + 2_000);
+            assert_eq!(desk.card().opened, 2);
+        }
+
+        #[test]
+        fn t96_after_a_jump_the_rest_of_a_block_is_never_written_and_the_counter_stays() {
+            let desk = Desk::default();
+            desk.change(|c| (c.most, c.hangs) = (Some(100), true));
+            let audio = desk.audio();
+            audio.flush(1, 0);
+            audio.push(1, &[1_000; 9_600 * 2]);
+            audio.play(true);
+            wait_for("the writer in the driver", || desk.card().hanging);
+            audio.flush(2, 30_000_000);
+            assert!(!audio.view(now_us()).silent, "a new number alone proves nothing");
+            assert!(audio.view(now_us() + 800_000).stuck_us >= 750_000);
+            desk.change(|c| c.hangs = false);
+            wait_for("the old sound gone", || audio.view(now_us()).silent);
+            let card = desk.card();
+            assert_eq!((card.heard.len() / 2, card.discards, card.opened), (100, 1, 1), "one part was in the driver, no other followed");
+            drop(card);
+            assert_eq!(audio.view(now_us()).heard.pts_us, 30_000_000);
+            audio.push(2, &[7; 9_600 * 2]);
+            audio.play(true);
+            wait_for("the new sound", || desk.card().heard.len() > 5_000);
+            assert!(desk.card().heard[200..].iter().all(|s| (0..=7).contains(s)));
+        }
+
+        #[test]
+        fn t96_an_output_that_hangs_while_it_opens_is_no_proof_of_silence_and_nothing_opens_beside_it() {
+            for reopened in [false, true] {
+                let desk = Desk::default();
+                desk.change(|c| (c.paced, c.delay_us) = (true, Some(0)));
+                let audio = desk.audio();
+                audio.flush(1, 0);
+                audio.push(1, &[1_000; 9_600 * 2]);
+                if reopened {
+                    audio.play(true);
+                    wait_for("sound", || !desk.card().heard.is_empty());
+                }
+                desk.change(|c| c.hangs_open = true);
+                if reopened { audio.reopen() } else { audio.play(true) }
+                wait_for("the driver opens", || desk.card().opening);
+                assert!(audio.view(now_us() + 800_000).stuck_us >= 750_000);
+                audio.flush(2, 30_000_000);
+                assert!(!audio.view(now_us()).silent, "nobody knows what the driver does");
+                audio.push(2, &[7; 9_600 * 2]);
+                audio.play(true);
+                assert!(audio.view(now_us() + 800_000).stuck_us >= 750_000);
+                let before = desk.card().heard.len();
+                assert_eq!(desk.card().opened, usize::from(reopened));
+                desk.change(|c| c.hangs_open = false);
+                wait_for("the new sound", || desk.card().heard.len() > before + 5_000);
+                let card = desk.card();
+                assert!(card.heard[before..].iter().all(|s| (0..=7).contains(s)), "none of the old sound");
+                assert_eq!((card.opened, card.closed), (1 + usize::from(reopened), usize::from(reopened)));
+                drop(card);
+                assert!(audio.view(now_us()).silent);
+            }
+        }
+
+        #[test]
+        fn t96_a_driver_that_takes_nothing_or_never_says_what_is_heard_is_stuck_and_one_without_work_is_not() {
+            let desk = Desk::default();
+            desk.change(|c| (c.paced, c.delay_us) = (true, Some(0)));
+            let audio = desk.audio();
+            audio.flush(1, 0);
+            audio.play(true);
+            audio.push(1, &[5; 1_000 * 2]);
+            assert_eq!(audio.view(now_us() + 9_000_000).stuck_us, 0, "too little to start with is the decoder's delay");
+            desk.change(|c| c.takes_nothing = true);
+            audio.push(1, &[5; 8_600 * 2]);
+            std::thread::sleep(Duration::from_millis(50));
+            let since = audio.view(now_us()).stuck_us;
+            assert!(since >= 50_000, "each write comes back and none takes anything: {since}");
+            desk.change(|c| c.takes_nothing = false);
+            wait_for("all of it", || audio.view(now_us()).queued == 0);
+            wait_for("the writer waits", || !audio.view(now_us()).running);
+            assert_eq!(audio.view(now_us() + 9_000_000).stuck_us, 0, "nothing to write");
+
+            desk.change(|c| c.delay_us = None);
+            audio.flush(2, 0);
+            audio.push(2, &[5; 9_600 * 2]);
+            audio.play(true);
+            wait_for("sound", || audio.view(now_us()).running);
+            std::thread::sleep(Duration::from_millis(50));
+            let view = audio.view(now_us());
+            assert!(view.stuck_us >= 40_000 && view.heard.pts_us == 0 && !view.heard.sure, "{view:?}");
+        }
+
+        #[test]
+        fn t75_the_first_sound_is_heard_when_the_film_is_there_however_long_the_output_takes() {
+            for (later_us, before_us) in [(0, 300_000), (150_000, 300_000), (0, 0)] {
+                let desk = Desk::default();
+                desk.change(|c| (c.ring, c.later_us) = (3_072, later_us));
+                let audio = desk.audio();
+                audio.flush(1, 0);
+                let began = now_us();
+                audio.lead(1_000_000, began);
+                audio.play(true);
+                std::thread::sleep(Duration::from_millis(100));
+                assert!(!audio.view(now_us()).sounds);
+                // The film is at 1.1 s now.
+                let first_us = 1_100_000 + before_us;
+                audio.starts_at(1, first_us);
+                audio.push(1, &[1_000; 4_800 * 2]);
+                audio.end();
+                wait_for("the end", || audio.view(now_us()).heard.all && audio.view(now_us()).sounds);
+                std::thread::sleep(Duration::from_millis(5));
+                let heard = desk.card().at_the_ear();
+                let first = heard.iter().find(|s| s.1 != 0).unwrap().0;
+                let off = first - (began + first_us - 1_000_000);
+                let latest = if before_us == 0 { 64_000 + 40_000 } else { 5_000 };
+                assert!((-5_000..latest).contains(&off), "{later_us} {before_us}: {off} us late");
+                assert!(heard.iter().filter(|s| s.1 != 0).count() >= 4_799, "all of it; the fade in starts with nothing");
+            }
+        }
+
+        #[test]
+        fn an_output_that_cannot_throw_its_sound_away_is_closed_first() {
+            let desk = Desk::default();
+            desk.change(|c| c.cannot_discard = true);
+            let audio = desk.audio();
+            audio.flush(1, 0);
+            audio.push(1, &[5; 9_600 * 2]);
+            audio.play(true);
+            wait_for("sound", || desk.card().heard.len() == 9_600 * 2);
+            assert_eq!(desk.card().closed, 0);
+            audio.flush(2, 0);
+            wait_for("the old sound gone", || audio.view(now_us()).silent);
+            assert_eq!(desk.card().closed, 1);
+        }
+
+        #[test]
+        fn a_new_output_goes_on_with_what_was_not_heard_yet() {
+            let desk = Desk::default();
+            // The driver says that it plays nothing: all of it is still to be heard.
+            desk.change(|c| (c.delay_us, c.paced) = (Some(60_000_000), true));
+            let audio = desk.audio();
+            audio.flush(1, 5_000_000);
+            audio.push(1, &numbered(0, 9_600));
+            audio.play(true);
+            wait_for("some sound", || desk.card().heard.len() > 2_000);
+            audio.reopen();
+            wait_for("the new output", || desk.card().opened == 2);
+            desk.change(|c| c.heard.clear());
+            audio.end();
+            wait_for("all of it once more", || desk.card().heard.len() >= 9_000 * 2);
+            wait_for("the end", || audio.view(now_us()).queued == 0);
+            assert_eq!(numbers(&desk.card(), 0).last(), Some(&9_599));
+            assert_eq!(audio.view(now_us()).heard.pts_us, 5_000_000, "the time didn't move, for nothing was heard");
+        }
+
+        #[test]
+        fn an_output_that_does_not_open_is_given_up_after_three_tries_and_play_tries_again() {
+            let desk = Desk::default();
+            desk.change(|c| c.fail_opens = 3);
+            let audio = desk.audio();
+            audio.flush(1, 0);
+            audio.push(1, &[5; 9_600 * 2]);
+            audio.play(true);
+            wait_for("given up", || audio.view(now_us()).lost);
+            assert_eq!((desk.card().opened, audio.view(now_us()).queued), (0, 9_600), "nothing is lost with it");
+            audio.play(false);
+            audio.play(true);
+            wait_for("sound", || !desk.card().heard.is_empty());
+        }
     }
 }
 
@@ -2494,11 +3592,66 @@ mod tests {
             pcm
         });
         let input: Vec<i16> = (1..=8070i16).flat_map(|n| [n, -n]).collect();
-        let dropped = health.enqueue_startup(&queue, &input, 384, restart);
+        health.first_write.set(std::time::Instant::now()).unwrap();
+        // The codec's clock runs here: a mark that says otherwise changes nothing.
+        let dropped = health.enqueue_startup(&queue, &input, 384, restart, || true);
         done.store(true, Ordering::Release);
         let heard = writer.join().unwrap();
         assert_eq!(dropped, 0);
         assert_eq!(heard, input, "the opening sound lost or reordered stereo samples");
+    }
+
+    #[test]
+    fn a_game_does_not_wait_for_a_silent_codec_whose_clock_stands() {
+        let ms = std::time::Duration::from_millis;
+        let start = |may_stand: bool| {
+            let (health, queue) = (QueueHealth::default(), Mutex::new(VecDeque::new()));
+            let began = std::time::Instant::now();
+            health.first_write.set(began).unwrap();
+            // Nothing reads the queue.
+            health.enqueue_startup(&queue, &[1000; 9000 * 2], 384, 1184, || may_stand);
+            let first = began.elapsed();
+            for _ in 0..30 {
+                health.enqueue_startup(&queue, &[1000; 800 * 2], 384, 1184, || may_stand);
+            }
+            assert!(health.output_stalled.load(Ordering::Relaxed) && queue.lock().unwrap().is_empty());
+            assert_eq!(health.output_stalls.load(Ordering::Relaxed), 1);
+            (first, began.elapsed() - first)
+        };
+        let (first, later) = start(true);
+        assert!(first >= STANDING_CLOCK && first < ms(500), "the start stood for {first:?}");
+        assert!(later < ms(200), "later pictures waited {later:?}");
+        assert!(start(false).0 >= ms(2000), "a slow output that is not silent keeps its time");
+    }
+
+    #[test]
+    fn a_silent_codec_leaves_the_queue_to_a_writer_that_starts_late() {
+        let health = Arc::new(QueueHealth::default());
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let (h, q) = (health.clone(), queue.clone());
+        let restart = 1184;
+        let writer = std::thread::spawn(move || {
+            // Busy opening the output for longer than the short wait. Then, as the real one, nothing before the queue is full.
+            std::thread::sleep(STANDING_CLOCK * 4);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            while q.lock().unwrap().len() / 2 < restart {
+                if std::time::Instant::now() > until { return 0; }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            h.first_write.set(std::time::Instant::now()).unwrap();
+            let mut frames = 0;
+            while frames < 9000 && std::time::Instant::now() < until {
+                let mut q = q.lock().unwrap();
+                let n = q.len().min(CHUNK_FRAMES * 2);
+                frames += q.drain(..n).count() / 2;
+                drop(q);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            frames
+        });
+        let dropped = health.enqueue_startup(&queue, &[1000; 9000 * 2], 384, restart, || true);
+        assert_eq!((dropped, writer.join().unwrap()), (0, 9000), "the queue was emptied under a writer that waits for it");
+        assert_eq!(health.output_stalls.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -2553,7 +3706,7 @@ mod tests {
         health.state.store(4, Ordering::Relaxed);
         let queue = Mutex::new(VecDeque::new());
         let samples = vec![1234; 8070 * 2];
-        let lost = health.enqueue_startup(&queue, &samples, 2304, 2304);
+        let lost = health.enqueue_startup(&queue, &samples, 2304, 2304, || false);
         assert_eq!(lost + queue.lock().unwrap().len() / 2, 8070);
         assert!(lost > 0, "a closed output cannot claim it played the whole opening sound");
         assert_eq!(health.preplay_dropped_frames.load(Ordering::Relaxed), lost as u64);

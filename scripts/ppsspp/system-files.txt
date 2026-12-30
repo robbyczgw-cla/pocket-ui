@@ -1,0 +1,14 @@
+# PPSSPP system files packaged for the libretro core (single source of truth).
+# Matches 125 files (12,669,102 bytes) in v2.0.2 (facf1f401c5fe1cf56c66463352c80ec1f2f7419)
+# and 139 files (15,811,990 bytes) in v1.20.4 (fa50bb1976065c4f8b1b47af227d367fe9771555).
+flash0/**
+lang/*.ini
+ppge_atlas.zim
+shaders/**
+compat.ini
+ppge_atlas.meta
+compatvr.ini
+infra-dns.json
+adhoc-servers.json
+langregion.ini
+vfpu/**

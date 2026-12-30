@@ -15,6 +15,12 @@ if [ "$1" = watch ]; then
 fi
 echo wlan >"$radio/type"
 echo 0 >"$radio/hard"
+# Before Wi-Fi's first start there is no state file, and that means off: nothing to ask the service, which takes a
+# while on a cold card. "watch" sees the file appear, also one that comes at this moment.
+if [ "$1" = status ] && [ ! -e /run/ppwifi/state ] && [ ! -L /run/ppwifi/state ]; then
+    echo 1 >"$radio/soft.$$" && mv "$radio/soft.$$" "$radio/soft"
+    exit
+fi
 case $1 in
     enable) goal=on ;;
     disable) goal=off ;;

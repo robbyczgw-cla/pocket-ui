@@ -129,3 +129,16 @@ Leaves the switch inactive.	Lascia l'interruttore inattivo.
 Warm slow candlelight glow while Desk charge mode is on; turns off at once with the FN switch.	Calda luce lenta a lume di candela in modalità ricarica da tavolo; si spegne subito con l'interruttore FN.
 Keeps your chosen light while Desk charge mode is on; turns off at once with the FN switch.	Mantiene la luce scelta in modalità ricarica da tavolo; si spegne subito con l'interruttore FN.
 Turns the lights off while Desk charge mode is on, and restores them when you wake the shelf.	Spegne le luci in modalità ricarica da tavolo e le ripristina al risveglio dello scaffale.
+Whoever has the password can read, change and delete everything on this Pocket. Turn it on only on a Wi-Fi you trust.	Chi ha la password può leggere, modificare ed eliminare tutto su questo Pocket. Attivalo solo su un Wi-Fi di cui ti fidi.
+Show password	Mostra password
+Hide password	Nascondi password
+Port	Porta
+26 characters, no spaces. It hides itself after 60 seconds.	26 caratteri, senza spazi. Si nasconde da sola dopo 60 secondi.
+The system is still starting. Try again in a moment.	Il sistema si sta ancora avviando. Riprova tra un momento.
+Screenshots can't be blocked right now. Try again in a moment.	Ora non è possibile bloccare gli screenshot. Riprova tra un momento.
+Remote access is busy. Try again in a moment.	L'accesso remoto è occupato. Riprova tra un momento.
+Remote access didn't start. It is off again.	L'accesso remoto non si è avviato. È di nuovo disattivato.
+The server has stopped, but the setting wasn't saved. Check the card, then turn it off again.	Il server si è fermato, ma l'impostazione non è stata salvata. Controlla la scheda, poi disattivalo di nuovo.
+Turning it off isn't confirmed. Restart the Pocket to be sure.	La disattivazione non è confermata. Riavvia il Pocket per sicurezza.
+Couldn't read the state of remote access.	Impossibile leggere lo stato dell'accesso remoto.
+Remote access isn't available on this system.	L'accesso remoto non è disponibile su questo sistema.

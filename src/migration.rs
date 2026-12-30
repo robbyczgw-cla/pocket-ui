@@ -34,6 +34,7 @@ use crate::fsutil::dirfd::{
 };
 use crate::gamelist::{Index as GamelistIndex, Locations};
 use crate::library_meta::{Foreign, LibraryMeta};
+use crate::curator::store;
 use crate::{migration_data, play_log, sd_import};
 
 /// Maximum directory depth explored during read-only migration scans.
@@ -613,8 +614,15 @@ pub struct PlannedArtwork {
     pub bytes: u64,
 }
 
+/// A file directly in a card's data folder as it may arrive here, with nothing unknown in it; None when it is damaged. The smart
+/// shelves with exclusions come as their own file between cards only: a Web Companion move has them inside `curator.json`
+/// (`web::migration_bundle`), because older versions refuse a bundle with a file they don't know.
+fn clean_top_level(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+    if name.eq_ignore_ascii_case(store::FILE) { store::from_card(bytes) } else { migration_data::clean(name, bytes).ok() }
+}
+
 /// Verified allowlisted data or settings file discovered on an existing `pocket-ui` card
-/// (`migration_data::top_level_files` but the lists and the play log, `game-settings/`, `core-options/`, `frames/`).
+/// (`migration_data::top_level_files` and `smart-shelves.json` but the lists and the play log, `game-settings/`, `core-options/`, `frames/`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PlannedDataFile {
     pub src_root: PathBuf,
@@ -1742,6 +1750,7 @@ fn detect_pocket_ui_card(
                 "mirror.json",
                 "first-seen.tsv",
                 crate::curator::prefs::FILE,
+                store::FILE,
                 play_log::FILE,
             ]
             .iter()
@@ -1839,7 +1848,7 @@ fn detect_pocket_ui_card(
             // 4. Allowlisted settings and data files missing from current data_dir
             //    (the top-level files, game-settings/, core-options/, frames/), with nothing unknown in them.
             //    Never includes secrets, tokens, paired sessions, SSH keys, Wi-Fi passwords, logs, or caches.
-            for name in migration_data::top_level_files() {
+            for name in migration_data::top_level_files().chain([store::FILE]) {
                 // favorites.json, recents.json, library.json and the play log are merged additively above; only
                 // copy the other files via RENAME_NOREPLACE.
                 if matches!(name, "favorites.json" | "recents.json" | "library.json" | play_log::FILE) {
@@ -1856,7 +1865,7 @@ fn detect_pocket_ui_card(
                         // the card's next folder.
                         let sound = || {
                             let bytes = data_fd.read_file_bounded(&e.name, MAX_LIST_BYTES);
-                            bytes.is_ok_and(|b| migration_data::clean(name, &b).is_ok_and(|b| migration_data::says_something(&b)))
+                            bytes.is_ok_and(|b| clean_top_level(name, &b).is_some_and(|b| migration_data::says_something(&b)))
                         };
                         if missing_locally && !seen_settings.contains(&key) && sound() {
                             seen_settings.insert(key);
@@ -3375,15 +3384,15 @@ fn copy_planned_file(
             hook();
         }
         Some(bytes)
-    } else if migration_data::is_cleaned(&dst_rel_str) {
+    } else if migration_data::is_cleaned(&dst_rel_str) || dst_rel_str.eq_ignore_ascii_case(store::FILE) {
         let bytes = src_dir_fd.read_file_bounded(src_fname, MAX_LIST_BYTES)?;
         if bytes.len() as u64 != expected_bytes {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "source file length changed"));
         }
         // Only what pocket-ui knows is written: a file from the card may hold anything beside it.
-        match migration_data::clean(&dst_rel_str, &bytes) {
-            Ok(cleaned) => Some(cleaned),
-            Err(_) => return Ok(false),
+        match clean_top_level(&dst_rel_str, &bytes) {
+            Some(cleaned) => Some(cleaned),
+            None => return Ok(false),
         }
     } else {
         None
@@ -3997,6 +4006,45 @@ mod tests {
         assert!(core("romm_api_key", "1", "").is_err());
         assert!(core("mgba_frameskip", "CANARY", "").is_err(), "no value the core offers");
         assert!(core("mgba_frameskip", "1", "https://CANARY@example.com/").is_err());
+    }
+
+    /// A card's smart shelves with exclusions come along with the others, with nothing unknown from the file, and never over the
+    /// ones here. A damaged file brings nothing.
+    #[test]
+    fn a_cards_shelves_that_exclude_something_come_along() {
+        use crate::curator::prefs::Prefs;
+        let exclusion = |system: &str| serde_json::from_value(serde_json::json!({"picks": {"system": [system]}, "exclude": {"family": ["sports"]}})).unwrap();
+        for case in ["new", "own", "damaged"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let card = tmp.path().join("card");
+            let theirs = card.join(".acc090/data");
+            let (roms, data) = (tmp.path().join("new/roms"), tmp.path().join("new/data"));
+            for d in [&theirs, &roms.join("gba"), &roms.join("bios"), &data] {
+                fs::create_dir_all(d).unwrap();
+            }
+            let mut there = Prefs::default();
+            there.edit(&theirs, |p| (p.add_shelf("Mine", Default::default()), p.add_shelf("No sports", exclusion("gba")))).unwrap();
+            let file = theirs.join(store::FILE);
+            let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            json["token"] = "CANARY".into();
+            fs::write(&file, if case == "damaged" { "{cut".into() } else { json.to_string() }).unwrap();
+            if case == "own" {
+                Prefs::default().edit(&data, |p| p.add_shelf("Here", exclusion("snes"))).unwrap();
+            }
+            let own = fs::read(data.join(store::FILE)).ok();
+            let mut ctx = ScanContext::new(roms.clone(), None, data.clone(), roms.join("bios"), Vec::new());
+            ctx.extra_roots.push(card);
+            let stop = AtomicBool::new(false);
+            let summary = scan(&ctx, &stop);
+            apply(&summary, &MigrationSelection::default(), &data, &roms.join("bios"), |_, _| {}, &stop);
+            if case == "new" {
+                let here = Prefs::load(&data);
+                assert_eq!(here.shelves, there.shelves, "same filters, place and mark: with Library data on both they stay one");
+                assert!(!fs::read_to_string(data.join(store::FILE)).unwrap().contains("CANARY"));
+            } else {
+                assert_eq!(fs::read(data.join(store::FILE)).ok(), own, "{case}");
+            }
+        }
     }
 
     /// The newer folder of a card says Play history is off and holds nothing else: the older folder's log stays there, and so

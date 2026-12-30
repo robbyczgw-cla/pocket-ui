@@ -593,16 +593,19 @@ Max with the host under load, so take the larger numbers; on the Mini V2 the mai
   game without data (a PortMaster port) has none.
 - **Counts.** With merged versions on, the Lens's header and every value's count are games as the list will show
   them, not files.
-- **What has no games comes last.** `Index::lens_facets` and `Index::lens_values` order the two columns: with games or
-  picked first, the rest below, each part in its fixed order. `LensPage::view` is the only list of rows; the presses,
+- **What has no games comes last.** `Index::lens_facets` and `Index::lens_values` order the two columns: with games,
+  picked or excluded first, the rest below, each part in its fixed order. `LensPage::view` is the only list of rows; the presses,
   the painting and the touch rows all read it. The page keeps the facet and the value's key, not row numbers, so a pick,
-  a clear or a new index moves rows and never the selection to another entry. The values are ordered by the picks the
-  facet had when its values were opened (`LensPage::opened`), so ticking moves nothing under the cursor; Left orders
-  them anew. Nothing of this is saved: a smart shelf keeps its picks as before.
+  a clear or a new index moves rows and never the selection to another entry. The values keep the order they
+  were opened in (`LensPage::opened`), so picking and excluding moves nothing under the cursor and a value that falls to 0
+  turns grey in its row; Left orders them anew. Nothing of this is saved.
   A new index also moves the page a sheet or the keyboard will go back to, and on the open Lens it ends a touch that began
   on the old rows and empties the touch map until the next frame (`App::lens_index_changed`): a finger never lets go on
   another value than the one it touched. The same happens when the orders or the keyboard come over the Lens and when it is
   back from them (`App::curator_input`).
+- **Exclusions.** X on a value excludes it, on the filters X saves; a touch that began before the column changed counts for
+  neither. An excluded row shows "−n", the games that come back without it (`Index::comes_back`): the header's number plus n is
+  the header's number once it is free.
 - **Values that read the same** are one Lens value; every key finds it, so saved shelves keep working.
 - **Preferred version without a choice:** most play time, then last played, then a version readable in English (a
   fan translation counts), then library order.
@@ -860,7 +863,9 @@ field" where a game shows its box art, and Favorites should show the games' pict
   axis would be new for one entry), and a row of its own above Continue that Home opens near (it would move Search).
   The Cabinet keeps its order (Continue, Favorites, Curator, systems): its Curator shelf of tall boxes in Curator's
   colour is already a place of its own, Up on its top shelf is the search, and Continue has to stay the shelf it
-  opens on.
+  opens on. With the Curator row off (the default until a smart shelf or label exists) that shelf only holds Play
+  history, Mystery Box and Rediscover, so it goes below the consoles (`curator_shelf_last`): one press down from
+  Continue is then the first console, not a list of extras.
 - **What the row says.** The spine's end says what Curator has for you ("Today: Super Metroid"; "Getting ready…";
   the shelf and sticker counts with no games). Pulled out, the label has "Your library by feel" over the name, as
   "Continue" is over the last game: four words for what Curator is, for a player who never opened it.

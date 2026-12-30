@@ -45,7 +45,7 @@ class Brick(unittest.TestCase):
             card = self.card(t, ['gambatte', 'ppsspp', 'scummvm'], SCUMM)
             rc, out = run('brick', card)
             self.assertEqual(rc, 1)
-            self.assertIn('MISSING ppsspp: 5 of 5', out)
+            self.assertIn('MISSING ppsspp: 4 of 4', out)
             self.assertIn('PPSSPP/ppge_atlas.zim', out)
 
     def test_card_with_every_core_s_files_is_complete(self):
@@ -59,14 +59,114 @@ class Brick(unittest.TestCase):
             (card / 'pocket-ui/app/bios-data/PPSSPP/ppge_atlas.zim').write_bytes(b'')
             rc, out = run('brick', card)
             self.assertEqual(rc, 1)
-            self.assertIn('1 of 5', out)
+            self.assertIn('1 of 4', out)
 
-    def test_files_only_in_roms_bios_do_not_count(self):
+    def test_files_only_in_roms_bios_do_not_count_and_prepopulated_roms_bios_is_refused(self):
         # A Wi-Fi update replaces app/ only; Roms/bios is seeded from app/bios-data by start.sh.
+        # Shipping Roms/bios/PPSSPP, Roms/bios/scummvm, or Roms/bios/.pocket-ui-data in the card archive is refused.
         with tempfile.TemporaryDirectory() as t:
             card = self.card(t, ['ppsspp'], [])
             tree(t, ['Roms/bios/' + f for f in complete.PSP])
-            self.assertEqual(run('brick', card)[0], 1)
+            rc, out = run('brick', card)
+            self.assertEqual(rc, 1)
+            self.assertIn('pre-populates Roms/bios', out)
+        for bad in ('Roms/bios/PPSSPP/compat.ini', 'roms/BIOS/scummvm/extra/sky.cpt', 'Roms/bios/.pocket-ui-data'):
+            with tempfile.TemporaryDirectory() as t:
+                card = self.card(t, ['ppsspp'], complete.PSP)
+                tree(t, [bad])
+                rc, out = run('brick', card)
+                self.assertEqual(rc, 1, bad)
+                self.assertIn('pre-populates Roms/bios', out)
+
+    def test_version_aware_vfpu_and_psp_manifest_validation(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            # 1.20.4 pin requires vfpu/
+            c1204 = self.card(root / 'c1204', ['ppsspp'], complete.PSP)
+            tree(c1204, ['pocket-ui/app/licences/cores/CORES.txt'], data=b'ppsspp fa50bb1976065c4f8b1b47af227d367fe9771555 ppsspp_libretro.so 00\n')
+            rc, out = run('brick', c1204)
+            self.assertEqual(rc, 1, out)
+            self.assertIn('1.20.4 pin', out)
+            tree(c1204, ['pocket-ui/app/bios-data/' + complete.PSP_VFPU_1204])
+            self.assertEqual(run('brick', c1204)[0], 0)
+            # 2.0.2 pin passes without vfpu/ and refuses stray vfpu/
+            c202 = self.card(root / 'c202', ['ppsspp'], complete.PSP)
+            tree(c202, ['pocket-ui/app/licences/cores/CORES.txt'], data=b'ppsspp facf1f401c5fe1cf56c66463352c80ec1f2f7419 ppsspp_libretro.so 00\n')
+            self.assertEqual(run('brick', c202)[0], 0)
+            tree(c202, ['pocket-ui/app/bios-data/' + complete.PSP_VFPU_1204])
+            rc, out = run('brick', c202)
+            self.assertEqual(rc, 1, out)
+            self.assertIn('must not ship legacy vfpu/', out)
+            # --psp-manifest verifies exact paths, sizes, hashes, and rejects extra/damaged files
+            manifest = root / 'psp.tsv'
+            import hashlib
+            rows = []
+            for f in complete.PSP:
+                rel = f[len('PPSSPP/'):]
+                rows.append(f'{rel}\t1\t{hashlib.sha256(b"x").hexdigest()}')
+            manifest.write_text('\n'.join(rows) + '\n', encoding='utf-8')
+            cm = self.card(root / 'cm', ['ppsspp'], complete.PSP)
+            self.assertEqual(run('brick', cm, '--psp-manifest', manifest)[0], 0)
+            tree(cm, ['pocket-ui/app/bios-data/PPSSPP/extra.ini'])
+            rc, out = run('brick', cm, '--psp-manifest', manifest)
+            self.assertEqual(rc, 1)
+            self.assertIn('unexpected file(s)', out)
+            (cm / 'pocket-ui/app/bios-data/PPSSPP/extra.ini').unlink()
+            (cm / 'pocket-ui/app/bios-data/PPSSPP/compat.ini').write_bytes(b'y')
+            rc, out = run('brick', cm, '--psp-manifest', manifest)
+            self.assertEqual(rc, 1)
+            self.assertIn('sha256 mismatch', out)
+
+    def test_wifi_update_asset_packages_verified_against_psp_manifest(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            good_sha = hashlib.sha256(b'x').hexdigest()
+            bad_sha = hashlib.sha256(b'y').hexdigest()
+            manifest = root / 'psp.tsv'
+            manifest.write_text(
+                '\n'.join(f'{f[len("PPSSPP/"):]}\t1\t{good_sha}' for f in complete.PSP) + '\n',
+                encoding='utf-8',
+            )
+
+            def make_update(assets):
+                buf = io.BytesIO()
+                with tarfile.open(fileobj=buf, mode='w:gz') as tar:
+                    body = json.dumps({'format': 1, 'assets': assets}).encode()
+                    info = tarfile.TarInfo('asset-packages.json')
+                    info.size = len(body)
+                    tar.addfile(info, io.BytesIO(body))
+                up = root / 'update.zip'
+                with zipfile.ZipFile(up, 'w') as z:
+                    z.writestr('pocket-ui-brick-1.1.0.tar.gz', buf.getvalue())
+                return up
+
+            good_assets = [{'path': 'cores/ppsspp_libretro.so', 'size': 9, 'sha256': good_sha}] + [
+                {'path': 'bios-data/' + f, 'size': 1, 'sha256': good_sha} for f in complete.PSP
+            ]
+            self.assertEqual(run('brick', make_update(good_assets), '--psp-manifest', manifest)[0], 0)
+            bad_hash_assets = [dict(a, sha256=bad_sha) if a['path'].endswith('compat.ini') else a for a in good_assets]
+            rc, out = run('brick', make_update(bad_hash_assets), '--psp-manifest', manifest)
+            self.assertEqual(rc, 1)
+            self.assertIn('sha256 mismatch', out)
+            no_hash_assets = [{k: v for k, v in a.items() if k != 'sha256'} if a['path'].endswith('compat.ini') else a for a in good_assets]
+            rc, out = run('brick', make_update(no_hash_assets), '--psp-manifest', manifest)
+            self.assertEqual(rc, 1)
+            self.assertIn('no bytes or sha256', out)
+
+    def test_baseos_card_and_ota_tarball(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode='w:gz') as tar:
+                for rel in ['cores/ppsspp_libretro.so'] + ['bios-data/' + f for f in complete.PSP]:
+                    info = tarfile.TarInfo('./' + rel)
+                    info.size = 1
+                    tar.addfile(info, io.BytesIO(b'x'))
+            ota = root / 'pocket-ui-baseos-1.1.0-beta.1.tar.gz'
+            ota.write_bytes(buf.getvalue())
+            rc, out = run('baseos', ota)
+            self.assertEqual(rc, 0, out)
 
     def test_a_new_core_must_say_what_it_needs(self):
         with tempfile.TemporaryDirectory() as t:

@@ -31,7 +31,9 @@ weekend:
 2. Choose **System**, press Right and pick PlayStation with A. Press Left to go back to the filters.
 3. Pick **Story-driven** under Story and **5-15 hours** under Length the same way. The number at the top shows how many
    of your games still match.
-4. Press **START** to see them. Press **X** instead to keep the search as a [smart shelf](#smart-shelves).
+4. Not in the mood for something? Go to that value and press **X**: its games are left out.
+5. Press **START** to see them. Or go back to the filters with Left and press **X** to keep the search as a
+   [smart shelf](#smart-shelves).
 
 **Where to find it:**
 
@@ -72,6 +74,9 @@ Lens lets you stack filters effortlessly, like "Game Boy Advance · Racing · Ne
   you go back to the filters.
 - Picks inside one facet act as **OR** ("SNES or GBA"); picks across facets act as **AND** ("SNES or GBA, and Racing"),
   with a live total in the header ("18 games").
+- **Leave games out:** press **X** on a value to exclude it ("GBA · not Sports"). The row gets a round mark with a bar, and
+  its number tells you how many games come back when you press X again ("−12"). A turns the exclusion into a pick. A game
+  Lens knows nothing about in that filter stays in the list.
 - On the Curator menu, the Lens row previews either your full scope ("332 games · 18 filters") or active matches ("18
   games").
 
@@ -95,8 +100,8 @@ restarts.
 ### Just Play
 
 Sitting on Home right above Continue (or as the first case on Cabinet's Continue shelf): **press A to launch a game
-immediately**, with no browsing and no prompts. *"Less browsing. More playing."* Want to peek first? Press **X** to open its
-game card with a quick reason at the top ("Never played · you like arcade racing games", "Started, not played for 3
+immediately**, with no browsing and no prompts. *"Picks a game for you and starts it."* Want to peek first? Press **X** to
+open its game card with a quick reason at the top ("Never played · you like arcade racing games", "Started, not played for 3
 months", "Not played for 2 years · you gave it 5 stars"). Press **A** to jump in, **D-pad Right** for another suggestion
 ("RIGHT Another"), or **B** to return. You can set status, rating and notes right on that card.
 
@@ -127,15 +132,16 @@ starts the big featured game). Pressing Right cycles through every eligible game
 
 ### Smart shelves
 
-Press **X** in Lens to save your current filters and sort order as a **smart shelf**. pocket-ui suggests a tidy name
+Press **X** on the filters in Lens (the left column) to save your current filters and sort order as a **smart shelf**. pocket-ui suggests a tidy name
 ("GBA · Racing") that you can edit or accept with START. A suggested name you keep shows in your language on the shelf
 and its case. A name you type stays exactly as you typed it. Smart shelves sit on Home just like Favourites and update
 themselves automatically as you add, finish or star games.
 
 In the Curator menu, press **Y** to pin/unpin a smart shelf on Home, or **X** to edit its filters (reopens Lens; press X
-there to overwrite), change **Order**, rename, toggle Home visibility or delete. Custom sort orders display right in the
+on the filters there to overwrite), change **Order**, rename, toggle Home visibility or delete. Custom sort orders display right in the
 subtitle ("Smart shelf, on Home. It updates itself · most played first"). Stored in
-`/storage/.config/pocket-ui/curator.json`.
+`/storage/.config/pocket-ui/curator.json`; shelves that leave something out are in `smart-shelves.json` next to it. With
+Library data synced, those appear only on devices with pocket-ui 1.1 or newer.
 
 ### Similar games
 

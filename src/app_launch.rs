@@ -4,23 +4,106 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use pocket_ui::{control, emu_settings, frozen, standalone};
+use pocket_ui::{control, emu_settings, frozen, softpatch, standalone};
 use super::{App, Notice, Player, Run, UserEvent};
 
 enum Outcome {
     Cancelled(String),
     Missing(String),
     Empty(String),
+    /// The Continue can't be protected now, so no core may have it: asked, with nothing started (`frozen::unprotected`).
+    Unprotected(pocket_ui::moments::Blocked),
     /// BaseOS native PICO-8 validation failed during launch preparation for a normal cart:
     /// retry once as a full hosted `pocket-core` (`fake08`) session instead of aborting.
     #[cfg(target_os = "linux")]
     RetryHostedPico8(String),
-    /// `note`: the start plays with something else than chosen or usual, and says so (`swap_note`).
-    /// `controls`: a standalone emulator's saved controls for another controller were set aside (`stale_controls`).
-    Ready { at: frozen::AtLaunch, wait: bool, resumable: bool, preview: bool, env: Vec<(&'static str, String)>, note: Option<String>, controls: Option<String> },
+    /// An older save's way back was cut off and can't be finished (`PendingRestores`): its files are nobody's to read.
+    RestoreOpen(String),
+    /// It asked for its process and got none, in the words for the shelf.
+    Refused(String),
+    /// Old files that the game and the patch beside it (by its name) both wrote into: only the player knows whose they are.
+    Whose(Vec<softpatch::Group>, String, softpatch::Asked),
+    /// They can't be sorted now.
+    Unsorted(String),
+    NoEdition(softpatch::NoEdition),
+    /// Everything looked at, nothing taken hold of yet.
+    Ready(Ready),
 }
 
+/// What the preparation found out. The start can still be taken back or refused, and then nothing of it is left.
+pub(crate) struct Ready {
+    pub at: frozen::AtLaunch,
+    pub wait: bool,
+    pub resumable: bool,
+    pub preview: bool,
+    /// The start plays with something else than chosen or usual, and says so (`swap_note`).
+    pub note: Option<String>,
+    unprotected: Option<pocket_ui::moments::Blocked>,
+    /// A cut-off restore was finished first.
+    recovered: bool,
+    /// Which patches it plays with, for a game in pocket-core.
+    pub edition: Option<softpatch::Edition>,
+}
+
+/// A start that waits for an answer, and what is said already (`App::start_answered`).
+pub(crate) struct StartQuestion {
+    system: String,
+    name: String,
+    path: PathBuf,
+    ask: Vec<softpatch::Group>,
+    patch: String,
+    answers: softpatch::Answers,
+}
+
+/// What a start took hold of once nothing could stop it any more ([`bind`]).
+pub(crate) struct Bound {
+    pub env: Vec<(&'static str, String)>,
+    /// A standalone emulator's saved controls for another controller were set aside (`stale_controls`).
+    pub controls: Option<String>,
+    held: Held,
+}
+
+/// To be given back when the start gets no process after all: the emulator's session and the note for Settings > On start.
+struct Held {
+    data: PathBuf,
+    note: Option<pocket_ui::on_start::StartNote>,
+}
+
+impl Held {
+    fn give_back(self) {
+        standalone::exited();
+        if let Some(Err(e)) = self.note.map(|n| n.take_back(&self.data)) {
+            eprintln!("launch: the note of the last game couldn't be put back: {e}");
+        }
+    }
+}
+
+enum News {
+    Prepared(Outcome, pocket_ui::perf_fan::FanKeeper),
+    Bound(Bound),
+}
+
+/// One start, from A to its process's end. Everything that comes back late (a worker's answer, a picture, a process's end)
+/// names the start it belongs to, so it does nothing to the next one.
+pub(crate) struct Attempt {
+    pub id: u64,
+    /// It stands in for a start that failed, so nothing stands in for it, and what the shelf said about that.
+    stands_in: Option<String>,
+    held: Option<Held>,
+}
+
+impl Attempt {
+    /// Whether another emulator may still be tried for this start.
+    pub(crate) fn may_fall_back(&self) -> bool {
+        self.stands_in.is_none()
+    }
+}
+
+/// The newest start. The one that is binding holds it, so an older worker neither binds nor undoes anything of its successor.
+static NEWEST: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
 pub(crate) struct Pending {
+    pub id: u64,
     pub run: Run,
     pub name: String,
     pub asked: f64,
@@ -28,9 +111,20 @@ pub(crate) struct Pending {
     pub painted: bool,
     pub skipped: bool,
     /// The game begins from its start, its moment left on the card (`app_core_reload`).
-    pub from_start: bool,
+    pub from_start: Option<pocket_ui::exit_receipt::Again>,
+    /// The player chose to start without the Continue that can't be protected (`Outcome::Unprotected`).
+    pub without_continue: bool,
     pub cancelled: Option<String>,
-    rx: Receiver<(Outcome, pocket_ui::perf_fan::FanKeeper)>,
+    rx: Receiver<News>,
+    /// The last question is answered: the worker binds the start. Dropped with the rest, it doesn't.
+    go: Option<mpsc::SyncSender<()>>,
+    ready: Option<Ready>,
+}
+
+/// Try again, start without it, or back: before a start, and after a player that found out only itself (`frozen::ask`).
+pub(crate) fn unprotected_question(system: &str, name: &str, path: &std::path::Path, why: &pocket_ui::moments::Blocked) -> Notice {
+    let go = pocket_ui::notice::Go::Unprotected { system: system.into(), name: name.into(), path: path.into() };
+    Notice::new(pocket_ui::frozen::unprotected(name, why)).go(go).more(pocket_ui::notice::more::UNPROTECTED)
 }
 
 impl App {
@@ -43,6 +137,56 @@ impl App {
             self.card = card;
             self.switcher = switcher;
         }
+    }
+
+    /// The start's next open question over the shelf; with none left, the start again with the answers.
+    fn ask_before_start(&mut self, mut q: StartQuestion) {
+        use pocket_ui::rescue::{Dialog, DialogKind};
+        let Some(group) = q.ask.first().copied() else {
+            self.start_answers = q.answers;
+            self.launch(std::mem::take(&mut q.system), std::mem::take(&mut q.name), std::mem::take(&mut q.path));
+            self.start_answers = Default::default();
+            return;
+        };
+        self.leave = Some(Dialog { patch: Some(q.patch.clone()), ..Dialog::new(DialogKind::OldFiles(group)) });
+        self.start_question = Some(q);
+        self.request_redraw();
+    }
+
+    /// An answer to a question before a start (`rescue::DialogKind::OldFiles`, `PatchGone`).
+    pub(crate) fn start_answered(&mut self, kind: pocket_ui::rescue::DialogKind, choice: pocket_ui::rescue::Choice) {
+        use pocket_ui::rescue::{Choice, DialogKind};
+        let Some(mut q) = self.start_question.take() else { return };
+        match (kind, choice) {
+            (DialogKind::OldFiles(group), Choice::OfOriginal | Choice::OfPatch) => {
+                q.answers.say(group, if choice == Choice::OfPatch { softpatch::Owner::Edition } else { softpatch::Owner::Original });
+                q.ask.retain(|g| *g != group);
+                self.ask_before_start(q);
+            }
+            (DialogKind::PatchGone, Choice::PlayOriginal) => {
+                if softpatch::set_selected_choice(&self.data_dir, &q.path, Some(softpatch::CHOICE_NONE)) {
+                    self.cabinet.patch_changed(&q.path);
+                    self.big_patch_changed();
+                    self.launch(q.system, q.name, q.path);
+                } else {
+                    self.warn("Could not save the patch choice.");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The answer "start without it" to a Continue that can't be protected: it stays where it is, unread.
+    pub(crate) fn launch_without_continue(&mut self, system: String, name: String, path: PathBuf) {
+        self.queue_launch(system, name, path);
+        if let Some(p) = self.pending_launch.as_mut() { p.without_continue = true; }
+    }
+
+    /// The game starts once more with something else, because its start failed. `said`: what the shelf says about it.
+    pub(crate) fn launch_instead(&mut self, system: String, name: String, path: PathBuf, said: String) {
+        self.stands_in = Some(said);
+        self.launch(system, name, path);
+        self.stands_in = None;
     }
 
     pub(crate) fn queue_launch(&mut self, system: String, name: String, path: PathBuf) {
@@ -76,8 +220,12 @@ impl App {
             pocket_ui::ui_sound::refuse();
             return;
         }
+        // The start's last thread for the shelf, if A was that quick (`tape_font_soon`).
+        pocket_ui::tape_label::prewarm_stop();
         // A game that goes by the clock, with the clock not set: asked first (`app_clock::clock_first`).
         if self.clock_first(&system, &name, &path) { return; }
+        // A film or album that plays ends here, its place saved (a game started from the web page or a shortcut).
+        self.media_leave();
         let asked = pocket_ui::startup::clock_ms();
         if pocket_ui::startup::is_r36s_n64(&system) {
             println!("n64 launch: requested at uptime_ms={asked:.0}");
@@ -111,6 +259,8 @@ impl App {
         let (emulator, core) = (resolved.runner.emulator, resolved.runner.core);
         // Android's handheld view: a core to download first, or no app for the system, is told here instead of started.
         if self.phone_prelaunch(&system, &name, &path) { return; }
+        // Android: a game that an import of saves isn't finished with (`save_import`).
+        if Player::of(&system, &emulator, &core) == Player::Hosted && self.import_first(&system, &name, &path, &core) { return; }
         // Our own player on Android stays pocket-core's route (hosted), as on Linux (the ritual first): the
         // start's scene runs in full and holds the game, and the moments and open cases are pocket-core's (`frozen`). Another app's game is that app's (`play_route::Way::App`) and starts at once.
         if self.kids_route_closed(&system, &emulator, &core, &path) {
@@ -199,14 +349,24 @@ impl App {
         // Prepare the skip file before accepting another button; a worker must never erase an early skip.
         pocket_ui::startup::prepare_skip();
         let (tx, rx) = mpsc::channel();
+        let (go, may_go) = mpsc::sync_channel(1);
+        let answers = std::mem::take(&mut self.start_answers);
+        self.start_question = None;
+        let id = {
+            let mut newest = NEWEST.lock().unwrap_or_else(|e| e.into_inner());
+            *newest += 1;
+            *newest
+        };
+        self.attempt = Some(Attempt { id, stands_in: self.stands_in.take(), held: None });
+        let restores = self.pending_restores();
         // The Cabinet's TV stops playing before the game starts (prototype, `pocket_ui::showcase`), unless A just
         // took its game over (`grow`): then the run is ending by itself.
         self.cabinet.tv.showcase_stop();
         self.pocket_tv_ui.showcase_stop();
         if !grow {
-            self.cabinet.tv.grow = None;
+            self.forget_hand_over();
         }
-        self.pending_launch = Some(Pending { run, name: name.clone(), asked, animation, painted: false, skipped: false, from_start: false, cancelled: None, rx });
+        self.pending_launch = Some(Pending { id, run, name: name.clone(), asked, animation, painted: false, skipped: false, from_start: None, without_continue: false, cancelled: None, rx, go: Some(go), ready: None });
         pocket_ui::trace::step("launch preparation queued");
         let fan = self.perf_fan_prepare_launch();
         let discard = self.large_game_library_on_small_memory().then(|| {
@@ -229,8 +389,15 @@ impl App {
             if trim_heap {
                 pocket_ui::heap_trim::trim_now();
             }
-            let prepared = prepare(&name, &game, &data, kids, pixel, shared(), shown, drains, java.as_deref(), romm.as_deref(), swap, fan);
-            let _ = tx.send(prepared);
+            let (outcome, keeper) = prepare(&name, &game, &data, shared(), shown, drains, java.as_deref(), romm.as_deref(), swap, fan, restores, answers);
+            let skip_resume = matches!(&outcome, Outcome::Ready(r) if matches!(r.at, frozen::AtLaunch::Fresh(_)));
+            let _ = tx.send(News::Prepared(outcome, keeper));
+            let _ = proxy.send_event(UserEvent::LaunchPrepared);
+            if may_go.recv().is_err() { return; }
+            let newest = NEWEST.lock().unwrap_or_else(|e| e.into_inner());
+            if *newest != id { return; }
+            if let Err(mpsc::SendError(News::Bound(b))) = tx.send(News::Bound(bind(&game, &data, kids, pixel, skip_resume))) { b.held.give_back(); }
+            drop(newest);
             let _ = proxy.send_event(UserEvent::LaunchPrepared);
         });
         self.request_redraw();
@@ -251,10 +418,24 @@ impl App {
         // Android's handheld view: a core download's progress (`app_runs_on_android`).
         self.phone_poll();
         let Some(p) = self.pending_launch.as_mut().filter(|p| p.painted) else { return };
-        let (outcome, fan) = match p.rx.try_recv() {
-            Ok((o, fan)) => (o, Some(fan)),
+        let news = match p.rx.try_recv() {
+            Ok(news) => Some(news),
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => (Outcome::Empty(pocket_ui::fallback::not_started_notice_on(&p.run.system, &p.name, None)), None),
+            Err(mpsc::TryRecvError::Disconnected) => None,
+        };
+        let (outcome, fan) = match news {
+            Some(News::Prepared(outcome, fan)) => (outcome, Some(fan)),
+            Some(News::Bound(bound)) => {
+                if let Some((p, ready)) = self.pending_launch.take().and_then(|mut p| p.ready.take().map(|r| (p, r))) {
+                    if let Some(a) = self.attempt.as_mut() { a.held = Some(bound.held); }
+                    // Keep the initiating view intact until the start can no longer be cancelled.
+                    self.card = None;
+                    self.switcher = None;
+                    self.launch_prepared(p, ready, bound.env, bound.controls);
+                }
+                return;
+            }
+            None => (Outcome::Empty(pocket_ui::fallback::not_started_notice_on(&p.run.system, &p.name, None)), None),
         };
         // B still wins if the worker sent Ready just before the UI polled it.
         let outcome = p.cancelled.take().map(Outcome::Cancelled).unwrap_or(outcome);
@@ -262,60 +443,159 @@ impl App {
         self.java_fetch = None;
         // What the RomM save sync before the start did (`app_romm::SaveSync`): the start's note when nothing else is.
         let save_note = self.romm.get_mut().fetch.take().and_then(|f| f.saves.as_ref().and_then(|s| s.start_note()));
-        let Some(p) = self.pending_launch.take() else { return };
-        match outcome {
+        let Some(p) = self.pending_launch.as_mut() else { return };
+        // A start that leaves the moment alone needs no protection for it.
+        let outcome = match outcome {
+            Outcome::Ready(Ready { unprotected: Some(why), .. }) if p.from_start.is_none() && !p.without_continue => Outcome::Unprotected(why),
+            o => o,
+        };
+        if let Outcome::Ready(mut ready) = outcome {
             // Both said when both are there (an emulator swap and a save that didn't come from RomM).
-            Outcome::Ready { at, wait, resumable, preview, env, note, controls } => {
-                // Keep the initiating view intact until the start can no longer be cancelled.
-                self.card = None;
-                self.switcher = None;
-                let note = match (note, save_note) {
-                    (Some(n), Some(s)) => Some(format!("{s} · {n}")),
-                    (n, s) => n.or(s),
-                };
-                self.launch_prepared(p, at, wait, resumable, preview, env, note, controls)
+            ready.note = match (ready.note, save_note) {
+                (Some(n), Some(s)) => Some(format!("{s} · {n}")),
+                (n, s) => n.or(s),
+            };
+            let recovered = ready.recovered;
+            p.ready = Some(ready);
+            if let Some(go) = p.go.take() { let _ = go.send(()); }
+            if recovered {
+                println!("save_history: recovered interrupted restore before launch");
+                self.pocket_sync_after_game();
             }
-            #[cfg(target_os = "linux")]
-            Outcome::RetryHostedPico8(fallback_msg) => {
-                let already_retried = self.pico8_native_retried.as_deref() == Some(p.run.path.as_path());
-                let host_available = pocket_ui::proc::mock() || std::path::Path::new(super::host_bin()).exists();
-                if can_retry_hosted_pico8_from_prepare(&p.run.path, already_retried, host_available) {
-                    let Run { system, path, .. } = p.run;
-                    println!("pico-8: native check failed during preparation, retrying {} in hosted fake08", path.display());
-                    self.pico8_force_hosted = Some(path.clone());
-                    self.queue_launch(system.clone(), p.name.clone(), path.clone());
-                    self.pico8_force_hosted = None;
-                    if self.pending_launch.is_some() {
-                        self.pico8_native_retried = Some(path);
-                        return;
-                    }
-                    self.finish_failed_launch(p.name, system, path, Outcome::Empty(fallback_msg));
-                } else {
-                    let Run { system, path, .. } = p.run;
-                    self.finish_failed_launch(p.name, system, path, Outcome::Empty(fallback_msg));
-                }
-            }
-            outcome => {
-                let Run { system, path, .. } = p.run;
-                self.finish_failed_launch(p.name, system, path, outcome);
-            }
+            return;
         }
+        let Some(p) = self.pending_launch.take() else { return };
+        #[cfg(target_os = "linux")]
+        let outcome = match outcome {
+            Outcome::RetryHostedPico8(words) => {
+                println!("pico-8: native check failed during preparation of {}", p.run.path.display());
+                if self.hosted_pico8_instead(&p.run) { return; }
+                Outcome::Empty(words)
+            }
+            o => o,
+        };
+        self.finish_failed_launch(p.name, p.run.system, p.run.path, outcome);
     }
 
+    /// BaseOS without a working PICO-8 of its own: a cart starts once more as a whole pocket-core start (FAKE-08). False: it
+    /// can't, or this start already stands in for another.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn hosted_pico8_instead(&mut self, run: &Run) -> bool {
+        let host = pocket_ui::proc::mock() || std::path::Path::new(super::host_bin()).exists();
+        let used = self.attempt.as_ref().is_some_and(|a| !a.may_fall_back());
+        if !can_retry_hosted_pico8_from_prepare(&run.path, used, host) { return false; }
+        println!("pico-8: trying {} once more in pocket-core (fake08)", run.path.display());
+        self.attempt_over();
+        self.pico8_force_hosted = Some(run.path.clone());
+        self.launch_instead(run.system.clone(), run.name.clone(), run.path.clone(), String::new());
+        self.pico8_force_hosted = None;
+        self.pending_launch.is_some()
+    }
+
+    /// The start under way has its process: what it took hold of is the game's until that ends.
+    pub(crate) fn attempt_accepted(&mut self) {
+        if let Some(a) = self.attempt.as_mut() { a.held = None; }
+    }
+
+    /// The start under way comes to nothing: what only it had goes back. Once, whatever the way out.
+    fn attempt_over(&mut self) -> Option<Attempt> {
+        let mut attempt = self.attempt.take()?;
+        if let Some(held) = attempt.held.take() { held.give_back(); }
+        Some(attempt)
+    }
+
+    /// The start asked for its process and got none (`spawn_game`): said once on the shelf, everything else as before A.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn start_refused(&mut self, run: Run, start: pocket_ui::fallback::StartOutcome) {
+        println!("launch: {} got no process", run.path.display());
+        // Taken hold of for a running game: the display, the sound, a port's performance, the folders Syncthing waits for.
+        self.port_perf_ended();
+        pocket_ui::mako_osd::show_shelf();
+        pocket_ui::ui_sound::game_ended();
+        self.sync_after_game(&run.path);
+        if start == pocket_ui::fallback::StartOutcome::NativeBinaryInvalid && self.hosted_pico8_instead(&run) { return; }
+        let hosted = run.player == Player::Hosted;
+        let words = if run.system == "ports" {
+            pocket_ui::fallback::port_not_started_notice(&run.name)
+        } else if hosted {
+            pocket_ui::save_trouble::START_FAILED.to_string()
+        } else {
+            let bios = pocket_ui::hostsys::find(&run.system).and_then(|s| s.missing_bios_for_in(&pocket_ui::hostsys::bios_dirs(), &run.path));
+            pocket_ui::fallback::not_started_notice_on(&run.system, &run.name, bios.as_deref())
+        };
+        let kids = hosted && self.kids_live();
+        self.finish_failed_launch(run.name, run.system, run.path, Outcome::Refused(words));
+        if kids { self.kids_stuck(); }
+    }
+
+    /// The one way out for a start that gets no game: nothing of it is left but its words. The shelf takes keys and touches
+    /// again at once.
     fn finish_failed_launch(&mut self, name: String, system: String, path: PathBuf, outcome: Outcome) {
         // The start never began: a RomM save sync that stopped waiting for it may write again.
         self.romm_saves_no_game();
+        // A game that ended to start again with its new options held Syncthing for this start.
+        if self.running.is_none() {
+            pocket_ui::sync::game_ended();
+        }
         pocket_ui::covers::set_game_on(self.running.is_some());
         // A start that never began: how far its animation had got, for the way back out (`begin_failed_start`).
         let ran = self.launch_at.map_or(Duration::ZERO, |t| t.elapsed());
         self.launch_at = None;
+        self.launch_picture = None;
+        self.where_was_i = None;
+        self.frozen_wait = None;
+        self.loading = Default::default();
+        self.held = None;
+        self.start_tap.disarm();
+        self.forget_hand_over();
         self.end_insert();
         pocket_ui::ui_sound::forget_waiting();
-        self.pico8_native_retried = None;
+        let attempt = self.attempt_over();
+        softpatch::release(&path);
+        if let Err(e) = pocket_ui::on_start::start_refused(&self.data_dir) {
+            eprintln!("launch: the note of the last game couldn't be put back: {e}");
+        }
+        // What the shelf said about this very start (what it plays with instead) is over with it.
+        let own = |n: &Notice| self.swap_told.contains(n.text()) || attempt.as_ref().is_some_and(|a| a.stands_in.as_deref() == Some(n.text()));
+        if self.notice.as_ref().is_some_and(own) { self.notice = None; }
         match outcome {
             Outcome::Cancelled(msg) => {
-                self.loading = Default::default();
                 self.toast = Some((msg, Instant::now()));
+            }
+            // The restore's own mark stays, and with it the lock on its files.
+            Outcome::RestoreOpen(why) => {
+                eprintln!("save_history: pre-launch recovery failed, aborting launch: {why}");
+                use pocket_ui::backup_saves::psp::NOTE_DAMAGED;
+                self.warn(if why == NOTE_DAMAGED { NOTE_DAMAGED } else { "Could not finish restoring an older save. Check the SD card before starting." });
+            }
+            Outcome::Whose(..) | Outcome::NoEdition(softpatch::NoEdition::Gone(_)) if self.kids_live() => self.kids_stuck(),
+            Outcome::Whose(ask, patch, about) => {
+                self.begin_failed_start(&path, &system, &name, ran);
+                let answers = softpatch::Answers { about: Some(about), ..Default::default() };
+                self.ask_before_start(StartQuestion { system, name, path, ask, patch, answers });
+            }
+            Outcome::Unsorted(why) => {
+                eprintln!("launch: the old files of {} aren't sorted: {why}", path.display());
+                self.warn(softpatch::UNSORTED_NOW);
+            }
+            Outcome::NoEdition(softpatch::NoEdition::Gone(patch)) => {
+                use pocket_ui::rescue::{Dialog, DialogKind};
+                self.begin_failed_start(&path, &system, &name, ran);
+                self.leave = Some(Dialog { patch: Some(patch.clone()), ..Dialog::new(DialogKind::PatchGone) });
+                self.start_question = Some(StartQuestion { system, name, path, ask: Vec::new(), patch, answers: Default::default() });
+            }
+            Outcome::NoEdition(why) => {
+                self.notice = Some(Notice::new(why.words()));
+                self.big_note_failure(&path, &system, &name);
+                self.begin_failed_start(&path, &system, &name, ran);
+            }
+            Outcome::Refused(msg) => {
+                self.toast = None;
+                // Anything else on the shelf waits its turn.
+                if let Some(other) = self.notice.take() { self.notice_later.insert(0, other.text().to_string()); }
+                self.notice = Some(pocket_ui::start_failed::lead_on(Notice::new(msg), &name, &system, &path));
+                self.big_note_failure(&path, &system, &name);
+                self.begin_failed_start(&path, &system, &name, ran);
             }
             Outcome::Missing(msg) => {
                 self.notice = Some(Notice::new(msg).more(pocket_ui::notice::more::START_FAILED));
@@ -331,7 +611,12 @@ impl App {
                 self.big_note_failure(&path, &system, &name);
                 self.begin_failed_start(&path, &system, &name, ran);
             }
-            Outcome::Ready { .. } => unreachable!(),
+            Outcome::Unprotected(why) => {
+                println!("launch: {} not started, its Continue can't be protected: {why}", path.display());
+                self.notice = Some(unprotected_question(&system, &name, &path, &why));
+                self.begin_failed_start(&path, &system, &name, ran);
+            }
+            Outcome::Ready(_) => unreachable!(),
             #[cfg(target_os = "linux")]
             Outcome::RetryHostedPico8(_) => unreachable!(),
         }
@@ -375,15 +660,14 @@ fn can_retry_hosted_pico8_from_prepare(
     !already_retried && host_available && !pocket_ui::hostsys::is_splore(path)
 }
 
-fn prepare(name: &str, game: &frozen::Game, data: &std::path::Path, kids: bool, pixel: bool,
-    shared: bool, shown: bool, drains: Vec<i32>, java: Option<&pocket_ui::j2me_java::Fetch>, romm: Option<&super::app_romm::RommFetch>,
-    swap: (pocket_ui::emu_choice::From, Option<String>), fan: impl FnOnce(bool) -> pocket_ui::perf_fan::FanKeeper) -> (Outcome, pocket_ui::perf_fan::FanKeeper) {
+fn prepare(name: &str, game: &frozen::Game, data: &std::path::Path,
+    shared: bool, shown: bool, drains: Vec<(pocket_ui::fast_switch::PocketCoreGroup, pocket_ui::exit_receipt::ReceiptFor)>, java: Option<&pocket_ui::j2me_java::Fetch>, romm: Option<&super::app_romm::RommFetch>,
+    swap: (pocket_ui::emu_choice::From, Option<String>), fan: impl FnOnce(bool) -> pocket_ui::perf_fan::FanKeeper,
+    restores: super::app_save_history::PendingRestores, answers: softpatch::Answers) -> (Outcome, pocket_ui::perf_fan::FanKeeper) {
     prepare_with_external_check(
         name,
         game,
         data,
-        kids,
-        pixel,
         shared,
         shown,
         drains,
@@ -391,6 +675,8 @@ fn prepare(name: &str, game: &frozen::Game, data: &std::path::Path, kids: bool, 
         romm,
         swap,
         fan,
+        || restores.finish(Some(&game.system)),
+        answers,
         #[cfg(target_os = "linux")]
         |runner, system| (!pocket_ui::proc::mock()).then(|| super::app_emu_choice::rocknix_problem(runner, system)).flatten(),
         #[cfg(target_os = "linux")]
@@ -402,15 +688,15 @@ fn prepare_with_external_check(
     name: &str,
     game: &frozen::Game,
     data: &std::path::Path,
-    kids: bool,
-    pixel: bool,
     shared: bool,
     shown: bool,
-    drains: Vec<i32>,
+    drains: Vec<(pocket_ui::fast_switch::PocketCoreGroup, pocket_ui::exit_receipt::ReceiptFor)>,
     java: Option<&pocket_ui::j2me_java::Fetch>,
     romm: Option<&super::app_romm::RommFetch>,
     swap: (pocket_ui::emu_choice::From, Option<String>),
     fan: impl FnOnce(bool) -> pocket_ui::perf_fan::FanKeeper,
+    finish_restores: impl FnOnce() -> Result<bool, String>,
+    answers: softpatch::Answers,
     #[cfg(target_os = "linux")] external_problem: impl FnOnce(&pocket_ui::emu_choice::Runner, &str) -> Option<String>,
     #[cfg(target_os = "linux")] baseos_host: bool,
 ) -> (Outcome, pocket_ui::perf_fan::FanKeeper) {
@@ -469,9 +755,10 @@ fn prepare_with_external_check(
             return (Outcome::Empty(e.message()), fan(false));
         }
     }
-    for pgid in drains {
+    for (group, proof) in drains {
+        let pgid = group.pgid();
         if !pocket_ui::fast_switch::wait_ended(pgid, pocket_ui::quit::WINDOW_GRACE) {
-            control::terminate_game(pgid, true);
+            control::terminate_game(&group, &control::Consent::Saved(proof), pocket_ui::quit::Signal::Kill);
             // SIGKILL can still be pending in the kernel. Only the waiter releases these saves.
             if !pocket_ui::fast_switch::wait_ended(pgid, Duration::from_secs(1)) {
                 return (Outcome::Cancelled(pocket_ui::i18n::tr("Closing the game…")), fan(false));
@@ -487,9 +774,36 @@ fn prepare_with_external_check(
     #[cfg(target_os = "linux")]
     emu_settings::apply_start_defaults_once();
     pocket_ui::trace::step("launch defaults ready");
+    // The game before has ended: an older save on its way back goes in or out whole before anything of this game is moved.
+    let recovered = match finish_restores() {
+        Ok(recovered) => recovered,
+        Err(why) => return (Outcome::RestoreOpen(why), keeper),
+    };
+    // What it plays, once and for the whole game; and nobody else's files in its places.
+    let edition = match hosted.then(|| softpatch::Edition::chosen(data, path)).transpose() {
+        Ok(edition) => edition,
+        Err(why) => return (Outcome::NoEdition(why), keeper),
+    };
+    let game = &frozen::Game { patches: edition.as_ref().map_or_else(|| game.patches.clone(), |e| e.files.clone()), ..game.clone() };
+    if let Some(e) = &edition { e.hold(false); }
     if hosted {
-        pocket_ui::softpatch::migrate_legacy_for_game(data, system, path, core, game.mark.as_ref());
+        #[cfg(target_os = "android")]
+        softpatch::migrate_legacy_for_game(data, system, path, core, game.mark.as_ref());
+        #[cfg(not(target_os = "android"))]
+        match softpatch::with_shared(data, system, path, core, |s| match s.look() {
+            // An answer that came meanwhile may be about a patch that is gone: `settle` looks.
+            softpatch::Ownership::Clear if answers.about.is_none() => (softpatch::Ownership::Clear, None),
+            _ => (s.settle(answers, game.mark.as_ref(), None), s.stack.first().map(|p| (softpatch::name(p), s.asked()))),
+        }) {
+            (softpatch::Ownership::Clear, _) => {}
+            (softpatch::Ownership::Unclear(groups), Some((patch, about))) => return (Outcome::Whose(groups, patch, about), keeper),
+            (softpatch::Ownership::Unclear(_), None) => return (Outcome::Unsorted(pocket_ui::fsutil::log_line("no patch beside the game").into()), keeper),
+            (softpatch::Ownership::InProgress, _) => return (Outcome::Unsorted(pocket_ui::fsutil::log_line("another program has them").into()), keeper),
+            (softpatch::Ownership::Failed(why), _) => return (Outcome::Unsorted(why), keeper),
+        }
     }
+    #[cfg(target_os = "android")]
+    let _ = answers;
     let at = if !frozen::available() { frozen::AtLaunch::Normal } else if shared {
         if hosted && frozen::resume_files(game).iter().any(|f| f.exists()) {
             frozen::AtLaunch::Fresh(frozen::SHARED)
@@ -497,10 +811,22 @@ fn prepare_with_external_check(
     } else { frozen::at_launch(game, shown) };
     let wait = shown && !hosted && standalone::auto_states(system, emulator, core, path).is_some();
     let resumable = frozen::is_frozen(game, &frozen::resume_files(game));
+    // A Continue gets its mark before a core sees it. Where that can't be done the player is asked here, before the game.
+    let unprotected = (hosted && resumable && !matches!(at, frozen::AtLaunch::Fresh(_)))
+        .then(|| pocket_ui::slots::base_for_core_patched(system, path, core, &game.patches))
+        .and_then(|base| pocket_ui::moments::outside::ready_to_continue(data, &base).err());
     // The core's own moments (armGBA, DSperate), as the picture is painted from them (`launch_picture::prepare_for_core`).
     let preview = hosted && pocket_ui::launch_picture::source_for_core(data, system, path, core).is_some();
     pocket_ui::trace::step("launch frozen checked");
-    if matches!(at, frozen::AtLaunch::Fresh(_)) && !hosted { standalone::skip_next_resume(); }
+    (Outcome::Ready(Ready { at, wait, resumable, preview, note, unprotected, recovered, edition }), keeper)
+}
+
+/// Nothing can stop the start any more but a process that doesn't come: its emulator is set up for this game, and the note for
+/// Settings > On start says that it plays. The caller gives both back when it doesn't.
+fn bind(game: &frozen::Game, data: &std::path::Path, kids: bool, pixel: bool, skip_resume: bool) -> Bound {
+    let hosted = Player::of(&game.system, &game.emulator, &game.core) == Player::Hosted;
+    let (system, path, emulator, core) = (&game.system, &game.path, &game.emulator, &game.core);
+    if skip_resume && !hosted { standalone::skip_next_resume(); }
     // Phone games: Runs on › D-pad as RetroArch's remap for this game (`j2me_keys`).
     pocket_ui::j2me_keys::before_start(system, core, path);
     // N64, PSP, Dreamcast on ROCKNIX's emulators (H700): Runs on › D-pad, the left stick from the D-pad (`dpad_stick_rocknix`).
@@ -526,8 +852,8 @@ fn prepare_with_external_check(
     // The RG556's ARMSX2/Dolphin defaults, each switchable in <data>/rg556-tuning (`rg556_tuning`); nothing elsewhere.
     if !hosted { env.extend(pocket_ui::rg556_tuning::before_start(data, system, standalone::session().map(|s| s.emu), path)); }
     pocket_ui::trace::step("launch environment ready");
-    pocket_ui::on_start::note_started(data, path);
-    (Outcome::Ready { at, wait, resumable, preview, env, note, controls }, keeper)
+    let note = pocket_ui::on_start::note_started(data, path).inspect_err(|e| eprintln!("launch: not noted as the last game: {e}")).ok();
+    Bound { env, controls, held: Held { data: data.to_path_buf(), note } }
 }
 
 /// The platform's swap for this start (`swap_note::platform`), read on the preparation's thread (a stat or two; the
@@ -611,8 +937,8 @@ mod paperplane_bundle_tests {
         assert_eq!(resolved.runner.emulator, POCKET_CORE);
         let core = resolved.runner.core;
         let run = frozen::Game { system: sys.name.clone(), path: game.into(), emulator: POCKET_CORE.into(), core: core.clone(), mark: None, patches: Vec::new() };
-        let outcome = prepare_with_external_check("Game", &run, data, false, false, false, false, Vec::new(), None, None, (resolved.from, None),
-            |_| pocket_ui::perf_fan::FanKeeper::system(), |_, _| None, false).0;
+        let outcome = prepare_with_external_check("Game", &run, data, false, false, Vec::new(), None, None, (resolved.from, None),
+            |_| pocket_ui::perf_fan::FanKeeper::system(), || Ok(false), Default::default(), |_, _| None, false).0;
         match outcome {
             Outcome::Ready { .. } => (core, None),
             Outcome::Empty(why) => (core, Some(why)),
@@ -944,13 +1270,13 @@ mod baseos_pico8_prepare_fallback_tests {
                 &data,
                 false,
                 false,
-                false,
-                false,
                 Vec::new(),
                 None,
                 None,
                 (From::Default, None),
                 |_| pocket_ui::perf_fan::FanKeeper::system(),
+                || Ok(false),
+                softpatch::Answers::default(),
                 |_, _| problem.map(str::to_string),
                 baseos,
             )
@@ -1032,12 +1358,12 @@ mod drain_tests {
             return;
         };
 
-        struct Exits(Vec<(Option<i32>, bool)>);
+        struct Exits(Vec<(i32, bool)>);
         impl winit::application::ApplicationHandler<UserEvent> for Exits {
             fn resumed(&mut self, _: &ActiveEventLoop) {}
             fn window_event(&mut self, _: &ActiveEventLoop, _: winit::window::WindowId, _: winit::event::WindowEvent) {}
             fn user_event(&mut self, _: &ActiveEventLoop, event: UserEvent) {
-                if let UserEvent::GameExited { pgid, ok, .. } = event {
+                if let UserEvent::StartEnded { id: 7, pgid, ok, .. } = event {
                     self.0.push((pgid, ok));
                 }
             }
@@ -1061,18 +1387,65 @@ while game.exists(): time.sleep(0.01)
 "#).unwrap();
         // SAFETY: this process runs only this test. The kernel will reap the game on exit.
         assert_ne!(unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) }, libc::SIG_ERR);
-        let pid = crate::spawn_game(events.create_proxy(), &run, &[]).unwrap();
+        let pid = crate::spawn_game(events.create_proxy(), 7, &run, &[]).unwrap();
         crate::test_clock::wait_for(|| run.path.exists(), Duration::from_secs(5), "game running");
         assert!(!wait_ended(pid, Duration::from_millis(100)));
         events.pump_app_events(Some(Duration::ZERO), &mut exits);
-        assert!(exits.0.is_empty(), "GameExited while the game was running");
+        assert!(exits.0.is_empty(), "said to have ended while the game was running");
         std::fs::remove_file(&run.path).unwrap();
         assert!(wait_ended(pid, crate::test_clock::timeout(Duration::from_secs(5))), "the next launch is still blocked");
         crate::test_clock::wait_for(|| {
             events.pump_app_events(Some(Duration::from_millis(10)), &mut exits);
             !exits.0.is_empty()
-        }, Duration::from_secs(5), "GameExited");
-        assert_eq!(exits.0, [(Some(pid), false)], "the kernel supplied no exit status");
+        }, Duration::from_secs(5), "the end");
+        assert_eq!(exits.0, [(pid, false)], "the kernel supplied no exit status");
+    }
+
+    #[test]
+    fn a_game_starts_only_once_the_settings_changed_before_it_are_on_the_card() {
+        use std::process::Command;
+        use winit::event_loop::EventLoop;
+        use winit::platform::wayland::EventLoopBuilderExtWayland;
+
+        // The player program and the display come from the environment: a process of its own.
+        const CHILD: &str = "POCKETUI_TEST_SETTLED_START";
+        let Some(dir) = std::env::var_os(CHILD).map(PathBuf::from) else {
+            let tmp = tempfile::tempdir().unwrap();
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .env(CHILD, tmp.path()).env("WAYLAND_DISPLAY", tmp.path().join("wl"))
+                .env("POCKETUI_MOCK", "1").env("POCKETUI_STATES", tmp.path())
+                .env("POCKETUI_HOST_BIN", "python3").env("POCKETUI_CORES", tmp.path())
+                .output().unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        };
+        let socket = dir.join("wl");
+        let mut stub = Command::new("python3");
+        stub.args(["-I", "scripts/wayland-stub.py"]).arg(&socket);
+        let _display = control::die_with_parent(&mut stub).spawn().unwrap();
+        crate::test_clock::wait_for(|| socket.exists(), Duration::from_secs(5), "Wayland stub");
+        let events = EventLoop::with_user_event().with_any_thread(true).build().unwrap();
+        // The stand-in player writes down the settings it finds at its start.
+        let (settings, seen) = (dir.join("settings.json"), dir.join("Test.seen"));
+        std::fs::write(&settings, "\"old\"").unwrap();
+        std::fs::write(dir.join("seen_test_libretro.so"), r#"import os, pathlib, sys
+game = pathlib.Path(sys.argv[1])
+tmp = game.with_suffix(".tmp")
+tmp.write_text(game.with_name("settings.json").read_text())
+os.rename(tmp, game.with_suffix(".seen"))
+"#).unwrap();
+        let run = Run {
+            name: "Test".into(), system: "gb".into(), player: Player::Hosted,
+            path: dir.join("Test.gb"), core: "seen_test".into(),
+        };
+        // The card is still busy with an earlier write when the choice is saved and A is pressed.
+        pocket_ui::fsutil::write_json_checked_soon(&dir.join("busy.json"), &1, |_| std::thread::sleep(Duration::from_millis(1500))).unwrap();
+        pocket_ui::fsutil::write_json_soon(&settings, "phosphor");
+        crate::spawn_game(events.create_proxy(), 7, &run, &[]).unwrap();
+        crate::test_clock::wait_for(|| seen.exists(), Duration::from_secs(10), "the player's start");
+        assert_eq!(std::fs::read_to_string(&seen).unwrap(), "\"phosphor\"");
     }
 
     #[test]
@@ -1087,8 +1460,14 @@ while game.exists(): time.sleep(0.01)
         // A real process group, but no waiter publishes its exit until preparation returns.
         let mut old = std::process::Command::new("sleep").arg("20").process_group(0).spawn().unwrap();
         let pgid = old.id() as i32;
-        let launch = || prepare("Test", &game, dir.path(), false, false, false, false, vec![pgid],
-            None, None, (pocket_ui::emu_choice::From::Default, None), |_| pocket_ui::perf_fan::FanKeeper::system()).0;
+        // The game said that it saved: that allows ending it, not going on before it is gone.
+        let group = pocket_ui::fast_switch::PocketCoreGroup::of(pgid).unwrap();
+        let (receipt, token) = (dir.path().join("exit"), std::num::NonZeroU64::new(7).unwrap());
+        std::fs::write(&receipt, format!("{pgid} saved - ended {token}\n")).unwrap();
+        let proof = || pocket_ui::exit_receipt::ReceiptFor::read(&receipt, &group, token).unwrap();
+        let launch = || prepare_with_external_check("Test", &game, dir.path(), false, false, vec![(group.clone(), proof())],
+            None, None, (pocket_ui::emu_choice::From::Default, None), |_| pocket_ui::perf_fan::FanKeeper::system(),
+            || Ok(false), softpatch::Answers::default(), |_, _| None, false).0;
         let first = launch();
         assert_eq!(old.wait().unwrap().signal(), Some(libc::SIGKILL));
         assert!(matches!(first, Outcome::Cancelled(_)), "SIGKILL alone must never release the saves");

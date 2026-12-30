@@ -7,7 +7,15 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ### Fixes & polish
 
+- **Faster first shelf.** **Cabinet** uses more than one processor core to prepare the first shelf, so it shows up sooner after a cold start.
 - **Larger box art on 4:3 screens.** Covers are bigger in **Cabinet**, **Split** and **Easy** on 640x480, 960x720 and 1024x768 screens. **Shelf** no longer shrinks them with **Large** text on 640x480, and wide covers are a little larger in **Split**'s game info. **Split** also shows larger covers on 1280x720.
+- **A shorter first start.** After **How cozy should it be?** you are on your shelf. **Settings › Help & tools › Shortcuts** still lists every button.
+- **Consoles first in Cabinet.** Up and Down go from your recent games straight to your consoles. Without the Curator row, Play history, Mystery Box and Rediscover stand below the last console. The first tips on the hint bar name Up and Down too.
+- **Just Play says what it does.** Its line now reads "Picks a game for you and starts it."
+- **Large text on small screens.** Game details, the save card, **Split**, **Cabinet** and **How you like to play** keep whole lines and one size on 640x480 and 720x720. The Lens shows **Save shelf** and **Clear** there.
+- **Save slots show their numbers on 1920x1080.**
+- **Messages in the Lens stand at the bottom,** clear of the page's name and the clock.
+- **Cabinet's TV** no longer shows the last console's game for a moment when you move to another console.
 
 ## [1.0.2] - 2026-12-26
 

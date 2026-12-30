@@ -129,3 +129,16 @@ Leaves the switch inactive.	스위치를 사용하지 않습니다.
 Warm slow candlelight glow while Desk charge mode is on; turns off at once with the FN switch.	데스크 충전 모드에서 따뜻한 촛불 빛이 켜지며 FN 스위치로 즉시 끌 수 있습니다.
 Keeps your chosen light while Desk charge mode is on; turns off at once with the FN switch.	데스크 충전 모드에서도 선택한 조명을 유지하며 FN 스위치로 즉시 끌 수 있습니다.
 Turns the lights off while Desk charge mode is on, and restores them when you wake the shelf.	데스크 충전 모드에서는 조명을 끄고 선반을 깨우면 원래대로 복원합니다.
+Whoever has the password can read, change and delete everything on this Pocket. Turn it on only on a Wi-Fi you trust.	비밀번호를 아는 사람은 이 Pocket의 모든 것을 읽고, 바꾸고, 지울 수 있어요. 믿을 수 있는 Wi-Fi에서만 켜세요.
+Show password	비밀번호 보기
+Hide password	비밀번호 숨기기
+Port	포트
+26 characters, no spaces. It hides itself after 60 seconds.	26자, 공백 없음. 60초 뒤에 저절로 숨겨져요.
+The system is still starting. Try again in a moment.	시스템이 아직 시작하는 중이에요. 잠시 후 다시 시도하세요.
+Screenshots can't be blocked right now. Try again in a moment.	지금은 스크린샷을 막을 수 없어요. 잠시 후 다시 시도하세요.
+Remote access is busy. Try again in a moment.	원격 접속이 처리 중이에요. 잠시 후 다시 시도하세요.
+Remote access didn't start. It is off again.	원격 접속이 시작되지 않았어요. 다시 꺼졌어요.
+The server has stopped, but the setting wasn't saved. Check the card, then turn it off again.	서버는 멈췄지만 설정이 저장되지 않았어요. 카드를 확인한 뒤 다시 끄세요.
+Turning it off isn't confirmed. Restart the Pocket to be sure.	꺼졌는지 확인되지 않았어요. 안전을 위해 Pocket을 재시작하세요.
+Couldn't read the state of remote access.	원격 접속 상태를 읽을 수 없어요.
+Remote access isn't available on this system.	이 시스템에서는 원격 접속을 쓸 수 없어요.

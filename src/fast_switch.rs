@@ -11,7 +11,7 @@
 //! With it, when the switcher goes from one pocket-core game to another ([`overlap_allowed`]):
 //!
 //! 1. pocket-ui starts every pocket-core with the write end of a pipe ([`Handoff`], [`HANDOFF_FD`]) and sends
-//!    [`QUIT_FOR_SWITCH`] instead of closing the window.
+//!    `quit handoff` instead of closing the window.
 //! 2. pocket-core writes its exit save (battery save, then the resume state, each through `fsutil::write_atomic`:
 //!    temp file, fsync, rename), puts the CPU and fan settings back, stops the rumble, and only then writes
 //!    [`SAVED`] into the pipe ([`announce_saved`]). PipeWire's quantum is left as it is: the next game sets the same.
@@ -108,6 +108,35 @@ fn saving_at(file: &Path, pgid: i32) -> bool {
     std::fs::read_to_string(file).is_ok_and(|mark| mark_holds(&mark, pgid, proc_stat))
 }
 
+/// A running pocket-core game, as pocket-ui holds on to it: its process group and when its leader started, so that a number
+/// used again by another process is never this game.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PocketCoreGroup {
+    pgid: i32,
+    started: u64,
+}
+
+impl PocketCoreGroup {
+    pub fn of(pgid: i32) -> Option<PocketCoreGroup> {
+        let (group, started) = proc_stat(pgid).as_deref().and_then(group_and_start)?;
+        (pgid > 1 && group == pgid).then_some(PocketCoreGroup { pgid, started })
+    }
+
+    pub fn pgid(&self) -> i32 {
+        self.pgid
+    }
+
+    /// When its leader started, in the kernel's ticks.
+    pub fn started(&self) -> u64 {
+        self.started
+    }
+
+    /// Whether it is still this game. A group whose leader has ended keeps its number as long as anyone is left in it.
+    pub fn is_there(&self) -> bool {
+        proc_stat(self.pgid).as_deref().and_then(group_and_start).is_none_or(|(_, started)| started == self.started)
+    }
+}
+
 /// Environment variable with the number of the descriptor pocket-core writes [`SAVED`] into.
 pub const HANDOFF_FD: &str = "POCKET_HANDOFF_FD";
 /// The line pocket-core writes once its exit save is complete and nothing of it touches shared state any more.
@@ -115,9 +144,11 @@ pub const SAVED: &str = "saved";
 /// The line pocket-core writes when all of its teardown is done and only the end of the process is left (see the module
 /// docs): for the games that didn't write [`SAVED`].
 pub const CLOSED: &str = "closed";
-/// pocket-core's quit command for a switch to another pocket-core game: the exit save as with `quit`, then the
-/// hand-over line.
-pub const QUIT_FOR_SWITCH: &str = "quit handoff";
+/// `stays <token>`: the game was asked to end with that order and goes on, paused, because its save isn't confirmed. Also when
+/// its answer couldn't be written (`exit_receipt`). The pipe stays open.
+pub const STAYS: &str = "stays";
+/// The game's cheats are off, and its core can't let go of them: only a new start is free of them (`cheats::unclear_in`).
+pub const CHEATS_STAY: &str = "cheats-stay";
 /// The line pocket-core writes into the same pipe when it has taken `pause` and draws no more. pocket-ui puts its
 /// window over the game only then ([`wait_paused`]): a pocket-core still inside a frame when sway hides it waits in
 /// `eglSwapBuffers` for a frame callback a hidden window never gets, and from then on reads no command, the Quit
@@ -141,7 +172,7 @@ pub const OVERLAP_CORES: &[&str] = &["gambatte", "mgba", "nestopia", "snes9x", "
 const UNLOAD_WRITES: &[&str] = &["segacd", "megacd", "megacdjp"];
 
 /// Whether a game of `system` on `core` may hand over (see the module docs). pocket-ui asks before it sends
-/// [`QUIT_FOR_SWITCH`], pocket-core again before it writes the line.
+/// `quit handoff`, pocket-core again before it writes the line.
 pub fn may_hand_over(core: &str, system: &str) -> bool {
     OVERLAP_CORES.contains(&core) && !UNLOAD_WRITES.contains(&system)
 }
@@ -254,7 +285,7 @@ fn take_handoff_fd() {
     }
 }
 
-/// pocket-core got [`QUIT_FOR_SWITCH`]: the hand-over line is due once the exit is far enough.
+/// pocket-core got `quit handoff`: the hand-over line is due once the exit is far enough.
 pub fn request() {
     REQUESTED.store(true, Ordering::SeqCst);
 }
@@ -267,6 +298,18 @@ pub fn requested() -> bool {
 pub fn announce_paused() {
     if let Some(f) = HANDOFF.lock().ok().as_mut().and_then(|h| h.as_mut()) {
         let _ = f.write_all(format!("{PAUSED}\n").as_bytes());
+    }
+}
+
+/// pocket-core stays after the order `token`: [`STAYS`] into pocket-ui's pipe, which stays open. False: nobody hears it.
+pub fn announce_stays(token: std::num::NonZeroU64) -> bool {
+    HANDOFF.lock().ok().as_mut().and_then(|h| h.as_mut()).is_some_and(|f| f.write_all(format!("{STAYS} {token}\n").as_bytes()).is_ok())
+}
+
+/// pocket-core, when its core keeps codes that were switched off: [`CHEATS_STAY`] into pocket-ui's pipe, which stays open.
+pub fn announce_cheats_stay() {
+    if let Some(f) = HANDOFF.lock().ok().as_mut().and_then(|h| h.as_mut()) {
+        let _ = f.write_all(format!("{CHEATS_STAY}\n").as_bytes());
     }
 }
 
@@ -304,29 +347,33 @@ pub enum Ending {
     Saved,
     /// [`CLOSED`]: the teardown is done too.
     Closed,
+    /// [`STAYS`]: it was asked and goes on. More lines follow.
+    Stays(std::num::NonZeroU64),
+    /// [`CHEATS_STAY`]. More lines follow.
+    CheatsStay,
     /// The pipe closed without either: a crash, a kill, an exit save that wasn't confirmed. The game ends with its process.
     End,
 }
 
 /// Whether pocket-ui ends its running game on `line` of game `from`: only the game that runs now, only after a Quit of
-/// our own (`asked`: that game, and whether it was asked with [`QUIT_FOR_SWITCH`]), and [`SAVED`] only where it was asked
+/// our own (`asked`: that game, and whether it was asked with `quit handoff`), and [`SAVED`] only where it was asked
 /// for. A game that ends by itself (SELECT + START, a power off's quit) ends with its process.
 pub fn takes_over(line: Ending, from: i32, running: Option<i32>, asked: Option<(i32, bool)>) -> bool {
     let Some((game, for_switch)) = asked else { return false };
     running == Some(from) && game == from && match line {
         Ending::Saved => for_switch,
         Ending::Closed => true,
-        Ending::End => false,
+        Ending::Stays(_) | Ending::CheatsStay | Ending::End => false,
     }
 }
 
 /// Reads what a pocket-core writes into its hand-over pipe until [`SAVED`] or [`CLOSED`] came, or the pipe closed (or
 /// broke) without them, which is what a crash or a kill looks like. Each [`PAUSED`] on the way calls `paused`.
 pub fn saved_line(r: impl std::io::Read, paused: impl FnMut()) -> Ending {
-    saved_line_with_frame(r, paused, || {}, || {}, || {}).unwrap_or(Ending::End)
+    saved_line_with_frame(r, paused, || {}, || {}, || {}, |_| {}).unwrap_or(Ending::End)
 }
 
-fn saved_line_with_frame(r: impl std::io::Read, mut paused: impl FnMut(), mut frame: impl FnMut(), mut starting: impl FnMut(), mut presenting: impl FnMut()) -> std::io::Result<Ending> {
+fn saved_line_with_frame(r: impl std::io::Read, mut paused: impl FnMut(), mut frame: impl FnMut(), mut starting: impl FnMut(), mut presenting: impl FnMut(), mut goes_on: impl FnMut(Ending)) -> std::io::Result<Ending> {
     for l in std::io::BufReader::new(r).lines() {
         let l = l?;
         if l == SAVED {
@@ -337,6 +384,12 @@ fn saved_line_with_frame(r: impl std::io::Read, mut paused: impl FnMut(), mut fr
         }
         if l == PAUSED {
             paused();
+        }
+        if let Some(token) = l.strip_prefix(STAYS).and_then(|t| t.strip_prefix(' ')).and_then(|t| t.parse().ok()) {
+            goes_on(Ending::Stays(token));
+        }
+        if l == CHEATS_STAY {
+            goes_on(Ending::CheatsStay);
         }
         if l == FRAME {
             frame();
@@ -433,9 +486,10 @@ impl Handoff {
 
     /// After the spawn of process group `pgid`: closes our write end (the child has its own) and calls `on_line`
     /// from a thread when the child announces its exit save ([`Ending::Saved`]) or the end of its teardown
-    /// ([`Ending::Closed`]). Nothing is called when the pipe closes without them, nor for a game closed before its first
+    /// ([`Ending::Closed`]), and before that each time it stays after a Quit ([`Ending::Stays`]) or keeps
+    /// cheats that were switched off ([`Ending::CheatsStay`]). Nothing is called when the pipe closes without them, nor for a game closed before its first
     /// picture: whether that was a start is decided at its real end (`fallback::StartOutcome`). Its pauses are counted for [`wait_paused`].
-    pub fn watch(self, pgid: i32, on_line: impl FnOnce(Ending) + Send + 'static) -> std::sync::mpsc::Receiver<crate::fallback::StartOutcome> {
+    pub fn watch(self, pgid: i32, mut on_line: impl FnMut(Ending) + Send + 'static) -> std::sync::mpsc::Receiver<crate::fallback::StartOutcome> {
         let Handoff { read, write } = self;
         drop(write);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -446,7 +500,7 @@ impl Handoff {
             let result = saved_line_with_frame(std::fs::File::from(read), || note_paused(pgid), || {
                 shown = true;
                 let _ = tx.send(crate::fallback::StartOutcome::Shown);
-            }, || supports_frames = true, || presenting = true);
+            }, || supports_frames = true, || presenting = true, &mut on_line);
             match result {
                 Ok(Ending::Saved) => on_line(Ending::Saved),
                 Ok(Ending::Closed) if shown => on_line(Ending::Closed),
@@ -581,6 +635,9 @@ mod tests {
             assert_eq!(saved_line(format!("starting\npaused\nframe\npaused\n{word}\n").as_bytes(), || paused += 1), line, "pauses on the way don't end it");
             assert_eq!(paused, 2);
         }
+        let mut said = Vec::new();
+        let end = saved_line_with_frame(&b"frame\nstays 7\ncheats-stay\nclosed\n"[..], none, none, none, none, |line| said.push(line)).unwrap();
+        assert_eq!((said, end), (vec![Ending::Stays(std::num::NonZeroU64::new(7).unwrap()), Ending::CheatsStay], Ending::Closed), "the game goes on after these");
         assert_eq!(saved_line(&b""[..], none), Ending::End, "ended without a word: crashed or killed");
         assert_eq!(saved_line(&b"starting\npresenting\nframe\n"[..], none), Ending::End, "a crash in the game");
     }

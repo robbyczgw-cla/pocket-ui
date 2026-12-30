@@ -2,6 +2,8 @@
 //! The sums are worked out here once more, not with the reader's helpers, so a mistake in one doesn't hide in both.
 use crate::case_knows::{self, read, read_with_card, Kind, Kind::*, Memory, Release, RELEASES};
 use crate::case_knows_card::{CardSection, CheckItem, CheckStyle, ProgressCard};
+use crate::case_knows_ps1::test_support as ps1;
+use crate::case_knows_read::Reading;
 use crate::case_knows_rpg_tests::{mystery_dungeon_save, put_bits};
 
 const SKY: u32 = u32::from_be_bytes(*b"C2SE");
@@ -1010,17 +1012,129 @@ fn a_new_release_stays_dark_until_it_is_unlocked() {
         for release in of_kind {
             let (_, save, _) = samples.iter().find(|(key, ..)| *key == release.crc).or_else(|| samples.iter().find(|(key, ..)| rel(*key).kind == kind)).unwrap();
             assert!(read(release, save, None).0.is_some(), "{}", release.name);
-            let d = crate::testutil::TestDir::new("case-knows-portable");
-            let (rom, file) = (d.join("Game.gba"), d.join("Game.sav"));
-            std::fs::write(&rom, b"a made-up ROM").unwrap();
-            std::fs::write(&file, save).unwrap();
-            let meta = std::fs::metadata(&rom).unwrap();
-            let stamp = meta.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            std::fs::create_dir_all(d.join("identify")).unwrap();
-            std::fs::write(d.join("identify/case-knows.tsv"), format!("{}\t{stamp}\t{:08X}\t-\t\t{}\n", meta.len(), release.crc, rom.display())).unwrap();
-            let (progress, card) = crate::case_knows_read::Reading::new(&d).progress_from_save_with_card("gba", &rom, &file);
-            assert_eq!((progress.is_some(), card.is_some()), (release.verified(), release.verified()), "{}", release.name);
+            let shown = on_a_box("gba", release, save);
+            assert_eq!(shown.is_some(), release.verified(), "{}", release.name);
         }
+    }
+}
+
+/// `rom`'s size and time, as the caches keep them.
+fn stamp(rom: &std::path::Path) -> String {
+    let meta = std::fs::metadata(rom).unwrap();
+    let time = meta.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    format!("{}\t{time}", meta.len())
+}
+
+/// The line on the box of a made-up ROM known as `release`, asked of the file reader as the shelf asks it. The card has
+/// to say the same, or be missing with it.
+#[track_caller]
+fn on_a_box(system: &str, release: &Release, save: &[u8]) -> Option<String> {
+    let d = crate::testutil::TestDir::new("case-knows-portable");
+    let (rom, file) = (d.join("Game.gba"), d.join("Game.sav"));
+    std::fs::write(&rom, b"a made-up ROM").unwrap();
+    std::fs::write(&file, save).unwrap();
+    std::fs::create_dir_all(d.join("identify")).unwrap();
+    std::fs::write(d.join("identify/case-knows.tsv"), format!("{}\t{:08X}\t-\t\t{}\n", stamp(&rom), release.crc, rom.display())).unwrap();
+    let (progress, card) = Reading::new(&d).progress_from_save_with_card(system, &rom, &file);
+    assert_eq!(card.map(|c| (c.header_parts.clone(), c.clock)), progress.as_ref().map(|p| (p.parts(), p.clock())), "{}", release.name);
+    progress.map(|p| p.parts().join(" · "))
+}
+
+/// The six releases whose saves were compared with the game's own screen, and their lines.
+const UNLOCKED: [(u32, &str); 6] = [
+    (ADVANCE_1, "Sonic · Final Zone · 7 of 7 emeralds"),
+    (ADVANCE_2, "Sonic · Zone 3 · 3 of 7 emeralds"),
+    (WARIO, "4 of 6 bosses · 7 of 16 CDs"),
+    (HEARTS_USA, "Sora Lv. 72 · game clock 31:12"),
+    (MOON, "Nathan Lv. 57 · 50.9% map · game clock 23:45"),
+    (PINBALL, "2 caught · 3 seen"),
+];
+
+/// The five newest PlayStation games' cards, each release's own, as the reader (not the box) reads them.
+fn ps1_samples() -> Vec<(&'static [u8; 4], Vec<u8>, Option<&'static str>)> {
+    let card = |write: &dyn Fn(&mut [u8])| {
+        let mut mc = ps1::blank_mc();
+        write(&mut mc);
+        mc
+    };
+    let crash = |code: &'static [u8]| card(&move |mc| ps1::put_crash1(mc, 0, code, (0x13, 11, 8, 0, 31)));
+    let ctr = |code: &'static [u8]| card(&move |mc| ps1::put_ctr(mc, 0, code, &[(0, b"CRASH", 0, 8, 2)]));
+    let hill = |code: &'static [u8]| card(&move |mc| ps1::put_silent_hill(mc, 0, code, &[(0, 7, 15_300, 5, 0)]));
+    let raider = |code: &'static [u8]| card(&move |mc| ps1::put_tomb_raider_2(mc, 0, code, 9, &[0b111, 0b10]));
+    vec![
+        (b"CB1U", crash(b"BASCUS-9490012345678"), Some("31% complete · 8 of 26 gems")),
+        // Not even read: how Europe's title is written is not confirmed.
+        (b"CB1E", crash(b"BESCES-0034412345678"), None),
+        (b"CTRU", ctr(b"BASCUS-94426-SLOTS"), Some("8 of 16 trophies · 2 of 4 boss keys")),
+        (b"CTRE", ctr(b"BESCES-02105-SLOTS"), Some("8 of 16 trophies · 2 of 4 boss keys")),
+        (b"SH1U", hill(b"BASLUS-00707SILENT00"), Some("Normal mode · 5 saves · game clock 4:15")),
+        (b"SH1E", hill(b"BESLES-01514SILENT00"), Some("Normal mode · 5 saves · game clock 4:15")),
+        (b"CCRU", card(&|mc| ps1::put_chrono_cross(mc, 0, b"BASLUSP01041USCHRO00", (45_240, 5000, 20, 0, 0b1111))), Some("3 friends · game clock 12:34")),
+        (b"TR2U", raider(b"BASLUS-00437TOMB2"), Some("Level 9 · 4 of 48 secrets")),
+        (b"TR2E", raider(b"BESLES-00718TOMB2"), Some("Level 9 · 4 of 48 secrets")),
+    ]
+}
+
+/// The gate, written out: exactly these six of the newer handheld games show, with exactly these lines, and nothing of
+/// their other regions, of the DS games or of the newest PlayStation games does, though their saves read.
+#[test]
+fn exactly_the_six_compared_releases_show_on_a_box() {
+    let samples = samples();
+    let mut shown = Vec::new();
+    let mut dark = 0;
+    for (kind, _) in KINDS {
+        for release in RELEASES.iter().filter(|r| r.kind == kind) {
+            let (_, save, _) = samples.iter().find(|(key, ..)| *key == release.crc).or_else(|| samples.iter().find(|(key, ..)| rel(*key).kind == kind)).unwrap();
+            match on_a_box("gba", release, save) {
+                Some(line) => shown.push((release.crc, line)),
+                None => dark += 1,
+            }
+        }
+    }
+    assert_eq!(shown.len(), 6, "{shown:?}");
+    for (crc, line) in UNLOCKED {
+        assert!(shown.contains(&(crc, line.to_string())), "{}: {shown:?}", rel(crc).name);
+    }
+    // Sonic Advance 3 in the USA, five of Europe, five for the DS.
+    assert_eq!(dark, 11);
+    for (key, card, line) in ps1_samples() {
+        let release = rel(u32::from_be_bytes(*key));
+        assert_eq!(read(release, &card, None).0.map(|p| p.parts().join(" · ")).as_deref(), line, "{}", release.name);
+        assert_eq!(on_a_box("psx", release, &card), None, "{} is dark", release.name);
+    }
+}
+
+/// A box looked at before the six were unlocked: "nothing here" was kept in the cache. After the update it is asked once
+/// more and says its line, and what the update left dark stays dark; with this table's own cache the answer kept counts.
+#[test]
+fn an_answer_kept_before_the_unlock_is_asked_again() {
+    let samples = samples();
+    let before = case_knows::signature_with(|r| r.verified() && !UNLOCKED.iter().any(|(crc, _)| *crc == r.crc));
+    let now = case_knows::releases_signature();
+    assert_ne!(before, now);
+    let all = UNLOCKED.iter().map(|(crc, line)| (*crc, Some(*line))).chain([(ADVANCE_3, None), (HEARTS_EUROPE, None)]);
+    for (key, line) in all {
+        let d = crate::testutil::TestDir::new("case-knows-unlocked");
+        let (rom, file) = (d.join("Game.gba"), d.join("Game.sav"));
+        std::fs::write(&rom, b"a made-up ROM").unwrap();
+        std::fs::write(&file, &samples.iter().find(|(k, ..)| *k == key).unwrap().1).unwrap();
+        std::fs::create_dir_all(d.join("identify")).unwrap();
+        let at = stamp(&rom);
+        std::fs::write(d.join("identify/checksums.tsv"), format!("gba\t{at}\t{key:08X}\t-\t{}\n", rom.display())).unwrap();
+        let ask = || {
+            let mut reading = Reading::new(&d);
+            let line = reading.progress_from_save("gba", &rom, &file).map(|p| p.parts().join(" · "));
+            reading.keep();
+            line
+        };
+        let kept = |signature: u64| {
+            std::fs::write(d.join("identify/case-knows.tsv"), format!("# releases\t{signature:016X}\n{at}\t-\t-\t\t{}\n", rom.display())).unwrap();
+        };
+        kept(before);
+        assert_eq!(ask().as_deref(), line, "{}: after the update", rel(key).name);
+        assert_eq!(ask().as_deref(), line, "{}: started once more", rel(key).name);
+        kept(now);
+        assert_eq!(ask(), None, "{}: this table's own answer", rel(key).name);
     }
 }
 
@@ -1042,6 +1156,19 @@ fn the_new_lines_speak_every_language() {
         Part::Team("Blue".into()),
         Part::MapTenths(509),
         Part::Lead("Evan".into(), 60),
+        Part::Percent(31),
+        Part::Of(Goal::Gems, 8, 26),
+        Part::Count(Counted::Friends, 1),
+        Part::Count(Counted::Friends, 43),
+        Part::Count(Counted::Saves, 1),
+        Part::Count(Counted::Saves, 28),
+        Part::Mode("Easy mode"),
+        Part::Mode("Normal mode"),
+        Part::Mode("Hard mode"),
+        Part::Of(Goal::Trophies, 12, 16),
+        Part::Of(Goal::BossKeys, 3, 4),
+        Part::Of(Goal::Secrets, 24, 48),
+        Part::Level(9),
     ];
     let say = |lang: Lang| -> Vec<String> {
         let table = lang.table().unwrap();
@@ -1049,9 +1176,33 @@ fn the_new_lines_speak_every_language() {
     };
     for lang in [Lang::De, Lang::Fr, Lang::Es, Lang::It, Lang::Pt, Lang::Ja, Lang::Ko, Lang::Vi, Lang::Zh] {
         let said = say(lang);
-        for (said, number) in said.iter().zip(["3", "4", "7", "87", "117", "3", "", "", "", "Blue", "50", "Evan"]) {
+        for (said, number) in said.iter().zip(["3", "4", "7", "87", "117", "3", "", "", "", "Blue", "50", "Evan", "31", "8", "1", "43", "1", "28", "", "", "", "12", "3", "24", "9"]) {
             assert!(said.contains(number), "{lang:?}: {said}");
         }
     }
-    assert_eq!(say(Lang::De).join(" · "), "3 von 7 Emeralds · 4 von 6 Bossen · 7 von 16 CDs · 87 gefangen · 117 gesehen · Zone 3 · Final Zone · Moon Zone · Geschafft · Team: Blue · 50,9 % Karte · Evan Lv. 60");
+    assert_eq!(say(Lang::De).join(" · "), "3 von 7 Emeralds · 4 von 6 Bossen · 7 von 16 CDs · 87 gefangen · 117 gesehen · Zone 3 · Final Zone · Moon Zone · Geschafft · Team: Blue · 50,9 % Karte · Evan Lv. 60 \
+        · 31 % geschafft · 8 von 26 Edelsteinen · 1 Freund · 43 Freunde · 1 Spielspeicher · 28 Spielspeicher · Modus Leicht · Modus Normal · Modus Schwer \
+        · 12 von 16 Pokalen · 3 von 4 Boss-Schlüsseln · 24 von 48 Geheimnissen · Level 9");
+}
+
+/// The English lines themselves: each number beside its own word, and one of a thing without the plural.
+#[test]
+fn the_newest_words_name_their_own_numbers() {
+    use crate::case_knows::{Counted, Goal, Part};
+    let words = [
+        (Part::Percent(12), "12% complete"),
+        (Part::Of(Goal::Gems, 3, 26), "3 of 26 gems"),
+        (Part::Of(Goal::Trophies, 8, 16), "8 of 16 trophies"),
+        (Part::Of(Goal::BossKeys, 2, 4), "2 of 4 boss keys"),
+        (Part::Of(Goal::Secrets, 24, 48), "24 of 48 secrets"),
+        (Part::Level(9), "Level 9"),
+        (Part::Mode("Hard mode"), "Hard mode"),
+        (Part::Count(Counted::Friends, 1), "1 friend"),
+        (Part::Count(Counted::Friends, 20), "20 friends"),
+        (Part::Count(Counted::Saves, 1), "1 save"),
+        (Part::Count(Counted::Saves, 5), "5 saves"),
+    ];
+    for (part, text) in words {
+        assert_eq!(part.text(), text);
+    }
 }

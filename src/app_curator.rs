@@ -21,7 +21,7 @@ use pocket_ui::curator::prefs::{shelves_moved, Prefs, SmartShelf};
 use pocket_ui::curator::sort::Order;
 use pocket_ui::curator::surprise::Rng;
 use pocket_ui::curator::today::Today;
-use pocket_ui::curator::{self, echoes, Facet, Index, Lens, LibraryGame, Player, SystemName};
+use pocket_ui::curator::{self, echoes, Facet, Index, Lens, LibraryGame, Mark, Player, SystemName};
 use pocket_ui::curator_page::{Clear, ClearKey, ClearSpot, Col, EchoesPage, LensOut, LensPage, ListOut, Sheet, SheetOut, VersionRow, VersionsPage};
 use pocket_ui::game_card::{self, CuratorRow, RowKind};
 use pocket_ui::gfx::{mix, Canvas};
@@ -575,6 +575,13 @@ impl App {
         keys
     }
 
+    /// Whether a shelf of Curator's stands under the consoles instead of over them: without a Curator row of its own (the
+    /// Lens by itself beside Just Play, or off) that shelf only holds History, Mystery Box and Rediscover. Over the
+    /// consoles it came between a new player's first game and the rest of their games on a 640x480 panel.
+    pub(crate) fn curator_shelf_last(&self, key: ShelfKey) -> bool {
+        matches!(key, ShelfKey::Curator | ShelfKey::Rediscover) && !self.curator_row_on()
+    }
+
     /// What stands on one of Curator's cabinet shelves.
     pub(crate) fn cabinet_curator_items(&self, key: ShelfKey) -> Vec<Item> {
         match key {
@@ -883,10 +890,9 @@ impl App {
     pub(crate) fn curator_y(&mut self) -> bool {
         match self.items.get(self.sel).copied() {
             Some(Item::SmartShelf(i)) => {
-                let Some(s) = self.curator.prefs.shelves.get_mut(i) else { return true };
-                s.pinned = !s.pinned;
-                let msg = if s.pinned { "On Home" } else { "Off Home" };
-                self.save_curator_prefs(msg);
+                let Some(s) = self.curator.prefs.shelves.get(i) else { return true };
+                let pinned = !s.pinned;
+                self.edit_shelves(|p| p.shelves[i].pinned = pinned, if pinned { "On Home" } else { "Off Home" });
                 true
             }
             Some(Item::Sticker(id)) => {
@@ -951,17 +957,31 @@ impl App {
     }
 
     /// Deletes a sticker everywhere: off every game, out of the smart shelves that filtered on it and the Lens (also
-    /// for the web companion, `app_web.rs`).
+    /// for the web companion, `app_web.rs`). The shelves first: one the card refused would go on filtering on a sticker that
+    /// is gone. An error: the sticker is still there.
     pub(crate) fn curator_delete_sticker(&mut self, id: u32) -> std::io::Result<()> {
-        let saved = self.library.delete_sticker(id);
-        for s in &mut self.curator.prefs.shelves {
+        let was = self.curator.prefs.shelves.clone();
+        let mut shelves = was.clone();
+        for s in &mut shelves {
             s.lens.forget(Facet::Stickers, &id.to_string());
         }
-        self.curator.lens.forget(Facet::Stickers, &id.to_string());
-        self.curator.prefs.save(&self.data_dir);
+        let filtered = shelves != was;
+        if filtered {
+            self.curator.prefs.edit(&self.data_dir, |p| p.shelves = shelves)?;
+        }
+        let deleted = self.library.delete_sticker(id);
+        match &deleted {
+            Ok(()) => self.curator.lens.forget(Facet::Stickers, &id.to_string()),
+            Err(_) if filtered => {
+                if let Err(e) = self.curator.prefs.edit(&self.data_dir, |p| p.shelves = was) {
+                    eprintln!("curator: the shelves stay without the label: {e}");
+                }
+            }
+            Err(_) => {}
+        }
         self.curator.touch();
         self.rebuild();
-        saved
+        deleted
     }
 
     /// The smart shelves, `before` until now, changed from the web companion (`app_web.rs`) or another Pocket
@@ -970,7 +990,8 @@ impl App {
     pub(crate) fn curator_prefs_changed(&mut self, before: Vec<SmartShelf>) -> Result<(), String> {
         let lens_row = self.curator.prefs.lens_row;
         self.curator.prefs.curator_stays();
-        if !self.curator.prefs.save(&self.data_dir) {
+        if let Err(e) = self.curator.prefs.save_shelves(&self.data_dir) {
+            eprintln!("curator: can't save the smart shelves: {e}");
             (self.curator.prefs.shelves, self.curator.prefs.lens_row) = (before, lens_row);
             return Err("The Pocket could not save it.".into());
         }
@@ -1058,12 +1079,24 @@ impl App {
         self.curator.prefs.shelves.get(at).is_some_and(|s| s.name == was)
     }
 
-    fn save_curator_prefs(&mut self, msg: &str) {
+    /// `change` on the smart shelves, saved and shown, with `msg` on screen. None: the card refused it and the player hears so; the
+    /// shelves, and every place among them, are as before.
+    fn edit_shelves<T>(&mut self, change: impl FnOnce(&mut Prefs) -> T, msg: &str) -> Option<T> {
+        let saved = self.curator.prefs.edit(&self.data_dir, change);
+        let done = match saved {
+            Ok(out) => {
+                self.curator_saved(Ok(()), msg);
+                Some(out)
+            }
+            Err(e) => {
+                self.curator_saved::<()>(Err(e), msg);
+                None
+            }
+        };
         self.cabinet.dirty = true;
-        let ok = self.curator.prefs.save(&self.data_dir);
-        self.curator_saved(if ok { Ok(()) } else { Err(std::io::Error::other("not saved")) }, msg);
         self.curator_counts();
         self.rebuild();
+        done
     }
 
     fn curator_saved<T>(&mut self, saved: std::io::Result<T>, what: &str) {
@@ -1089,6 +1122,9 @@ impl App {
     // ---- pages ----------------------------------------------------------------------------------------------
 
     pub(crate) fn open_lens(&mut self, lens: Lens, shelf: Option<usize>) {
+        if self.toast.as_ref().is_some_and(|(line, _)| pocket_ui::first_game::home_note(line)) {
+            self.toast = None;
+        }
         let mut page = LensPage::new(lens, shelf);
         page.order = self.curator.order;
         if let Some(ix) = self.curator.index.as_ref() {
@@ -1146,7 +1182,7 @@ impl App {
                 let (Some(Page::Lens(p)), Some(ix)) = (self.curator.page.as_mut(), self.curator.index.as_ref()) else { return };
                 p.clear_all(ix);
                 self.toast = Some(("All filters cleared".to_string(), Instant::now()));
-                // Curator's pages paint their toast themselves (`paint_curator_toast`): not a second one over the hints.
+                // Curator's pages paint their toast themselves (`paint_curator`): not a second one over the hints.
                 self.toast_over_page = false;
             }
         }
@@ -1159,6 +1195,7 @@ impl App {
         self.end_sticker_press();
         let Some(mut page) = self.curator.page.take() else { return };
         let lens_before = page.lens_in_front();
+        let column_before = page.lens_mut().map(|p| p.column());
         self.curator.page = match page {
             Page::Lens(mut p) => {
                 let Some(ix) = self.curator.index.clone() else {
@@ -1240,23 +1277,28 @@ impl App {
                 SheetOut::Pick(i) if i < CaseKind::ALL.len() => {
                     let k = CaseKind::ALL[i];
                     case.set(k, !case.has(k), year);
-                    let saved = self.save_case_stickers(&path, case);
-                    sheet.rows[i].1 = Some(case.has(k));
                     let msg = if case.has(k) { format!("Sticker on: {}", case.name(k)) } else { format!("Sticker off: {}", case.name(k)) };
+                    let saved = self.save_case_stickers(&path, case);
+                    if saved.is_err() {
+                        case = self.library.case(&path);
+                    }
+                    sheet.rows[i].1 = Some(case.has(k));
                     self.curator_saved(saved, &msg);
                     Some(Page::Stickers { sheet, path, ids, case, year })
                 }
                 // Left/Right on Game of the year: another year (kept at once when the sticker is on).
                 SheetOut::Adjust(i, d) => {
                     year = (i32::from(year) + d).clamp(i32::from(case_stickers::YEAR_FIRST), i32::from(case_stickers::YEAR_LAST)) as u16;
-                    sheet.rows[i].0 = format!("Game of the year {year}");
                     if case.goty.is_some() {
                         case.goty = Some(year);
                         let saved = self.save_case_stickers(&path, case);
                         if let Err(e) = saved {
+                            case = self.library.case(&path);
+                            year = case.goty.unwrap_or(year);
                             self.curator_saved::<()>(Err(e), "");
                         }
                     }
+                    sheet.rows[i].0 = format!("Game of the year {year}");
                     Some(Page::Stickers { sheet, path, ids, case, year })
                 }
                 SheetOut::Pick(i) if i - CaseKind::ALL.len() < ids.len() => {
@@ -1293,10 +1335,12 @@ impl App {
                             Some(Page::Lens(l))
                         }
                         (_, Some(i)) => {
-                            if let Some(s) = self.curator.prefs.shelves.get_mut(i) {
-                                s.order = order;
-                            }
-                            self.save_curator_prefs(&format!("Order: {}", order.label()));
+                            let change = |p: &mut Prefs| {
+                                if let Some(s) = p.shelves.get_mut(i) {
+                                    s.order = order;
+                                }
+                            };
+                            self.edit_shelves(change, &format!("Order: {}", order.label()));
                             None
                         }
                         (other, None) => other,
@@ -1323,7 +1367,9 @@ impl App {
         };
         // The orders or the keyboard came over the Lens, or it is back from them: a finger already down touched the other one.
         let lens_after = self.curator.page.as_mut().and_then(Page::lens_in_front);
-        if lens_before.zip(lens_after).is_some_and(|(before, after)| before != after) {
+        // Between the columns X changes from Save shelf to Exclude: a finger that went down on one never lets go on the other.
+        let column_after = self.curator.page.as_mut().and_then(Page::lens_mut).map(|p| p.column());
+        if lens_before.zip(lens_after).is_some_and(|(before, after)| before != after) || column_before.zip(column_after).is_some_and(|(before, after)| before != after) {
             self.end_lens_touch();
         }
     }
@@ -1333,25 +1379,29 @@ impl App {
         match n.purpose {
             Purpose::SaveShelf { lens, over, order } => {
                 let name = if name.is_empty() { "Shelf".to_string() } else { name };
-                let i = match over {
-                    Some((i, was)) if !self.shelf_still_at(i, &was) => {
-                        self.warn(SHELF_CHANGED);
-                        return n.back.map(|b| *b);
-                    }
-                    Some((i, _)) => {
-                        // Every shelf's name is its own (a browser names a shelf by its place and name).
-                        let name = self.curator.prefs.unique_shelf_name(&name, Some(i));
-                        let s = &mut self.curator.prefs.shelves[i];
-                        s.lens = lens;
-                        s.name = name;
-                        i
-                    }
-                    None => self.curator.prefs.add_shelf(&name, lens),
-                };
-                self.curator.prefs.shelves[i].order = order;
-                let shown = self.curator.prefs.shelves[i].name.clone();
+                if over.as_ref().is_some_and(|(i, was)| !self.shelf_still_at(*i, was)) {
+                    self.warn(SHELF_CHANGED);
+                    return n.back.map(|b| *b);
+                }
+                let over = over.map(|(i, _)| i);
+                // Every shelf's name is its own (a browser names a shelf by its place and name).
+                let shown = self.curator.prefs.unique_shelf_name(&name, over);
                 let on_lens = self.screen == Screen::Home && self.items.get(self.sel) == Some(&Item::Lens);
-                self.save_curator_prefs(&format!("Saved “{shown}”. It is on Home"));
+                let msg = format!("Saved “{shown}”. It is on Home");
+                let change = |p: &mut Prefs| {
+                    let i = match over {
+                        Some(i) => {
+                            p.shelves[i].lens = lens;
+                            p.shelves[i].name = shown;
+                            i
+                        }
+                        None => p.add_shelf(&shown, lens),
+                    };
+                    p.shelves[i].order = order;
+                    i
+                };
+                // Refused: no such shelf, and the Lens keeps what was picked, to be saved again.
+                let Some(i) = self.edit_shelves(change, &msg) else { return n.back.map(|b| *b) };
                 // The first smart shelf puts the Curator row in the place of the Lens: B from the Lens lands there.
                 if on_lens {
                     self.sel = find_picked(&Picked::Other(Item::Lens), &self.items, &self.systems).unwrap_or(0);
@@ -1367,10 +1417,16 @@ impl App {
                 })
             }
             Purpose::NewSticker(path) => {
-                let added = self.library.add_sticker(&name);
+                let mut added = self.library.add_sticker(&name);
                 let mut back = n.back.map(|b| *b);
                 if let Ok(id) = added {
-                    let on = self.library.get(&path).stickers.contains(&id) || self.library.toggle_sticker(&path, id).unwrap_or(false);
+                    let mut on = self.library.get(&path).stickers.contains(&id);
+                    if !on {
+                        match self.library.toggle_sticker(&path, id) {
+                            Ok(now) => on = now,
+                            Err(e) => added = Err(e),
+                        }
+                    }
                     // The sheet shows the new sticker, ticked, above "New sticker…".
                     if let Some(Page::Stickers { sheet, ids, .. }) = back.as_mut() {
                         if !ids.contains(&id) {
@@ -1391,11 +1447,13 @@ impl App {
                     self.warn(SHELF_CHANGED);
                     return None;
                 }
-                if !name.is_empty() {
-                    // Every shelf's name is its own (a browser names a shelf by its place and name).
-                    self.curator.prefs.shelves[i].name = self.curator.prefs.unique_shelf_name(&name, Some(i));
-                }
-                self.save_curator_prefs("Renamed");
+                let change = |p: &mut Prefs| {
+                    if !name.is_empty() {
+                        // Every shelf's name is its own (a browser names a shelf by its place and name).
+                        p.shelves[i].name = p.unique_shelf_name(&name, Some(i));
+                    }
+                };
+                self.edit_shelves(change, "Renamed");
                 None
             }
             Purpose::RenameSticker(id) => {
@@ -1439,10 +1497,8 @@ impl App {
                 None
             }
             (Item::SmartShelf(i), Act::Delete) => {
-                if i < self.curator.prefs.shelves.len() {
-                    let name = self.curator.prefs.shelves.remove(i).name;
-                    self.save_curator_prefs(&format!("Deleted “{name}”"));
-                }
+                let msg = format!("Deleted “{}”", self.curator.prefs.shelves.get(i)?.name);
+                self.edit_shelves(|p| p.shelves.remove(i), &msg);
                 None
             }
             (Item::Sticker(id), Act::Delete) => {
@@ -1853,6 +1909,10 @@ impl App {
 
     pub(crate) fn paint_curator(&mut self, c: &mut Canvas) {
         let Some(page) = self.curator.page.take() else { return };
+        // The toast stands over the hint bar for its moment, as on Home: over the top line it covered the page's name and
+        // the clock. The card under the sticker list has its own place for it.
+        let toast = !matches!(page, Page::Stickers { .. }) && self.toast.as_ref().is_some_and(|(m, at)| super::toast_age(*at) < super::toast_len(m));
+        self.toast_over_hints = toast;
         match &page {
             Page::Lens(p) => self.paint_lens(c, p, true),
             Page::Echoes(p) => self.paint_echoes(c, p),
@@ -1895,20 +1955,10 @@ impl App {
             }
         }
         self.curator.page = Some(page);
-        self.paint_curator_toast(c);
-    }
-
-    fn paint_curator_toast(&mut self, c: &mut Canvas) {
-        if let Some((msg, at)) = self.toast.clone() {
-            if super::toast_age(at) < super::toast_len(&msg) {
-                // A longer line (a translation, Large text) is shortened to the screen, as on the shelf (`paint_status_toast`).
-                let msg = self.text.fit(Face::Body, 28, &msg, c.w - 2 * MARGIN - 48);
-                let w = self.text.width(Face::Body, 28, &msg) + 48;
-                // For the snapshot checks of Settings → Text size: the page under the pill is covered, not run into.
-                pocket_ui::text::boxes::covered_since(usize::MAX, c, (c.w / 2 - w / 2, 36, w, 52));
-                pocket_ui::retro::pill(c, c.w / 2 - w / 2, 36, w, 52, 26, KEYCAP);
-                self.text.draw(c, Face::Body, 28, c.w / 2 - w / 2 + 24, 72, CHALK, &msg);
-            }
+        self.toast_over_hints = false;
+        // A sheet's Home under it painted it already.
+        if toast && !self.toast_painted {
+            self.paint_status_toast(c, false);
         }
     }
 
@@ -1948,7 +1998,7 @@ impl App {
         let merge = self.curator.prefs.merge_versions;
         // The rows in the order the presses use; a finger's row is one of them.
         let view = p.view(&ix);
-        let n = ix.count(&view.games, merge);
+        let n = ix.count(&view.masks.games, merge);
         let count = if n == 1 { "1 game".to_string() } else { format!("{n} games") };
         self.text.draw_right(c, Face::Title, 50, c.w - MARGIN, 160, pal().chalk, &count);
         let sub = if p.lens.is_empty() { "Nothing picked yet: every game".to_string() } else { ix.suggest_name(&p.lens) };
@@ -1978,19 +2028,32 @@ impl App {
             let ((f, live), c) = (&facets[k], &mut band);
             let y = (off * pitch as f32).round() as i32;
             let selected = k == view.facet;
-            let picks = p.lens.keys(*f).len();
+            let (picks, excluded) = view.marks.count(*f);
             let paper = selected && col == Col::Facets;
-            let stripe_colour = if picks > 0 { pal().chalk } else { pal().dust };
+            let stripe_colour = if picks + excluded > 0 { pal().chalk } else { pal().dust };
             let (fg, dim) = self.row_back(c, (lx, y, lw, row), stripe_colour, paper);
             if selected && !paper {
                 // The facet whose values are open: a brighter spine.
                 c.rect(lx + STRIPE, y, lw - STRIPE, row, mix(pal().spine, pal().label, 40));
                 c.rect(lx, y, STRIPE, row, pal().chalk);
             }
-            self.text.draw(c, Face::Title, 37, lx + STRIPE + 24, y + row / 2 + pocket_ui::type_scale::base(13, 37), if *live { fg } else { dim }, f.label());
-            if picks > 0 {
-                self.text.draw_right(c, Face::Body, 28, lx + lw - 24, y + row / 2 + pocket_ui::type_scale::base(10, 28), dim, &picks.to_string());
+            // How many are picked, then the mark with how many are excluded; a long filter name gives way to them.
+            let mut right = lx + lw - 24;
+            let number = y + row / 2 + pocket_ui::type_scale::base(10, 28);
+            if excluded > 0 {
+                let said = excluded.to_string();
+                self.text.draw_right(c, Face::Body, 28, right, number, dim, &said);
+                right -= self.text.width(Face::Body, 28, &said) + 8 + EXCLUDE_R;
+                paint_exclude_mark(c, right, y + row / 2, dim);
+                right -= EXCLUDE_R + 16;
             }
+            if picks > 0 {
+                let said = picks.to_string();
+                self.text.draw_right(c, Face::Body, 28, right, number, dim, &said);
+                right -= self.text.width(Face::Body, 28, &said) + 16;
+            }
+            let label = self.text.fit(Face::Title, 37, f.label(), right - (lx + STRIPE + 24));
+            self.text.draw(c, Face::Title, 37, lx + STRIPE + 24, y + row / 2 + pocket_ui::type_scale::base(13, 37), if *live { fg } else { dim }, &label);
             if col == Col::Facets {
                 self.hits.row(Area::new(lx, top + y, lw, row), k);
             } else {
@@ -2012,14 +2075,22 @@ impl App {
                 let paper = k == view.value && col == Col::Values;
                 let stripe_colour = if f == Facet::System { stripe(&v.key) } else { pal().dust };
                 let (fg, dim) = self.row_back(c, (rx, y, rw, row), stripe_colour, paper);
-                let picked = p.lens.picked(f, &v.key);
-                let n = counts.get(at).copied().unwrap_or(0);
-                let mark = if picked { Status::Completed } else { Status::NotStarted };
-                game_card::paint_mark(c, rx + STRIPE + 30, y + row / 2, mark, if picked { fg } else { dim });
-                let count = n.to_string();
+                let set = view.marks.mark(f, at);
+                // An excluded value says how many games come back without the exclusion.
+                let n = match set {
+                    Mark::Excluded => ix.comes_back(&view.masks, f, at, merge),
+                    _ => counts.get(at).copied().unwrap_or(0),
+                };
+                let mark_at = (rx + STRIPE + 30, y + row / 2);
+                match set {
+                    Mark::Excluded => paint_exclude_mark(c, mark_at.0, mark_at.1, fg),
+                    Mark::Included => game_card::paint_mark(c, mark_at.0, mark_at.1, Status::Completed, fg),
+                    Mark::Off => game_card::paint_mark(c, mark_at.0, mark_at.1, Status::NotStarted, dim),
+                }
+                let count = if set == Mark::Excluded && n > 0 { format!("\u{2212}{n}") } else { n.to_string() };
                 let cw = self.text.width(Face::Body, 28, &count);
                 let label = self.text.fit(Face::Title, 37, &v.label, rw - STRIPE - 64 - cw - 48);
-                let colour = if n == 0 && !picked { dim } else { fg };
+                let colour = if n == 0 && set == Mark::Off { dim } else { fg };
                 self.text.draw(c, Face::Title, 37, rx + STRIPE + 60, y + row / 2 + pocket_ui::type_scale::base(13, 37), colour, &label);
                 self.text.draw_right(c, Face::Body, 28, rx + rw - 24, y + row / 2 + pocket_ui::type_scale::base(10, 28), dim, &count);
                 if col == Col::Values {
@@ -2047,6 +2118,10 @@ impl App {
             }
         }
         if hints {
+            // Save shelf and Clear are the page's own keys: beside A, B and START they stay on the bar of a small panel in
+            // Large text too, on smaller letters if they must.
+            let _room = pocket_ui::kit::room_for(pocket_ui::curator_page::BAR);
+            let _lead = (col == Col::Values).then(|| pocket_ui::kit::lead_ranks(pocket_ui::curator_page::VALUES_LEAD));
             self.paint_hint_row(c, &p.hints_at(view.selected_facet()));
         }
     }
@@ -2281,10 +2356,14 @@ impl App {
                 let row = shown[(*sel).min(n - 1)];
                 // Rows above the selection come and go with these switches: Home under Settings stays on its game.
                 let keep = super::app_library::KeepSelection::note(&self.items, self.sel, &self.systems);
-                let s = switch(&mut self.curator.prefs, row);
-                *s = !*s;
-                if !self.curator.prefs.save(&self.data_dir) {
+                let saved = self.curator.prefs.edit(&self.data_dir, |p| {
+                    let s = switch(p, row);
+                    *s = !*s;
+                });
+                if let Err(e) = saved {
+                    eprintln!("curator: not saved: {e}");
                     pocket_ui::ui_sound::refuse();
+                    return Some(SettingsPage::Curator);
                 }
                 // The pause menu reads the flag, not the file (`app_pixel_path.rs`).
                 self.pixel_path = self.curator.prefs.pixel_path;
@@ -2356,8 +2435,8 @@ impl App {
         match &self.curator.page {
             None => (0, self.curator.settings_sel, 0, 0, 0),
             Some(Page::Lens(p)) => {
-                let (f, v, col, picks) = p.mark();
-                (1, f, v, col as usize, picks)
+                let (f, v, col, picks, excluded) = p.mark();
+                (1, f, v, col as usize + 2 * excluded, picks)
             }
             Some(Page::Echoes(p)) => (2, p.sel, p.elsewhere.len(), 0, 0),
             Some(Page::Versions(p)) => (3, p.sel, p.rows.iter().position(|r| r.preferred).unwrap_or(0), 0, 0),
@@ -2483,6 +2562,8 @@ impl App {
                 self.open_lens(Lens::default(), None);
                 keys(self, parts.get(1).copied().unwrap_or(""));
                 if what == "save" {
+                    // X saves from the filters; on a value it excludes.
+                    self.curator_input(Button::Left);
                     self.curator_input(Button::North);
                 }
             }
@@ -2723,6 +2804,17 @@ fn save_states(system: &str, path: &Path) -> usize {
     let auto = bases.iter().filter(|base| pocket_ui::state_file::exists(&pocket_ui::slots::auto_path(base))).count();
     let retroarch = pocket_ui::slots::states_dir().join(system).join(format!("{stem}.state")).exists() as usize;
     slots + auto + retroarch
+}
+
+/// Half the width of [`paint_exclude_mark`].
+const EXCLUDE_R: i32 = 12;
+
+/// An excluded value: a filled disc with a bar across it, edged in the row's colour. Beside the tick of a pick and the open ring
+/// of a free value it reads by its shape alone.
+fn paint_exclude_mark(c: &mut Canvas, cx: i32, cy: i32, edge: u32) {
+    c.disc(cx, cy, EXCLUDE_R, edge);
+    c.disc(cx, cy, EXCLUDE_R - 2, pal().alert);
+    c.rect(cx - 6, cy - 2, 13, 5, pal().on_alert);
 }
 
 /// A thin bar at `x` from `top`, `h` tall, when a list has more rows than it shows.

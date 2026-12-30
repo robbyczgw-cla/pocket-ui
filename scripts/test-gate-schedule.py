@@ -97,6 +97,10 @@ if kind==os.environ.get('FIXTURE_FAIL'):sys.exit(1)
     put(bins/"cargo",'''#!/bin/sh
 case " $* " in
  *"nextest --version"*) echo "cargo-nextest 0.9.99"; exit 0 ;;
+ *" nextest list "*|*" --test button_layout -q -- --list "*)
+  # The gate asks for the Brick's controllers and slider by name before it runs them: every name it wants is there.
+  for n in $(sed -n '/^brick_corpus_names="/,/"$/p' scripts/gate.sh | sed 's/^brick_corpus_names=//' | tr -d '"'); do echo "input_corpus_tests::$n: test"; done
+  echo "brick_hw::tests::the_saved_slider_choice_reaches_the_card_watcher: test"; exit 0 ;;
  *"nextest run "*)
   # Brick nextest runs in brick_stage (has --features brick): record brick env/cache and stage brick, not rust!
   case " $* " in
@@ -221,7 +225,7 @@ echo 'test result: ok. 1 passed'
         put(tree/suite, '#!/bin/sh\n'+(f'exec stage {kind}\n' if kind else 'exit 0\n'))
     for script in ['scripts/test-device-portability.py','scripts/test-device-transfer.py','scripts/image/test-receipts.py','scripts/android/test-release-check.py','scripts/test-package-complete.py']: put(tree/script,'pass\n')
     (tree/"src").mkdir(); (tree/"tests").mkdir()
-    (tree/"src/input_corpus_tests.rs").touch()
+    (tree/"tests/button_layout.rs").touch()
     (tree/"Cargo.toml").write_text("[features]\nbrick = []\n")
     (tree/"android/player").mkdir(parents=True)
     (tree/"android/player/Cargo.toml").touch()

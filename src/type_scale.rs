@@ -33,6 +33,57 @@ thread_local! {
     static DENSITY_OVERRIDE: Cell<Option<Option<f32>>> = const { Cell::new(None) };
 }
 
+/// Everything above, for a thread that paints for this one (`shelf_bake::PaintEnv`). A new `thread_local!` up there
+/// belongs in here too: both functions name every field.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Env {
+    system: f32,
+    size: TextSize,
+    fixed: bool,
+    panel: f32,
+    drawing: bool,
+    no_half_step: bool,
+    density: Option<f32>,
+}
+
+/// What this thread paints type with now.
+pub fn env() -> Env {
+    Env {
+        system: SYSTEM.with(Cell::get),
+        size: SIZE.with(Cell::get),
+        fixed: FIXED.with(Cell::get),
+        panel: PANEL.with(Cell::get),
+        drawing: DRAWING.with(Cell::get),
+        no_half_step: NO_HALF_STEP.with(Cell::get),
+        density: density(),
+    }
+}
+
+/// Runs `paint` with another thread's [`env`] on this one.
+pub fn with_env<R>(env: Env, paint: impl FnOnce() -> R) -> R {
+    type Raw = (f32, TextSize, bool, f32, bool, bool, Option<Option<f32>>);
+    fn swap((system, size, fixed, panel, drawing, no_half_step, density): Raw) -> Raw {
+        (
+            SYSTEM.with(|c| c.replace(system)),
+            SIZE.with(|c| c.replace(size)),
+            FIXED.with(|c| c.replace(fixed)),
+            PANEL.with(|c| c.replace(panel)),
+            DRAWING.with(|c| c.replace(drawing)),
+            NO_HALF_STEP.with(|c| c.replace(no_half_step)),
+            DENSITY_OVERRIDE.with(|c| c.replace(density)),
+        )
+    }
+    struct Guard(Raw);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            swap(self.0);
+        }
+    }
+    let Env { system, size, fixed, panel, drawing, no_half_step, density } = env;
+    let _guard = Guard(swap((system, size, fixed, panel, drawing, no_half_step, Some(density))));
+    paint()
+}
+
 /// `measure` with the sizes as they are but for Departure Mono's half step on 2:1 panels (`retro_screen_grid_floor`):
 /// for a frame whose size is the one of its panel and text size in every style, as the hint bar's (`kit::hint_h`).
 /// The half step changes how the letters inside are painted, not the frame around them.
@@ -876,17 +927,15 @@ mod tests {
         let pairs: Vec<(u32, u32)> = [21, 24, 28, 30, 36, 37, 46, 50, 63, 64, 67, 96, 200].iter().map(|s| (*s, px(*s))).collect();
         assert_eq!(pairs, [(21, 24), (24, 28), (28, 32), (30, 35), (36, 41), (37, 43), (46, 53), (50, 58), (63, 64), (64, 64), (67, 67), (96, 96), (200, 200)]);
         assert_eq!((row(66, 36), line(30, 12)), (72, 47));
-        assert_eq!(unscaled(|| px(24)), 24);
         for s in 10..200 {
             assert!(grown_in(TextSize::Normal, s) <= grown_in(TextSize::Large, s), "{s}: the steps stay in order");
         }
         // The order of the sizes is kept: a heading never comes out smaller than the text under it.
-        for s in 10..200 {
-            assert!(px(s + 1) >= px(s), "{s}");
-        }
-        set(TextSize::Large);
-        for s in 10..200 {
-            assert!(px(s + 1) >= px(s), "{s}");
+        for mode in [TextSize::Normal, TextSize::Large] {
+            set(mode);
+            for s in 10..200 {
+                assert!(px(s + 1) >= px(s), "{mode:?} at {s}");
+            }
         }
         assert_eq!(unscaled(|| px(24)), 24, "a case's spine stays as thick as the case");
         assert_eq!(px(24), 28);

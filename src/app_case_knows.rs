@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use std::sync::Arc;
 
-use pocket_ui::case_knows::{Counted, Goal, Part, Progress, Stage, TeamArt};
+use pocket_ui::case_knows::{Counted, CupClass, Goal, Part, Progress, Stage, TeamArt};
 use pocket_ui::case_knows_art::Art;
 use pocket_ui::case_knows_card::{CardSection, CheckItem, CheckStyle, PartyMember, ProgressCard};
 use pocket_ui::case_knows_read::{self, Reader};
@@ -197,27 +197,33 @@ impl App {
 /// and so on, so the other games of the snapshot say nothing, as they would.
 fn snapshot_game(p: &Progress, path: &Path) -> bool {
     let name = path.to_string_lossy().to_lowercase();
+    // The title alone, without folder, region and ending: "final fantasy" is the first one, not the sixth.
+    let file = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let title = file.rsplit_once('.').map_or(file.as_str(), |(stem, _)| stem).split(" (").next().unwrap_or_default();
     match p {
-        Progress::Pokemon { .. } => name.contains("pokemon"),
+        Progress::Pokemon { .. } => name.contains("pokemon") && !file.contains("trading card game") && !file.contains("pinball"),
         Progress::Items { .. } => name.contains("super metroid"),
         Progress::Exits { .. } => name.contains("super mario world") || name.contains("all stars & world"),
         Progress::Stars { .. } => name.contains("super mario 64"),
         Progress::Spirit { .. } => name.contains("ocarina of time"),
         Progress::StarSpirits { .. } => name.contains("paper mario"),
+        Progress::GoldCups { of: 11, .. } => file.contains("super mario kart"),
         Progress::GoldCups { .. } => name.contains("mario kart 64"),
         Progress::Balloons { .. } => name.contains("diddy kong racing"),
         Progress::Medals { .. } => name.contains("star fox 64") || name.contains("lylat wars"),
         Progress::Quest { .. } => name.contains("link to the past"),
-        Progress::Hero { .. } => name.contains("final fantasy") || name.contains("chrono trigger") || name.contains("golden sun") || name.contains("lufia") || name.contains("mystery dungeon") || name.contains("tactics ogre") || name.contains("superstar saga") || name.contains("mother 3") || name.contains("chain of memories"),
+        Progress::Hero { .. } => (name.contains("final fantasy") && title.strip_prefix("final fantasy") != Some("")) || name.contains("chrono trigger") || name.contains("golden sun") || name.contains("lufia") || name.contains("mystery dungeon") || name.contains("tactics ogre") || name.contains("superstar saga") || name.contains("mother 3") || name.contains("chain of memories"),
         Progress::Party { .. } => name.contains("earthbound") || name.contains("mario rpg") || name.contains("breath of fire"),
         Progress::Instruments { .. } => name.contains("awakening"),
         Progress::Elements { .. } => name.contains("minish cap"),
         Progress::Essences { .. } => name.contains("oracle of"),
         Progress::Remains { .. } => name.contains("majora"),
         Progress::Chapter { .. } => name.contains("fire emblem"),
+        Progress::Complete { of: 100, .. } => file.contains("kirby's adventure"),
         Progress::Complete { .. } => name.contains("donkey kong country"),
         Progress::Shards { .. } => name.contains("amazing mirror"),
-        Progress::Jiggies { .. } => name.contains("banjo"),
+        Progress::Jiggies { of: 90, .. } => file.contains("banjo-tooie"),
+        Progress::Jiggies { .. } => name.contains("banjo") && !file.contains("banjo-tooie"),
         Progress::Mission { .. } => name.contains("goldeneye"),
         Progress::Castle { .. } => name.contains("castlevania") || name.contains("symphony") || name.contains("aria of sorrow"),
         Progress::DiscRpg { .. } => name.contains("final fantasy viii") || name.contains("final fantasy ix") || name.contains("final fantasy 8") || name.contains("final fantasy 9"),
@@ -232,7 +238,22 @@ fn snapshot_game(p: &Progress, path: &Path) -> bool {
         Progress::Triforce { .. } => name.contains("legend of zelda") && !name.contains("link") && !name.contains("ocarina") && !name.contains("majora") && !name.contains("oracle") && !name.contains("minish"),
         Progress::GoldenCoins { .. } => name.contains("mario land 2"),
         Progress::WarRoom { .. } => name.contains("advance wars"),
-        Progress::Tally { .. } => name.contains("sonic rush") || name.contains("sonic advance") || name.contains("wario land 4") || name.contains("circle of the moon") || name.contains("pinball") || name.contains("explorers of sky"),
+        Progress::Tally { parts: [Some(Part::Of(Goal::GoldenBananas, ..)), ..], .. } => file.contains("donkey kong 64"),
+        Progress::Tally { parts: [Some(Part::Of(Goal::Cups, ..)), ..], .. } => file.contains("f-zero x"),
+        Progress::Tally { parts: [Some(Part::Of(Goal::Fighters, ..)), ..], .. } => title.strip_prefix("super smash bros.") == Some(""),
+        Progress::Tally { parts: [Some(Part::Count(Counted::Stars, _)), ..], .. } => title.strip_prefix("mario party") == Some(""),
+        Progress::Tally { parts: [Some(Part::Of(Goal::Circuits, ..)), ..], .. } => file.contains("super punch-out"),
+        Progress::Tally { parts: [Some(Part::Lead(..)), Some(Part::Of(Goal::Orbs, ..)), _], .. } => title.strip_prefix("final fantasy") == Some(""),
+        Progress::Tally { parts: [Some(Part::Lead(..)), None, _], .. } => title.strip_prefix("actraiser") == Some(""),
+        Progress::Tally { parts: [Some(Part::Of(Goal::Treasures, _, 15)), ..], .. } => file.contains("wario land - super mario land 3"),
+        Progress::Tally { parts: [Some(Part::Of(Goal::Treasures, _, 50)), ..], .. } => title.strip_prefix("wario land ii") == Some(""),
+        Progress::Tally { parts: [Some(Part::Of(Goal::Treasures, ..)), ..], .. } => title.strip_prefix("wario land 3") == Some(""),
+        Progress::Tally { parts: [Some(Part::Count(Counted::Medals, _)), ..], .. } => file.contains("pokemon trading card game"),
+        Progress::Tally { parts: [Some(Part::Chapter(_)), ..], .. } => title.strip_prefix("shining force") == Some(""),
+        Progress::Tally { .. } => name.contains("sonic rush") || name.contains("sonic advance") || name.contains("wario land 4") || name.contains("circle of the moon") || name.contains("pinball") || name.contains("explorers of sky")
+            || (name.contains("crash bandicoot") && !name.contains("crash bandicoot 2") && !name.contains("crash bandicoot 3"))
+            || name.contains("crash team racing") || name.contains("silent hill") || name.contains("chrono cross")
+            || (name.contains("tomb raider ii") && !name.contains("tomb raider iii")),
     }
 }
 
@@ -296,6 +317,26 @@ pub(crate) fn snapshot_progress(case: &str) -> Option<Progress> {
         "chain-of-memories" => Progress::Hero { lead: Some(("Sora".into(), 72)), hours: 31, minutes: 12 },
         "circle-of-the-moon" => Progress::Tally { parts: [Some(Part::Lead("Nathan".into(), 57)), Some(Part::MapTenths(1007)), None], meter: None, clock: Some((23, 45)) },
         "pinball" => Progress::Tally { parts: [Some(Part::Count(Counted::Caught, 187)), Some(Part::Count(Counted::Seen, 201)), None], meter: None, clock: None },
+        "crash-1" => Progress::Tally { parts: [Some(Part::Percent(64)), Some(Part::Of(Goal::Gems, 17, 26)), None], meter: Some((64, 100)), clock: None },
+        "ctr" => Progress::Tally { parts: [Some(Part::Of(Goal::Trophies, 12, 16)), Some(Part::Of(Goal::BossKeys, 3, 4)), None], meter: Some((12, 16)), clock: None },
+        "silent-hill" => Progress::Tally { parts: [Some(Part::Mode("Normal mode")), Some(Part::Count(Counted::Saves, 14)), None], meter: None, clock: Some((5, 38)) },
+        "chrono-cross" => Progress::Tally { parts: [Some(Part::Count(Counted::Friends, 27)), None, None], meter: None, clock: Some((31, 6)) },
+        "tomb-raider-2" => Progress::Tally { parts: [Some(Part::Level(9)), Some(Part::Of(Goal::Secrets, 24, 48)), None], meter: Some((24, 48)), clock: None },
+        "banjo-tooie" => Progress::Jiggies { done: 45, of: 90, notes: 450, hours: 5, minutes: 15 },
+        "dk64" => Progress::Tally { parts: [Some(Part::Of(Goal::GoldenBananas, 100, 201)), Some(Part::Of(Goal::BossKeys, 4, 8)), None], meter: Some((100, 201)), clock: Some((12, 34)) },
+        "f-zero-x" => Progress::Tally { parts: [Some(Part::Of(Goal::Cups, 1, 4)), Some(Part::Class(CupClass::Expert)), None], meter: Some((1, 4)), clock: None },
+        "smash-64" => Progress::Tally { parts: [Some(Part::Of(Goal::Fighters, 10, 12)), None, None], meter: Some((10, 12)), clock: None },
+        "mario-party" => Progress::Tally { parts: [Some(Part::Count(Counted::Stars, 57)), Some(Part::Count(Counted::Coins, 4321)), None], meter: None, clock: None },
+        "super-mario-kart" => Progress::GoldCups { done: 5, of: 11 },
+        "super-punch-out" => Progress::Tally { parts: [Some(Part::Of(Goal::Circuits, 2, 4)), None, None], meter: Some((2, 4)), clock: None },
+        "actraiser" => Progress::Tally { parts: [Some(Part::Lead("ACT".into(), 9)), None, None], meter: None, clock: None },
+        "ff1" => Progress::Tally { parts: [Some(Part::Lead("ACE".into(), 20)), Some(Part::Of(Goal::Orbs, 2, 4)), None], meter: Some((2, 4)), clock: None },
+        "kirby-adventure" => Progress::Complete { percent: 50, of: 100, clock: None },
+        "wario-land" => Progress::Tally { parts: [Some(Part::Of(Goal::Treasures, 7, 15)), Some(Part::Count(Counted::Coins, 12_345)), None], meter: Some((7, 15)), clock: None },
+        "wario-land-2" => Progress::Tally { parts: [Some(Part::Of(Goal::Treasures, 25, 50)), None, None], meter: Some((25, 50)), clock: None },
+        "wario-land-3" => Progress::Tally { parts: [Some(Part::Of(Goal::Treasures, 50, 100)), None, None], meter: Some((50, 100)), clock: None },
+        "pokemon-tcg" => Progress::Tally { parts: [Some(Part::Count(Counted::Medals, 4)), None, None], meter: Some((4, 8)), clock: Some((6, 45)) },
+        "shining-force" => Progress::Tally { parts: [Some(Part::Chapter(4)), Some(Part::Lead("MAX".into(), 14)), None], meter: None, clock: None },
         _ => return None,
     })
 }
@@ -661,5 +702,65 @@ mod tests {
         k.saves_came();
         k.look("snes", rom, || unreachable!("started once"));
         assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).as_deref(), Ok(rom), "the save that came is read at the next look");
+    }
+
+    /// The made-up lines of the N64, SNES, NES, Game Boy and Mega Drive classics: each says its own words, its card the
+    /// same, and only on its own game's box, not on its series' other ones nor by the folder's name.
+    #[test]
+    fn a_retro_classics_preview_is_on_its_own_box_only() {
+        let cases = [
+            ("banjo-tooie", "Banjo-Tooie (USA).z64", "45 Jiggies · 450 notes · game clock 5:15"),
+            ("dk64", "Donkey Kong 64 (USA).z64", "100 of 201 golden bananas · 4 of 8 boss keys · game clock 12:34"),
+            ("f-zero-x", "F-Zero X (USA).z64", "1 of 4 cups · Expert class"),
+            ("smash-64", "Super Smash Bros. (USA).z64", "10 of 12 fighters"),
+            ("mario-party", "Mario Party (USA).z64", "57 stars · 4321 coins"),
+            ("super-mario-kart", "Super Mario Kart (USA).sfc", "5 of 11 gold cups"),
+            ("super-punch-out", "Super Punch-Out!! (USA).sfc", "2 of 4 circuits"),
+            ("actraiser", "ActRaiser (USA).sfc", "ACT Lv. 9"),
+            ("ff1", "Final Fantasy (USA).nes", "ACE Lv. 20 · 2 of 4 orbs"),
+            ("kirby-adventure", "Kirby's Adventure (USA).nes", "50% complete"),
+            ("wario-land", "Wario Land - Super Mario Land 3 (World).gb", "7 of 15 treasures · 12345 coins"),
+            ("wario-land-2", "Wario Land II (USA, Europe) (SGB Enhanced).gb", "25 of 50 treasures"),
+            ("wario-land-3", "Wario Land 3 (World) (En,Ja).gbc", "50 of 100 treasures"),
+            ("pokemon-tcg", "Pokemon Trading Card Game (USA, Australia) (SGB Enhanced) (GB Compatible).gbc", "4 medals · game clock 6:45"),
+            ("shining-force", "Shining Force (USA).md", "Chapter 4 · MAX Lv. 14"),
+        ];
+        // Older previews and the games their names could be taken for.
+        let others = [
+            ("banjo", "Banjo-Kazooie (USA).z64"),
+            ("dkc", "Donkey Kong Country (USA).sfc"),
+            ("mario-kart", "Mario Kart 64 (USA).z64"),
+            ("ff6", "Final Fantasy VI (Japan).sfc"),
+            ("ff7", "Final Fantasy VII (USA) (Disc 1).chd"),
+            ("kirby", "Kirby & The Amazing Mirror (USA).gba"),
+            ("wario-land-4", "Wario Land 4 (USA, Europe).gba"),
+            ("pokemon", "Pokemon - Emerald Version (USA, Europe).gba"),
+            ("pinball", "Pokemon Pinball - Ruby & Sapphire (USA).gba"),
+            ("circle-of-the-moon", "Castlevania - Circle of the Moon (USA).gba"),
+            ("crash-1", "Crash Bandicoot (USA).chd"),
+            ("ctr", "CTR - Crash Team Racing (USA).chd"),
+            ("silent-hill", "Silent Hill (USA).chd"),
+            ("chrono-cross", "Chrono Cross (USA) (Disc 1).chd"),
+            ("tomb-raider-2", "Tomb Raider II (USA).chd"),
+        ];
+        let strangers = ["Mario Party 2 (USA).z64", "ActRaiser 2 (USA).sfc", "Shining Force II (USA).md", "Final Fantasy III (USA).sfc", "Kirby's Dream Land (USA, Europe).gb", "F-Zero (USA).sfc", "Super Mario Land 2 - 6 Golden Coins (USA, Europe).gb"];
+        let on = |case: &str, file: &str| snapshot_game(&snapshot_progress(case).unwrap(), &Path::new("/roms/all").join(file));
+        for (case, file, line) in cases {
+            let progress = snapshot_progress(case).unwrap();
+            assert_eq!(progress.parts().join(" · "), line);
+            let card = snapshot_card(case).unwrap();
+            assert_eq!((&card.header_parts, card.clock), (&progress.parts(), progress.clock()), "{case}");
+            assert!(on(case, file), "{case} on {file}");
+            let plain = file.split(" (").next().unwrap();
+            assert!(on(case, &format!("{plain}.zip")), "{case} on a file without a region");
+            for other in cases.iter().map(|c| c.1).filter(|f| *f != file).chain(others.iter().map(|o| o.1)).chain(strangers) {
+                assert!(!on(case, other), "{case} on {other}");
+            }
+            for (other, own) in others {
+                assert!(on(other, own), "{other} on {own}");
+                assert!(!on(other, file), "{other} on {file}");
+            }
+            assert!(!snapshot_game(&progress, &Path::new("/roms").join(plain).join("Tetris (World).gb")), "{case}: the folder's name alone");
+        }
     }
 }

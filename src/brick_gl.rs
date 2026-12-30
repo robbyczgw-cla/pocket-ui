@@ -32,15 +32,22 @@ pub const EGL_CONTEXT_LOST: i32 = 0x300e;
 const EGL_OPENGL_ES_API: u32 = 0x30A0;
 const EGL_QUERIES: [(&str, i32); 4] = [("EGL_VENDOR", 0x3053), ("EGL_VERSION", 0x3054), ("EGL_CLIENT_APIS", 0x308D), ("EGL_EXTENSIONS", 0x3055)];
 
-/// `libEGL.so.1`, or what `BRICK_EGL_LIB` names (the test of a system without the library); then the Mali blob, which exports EGL
-/// itself (the Smart Pro S firmware has no `libEGL.so.1`).
+/// `libEGL.so.1`, then the Mali blob, which exports EGL itself (the Smart Pro S firmware has no `libEGL.so.1`). Only what
+/// `BRICK_EGL_LIB` names when it is set (the test of a system without the library).
 pub fn egl_libraries() -> Vec<String> {
-    crate::brick_gbm::with_mali("BRICK_EGL_LIB", "libEGL.so.1")
+    named_or_mali("BRICK_EGL_LIB", "libEGL.so.1")
 }
 
-/// `libGLESv2.so.2`, then the Mali blob.
+/// `libGLESv2.so.2`, then the Mali blob; only what `BRICK_GLES_LIB` names when it is set.
 pub fn gles_libraries() -> Vec<String> {
-    crate::brick_gbm::with_mali("BRICK_GLES_LIB", "libGLESv2.so.2")
+    named_or_mali("BRICK_GLES_LIB", "libGLESv2.so.2")
+}
+
+fn named_or_mali(var: &str, usual: &str) -> Vec<String> {
+    match std::env::var(var) {
+        Ok(named) if !named.is_empty() => vec![named],
+        _ => crate::brick_gbm::with_mali(var, usual),
+    }
 }
 
 const EGL_NATIVE_VISUAL_ID: i32 = 0x302E;

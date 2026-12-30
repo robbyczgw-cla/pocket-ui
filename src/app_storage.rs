@@ -580,7 +580,10 @@ impl App {
                 self.favorites.remove(&path);
                 // Shelf space: its place on the shelf is free, no empty case stands for it.
                 if self.shelf_space.put_away(&path) {
-                    self.shelf_space.save(&self.data_dir);
+                    // Not written, the file names a game the card no longer has: it is left out wherever the shelf is shown.
+                    if let Err(e) = self.shelf_space.save(&self.data_dir) {
+                        eprintln!("shelf space: not saved: {e}");
+                    }
                     self.rebuild();
                 }
                 if self.library.is_hidden(&path) {

@@ -16,7 +16,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 die() { echo "core-sources-archive: $*" >&2; exit 1; }
 
 EXPECTED_ARCHIVES="
-armgba-a70182a.tar.gz:cd454aa89fbd4b4ae68a2044f23b4376f21324c62ebcbafd7c68290be680b6cb
+armgba-06ce1ec.tar.gz:9794db45ee21c7137c318363eb2ce6bd7db28fa1ed2c080fce751b6d5967f7f1
 bsnes_hd_beta-fc26b25.tar.gz:0e9c21c431fde724b88658ad5a6d93be65ac8599d3c27ef2be08dab806bc2af8
 dsperate-27b9d76.tar.gz:9d253473d6baff5546bae41bf509d7e058f87bb46cf54507d0538a9f7c9b3577
 gpsp-5819380.tar.gz:97c7f7c90a9bbddb690c38bce7b261da888b2e61b4dcf93ef29e18ef38feabc1
@@ -108,10 +108,10 @@ add_src gpsp "gpSP (GBA)" "GPL-2.0-or-later" \
   "https://github.com/libretro/gpsp" "5819380c2ffb0900219d700a382ee68c464ebb99" \
   "$GBA_CORE_DIR/sources/gpsp-5819380.tar.gz"
 
-sh "$ROOT/scripts/armgba-files.sh" --verify "$ARMGBA_DIR" || die "armGBA build check failed: $ARMGBA_DIR"
-add_src armgba "armGBA (GBA, GB, GBC)" "GPL-2.0-or-later AND MPL-2.0 AND MIT AND Zlib" \
-  "https://github.com/MagnominusGit/armGBA" "a70182ade0ff4e8eef3f0c987627739e0aa12401 (v2.1.1, with zlib 51b7f2a)" \
-  "$ARMGBA_DIR/sources/armgba-a70182a.tar.gz"
+sh "$ROOT/scripts/armgba-files.sh" --verify "$ARMGBA_DIR" || die "arqGBA build check failed: $ARMGBA_DIR"
+add_src armgba "arqGBA (GBA, GB, GBC)" "GPL-2.0-or-later AND MPL-2.0 AND MIT AND BSD-3-Clause AND ISC AND OFL-1.1 AND Zlib" \
+  "https://github.com/Arqulation/arqGBA" "06ce1ec11cfb9dccd05b7ca287f622b181f3310a (v2.6.1, with Arqulators ff0bf48 and zlib 51b7f2a)" \
+  "$ARMGBA_DIR/sources/armgba-06ce1ec.tar.gz"
 
 sh "$ROOT/scripts/bsnes-hd-files.sh" --verify "$BSNES_HD_DIR" || die "bsnes-hd build check failed: $BSNES_HD_DIR"
 add_src bsnes-hd "bsnes-hd (SNES Mode 7 HD)" "GPL-3.0 AND MIT" \

@@ -17,6 +17,9 @@
 //! - **A game and its restore never overlap.** A restore moves a game's files in only while it holds that game's lock
 //!   (`copy-busy/<key>`, [`lock_game`]); the player holds it from before the core loads until the game ends, and waits a
 //!   moment for a restore that has it. A game that plays when its copy comes is left alone.
+//! - **A restore that was cut is finished first.** Once all of a game's files are here and right, they are one step from
+//!   [`READY`], and then only have to move in. Whoever takes the game's lock next does what is left of that before anything
+//!   else, so no game starts with half of its files.
 //! - **The last whole copy stays until the next one is whole.** A file the list names is never written over: a new version
 //!   goes to the file's other place (`saves/x` or `alt/saves/x`, [`FileInfo::alt`]), the list is written twice
 //!   ([`MANIFEST_NEXT`] first, then [`MANIFEST`]), and the place the old list named is removed only after that. A card
@@ -24,7 +27,9 @@
 //!   folder provider has).
 //! - **Nothing fails silently.** No access, a folder that is gone or a failing write end in a [`Trouble`] the page says.
 
-use crate::save_transfer::{files_under, is_key, is_scrap, written_ms, Known, FOLDERS};
+use crate::fsutil::owned::act;
+use crate::save_import::{inventory, remove_empty_tree, EntryKind};
+use crate::save_transfer::{files_under, in_psp_system, is_key, is_scrap, written_ms, Known, FOLDERS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -40,6 +45,8 @@ pub const MANIFEST_NEXT: &str = "copy.next.json";
 pub const ALT: &str = "alt";
 /// What this phone copied last time, under the app's data.
 pub const INDEX: &str = "copy-state.json";
+/// Restored games whose files are all here, and right, and are moving in: `copy-ready/<key>/saves|states/`.
+pub const READY: &str = "copy-ready";
 /// Notes left by the player: one empty file per game that ended, named by its key.
 pub const PENDING: &str = "copy-pending";
 /// 2 when a file is in its other place ([`FileInfo::alt`]): a pocket-ui that does not know `alt` would otherwise copy such
@@ -696,9 +703,15 @@ pub fn copy_games(data: &Path, known: &[Known], keys: Option<&[String]>, store: 
             return report;
         }
     };
+    finish_restores(data, &mut report.log);
     let keys: Vec<String> = keys.map_or_else(|| keys_with_files(data).into_iter().collect(), <[String]>::to_vec);
     for key in keys.iter().filter(|k| is_key(k)) {
         let entry = known.iter().find(|k| &k.key == key);
+        if is_ready(data, key).unwrap_or(true) {
+            report.log.push(format!("save copy: {} doesn't have all of its saves back yet; not copied", name_of(entry, key)));
+            report.failed += 1;
+            continue;
+        }
         match copy_game(data, &mut index, key, entry, &listing, store, now, &mut report) {
             Ok(Outcome::Conflict) => report.conflicts.push(name_of(entry, key)),
             Ok(Outcome::CopyNewer) => report.copy_newer.push(name_of(entry, key)),
@@ -730,22 +743,48 @@ pub const BUSY: &str = "copy-busy";
 /// What the player says when a restore of its game held the lock for longer than it waits.
 pub const RESTORE_RUNNING: &str = "Your saves for this game are still coming back from your folder. Try again in a moment.";
 
+/// What pocket-core says when somebody was at the game's moments for longer than its start waits.
+pub const SAVES_IN_USE: &str = "This game's saves are still in use. Try again in a moment.";
+
 /// A game's lock while it plays or its saves come back: an advisory `flock` on `copy-busy/<key>`, so it works across the
 /// launcher's and the player's processes and goes with a process that dies (no stale lock).
 #[derive(Debug)]
 pub struct GameLock {
+    key: String,
     _file: crate::fsutil::FlockGuard,
 }
 
-/// The lock of `key` if nobody holds it now; `Ok(None)` while a game plays or its restore runs.
+impl GameLock {
+    /// Whose it is.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+}
+
+/// The lock of `key` if nobody holds it now; `Ok(None)` while a game plays or its restore runs. An error that is an
+/// [`ImportPending`](crate::save_import::ImportPending): an import isn't finished with the game. The lock is free again
+/// then, so the one that finishes it gets it.
 pub fn try_lock_game(data: &Path, key: &str) -> std::io::Result<Option<GameLock>> {
+    let Some(lock) = flock_game(data, key)? else { return Ok(None) };
+    // Only with the lock: an import takes it before it writes its journal, so the answer stays true.
+    match crate::save_import::waiting(data, key) {
+        Some(pending) => Err(std::io::Error::other(pending)),
+        None => Ok(Some(lock)),
+    }
+}
+
+/// The lock alone, once a restore that was cut is finished. Only an import may have it past its own journal (`save_import::lock_for_import`).
+pub(crate) fn flock_game(data: &Path, key: &str) -> std::io::Result<Option<GameLock>> {
     if !is_key(key) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a game key"));
     }
     let dir = data.join(BUSY);
     std::fs::create_dir_all(&dir)?;
     let file = std::fs::File::options().create(true).truncate(false).write(true).open(dir.join(key))?;
-    Ok(crate::fsutil::FlockGuard::try_lock(file)?.map(|file| GameLock { _file: file }))
+    let Some(file) = crate::fsutil::FlockGuard::try_lock(file)? else { return Ok(None) };
+    let lock = GameLock { key: key.to_string(), _file: file };
+    move_in(data, &lock.key)?;
+    Ok(Some(lock))
 }
 
 /// The lock of `key`, waiting up to `wait` for a restore that holds it; `Ok(None)` when it is still held then. An error
@@ -757,7 +796,9 @@ pub fn lock_game(data: &Path, key: &str, wait: std::time::Duration) -> std::io::
         if let Ok(Some(lock)) = tried {
             return Ok(Some(lock));
         }
-        if std::time::Instant::now() >= until {
+        // Waiting ends no import: it has to be finished, or the player asked.
+        let pending = tried.as_ref().is_err_and(|e| crate::save_import::ImportPending::of(e).is_some());
+        if pending || std::time::Instant::now() >= until {
             return tried;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -781,6 +822,73 @@ fn target_key(manifest: &CopyManifest, known: &[Known], claimed: &BTreeSet<Strin
     }
 }
 
+/// Moves what is in the folder `from` into `to`, each folder as a whole where `to` has none of its name. A file that is there
+/// is never replaced. False: one with other content was.
+fn move_beside(from: &Path, to: &Path) -> std::io::Result<bool> {
+    let mut whole = true;
+    for entry in std::fs::read_dir(from)? {
+        let (entry, is_dir) = entry.and_then(|e| Ok((e.path(), e.file_type()?.is_dir())))?;
+        let place = to.join(entry.file_name().unwrap_or_default());
+        // A folder never replaces anything but an empty one.
+        let moved = act("move_in", &place, || if is_dir { std::fs::rename(&entry, &place) } else { crate::fsutil::rename_no_replace(&entry, &place) });
+        let Err(e) = moved else { continue };
+        let there = std::fs::symlink_metadata(&place);
+        whole &= match there {
+            Ok(there) if is_dir && there.is_dir() => move_beside(&entry, &place)?,
+            Ok(there) if e.kind() == std::io::ErrorKind::AlreadyExists || is_dir => there.is_file() && !is_dir && sha256(&place)? == sha256(&entry)?,
+            _ => return Err(e),
+        };
+    }
+    Ok(whole)
+}
+
+/// None: there is nothing. Any other error is no answer: what may lie there has to stay.
+fn if_there(meta: std::io::Result<std::fs::Metadata>) -> std::io::Result<Option<std::fs::Metadata>> {
+    match meta {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        other => other.map(Some),
+    }
+}
+
+/// Whether a restore of this game was cut while its files moved in.
+fn is_ready(data: &Path, key: &str) -> std::io::Result<bool> {
+    if_there(std::fs::symlink_metadata(data.join(READY).join(key))).map(|there| there.is_some())
+}
+
+/// Moves in what a restore has ready for this game, also what is left of one that was cut. Only with the game's lock.
+/// False: the phone has another file under one of the names. That stays, and the restore's is still in the copy.
+fn move_in(data: &Path, key: &str) -> std::io::Result<bool> {
+    if !is_ready(data, key)? {
+        return Ok(true);
+    }
+    let ready = data.join(READY).join(key);
+    let mut whole = true;
+    for folder in FOLDERS {
+        let (from, to) = (ready.join(folder), data.join(folder).join(key));
+        if if_there(std::fs::metadata(&from))?.is_some_and(|there| there.is_dir()) {
+            std::fs::create_dir_all(&to)?;
+            whole &= move_beside(&from, &to)?;
+        }
+    }
+    if !whole {
+        eprintln!("save copy: {key} has files of its own beside the restored ones");
+    }
+    // The moves are on the disk before the last trace of them goes.
+    crate::fsutil::flush_all();
+    remove_tree(&ready)?;
+    Ok(whole)
+}
+
+/// Finishes the restores that were cut. A game that is in use, or whose files can't move now, stays as it is.
+fn finish_restores(data: &Path, log: &mut Vec<String>) {
+    let Ok(read) = std::fs::read_dir(data.join(READY)) else { return };
+    for key in read.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|k| is_key(k)) {
+        if let Err(e) = try_lock_game(data, &key) {
+            log.push(format!("save copy: the restore of {key} isn't finished: {e}"));
+        }
+    }
+}
+
 fn bring_back(data: &Path, store: &dyn Store, dir: &str, target: &str, manifest: &CopyManifest) -> Result<(), Trouble> {
     let part = data.join("copy-restore.part");
     remove_tree(&part).map_err(|e| Trouble::Failed(e.to_string()))?;
@@ -797,19 +905,32 @@ fn bring_back(data: &Path, store: &dyn Store, dir: &str, target: &str, manifest:
                 let _ = file.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(info.ms));
             }
         }
-        for folder in FOLDERS {
-            let from = part.join(folder);
-            if !from.is_dir() {
-                continue;
+        let failed = |e: std::io::Error| Trouble::Failed(e.to_string());
+        let comes: Vec<_> = FOLDERS.into_iter().filter(|f| part.join(f).is_dir()).collect();
+        // Only empty folders are here (a start makes them), or a PSP's own fonts and textures: no other file of the phone's
+        // is replaced, whatever its name. All of them are looked at before the first one moves in, and one that can't be read
+        // is not an empty one.
+        let mut stays = BTreeSet::new();
+        for folder in &comes {
+            for e in inventory(&data.join(folder).join(target)).map_err(failed)?.iter().filter(|e| e.kind != EntryKind::Folder) {
+                if !e.path.to_str().is_some_and(in_psp_system) {
+                    return Err(Trouble::Failed("the phone has files for this game now".into()));
+                }
+                stays.insert(*folder);
             }
-            let to = data.join(folder).join(target);
-            // Only an empty folder is here (a start makes them): no file of the phone's is replaced.
-            if local_files(data, target).keys().any(|rel| rel.starts_with(&format!("{folder}/"))) {
+        }
+        for folder in &comes {
+            if !remove_empty_tree(&data.join(folder).join(target)).map_err(failed)? && !stays.contains(folder) {
                 return Err(Trouble::Failed("the phone has files for this game now".into()));
             }
-            remove_tree(&to).map_err(|e| Trouble::Failed(e.to_string()))?;
-            std::fs::create_dir_all(to.parent().unwrap_or(data)).map_err(|e| Trouble::Failed(e.to_string()))?;
-            std::fs::rename(&from, &to).map_err(|e| Trouble::Failed(e.to_string()))?;
+        }
+        // From one step to the next the restore is decided: nothing of it is at its place before, and all of it gets there after.
+        let ready = data.join(READY).join(target);
+        std::fs::create_dir_all(data.join(READY)).map_err(failed)?;
+        crate::fsutil::flush_all();
+        act("ready", &ready, || std::fs::rename(&part, &ready)).map_err(failed)?;
+        if !move_in(data, target).map_err(failed)? {
+            return Err(Trouble::Failed("the phone has files for this game now".into()));
         }
         Ok(())
     })();
@@ -832,11 +953,12 @@ pub fn restore(data: &Path, known: &[Known], store: &dyn Store, now: u64) -> Rep
             return report;
         }
     };
+    finish_restores(data, &mut report.log);
     let mut claimed = BTreeSet::new();
     for dir in &listing {
         // A game this phone has played and copied before has its copy pass: no need to read its list at every start.
         if let Some(key) = key_of_dir(dir) {
-            if index.games.get(key).is_some_and(|s| &s.dir == dir) && known.iter().any(|k| k.key == key) && !local_files(data, key).is_empty() {
+            if index.games.get(key).is_some_and(|s| &s.dir == dir) && known.iter().any(|k| k.key == key) && is_ready(data, key).is_ok_and(|ready| !ready) && !local_files(data, key).is_empty() {
                 claimed.insert(key.to_string());
                 continue;
             }
@@ -855,16 +977,27 @@ pub fn restore(data: &Path, known: &[Known], store: &dyn Store, now: u64) -> Rep
                 break;
             }
         };
-        let Some(manifest) = listed.filter(|m| is_key(&m.key)) else {
+        let Some(mut manifest) = listed.filter(|m| is_key(&m.key)) else {
             report.log.push(format!("save copy: the list of {dir} is not readable or is from a newer pocket-ui"));
             report.unreadable += 1;
             continue;
         };
+        // Fonts of a PSP's NAND, which an older version copied, stay in the copy. They are no reason to refuse it.
+        let system = |rel: &str| rel.split_once('/').is_some_and(|(folder, below)| FOLDERS.contains(&folder) && in_psp_system(below));
+        let (fonts, saves): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut manifest.files).into_iter().partition(|(rel, _)| system(rel));
+        manifest.files = saves;
+        if manifest.files.is_empty() && !fonts.is_empty() {
+            continue;
+        }
         if let Some(rel) = manifest.files.keys().find(|rel| !valid_rel(rel)) {
             report.log.push(format!("save copy: {dir} names {rel}, which is no save file; skipped"));
             report.unreadable += 1;
             continue;
         }
+        // An older version copied the private files too. They were only true beside the files of that time.
+        manifest.files.retain(|rel, _| !crate::moments::outside::is_private(Path::new(rel)));
+        // What the folder names, all of it: the next copy goes by whether that is still so.
+        let listed: BTreeMap<String, FileInfo> = manifest.files.clone().into_iter().chain(fonts).collect();
         let Some(target) = target_key(&manifest, known, &claimed) else {
             report.unmatched += 1;
             continue;
@@ -872,6 +1005,11 @@ pub fn restore(data: &Path, known: &[Known], store: &dyn Store, now: u64) -> Rep
         claimed.insert(target.clone());
         let entry = known.iter().find(|k| k.key == target);
         let name = name_of(entry, &target);
+        if is_ready(data, &target).unwrap_or(true) {
+            report.log.push(format!("save copy: {name} doesn't have all of its saves back yet"));
+            report.busy += 1;
+            continue;
+        }
         let local = local_infos(data, &target, index.games.get(&target).map(|s| &s.files));
         let local_sha: BTreeMap<String, FileInfo> = local.iter().map(|(rel, (info, _))| (rel.clone(), info.clone())).collect();
         if local.is_empty() {
@@ -891,7 +1029,7 @@ pub fn restore(data: &Path, known: &[Known], store: &dyn Store, now: u64) -> Rep
             };
             match bring_back(data, store, dir, &target, &manifest) {
                 Ok(()) => {
-                    index.games.insert(target.clone(), Synced { dir: dir.clone(), files: manifest.files.clone(), unfinished: false });
+                    index.games.insert(target.clone(), Synced { dir: dir.clone(), files: listed.clone(), unfinished: false });
                     index.conflicts.remove(&target);
                     report.restored_games += 1;
                     report.log.push(format!("save copy: {name} has its saves back from {dir}"));
@@ -906,12 +1044,12 @@ pub fn restore(data: &Path, known: &[Known], store: &dyn Store, now: u64) -> Rep
                 }
             }
         } else if same_sha(&local_sha, &manifest.files) {
-            index.games.insert(target.clone(), Synced { dir: dir.clone(), files: manifest.files.clone(), unfinished: false });
+            index.games.insert(target.clone(), Synced { dir: dir.clone(), files: listed.clone(), unfinished: false });
             index.conflicts.remove(&target);
         } else {
             let base = index.games.get(&target).map(|s| &s.files);
             let phone_unchanged = base.is_some_and(|b| local_sha.iter().all(|(rel, f)| b.get(rel).is_some_and(|x| x.sha == f.sha)));
-            if phone_unchanged && !base.is_some_and(|b| same_sha(b, &manifest.files)) {
+            if phone_unchanged && !base.is_some_and(|b| same_sha(b, &listed)) {
                 report.log.push(format!("save copy: the copy of {name} ({dir}) is newer than this phone's files; nothing overwritten"));
                 report.copy_newer.push(name);
             } else {
@@ -1585,6 +1723,130 @@ mod tests {
         assert_eq!(read(fresh.path(), &format!("states/{ZELDA}/Zelda.pstate.auto.z")).as_deref(), Some(&b"moment"[..]));
     }
 
+    /// A copy of an older version has the fonts of a PSP's NAND in it. The save comes back, the fonts stay in the copy, and the
+    /// phone's own stay in the game. Playing on is copied then as ever, and is no conflict.
+    #[test]
+    fn a_psp_games_save_comes_back_beside_its_own_nand() {
+        const PSP: &str = "00000000000000cc";
+        let known = [Known { key: PSP.into(), system: "psp".into(), file: "Game.iso".into(), title: "Game".into(), core: String::new() }];
+        let (save, font) = (format!("saves/{PSP}/PSP/SAVEDATA/ULUS10041/DATA.BIN"), format!("saves/{PSP}/PSP/NAND/data/ltn0.pgf"));
+        let (old, shared) = (folder(), folder());
+        write(old.path(), &save, b"chapter 3", 1_000);
+        let store = Dir::new(shared.path());
+        assert_eq!(copy_games(old.path(), &known, None, &store, 5_000).copied_games, 1);
+        // The older version listed the fonts as well.
+        let dir = dir_of(&store, PSP);
+        write(&store.root.join(&dir), "saves/PSP/NAND/data/ltn0.pgf", b"their font", 1_000);
+        for name in [MANIFEST, MANIFEST_NEXT] {
+            let at = store.root.join(&dir).join(name);
+            let mut list = parse_manifest(&std::fs::read_to_string(&at).unwrap()).unwrap();
+            let sha = sha256(&store.root.join(&dir).join("saves/PSP/NAND/data/ltn0.pgf")).unwrap();
+            list.files.insert("saves/PSP/NAND/data/ltn0.pgf".into(), FileInfo { ms: 1_000_000, size: 10, sha, alt: false });
+            std::fs::write(at, serde_json::to_string(&list).unwrap()).unwrap();
+        }
+        for own in [false, true] {
+            let phone = folder();
+            if own {
+                write(phone.path(), &font, b"my font", 900);
+            }
+            let report = restore(phone.path(), &known, &store, 6_000);
+            assert_eq!((report.restored_games, report.failed, report.unreadable), (1, 0, 0), "{report:?}");
+            assert_eq!(read(phone.path(), &save).as_deref(), Some(&b"chapter 3"[..]));
+            assert_eq!(read(phone.path(), &font).as_deref(), own.then_some(&b"my font"[..]), "own {own}");
+            let there = store.root.join(&dir).join("saves/PSP/NAND/data/ltn0.pgf");
+            assert_eq!(std::fs::read(there).unwrap(), b"their font", "nothing goes from the copy");
+            if own {
+                write(phone.path(), &save, b"chapter 4", 7_000);
+                let report = copy_games(phone.path(), &known, None, &store, 8_000);
+                assert_eq!((report.copied_games, report.conflicts.len()), (1, 0), "{report:?}");
+            }
+        }
+    }
+
+    /// The process ends, or a move fails, at any step of a restore beside a PSP's own NAND. Whoever has the game's lock then finds
+    /// all of its files or none, nothing half goes into the copy, and the next restore ends with all of them.
+    #[test]
+    fn a_restore_beside_a_nand_that_is_cut_never_leaves_half_of_the_files() {
+        use crate::fsutil::owned::steps::record;
+        const PSP: &str = "00000000000000cc";
+        let known = [Known { key: PSP.into(), system: "psp".into(), file: "Game.iso".into(), title: "Game".into(), core: String::new() }];
+        let font = format!("saves/{PSP}/PSP/NAND/data/ltn0.pgf");
+        let all = ["saves/{}/PSP/SAVEDATA/A/DATA.BIN", "saves/{}/PSP/SAVEDATA/B/DATA.BIN", "saves/{}/PSP/SYSTEM/x.ini", "saves/{}/top.sav", "states/{}/Game.pstate.auto.z"].map(|n| n.replace("{}", PSP));
+        let (old, shared) = (folder(), folder());
+        for name in &all {
+            write(old.path(), name, name.as_bytes(), 1_000);
+        }
+        let store = Dir::new(shared.path());
+        assert_eq!(copy_games(old.path(), &known, None, &store, 5_000).copied_games, 1);
+        let there = |d: &Path| all.iter().filter(|n| read(d, n).as_deref() == Some(n.as_bytes())).count();
+        let make = || {
+            let phone = folder();
+            write(phone.path(), &font, b"my font", 900);
+            phone
+        };
+        let phone = make();
+        let steps = record(|_, _| None, || restore(phone.path(), &known, &store, 6_000)).1.len();
+        assert_eq!(there(phone.path()), all.len());
+        let mut halves = 0;
+        for at in 0..steps {
+            for ends in [true, false] {
+                let (phone, what, mut n) = (make(), format!("step {at}, ends {ends}"), 0);
+                let hook = move |_: &'static str, _: &Path| {
+                    n += 1;
+                    match n - 1 == at {
+                        true if ends => std::panic::resume_unwind(Box::new("the process ends")),
+                        true => Some(libc::EIO),
+                        false => None,
+                    }
+                };
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| record(hook, || restore(phone.path(), &known, &store, 6_000))));
+                let cut = there(phone.path());
+                halves += usize::from(cut != 0 && cut != all.len());
+                if at % 2 == 0 {
+                    // The player, right after it.
+                    assert!(try_lock_game(phone.path(), PSP).unwrap().is_some(), "{what}");
+                    assert!([0, all.len()].contains(&there(phone.path())), "{what}: a game starts with {} files", there(phone.path()));
+                } else {
+                    copy_games(phone.path(), &known, None, &store, 7_000);
+                    assert_eq!(parse_manifest(&store.manifest(&dir_of(&store, PSP), MANIFEST).unwrap().unwrap()).unwrap().files.len(), all.len(), "{what}");
+                }
+                let report = restore(phone.path(), &known, &store, 8_000);
+                assert!(report.failed == 0 && report.conflicts.is_empty() && report.trouble.is_none(), "{what}: {report:?}");
+                assert_eq!(there(phone.path()), all.len(), "{what}");
+                assert_eq!(read(phone.path(), &font).as_deref(), Some(&b"my font"[..]), "{what}");
+                assert!(!is_ready(phone.path(), PSP).unwrap(), "{what}");
+            }
+        }
+        assert!(halves > 0, "no step cut it in the middle");
+    }
+
+    /// What is ready can't be looked at: that is no "nothing there". It stays, and the game waits until it is in.
+    #[test]
+    fn a_restore_that_cannot_be_looked_at_is_kept_and_finished_later() {
+        let d = folder();
+        let (ready, aside) = (d.path().join(READY), d.path().join("aside"));
+        let (save, moment) = (format!("saves/{ZELDA}/Zelda.srm"), format!("states/{ZELDA}/Zelda.pstate.auto.z"));
+        write(&ready.join(ZELDA), "saves/Zelda.srm", b"saved", 1_000);
+        write(&ready.join(ZELDA), "states/Zelda.pstate.auto.z", b"moment", 1_000);
+        // The whole folder: a file where it should be answers with "not a folder".
+        std::fs::rename(&ready, &aside).unwrap();
+        std::fs::write(&ready, "").unwrap();
+        assert!(try_lock_game(d.path(), ZELDA).is_err(), "it starts without knowing whether its saves are waiting");
+        std::fs::remove_file(&ready).unwrap();
+        std::fs::rename(&aside, &ready).unwrap();
+        // One of the two folders in it: a link to itself answers with "too many links".
+        let saves = ready.join(ZELDA).join("saves");
+        std::fs::rename(&saves, &aside).unwrap();
+        std::os::unix::fs::symlink(&saves, &saves).unwrap();
+        assert!(try_lock_game(d.path(), ZELDA).is_err());
+        assert!(std::fs::symlink_metadata(&saves).is_ok(), "removed without a look into it");
+        std::fs::remove_file(&saves).unwrap();
+        std::fs::rename(&aside, &saves).unwrap();
+        assert!(try_lock_game(d.path(), ZELDA).unwrap().is_some());
+        assert_eq!((read(d.path(), &save).as_deref(), read(d.path(), &moment).as_deref()), (Some(&b"saved"[..]), Some(&b"moment"[..])));
+        assert!(!is_ready(d.path(), ZELDA).unwrap());
+    }
+
     #[test]
     fn a_file_that_does_not_match_its_list_stops_that_games_restore_and_nothing_stays_behind() {
         let (phone, shared) = (played(), folder());
@@ -1766,5 +2028,104 @@ mod tests {
             cv.notify_all();
         }
         gl1.join().unwrap();
+    }
+
+    /// Both folders a copy brings are looked at before the first one moves in: whatever of the phone's lies in either of
+    /// them, also a kept moment, a mark or a private file, nothing comes and nothing moves. The game's lock stops it too.
+    #[test]
+    fn the_folder_copy_fills_only_empty_places() {
+        let shared = folder();
+        let store = Dir::new(shared.path());
+        let phone = played();
+        assert!(copy_games(phone.path(), &known(), None, &store, 5_000).trouble.is_none());
+        let of = |data: &Path| {
+            let mut all: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+            for folder in FOLDERS {
+                let dir = data.join(folder).join(ZELDA);
+                all.extend(inventory(&dir).unwrap().into_iter().filter(|e| e.kind == EntryKind::File).map(|e| (Path::new(folder).join(&e.path), std::fs::read(dir.join(&e.path)).unwrap())));
+            }
+            all.sort();
+            all
+        };
+        let whole = of(phone.path());
+        assert_eq!(whole.len(), 4);
+        // Free, and with the empty folders that a start makes.
+        for start in [false, true] {
+            let d = folder();
+            if start {
+                for f in FOLDERS {
+                    std::fs::create_dir_all(d.path().join(f).join(ZELDA).join("inner")).unwrap();
+                }
+            }
+            restore(d.path(), &known(), &store, 6_000);
+            assert!(of(d.path()) == whole, "started {start}");
+        }
+        for name in ["saves/{}/theirs.txt", "states/{}/Zelda.pstate.auto.z.kept", "states/{}/Zelda.pstate.auto.z.held", "states/{}/.pui-zelda.new", "states/{}/.pui-empty/rest", "saves/{}/PSP/x"] {
+            let d = folder();
+            let name = name.replace("{}", ZELDA);
+            write(d.path(), &name, b"the phone's", 100);
+            let before = of(d.path());
+            let report = restore(d.path(), &known(), &store, 6_000);
+            assert!(of(d.path()) == before, "{name}: {report:?}");
+            assert!(!d.path().join("copy-restore.part").exists());
+            // Straight to the last step: no look before it has kept this phone's files from sight.
+            let dir = dir_of(&store, ZELDA);
+            let manifest: CopyManifest = serde_json::from_str(&store.manifest(&dir, MANIFEST).unwrap().unwrap()).unwrap();
+            assert!(bring_back(d.path(), &store, &dir, ZELDA, &manifest).is_err(), "{name}");
+            assert!(of(d.path()) == before, "{name}");
+        }
+        let d = folder();
+        let _playing = try_lock_game(d.path(), ZELDA).unwrap().unwrap();
+        restore(d.path(), &known(), &store, 6_000);
+        assert!(of(d.path()).is_empty(), "a game that runs gets no files");
+    }
+
+    /// The mark is only true for the file beside it, and private files say nothing to anybody else: no copy has them.
+    #[test]
+    fn private_names_never_leave() {
+        let phone = played();
+        for name in ["Zelda.pstate.auto.z.held", ".pui-0123456789abcdef-1.new", ".pui-empty/notes.txt", ".pui-empty/a/b.srm"] {
+            write(phone.path(), &format!("states/{ZELDA}/{name}"), b"private", 100);
+        }
+        let shared = folder();
+        let store = Dir::new(shared.path());
+        copy_games(phone.path(), &known(), None, &store, 5_000);
+        let all = inventory(&store.root).unwrap();
+        assert!(all.iter().any(|e| e.path.to_string_lossy().contains("Zelda.pstate.auto.z")));
+        for e in all {
+            let path = e.path.to_string_lossy().into_owned();
+            assert!(!path.contains(".held") && !path.contains(".pui-"), "it left the device: {path}");
+        }
+    }
+
+
+    /// A copy of an older version has a game's private files and the mark in it. They were only true beside the files of that
+    /// time: the saves come back without them.
+    #[test]
+    fn private_files_of_an_older_copy_stay_in_it() {
+        let phone = played();
+        let folder = folder();
+        let store = Dir::new(folder.path());
+        assert!(copy_games(phone.path(), &known(), None, &store, 10_000).trouble.is_none());
+        let dir = dir_of(&store, ZELDA);
+        let private = ["states/Zelda.pstate.auto.z.held".to_string(), "states/.PUI-empty/a.srm".to_string(), "saves/.pui-0123456789abcdef-1.new".to_string()];
+        for name in [MANIFEST, MANIFEST_NEXT] {
+            let Ok(Some(text)) = store.manifest(&dir, name) else { continue };
+            let mut list: CopyManifest = serde_json::from_str(&text).unwrap();
+            for rel in &private {
+                let from = phone.path().join("private");
+                std::fs::write(&from, b"private").unwrap();
+                store.put(&dir, rel, &from).unwrap();
+                list.files.insert(rel.clone(), FileInfo { size: 7, sha: sha256(&from).unwrap(), ..list.files.values().next().unwrap().clone() });
+            }
+            store.put_manifest(&dir, name, &serde_json::to_string(&list).unwrap()).unwrap();
+        }
+        let fresh = tempfile::tempdir().unwrap();
+        let report = restore(fresh.path(), &known(), &store, 11_000);
+        assert_eq!((report.restored_games, report.failed, report.unreadable), (2, 0, 0), "{report:?}");
+        // Every file there is: the list of a game's own files leaves them out by itself.
+        let there = crate::moments::tests::locks::all(&[&fresh.path().join("saves"), &fresh.path().join("states")]);
+        let names: Vec<_> = there.iter().map(|f| f.0.strip_prefix(fresh.path()).unwrap()).collect();
+        assert!(names.len() == 5 && !names.iter().any(|n| crate::moments::outside::is_private(n)), "{names:?}");
     }
 }

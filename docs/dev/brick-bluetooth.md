@@ -27,9 +27,9 @@ Android’s internal player holds the reminder until a button or touch; `android
 ### Identity-bound Linux controller layouts
 
 The [input corpus](../../tests/fixtures/input/README.md) records real device identities, capability bitmaps and axis ranges.
-`cargo test --profile gate --lib input_corpus_tests` runs every public descriptor through the production decoder,
+`cargo test --profile gate --test button_layout input_corpus_tests::` runs every public descriptor through the production decoder,
 controller merging, game input, both menu-role layouts and shortcuts. The full gate additionally runs
-`--features brick --lib input_corpus_tests`, including the built-in Brick whose USB ID collides with Xbox 360.
+`--features brick --test button_layout input_corpus_tests::`, including the built-in Brick whose USB ID collides with Xbox 360.
 Never replace captured data with a generic controller descriptor or weaken expected roles to fit a new decoder.
 The Brick F-key snapshot and corpus fixtures supply their verified plain-Brick identity explicitly through
 `Decoder::with_caps_profile`; the host has no stock MainUI. Live readers keep `with_caps` and its firmware-identity check.

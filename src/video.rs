@@ -56,6 +56,13 @@ pub fn turn_pixels<T: Copy>(w: u32, h: u32, px: &[T], turns: u32) -> (u32, u32, 
 }
 
 
+/// `picture_fx::film_lines` for a picture at `r` on a `view_w`×`view_h` screen: only what the screen shows of it counts, and for one
+/// `turned` by a quarter its height lies across the screen.
+pub fn film_lines(r: Rect, (view_w, view_h): (u32, u32), turned: bool) -> u32 {
+    let seen = |at: u32, size: u32, view: u32| at.saturating_add(size).min(view).saturating_sub(at);
+    crate::picture_fx::film_lines(if turned { seen(r.x, r.w, view_w) } else { seen(r.y, r.h, view_h) })
+}
+
 pub use crate::video_basics::{dest_rect, Rect, Scaling};
 pub use crate::video_settings::{FrameMode, Orientation, Placing, VideoSettings};
 
@@ -161,6 +168,8 @@ pub struct Renderer {
     squeeze: Option<(f32, f32)>,
     /// Soft look / Night Light RGB multiplier (`[1.0; 3]` neutral) applied directly inside the picture, bezel, and ambient shaders.
     tint: [f32; 3],
+    /// How many lines the scanline effects draw (`set_lines`); None: the console's (`picture_fx::crt_lines`).
+    lines: Option<u32>,
     /// Reusable scratch buffer for `0RGB1555 -> RGB565` conversion (zero per-frame heap allocation).
     scratch_1555: Vec<u8>,
     /// Per-context framebuffer invalidator (`glInvalidateFramebuffer` / `glDiscardFramebufferEXT`).
@@ -277,6 +286,7 @@ impl Renderer {
             timer: None,
             squeeze: None,
             tint: [1.0; 3],
+            lines: None,
             scratch_1555: Vec::new(),
             invalidator,
         })
@@ -325,8 +335,7 @@ impl Renderer {
     }
 
     /// Compiles the variant `settings` will draw with, if it isn't yet, so the first picture doesn't wait for the driver (the Brick's
-    /// `brick_picture`). A variant the driver rejects is remembered as such, as `draw` does.
-    #[cfg(feature = "brick")]
+    /// `brick_picture`, a film's window). A variant the driver rejects is remembered as such, as `draw` does.
     pub fn warm(&mut self, settings: &VideoSettings) {
         let lcd = settings.lcd_colours(self.bezel.system());
         self.programs.warm(&self.gl, (settings.sharpness, settings.effect, lcd));
@@ -670,6 +679,17 @@ impl Renderer {
         self.ambient.set_tint(tint);
     }
 
+    /// How many lines the scanline effects draw from now on, whatever the picture's own rows are: for films (`film_lines`). None, as it
+    /// starts: the console's lines.
+    pub fn set_lines(&mut self, lines: Option<u32>) {
+        self.lines = lines;
+    }
+
+    /// The lines for the picture as `draw` places it on this screen, when it is a film; None before the first picture.
+    pub fn film_lines(&self, view_w: u32, view_h: u32, aspect: f32, settings: &VideoSettings) -> Option<u32> {
+        self.placement(view_w, view_h, aspect, settings).map(|(r, turned)| film_lines(r, (view_w, view_h), turned))
+    }
+
     /// Clears the viewport to black and draws the last uploaded frame. `aspect` is the core's
     /// display aspect ratio (0: the frame's own).
     pub fn draw(&mut self, view_w: u32, view_h: u32, aspect: f32, settings: &VideoSettings) {
@@ -769,7 +789,10 @@ impl Renderer {
         let (vw, vh) = (view_w as f32, view_h as f32);
         let ndc = |px: u32, total: f32| px as f32 / total * 2.0 - 1.0;
         let upscaled_3d = self.tex_size.2 == FORMAT_HW;
-        let lines = crate::picture_fx::crt_lines(fh, upscaled_3d, crate::picture_fx::native_lines(self.bezel.system()));
+        let lines = match self.lines {
+            Some(lines) => lines.max(1) as f32,
+            None => crate::picture_fx::crt_lines(fh, upscaled_3d, crate::picture_fx::native_lines(self.bezel.system())),
+        };
         let pt = crate::picture_fx::pt_profile(self.bezel.system());
         let pass = Pass { rect: [ndc(r.x, vw), -ndc(r.y + r.h, vh), ndc(r.x + r.w, vw), -ndc(r.y, vh)], src: (fw as f32, fh as f32), scale: (sx, sy), turns, bgr: self.swizzle == 1, lines, pt, pt_strength: settings.pt_strength, tint: self.tint };
         if let Some(d) = self.direct_hw {
@@ -1525,5 +1548,71 @@ mod tests {
         assert_eq!(flipped, vec![255, 0, 0, 255, 255, 255, 255, 255, 0, 0, 255, 255, 0, 255, 0, 255]);
         let upright = rgba_to_upright_xrgb(rgba, 2, 2, false);
         assert_eq!(upright, vec![0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn a_films_lines_count_only_the_rows_the_screen_shows() {
+        let on = (1024, 768);
+        assert_eq!(film_lines(R(0, 184, 1024, 400), on, false), 200);
+        assert_eq!(film_lines(R(0, 0, 1024, 768), on, false), 240, "never more than a TV");
+        assert_eq!(film_lines(R(0, 568, 1024, 400), on, false), 100, "half of it is below the screen");
+        assert_eq!(film_lines(R(362, 0, 300, 768), on, true), 150, "turned, its height lies across the screen");
+        assert_eq!(film_lines(R(0, 0, 0, 0), on, false), 1);
+    }
+
+    /// What the phosphor look draws on a 1024x768 screen, in its middle column (three wide, one of each mask colour).
+    #[test]
+    fn a_wide_film_gets_200_lines_on_400_rows_and_a_games_picture_stays_as_it_was() {
+        let (gl, _headless) = match crate::headless_gl::context() {
+            Ok(both) => both,
+            Err(e) if std::env::var_os("POCKET_REQUIRE_GL").is_some() => panic!("no headless GLES 3: {e}"),
+            Err(e) => {
+                eprintln!("SKIPPED: no headless GLES 3 context ({e}); POCKET_REQUIRE_GL=1 requires it");
+                return;
+            }
+        };
+        const W: u32 = 1024;
+        const H: u32 = 768;
+        let mut r = Renderer::new(gl).unwrap();
+        let grey = |w: u32, h: u32| crate::libretro::Frame { width: w, height: h, pitch: w as usize * 4, format: crate::libretro::PIXEL_XRGB8888, data: vec![0x80; (w * h * 4) as usize] };
+        let mut settings = VideoSettings::default();
+        for (k, v) in [("scaling", "aspect"), ("sharpness", "crisp"), ("effect", "phosphor"), ("frame", "none")] {
+            assert!(settings.set(k, v), "{k}={v}");
+        }
+        // The picture's rows, and how many dark ones follow a brighter one.
+        let lines = |shot: &[u8]| {
+            let light = |y: u32| (510..513).map(|x| i32::from(shot[((y * W + x) * 4 + 1) as usize])).sum::<i32>();
+            let picture: Vec<i32> = (0..H).map(light).filter(|l| *l > 0).collect();
+            let steps = picture.windows(2).map(|w| w[1] - w[0]).filter(|step| step.abs() > 24);
+            let gaps = steps.scan(0, |last, step| Some(std::mem::replace(last, step) >= 0 && step < 0)).filter(|falls| *falls).count();
+            (picture.len(), gaps)
+        };
+
+        r.set_frame_source("", &[]);
+        r.upload(&grey(1920, 750));
+        let of_the_film = r.film_lines(W, H, 2.56, &settings);
+        assert_eq!(of_the_film, Some(200));
+        let without = r.render_offscreen(W, H, 2.56, &settings);
+        assert_eq!(lines(&without), (400, 0), "750 lines are too fine for 400 rows");
+        r.set_lines(of_the_film);
+        let film = r.render_offscreen(W, H, 2.56, &settings);
+        assert_eq!(lines(&film), (400, 200));
+
+        // Held upright, the film is 300 wide and 768 high on the screen's own axes, turned by the player or by itself.
+        let mut upright = settings.clone();
+        assert!(upright.set("orientation", "left"));
+        assert_eq!(r.film_lines(W, H, 2.56, &upright), Some(150));
+        r.set_rotation(1);
+        assert_eq!(r.film_lines(W, H, 1.0 / 2.56, &settings), Some(150));
+        r.set_rotation(0);
+        r.set_lines(None);
+
+        // A game after the film: the console's own lines, exactly as from a renderer that never drew one.
+        r.set_frame_source("snes", &[]);
+        r.upload(&grey(256, 224));
+        let game = r.render_offscreen(W, H, 4.0 / 3.0, &settings);
+        assert_eq!(lines(&game).1, 224);
+        r.set_lines(Some(224));
+        assert!(r.render_offscreen(W, H, 4.0 / 3.0, &settings) == game, "its rows are its lines");
     }
 }

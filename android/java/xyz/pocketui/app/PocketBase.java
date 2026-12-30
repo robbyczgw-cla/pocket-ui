@@ -42,8 +42,6 @@ abstract class PocketBase extends NativeActivity {
     private final BackDedupe backDedupe = new BackDedupe();
     private volatile boolean audioFocus;
     private android.media.AudioFocusRequest focusRequest;
-    private volatile String launchStatus = "";
-    private final java.util.concurrent.atomic.AtomicBoolean launching = new java.util.concurrent.atomic.AtomicBoolean();
 
     protected abstract boolean nativeBack();
     protected abstract void nativeConfigurationChanged();
@@ -284,6 +282,18 @@ abstract class PocketBase extends NativeActivity {
         return roots;
     }
     public String selectedRoots() { return roots().toString(); }
+    private static List<String> strings(JSONArray of) {
+        List<String> all = new ArrayList<>();
+        for (int i = 0; i < of.length(); i++) all.add(of.optString(i));
+        return all;
+    }
+    /** The games' folders, for the media folders' rights ({@link MediaFiles#giveBack}). */
+    protected final List<String> gameFolders() { return strings(roots()); }
+    private MediaFiles mediaFiles;
+    protected final synchronized MediaFiles mediaFiles() {
+        if (mediaFiles == null) mediaFiles = new MediaFiles(this);
+        return mediaFiles;
+    }
     public String deviceControls() {
         String controls = "touch";
         for (int id : InputDevice.getDeviceIds()) {
@@ -354,22 +364,36 @@ abstract class PocketBase extends NativeActivity {
     /** The folder picker, opened at `at` (a games folder the first start found, src/android_first_start.rs; "" Android's
      *  own start): "Use this folder" takes it. */
     public String chooseFolderAt(String at) {
+        folderTrouble = "";
         runOnUiThread(() -> {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
             // Write as well: the saves' copies go into a folder of their own in this one (src/save_copy.rs). Reading is what matters most.
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
             if (at != null && !at.isEmpty()) intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.parse(at));
-            // Android TV and some boxes have no folder picker: the view stays as it is instead of the app closing.
+            // Android TV and some boxes have no folder picker: the view stays as it is instead of the app closing, and says so.
             try { startActivityForResult(intent, PICK_TREE); }
-            catch (android.content.ActivityNotFoundException e) { android.util.Log.w(TAG, "folder picker: Android has none", e); }
+            catch (android.content.ActivityNotFoundException | SecurityException e) {
+                folderTrouble = "no-picker";
+                android.util.Log.w(TAG, "folder picker: Android has none", e);
+            }
         });
         return "";
     }
+    private volatile String folderTrouble = "", listingTrouble = "";
+    /** Why the folder picker gave the view no folder, once: "no-picker", "cancelled" or "refused" (Android gave no lasting
+     *  access). "" when nothing went wrong. The view has the sentences (src/app_android_files.rs). */
+    public synchronized String folderTrouble() { String word = folderTrouble; folderTrouble = ""; return word; }
+    /** Why the last `scanLibrary` failed, where the view can say more than that: "big" (more than MAX_ENTRIES), else "". */
+    public String listingTrouble() { return listingTrouble; }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == UpdateInstaller.ALLOW_INSTALL) { UpdateInstaller.get(this).permissionResult(this); return; }
         if (request == SAVES_OUT || request == SAVES_IN) { savesPicked(request, result, data); return; }
-        if (request != PICK_TREE || result != RESULT_OK || data == null || data.getData() == null) return;
+        if (request != PICK_TREE) return;
+        if (result != RESULT_OK || data == null || data.getData() == null) {
+            folderTrouble = result == RESULT_OK ? "refused" : "cancelled";
+            return;
+        }
         Uri tree = data.getData();
         try {
             int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
@@ -385,13 +409,11 @@ abstract class PocketBase extends NativeActivity {
                     .putInt("revision", folderPrefs().getInt("revision", 0) + 1).commit())
                 throw new IOException("Could not save the folder selection");
             android.util.Log.i(TAG, "persisted tree=" + tree);
-        } catch (Exception e) { error("Folder unavailable", e); }
+        } catch (Exception e) { folderTrouble = "refused"; error("Folder unavailable", e); }
     }
     // Settings → Saves. What goes into the zip and where its files land is Rust's plan (src/save_transfer.rs).
-    private final java.util.concurrent.atomic.AtomicReference<String> savesStatus = new java.util.concurrent.atomic.AtomicReference<>("");
-    private final java.util.concurrent.atomic.AtomicInteger savesTurn = new java.util.concurrent.atomic.AtomicInteger();
+    private final SavesTransfer saves = new SavesTransfer();
     private volatile String savesPlan = "";
-    private volatile Uri savesBackup;
     /** Settings → Report a problem (`ReportSupport`): the device, the app's log, and the two ways out of the app. */
     public String deviceReport() { return ReportSupport.device(this); }
     public String recentLog() { return ReportSupport.log(this); }
@@ -399,50 +421,38 @@ abstract class PocketBase extends NativeActivity {
     public String copyReport(String text, String title) { return ReportSupport.copy(this, text); }
     public String localDay() { return Long.toString(java.time.LocalDate.now().toEpochDay()); }
     /** What the export or import on its way has come to; said once. Empty while it is still going. */
-    public String savesStatus() { return savesStatus.getAndSet(""); }
-    public String savesCancel() { savesTurn.incrementAndGet(); savesBackup = null; savesStatus.set(""); return ""; }
+    public String savesStatus() { return saves.takeStatus(); }
+    /** Also when an import has ended: from here on the picked file is not needed any more. */
+    public String savesCancel() { saves.cancel(); return ""; }
     public String exportSaves(String plan, String name) {
-        savesPlan = plan; savesStatus.set("");
+        savesPlan = plan; saves.say("");
         runOnUiThread(() -> {
             Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip").putExtra(Intent.EXTRA_TITLE, name);
             try { startActivityForResult(intent, SAVES_OUT); }
-            catch (android.content.ActivityNotFoundException e) { android.util.Log.w(TAG, "No file picker", e); savesStatus.set("export-failed"); }
+            catch (android.content.ActivityNotFoundException e) { android.util.Log.w(TAG, "No file picker", e); saves.say("export-failed"); }
         });
         return "";
     }
     public String importSaves() {
-        savesBackup = null; savesStatus.set("");
+        saves.pick();
         runOnUiThread(() -> {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                 .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/zip", "application/x-zip-compressed", "application/octet-stream"});
             try { startActivityForResult(intent, SAVES_IN); }
-            catch (android.content.ActivityNotFoundException e) { android.util.Log.w(TAG, "No file picker", e); savesStatus.set("import-failed"); }
+            catch (android.content.ActivityNotFoundException e) { android.util.Log.w(TAG, "No file picker", e); saves.say("import-failed"); }
         });
         return "";
     }
     private void savesPicked(int request, int result, Intent data) {
-        if (result != RESULT_OK || data == null || data.getData() == null) { savesStatus.set("cancelled"); return; }
+        if (result != RESULT_OK || data == null || data.getData() == null) { saves.say("cancelled"); return; }
         Uri uri = data.getData();
-        int turn = savesTurn.incrementAndGet();
-        if (request == SAVES_OUT) {
-            String plan = savesPlan;
-            new Thread(() -> savesDone(turn, SaveBackup.write(getContentResolver(), uri, plan, () -> savesTurn.get() != turn)), "saves-export").start();
-        } else {
-            savesBackup = uri;
-            new Thread(() -> savesDone(turn, SaveBackup.list(getContentResolver(), uri)), "saves-list").start();
-        }
+        if (request == SAVES_OUT) new Thread(saves.write(getContentResolver(), uri, savesPlan), "saves-export").start();
+        else new Thread(saves.list(getContentResolver(), uri), "saves-list").start();
     }
-    /** After the page's answer: unpack what the plan takes. The picked file's grant lasts while this Activity lives. */
+    /** After the page's answer: unpack what the plan takes. Asked again, the same picked file is unpacked again. */
     public String importApply(String plan) {
-        Uri uri = savesBackup;
-        if (uri == null) { savesStatus.set("import-failed"); return ""; }
-        int turn = savesTurn.incrementAndGet();
-        new Thread(() -> { String outcome = SaveBackup.apply(getContentResolver(), uri, getFilesDir(), plan, () -> savesTurn.get() != turn); savesBackup = null; savesDone(turn, outcome); }, "saves-import").start();
+        new Thread(saves.unpack(getContentResolver(), getFilesDir(), plan), "saves-import").start();
         return "";
-    }
-    private void savesDone(int turn, String outcome) {
-        android.util.Log.i(TAG, "saves: " + outcome.split("\n", 2)[0]);
-        if (savesTurn.get() == turn) savesStatus.set(outcome);
     }
     // Copies of the saves in the chosen folder (src/save_copy.rs decides, SaveCopy.java moves the bytes). Worker threads only.
     private final Map<String, SaveCopy> copyStores = new HashMap<>();
@@ -475,11 +485,8 @@ abstract class PocketBase extends NativeActivity {
         try { limit = Long.parseLong(maxBytes); } catch (NumberFormatException e) { limit = 64L << 20; }
         return new SaveCopy(getContentResolver(), root).readPickedSave(rel, local, limit);
     }
-    /** Android's own dialogs for errors; the handheld view says them in its own pages instead (`takeLaunchError`). */
+    /** Android's own dialogs for errors; the handheld view says them in its own pages instead (`launchOutcome`). */
     protected boolean dialogs() { return true; }
-    /** Why the last start in the background failed (`launchInternal`, `launchGame`), once; "" for none. */
-    private volatile String launchErrorText = "";
-    public String takeLaunchError() { String why = launchErrorText; launchErrorText = ""; return why; }
     private void error(String title, Exception e) {
         android.util.Log.e(TAG, title, e);
         if (!dialogs()) return;
@@ -601,7 +608,8 @@ abstract class PocketBase extends NativeActivity {
     public String forgetFolder(String root) throws Exception {
         JSONArray roots = roots(), left = new JSONArray();
         for (int i = 0; i < roots.length(); i++) if (!root.equals(roots.getString(i))) left.put(roots.getString(i));
-        try { getContentResolver().releasePersistableUriPermission(Uri.parse(root), Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); } catch (SecurityException | IllegalArgumentException e) { android.util.Log.i(TAG, "No grant left to release"); }
+        // The same folder may hold the films or the music: then it can still be read.
+        mediaFiles().release(root, strings(left));
         String tree = left.length() == 0 ? "" : left.getString(left.length() - 1);
         folderPrefs().edit().putString("trees", left.toString()).putString("tree", tree).putInt("revision", folderPrefs().getInt("revision", 0) + 1).commit();
         return "";
@@ -620,8 +628,11 @@ abstract class PocketBase extends NativeActivity {
         try { return java.nio.charset.StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString(); }
         catch (java.nio.charset.CharacterCodingException e) { return new String(bytes, java.nio.charset.StandardCharsets.ISO_8859_1); }
     }
+    /** Files and folders a listing takes; a provider answers a few thousand a second. */
+    static final int MAX_ENTRIES = 50_000;
     /** Called on a Rust worker with the captured tree, never traverses providers on the UI thread. */
     public String scanLibrary(String selected) throws Exception {
+        listingTrouble = "";
         JSONArray files = new JSONArray();
         if (selected.isEmpty()) return files.toString();
         Uri tree = Uri.parse(selected);
@@ -641,7 +652,10 @@ abstract class PocketBase extends NativeActivity {
             try (Cursor cursor = getContentResolver().query(children, projection, null, null, null)) {
                 if (cursor == null) throw new IOException("Provider did not return the folder");
                 while (cursor.moveToNext()) {
-                    if (++seen > 50000) throw new LibraryTooBig("Library exceeds 50,000 entries; choose a smaller folder");
+                    if (++seen > MAX_ENTRIES) {
+                        listingTrouble = "big";
+                        throw new LibraryTooBig("Library exceeds 50,000 entries; choose a smaller folder");
+                    }
                     String id = cursor.getString(0), name = cursor.getString(1), mime = cursor.getString(2);
                     if (name == null || name.equals(".") || name.equals("..") || name.contains("/") || name.contains("\\")) continue;
                     String relative = folder[1] + name;
@@ -809,44 +823,132 @@ abstract class PocketBase extends NativeActivity {
         return "OK";
     }
     /** A game's Activity (our player or another app), when the start's scene lets it. The handheld view first hands its
-     *  second display over (`SecondDisplay.handOff`). */
-    protected void startGame(Intent intent){startActivity(intent);}
-    /** The launcher's start animation (`insert.rs`): the game is made ready at once and comes when the animation lets it. */
-    private final Object handOver=new Object();
-    private boolean holding;
-    private Runnable heldStart;
-    /** Which start is on its way: `cancelLaunch` moves on, and a worker of an earlier turn stops, starts nothing and says nothing. */
-    private int launchTurn;
-    private volatile boolean launchFailed;
-    private boolean launchCurrent(int turn){synchronized(handOver){return turn==launchTurn;}}
-    public String holdLaunch(){
-        synchronized(handOver){holding=true;heldStart=null;launchFailed=false;}
+     *  second display over (`SecondDisplay.handOff`) and says which way the start `attempt` went. */
+    protected void startGame(long attempt,Intent intent){startActivity(intent);}
+    /**
+     * The start of a game under way, by the number the native loop gave it before it asked (`launch_attempt.rs`; the
+     * numbers only go up). One start at a time: every answer names its start, and one about an earlier start changes
+     * nothing. A start ends once, handed to Android, failed (with its reason) or cancelled, and `outcome` says which until
+     * the next start. Its lock is held for these fields only, never over a file, a provider or Android: the native loop takes
+     * it while Android's UI thread waits for the view to go behind. No Android types (scripts/android/test/LaunchAttemptsTest.java).
+     */
+    static final class LaunchAttempts {
+        private enum Phase { NONE, PREPARING, HANDING, HANDED, FAILED, CANCELLED }
+        private long attempt;
+        private Phase phase=Phase.NONE;
+        private String why="";
+        private boolean holding;
+        private Runnable held;
+        private void turnTo(long next){attempt=next;phase=Phase.NONE;why="";holding=false;held=null;}
+        /** The start's scene plays: what is ready waits for `release`. False: a start is being handed to Android, or a later one is here. */
+        synchronized boolean hold(long next){
+            if(next<=attempt||phase==Phase.HANDING)return false;
+            turnTo(next);holding=true;return true;
+        }
+        /** The start `next` is on its way. An earlier one still being made ready gives way to it. False as for `hold`. */
+        synchronized boolean begin(long next){
+            if(next!=attempt||phase!=Phase.NONE){
+                if(next<=attempt||phase==Phase.HANDING)return false;
+                turnTo(next);
+            }
+            phase=Phase.PREPARING;return true;
+        }
+        /** Still wanted and not handed over yet: whoever makes `of` ready goes on only then. */
+        synchronized boolean waiting(long of){return of==attempt&&phase==Phase.PREPARING;}
+        /** A start is held or being made ready. */
+        synchronized boolean underway(){return holding||phase==Phase.PREPARING||phase==Phase.HANDING;}
+        /** `of` is ready: true when `go` may run now; else the scene's end runs it, or nobody (cancelled). */
+        synchronized boolean ready(long of,Runnable go){
+            if(!waiting(of))return false;
+            if(holding){held=go;return false;}
+            return true;
+        }
+        /** The scene of `of` is over: what waited for it, or null. */
+        synchronized Runnable release(long of){
+            if(of!=attempt)return null;
+            Runnable go=held;holding=false;held=null;return go;
+        }
+        /** Right before `startActivity`, on the UI thread: from here on a cancel comes too late and the result counts.
+         *  `wanted`: the native loop's own word (`nativeLaunchWanted`); it may have closed the start and not reached us. */
+        synchronized boolean claim(long of,java.util.function.BooleanSupplier wanted){
+            if(!waiting(of))return false;
+            if(!wanted.getAsBoolean()){cancel(of);return false;}
+            phase=Phase.HANDING;return true;
+        }
+        synchronized void handed(long of){if(of==attempt&&phase==Phase.HANDING)phase=Phase.HANDED;}
+        /** False: `of` is over already (cancelled, or a later start is here), nobody wants the reason. */
+        synchronized boolean failed(long of,String reason){
+            if(of!=attempt||(phase!=Phase.PREPARING&&phase!=Phase.HANDING))return false;
+            phase=Phase.FAILED;why=reason;holding=false;held=null;return true;
+        }
+        /** "stopped": nothing of `of` comes up any more, also when Java hadn't heard of it yet. Else how far it got. */
+        synchronized String cancel(long of){
+            if(of<attempt)return "stopped";
+            // `of` was refused for the one Android is being given: that one keeps its place.
+            if(of>attempt&&phase==Phase.HANDING)return "stopped";
+            if(of==attempt&&(phase==Phase.HANDING||phase==Phase.HANDED||phase==Phase.FAILED))return outcome(of);
+            turnTo(of);phase=Phase.CANCELLED;return "stopped";
+        }
+        /** "preparing", "handing", "handed", "cancelled", "unknown", or "failed" and the reason from the second line on. */
+        synchronized String outcome(long of){
+            if(of!=attempt||phase==Phase.NONE)return "unknown";
+            if(phase==Phase.FAILED)return "failed\n"+why;
+            return phase.name().toLowerCase(java.util.Locale.ROOT);
+        }
+    }
+    /** Of the process, as the native loop is: it outlives an Activity Android makes anew. */
+    private static final LaunchAttempts LAUNCHES=new LaunchAttempts();
+    private static final String BUSY="Already opening a game";
+    /** The launcher's start animation (`insert.rs`): the game is made ready at once and comes when the animation lets it. "" or why not. */
+    public String holdLaunch(String attempt){
+        if(!LAUNCHES.hold(Long.parseLong(attempt)))return BUSY;
         // The player's process comes up while the animation plays: shorter on black afterwards, and Android shows no splash for a running process.
         try{startService(new Intent(this,PlayerWarm.class));}catch(RuntimeException e){android.util.Log.w(TAG,"player warm-up",e);}
         return "";
     }
-    public String releaseLaunch(){Runnable start;synchronized(handOver){holding=false;start=heldStart;heldStart=null;}if(start!=null)runOnUiThread(start);return "";}
-    /** Left the launcher before the game came, or the shelf came back: nothing comes up later. "true": a start was stopped. */
-    public String cancelLaunch(){synchronized(handOver){launchTurn++;holding=false;heldStart=null;return Boolean.toString(launching.getAndSet(false));}}
-    /** A worker is still making the game ready, or its start hasn't been handed to Android yet. */
-    public String launchOnItsWay(){return Boolean.toString(launching.get());}
+    public String releaseLaunch(String attempt){Runnable go=LAUNCHES.release(Long.parseLong(attempt));if(go!=null)go.run();return "";}
+    /** Left the launcher before the game came, or it wasn't ready in time: nothing comes up later (`LaunchAttempts.cancel`). */
+    public String cancelLaunch(String attempt){return LAUNCHES.cancel(Long.parseLong(attempt));}
+    /** How the start stands (`LaunchAttempts.outcome`). */
+    public String launchOutcome(String attempt){return LAUNCHES.outcome(Long.parseLong(attempt));}
+    /** A start is held by its scene or being made ready. */
+    protected static boolean launchUnderway(){return LAUNCHES.underway();}
     /** Whether this window has the focus now (`app_android::android_app_handed`). */
     public String windowFocused(){return Boolean.toString(hasWindowFocus());}
-    public String launchFailed(){boolean failed=launchFailed;launchFailed=false;return Boolean.toString(failed);}
-    private void whenReleased(int turn,Runnable start){
-        Runnable checked=()->{if(launchCurrent(turn))start.run();else android.util.Log.i(TAG,"launch: cancelled start dropped");};
-        boolean now;synchronized(handOver){if(turn!=launchTurn){android.util.Log.i(TAG,"launch: cancelled start dropped");return;}now=!holding;if(!now)heldStart=checked;}
-        if(now)runOnUiThread(checked);
+    /** The native loop still wants the start `attempt` (`launch_attempt.rs`, `Attempts::wanted`); `taking`: Android is given it
+     *  now, a yes means its result counts and comes with `nativeLaunchTaken`. Never waits. */
+    protected abstract boolean nativeLaunchWanted(long attempt,boolean taking);
+    protected abstract void nativeLaunchTaken(long attempt,boolean handed,String why);
+    /** Still being made ready, here and for the native loop: a start it closed is over also when its cancel didn't get here. */
+    private boolean launchCurrent(long attempt){
+        if(!LAUNCHES.waiting(attempt))return false;
+        if(nativeLaunchWanted(attempt,false))return true;
+        LAUNCHES.cancel(attempt); // Nothing to a start Android was given meanwhile.
+        return false;
     }
-    /** The start of `turn` ended without a game: why (and the failure) are there before "on its way" ends, so whoever watches
-     *  `launchOnItsWay` then reads `launchFailed`/`takeLaunchError` and never misses it. */
-    private void launchError(int turn,String title,Exception e){
-        synchronized(handOver){
-            if(turn!=launchTurn){android.util.Log.i(TAG,"launch: cancelled start ended: "+e);return;}
-            launchErrorText=String.valueOf(e.getMessage());launchFailed=true;
-            holding=false;heldStart=null;launching.set(false);
+    private static void whenReleased(long attempt,Runnable go){if(LAUNCHES.ready(attempt,go))go.run();}
+    /** One step of a start that may take its time (Android's package list, a slow card), off the UI thread and off the native
+     *  loop. What it throws ends the start with that reason. */
+    private interface Step{void run() throws Exception;}
+    private void launchStep(String name,long attempt,Step step){
+        new Thread(()->{try{if(launchCurrent(attempt))step.run();}catch(Exception e){launchError(attempt,"Emulator couldn't start",e);}},name).start();
+    }
+    /** The UI thread's part of a start: the look whether it is still wanted, and Android. True: Android has it. `word`: the
+     *  reason when Android refuses, null for Android's own. */
+    private boolean handOver(long attempt,Intent intent,String word){
+        if(!LAUNCHES.claim(attempt,()->nativeLaunchWanted(attempt,true))){android.util.Log.i(TAG,"launch: cancelled start dropped");return false;}
+        try{startGame(attempt,intent);LAUNCHES.handed(attempt);nativeLaunchTaken(attempt,true,"");return true;}
+        catch(RuntimeException e){
+            String why=word==null?"Game couldn't start: "+(e.getMessage()==null?e.toString():e.getMessage()):word;
+            launchError(attempt,"Game couldn't start",new IOException(why,e));
+            nativeLaunchTaken(attempt,false,why);
+            return false;
         }
-        error(title,e);
+    }
+    /** The start `attempt` ended without a game, and why. */
+    private void launchError(long attempt,String title,Exception e){
+        if(LAUNCHES.failed(attempt,e.getMessage()==null?e.toString():e.getMessage()))error(title,e);
+        else android.util.Log.i(TAG,"launch: cancelled start ended: "+e);
     }
     /** Settings → View from before 0.9.x: the app has one view now (HandheldActivity, this one). The choice is kept as
      *  handheld and nothing opens; "Unknown view" for anything else. */
@@ -885,7 +987,7 @@ abstract class PocketBase extends NativeActivity {
     }
     /** The handheld view's start (android/handheld): a game by its real path (the view has All files access), in our own
      *  player, without a copy; it comes when the start's scene lets it (`holdLaunch`/`releaseLaunch`). "" or why not. */
-    public String launchPath(String path,String core,String key,String title,String system,String settings,String bios){
+    public String launchPath(String attempt,String path,String core,String key,String title,String system,String settings,String bios){
         if(!core.matches("[a-z][a-z0-9_]{0,39}")||corePath(core).isEmpty())return "System not downloaded: "+core;
         if(!key.matches("[a-f0-9]{16}"))return "Invalid game identity";
         if(!new File(path).canRead())return "Can't read "+path;
@@ -899,56 +1001,87 @@ abstract class PocketBase extends NativeActivity {
             return inLanguage(settings,"Famicom Disk System needs a BIOS. Put disksys.rom in ROMs/bios.","Famicom Disk System braucht ein BIOS. Lege disksys.rom in ROMs/bios.","Famicom Disk System necesita una BIOS. Añade disksys.rom a ROMs/bios.","O Famicom Disk System precisa de uma BIOS. Coloque disksys.rom em ROMs/bios.","Famicom Disk System a besoin d'un BIOS. Mets disksys.rom dans ROMs/bios.","Famicom Disk System richiede un BIOS. Metti disksys.rom in ROMs/bios.");
         if(system.equals("segacd")&&!BiosFiles.hasSegaCd(new File(getFilesDir(),"bios")))
             return inLanguage(settings,"Sega CD needs a BIOS. Put bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin in ROMs/bios.","Sega CD braucht ein BIOS. Lege bios_CD_U.bin, bios_CD_E.bin oder bios_CD_J.bin in ROMs/bios.","Sega CD necesita una BIOS. Añade bios_CD_U.bin, bios_CD_E.bin o bios_CD_J.bin a ROMs/bios.","O Sega CD precisa de uma BIOS. Coloque bios_CD_U.bin, bios_CD_E.bin ou bios_CD_J.bin em ROMs/bios.","Sega CD a besoin d'un BIOS. Mets bios_CD_U.bin, bios_CD_E.bin ou bios_CD_J.bin dans ROMs/bios.","Sega CD richiede un BIOS. Metti bios_CD_U.bin, bios_CD_E.bin o bios_CD_J.bin in ROMs/bios.");
-        final int turn;
-        synchronized(handOver){if(!launching.compareAndSet(false,true))return "Already opening a game";turn=launchTurn;}
+        final long id=Long.parseLong(attempt);
+        if(!LAUNCHES.begin(id))return BUSY;
         Intent player=new Intent(this,PlayerActivity.class).putExtra("core",corePath(core)).putExtra("rom",path).putExtra("system",system).putExtra("key",key).putExtra("title",title).putExtra("settings",settings).addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
         if(ownsBrightness()&&storedBrightness()>=0)player.putExtra("brightness",storedBrightness()); // the level chosen on the shelf holds in the game
-        whenReleased(turn,()->{try{startGame(player);}catch(RuntimeException e){launchError(turn,"Game couldn't start",e);}finally{launching.set(false);}});
+        whenReleased(id,()->runOnUiThread(()->handOver(id,player,null)));
         return "";
     }
     /** The handheld view's start in another emulator app (`EmulatorIntents.createForPath`): the game by its real path, when the
-     *  start's scene lets it (`holdLaunch`/`releaseLaunch`). "" or why not. */
-    public String launchApp(String path,String pkg,String profile){
-        java.io.File file=new java.io.File(path);
-        if(!file.canRead())return "Can't read "+path;
-        final Intent intent;
-        try{intent=EmulatorIntents.createForPath(this,file,profile,pkg);}catch(Exception e){return String.valueOf(e.getMessage());}
-        // The game still running there (after "Back to the shelf") comes to the front instead of a new start over it (RunningGame).
-        final String app=intent.getComponent()==null?"":intent.getComponent().getPackageName(),path0=file.getAbsolutePath();
-        final File last=new File(getFilesDir(),"last-app-game-"+app); // per app: a game in another app between them keeps it
-        final String boot=Integer.toString(android.provider.Settings.Global.getInt(getContentResolver(),android.provider.Settings.Global.BOOT_COUNT,-1));
-        final String before=readSmall(last),game=RunningGame.after(before,app,path0,boot);
-        intent.setFlags(RunningGame.flags(intent.getFlags(),before,app,path0,boot));
-        final int turn;
-        synchronized(handOver){if(!launching.compareAndSet(false,true))return "Already opening a game";turn=launchTurn;launchFailed=false;}
-        // The playing note (with a new launch id) before the start: a pause-menu press for the game before is stale from here on.
-        // Not started here is said on the shelf (`appStartFailed`), never only in the log.
-        whenReleased(turn,()->{try{if(EmulatorIntents.isRetroArch(app)&&!EmulatorIntents.readsSharedFiles(this,app)){android.util.Log.w(TAG,"launchApp: "+app+" can't read files by path");appStartFailed("files");return;}String noPath=EmulatorIntents.pathAppWouldGetUri(this,app,file);if(noPath!=null){android.util.Log.w(TAG,"launchApp: "+app+" can't read files by path ("+noPath+")");appStartFailed(noPath);return;}if(!Extras.gameStarted(this,intent.getComponent()==null?null:intent.getComponent().getPackageName())){android.util.Log.w(TAG,"launchApp: storage refused the launch note, not started");appStartFailed("storage");return;}startGame(intent);writeSmall(last,game);}catch(Exception e){Extras.gameEnded(this);android.util.Log.w(TAG,"launchApp: "+e);appStartFailed("open");}finally{launching.set(false);}});
+     *  start's scene lets it (`holdLaunch`/`releaseLaunch`). "" once it is on its way; how it ends is `launchOutcome`'s, a
+     *  failure as a word or sentence for `android_handheld::app_start_failed`. Nothing here waits: not the native loop
+     *  that asks, and not the UI thread, which only gets the finished start. */
+    public String launchApp(String attempt,String path,String pkg,String profile){
+        final long id=Long.parseLong(attempt);
+        if(!LAUNCHES.begin(id))return BUSY;
+        launchStep("pocket-launch",id,()->{
+            java.io.File file=new java.io.File(path);
+            if(!file.canRead())throw new IOException("Can't read "+path);
+            final Intent intent=EmulatorIntents.createForPath(this,file,profile,pkg);
+            // The game still running there (after "Back to the shelf") comes to the front instead of a new start over it (RunningGame).
+            final String app=intent.getComponent()==null?"":intent.getComponent().getPackageName(),path0=file.getAbsolutePath();
+            final File last=new File(getFilesDir(),"last-app-game-"+app); // per app: a game in another app between them keeps it
+            final String boot=Integer.toString(android.provider.Settings.Global.getInt(getContentResolver(),android.provider.Settings.Global.BOOT_COUNT,-1));
+            final String before=readSmall(last),game=RunningGame.after(before,app,path0,boot);
+            intent.setFlags(RunningGame.flags(intent.getFlags(),before,app,path0,boot));
+            if(EmulatorIntents.isRetroArch(app)&&!EmulatorIntents.readsSharedFiles(this,app))throw new IOException("files");
+            String noPath=EmulatorIntents.pathAppWouldGetUri(this,app,file);
+            if(noPath!=null)throw new IOException(noPath);
+            // The playing note (with a new launch id) after the scene and before the start: a pause-menu press for the game
+            // before is stale from here on. It is synced to the storage, so it has a thread too.
+            whenReleased(id,()->launchStep("pocket-launch-note",id,()->{
+                if(!notePlaying(id,app))throw new IOException("storage");
+                runOnUiThread(()->{
+                    boolean handed=handOver(id,intent,"open");
+                    new Thread(()->{if(handed)writeSmall(last,game);else dropPlaying(id);},"pocket-launch-end").start();
+                });
+            }));
+        });
         return "";
+    }
+    /** The start whose playing note is in force (`Extras.gameStarted`), 0 for none. Its own lock: a write that hangs keeps
+     *  only the next note waiting, and a note written too late never replaces a later start's. */
+    private static final Object PLAYING_NOTE=new Object();
+    private static long playingNote;
+    private boolean notePlaying(long attempt,String app){
+        synchronized(PLAYING_NOTE){
+            if(!launchCurrent(attempt))return true;
+            playingNote=attempt;
+            boolean kept=Extras.gameStarted(this,app.isEmpty()?null:app);
+            if(!kept||!launchCurrent(attempt))dropPlaying(attempt);
+            return kept;
+        }
+    }
+    /** The start `attempt` didn't become a game: its note goes, a later start's stays. */
+    private void dropPlaying(long attempt){
+        synchronized(PLAYING_NOTE){if(playingNote==attempt){playingNote=0;Extras.gameEnded(this);}}
     }
     /** The handheld view's start's scene for an Android game (Ports & apps): held as `holdLaunch`, without our player's
      *  warm-up (no game of ours comes). */
-    public String holdAppLaunch(){synchronized(handOver){holding=true;heldStart=null;launchFailed=false;}return "";}
+    public String holdAppLaunch(String attempt){return LAUNCHES.hold(Long.parseLong(attempt))?"":BUSY;}
     /** The handheld view's start of an Android game (Ports & apps, `android_games`): the app as a home screen starts it
-     *  (`AppDrawer.launch`), when the start's scene lets it (`holdAppLaunch`/`releaseLaunch`). "" or why not at once; Android
-     *  refusing it later is said as `appStartFailed` ("missing": the app went, "open"). */
-    public String launchGameApp(String pkg){
-        final Intent intent=getPackageManager().getLaunchIntentForPackage(pkg);
-        if(intent==null)return "missing";
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-        final int turn;
-        synchronized(handOver){if(!launching.compareAndSet(false,true))return "Already opening a game";turn=launchTurn;launchFailed=false;}
+     *  (`AppDrawer.launch`), when the start's scene lets it (`holdAppLaunch`/`releaseLaunch`). "" once it is on its way; how it
+     *  ends is `launchOutcome`'s ("missing": the app went, "open": Android refused it). */
+    public String launchGameApp(String attempt,String pkg){
+        final long id=Long.parseLong(attempt);
+        if(!LAUNCHES.begin(id))return BUSY;
         // Opened only while this window has the focus: Home pressed after the scene let go would else open the game over
         // the home screen before the handheld view hears of it. Without the focus (the shade pulled down)
         // it waits; Home's cancel (`cancelLaunch`) drops it; after 25 s it gives up (inside the handheld view's 30 s watch).
         final long until=android.os.SystemClock.uptimeMillis()+25000;
-        final android.os.Handler main=new android.os.Handler(android.os.Looper.getMainLooper());
-        whenReleased(turn,new Runnable(){public void run(){
-            if(!launchCurrent(turn))return;
-            if(!hasWindowFocus()&&android.os.SystemClock.uptimeMillis()<until){main.postDelayed(this,100);return;}
-            // The package looked up first: the focus and the turn are checked right before the start.
-            try{if(getPackageManager().getLaunchIntentForPackage(pkg)==null){appStartFailed("missing");return;}if(!launchCurrent(turn))return;if(!hasWindowFocus()){appStartFailed("open");return;}startGame(intent);}catch(Exception e){android.util.Log.w(TAG,"launchGameApp: "+e);appStartFailed("open");}finally{launching.set(false);}
-        }});
+        launchStep("pocket-launch",id,()->{
+            final Intent intent=getPackageManager().getLaunchIntentForPackage(pkg);
+            if(intent==null)throw new IOException("missing");
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            final android.os.Handler main=new android.os.Handler(android.os.Looper.getMainLooper());
+            whenReleased(id,()->main.post(new Runnable(){public void run(){
+                if(!launchCurrent(id))return;
+                if(hasWindowFocus()){handOver(id,intent,"open");return;}
+                if(android.os.SystemClock.uptimeMillis()<until)main.postDelayed(this,100);
+                else launchError(id,"Game couldn't start",new IOException("open"));
+            }}));
+        });
         return "";
     }
     /** A small note file, "" when it is missing or unreadable. */
@@ -959,13 +1092,6 @@ abstract class PocketBase extends NativeActivity {
     private static void writeSmall(File f,String text){
         try(java.io.FileOutputStream out=new java.io.FileOutputStream(f)){out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
         catch(IOException|RuntimeException e){android.util.Log.w(TAG,"launchApp: last game not kept: "+e);}
-    }
-    /** `launchApp`'s start failed after it said "": why, in a word for the handheld view (`android_handheld::app_start_failed`,
-     *  file `app-start-error`), which watches `launchFailed` after the start's scene and ends the start with that sentence. */
-    private void appStartFailed(String why){
-        try(java.io.FileOutputStream out=new java.io.FileOutputStream(new File(getFilesDir(),"app-start-error"))){out.write(why.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
-        catch(IOException|RuntimeException e){android.util.Log.w(TAG,"launchApp: why not kept: "+e);}
-        launchFailed=true;
     }
     /**
      * Check direct access or stage a game on a worker, then enter our own EGL player. URI identity owns its saves. `parts`: a disc sheet's files as
@@ -983,9 +1109,9 @@ abstract class PocketBase extends NativeActivity {
             }
         }
     }
-    public String launchInternal(String document,String relative,String core,String key,String title,String system,String settings,String parts,String bios) {
-        final int turn;
-        synchronized(handOver){if(!launching.compareAndSet(false,true))return "Already opening a game";turn=launchTurn;}
+    public String launchInternal(String attempt,String document,String relative,String core,String key,String title,String system,String settings,String parts,String bios) {
+        final long id=Long.parseLong(attempt);
+        if(!LAUNCHES.begin(id))return BUSY;
         new Thread(()->{
             try {
                 if (!core.matches("[a-z][a-z0-9_]{0,39}") || corePath(core).isEmpty())
@@ -996,7 +1122,7 @@ abstract class PocketBase extends NativeActivity {
                 List<GameCopy.Part> set=new ArrayList<>();
                 JSONArray listed=new JSONArray(parts);
                 for(int i=0;i<listed.length();i++)set.add(new GameCopy.Part(Uri.parse(listed.getJSONObject(i).getString("uri")),listed.getJSONObject(i).getString("name")));
-                CopyWindow window=new CopyWindow(title,settings,turn);
+                CopyWindow window=new CopyWindow(title,settings,id);
                 File rom;
                 String copyReason=GameDirect.probe(this,Uri.parse(document),core,name,!set.isEmpty());
                 final boolean direct=copyReason==null;
@@ -1015,8 +1141,8 @@ abstract class PocketBase extends NativeActivity {
                     if(core.equals("flycast")&&!BiosFiles.hasDreamcast(new File(getFilesDir(),"bios"))&&new JSONArray(bios).length()>0)
                         runOnUiThread(()->android.widget.Toast.makeText(this,inLanguage(settings,"No Dreamcast BIOS. Flycast uses its built-in replacement. For better compatibility, add dc_boot.bin and dc_flash.bin to a selected bios folder.","Kein Dreamcast-BIOS. Flycast nutzt seinen eingebauten Ersatz. Für bessere Kompatibilität lege dc_boot.bin und dc_flash.bin in einen gewählten bios-Ordner.","No hay BIOS de Dreamcast. Flycast usa su reemplazo integrado. Para mayor compatibilidad, añade dc_boot.bin y dc_flash.bin a una carpeta bios seleccionada.","Sem BIOS do Dreamcast. O Flycast usa a substituta embutida. Para mais compatibilidade, coloque dc_boot.bin e dc_flash.bin em uma pasta bios escolhida.","Pas de BIOS Dreamcast. Flycast utilise son remplacement intégré. Pour une meilleure compatibilité, ajoute dc_boot.bin et dc_flash.bin à un dossier bios choisi.","Nessun BIOS Dreamcast. Flycast usa il suo sostituto integrato. Per una migliore compatibilità, aggiungi dc_boot.bin e dc_flash.bin a una cartella bios scelta."),android.widget.Toast.LENGTH_LONG).show());
                     if(direct)prepareDirectDocument(document,key,name);
-                    rom=direct?new File(name):set.isEmpty()?new GameCopy(this).prepare(Uri.parse(document),key,name,name+"."+turn+".part",core,copyWords(settings),window)
-                        :new GameCopy(this).prepareSet(Uri.parse(document),name,set,key,turn,core,copyWords(settings),window);
+                    rom=direct?new File(name):set.isEmpty()?new GameCopy(this).prepare(Uri.parse(document),key,name,name+"."+id+".part",core,copyWords(settings),window)
+                        :new GameCopy(this).prepareSet(Uri.parse(document),name,set,key,(int)id,core,copyWords(settings),window);
                 }
                 catch(SecurityException e){throw new IOException(cannotRead(settings,false),e);}
                 catch(FileNotFoundException|IllegalArgumentException e){throw new IOException(cannotRead(settings,true),e);} // The storage provider's way of saying it is gone.
@@ -1024,9 +1150,9 @@ abstract class PocketBase extends NativeActivity {
                 Intent player=new Intent(this,PlayerActivity.class).putExtra("core",corePath(core)).putExtra("rom",rom.getAbsolutePath()).putExtra("system",system).putExtra("key",key).putExtra("title",title).putExtra("diagnosticAudio",getIntent().getBooleanExtra("diagnosticAudio",false)).putExtra("diagnosticAudioSeconds",getIntent().getIntExtra("diagnosticAudioSeconds",30)).putExtra("settings",settings).putExtra("diagnosticInput",getIntent().getBooleanExtra("diagnosticInput",false)).addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
                 if(direct)player.putExtra("rom",name).putExtra("document",document);
                 // Android refusing the player (it can't, but a throw here would end the app): the start ends, said.
-                whenReleased(turn,()->{try{startGame(player);launching.set(false);}catch(RuntimeException e){launchError(turn,"Game couldn't start",e);launching.set(false);}});
-            }catch(GameCopy.Cancelled e){android.util.Log.i(TAG,"launch: cancelled start ended");if(launchCurrent(turn)){launchFailed=true;cancelLaunch();} // Its Cancel: back to the shelf. Home has moved on already.
-            }catch(Exception e){launchError(turn,inLanguage(settings,"Game couldn't start","Das Spiel konnte nicht starten","No se pudo iniciar el juego","O jogo não pôde iniciar","Le jeu n'a pas pu démarrer","Il gioco non è partito"),e);}
+                whenReleased(id,()->runOnUiThread(()->handOver(id,player,null)));
+            }catch(GameCopy.Cancelled e){android.util.Log.i(TAG,"launch: cancelled start ended");LAUNCHES.cancel(id); // Its Cancel: back to the shelf. Home has moved on already.
+            }catch(Exception e){launchError(id,inLanguage(settings,"Game couldn't start","Das Spiel konnte nicht starten","No se pudo iniciar el juego","O jogo não pôde iniciar","Le jeu n'a pas pu démarrer","Il gioco non è partito"),e);}
         },"pocket-content").start();return "";
     }
     private static GameCopy.Words copyWords(String settings){
@@ -1051,7 +1177,7 @@ abstract class PocketBase extends NativeActivity {
     /** The bar of a big game's first start: Cancel or Back stops the copy, the screen stays on meanwhile. Shown at its first report. */
     private final class CopyWindow implements GameCopy.Progress {
         private final String title,settings;
-        private final int turn;
+        private final long attempt;
         // Test only (`slowCopy` launch extra, milliseconds a block, as `insertRehearsal`): a provider that takes its time.
         private final int slowCopy=getIntent().getIntExtra("slowCopy",0);
         private final long began=android.os.SystemClock.elapsedRealtime();
@@ -1060,15 +1186,14 @@ abstract class PocketBase extends NativeActivity {
         private AlertDialog dialog;
         private android.widget.ProgressBar bar;
         private android.widget.TextView line;
-        CopyWindow(String title,String settings,int turn){this.title=title;this.settings=settings;this.turn=turn;}
-        @Override public boolean current(){return launchCurrent(turn);}
-        @Override public Object lock(){return handOver;}
+        CopyWindow(String title,String settings,long attempt){this.title=title;this.settings=settings;this.attempt=attempt;}
+        @Override public boolean current(){return !stop&&launchCurrent(attempt);}
         @Override public boolean at(long done,long total,boolean big){
             if(slowCopy>0)android.os.SystemClock.sleep(slowCopy);
-            if(!big)return !stop&&launchCurrent(turn);
+            if(!big)return current();
             long now=android.os.SystemClock.elapsedRealtime();
             boolean first=!open;
-            if(first&&now-began<COPY_BAR_AFTER_MS)return !stop&&launchCurrent(turn);
+            if(first&&now-began<COPY_BAR_AFTER_MS)return current();
             if(first||now-drawn>=250){
                 drawn=now;open=true;
                 long left=total>0&&done>0&&now-began>=2000?(total-done)*(now-began)/done/1000+1:-1;
@@ -1077,7 +1202,7 @@ abstract class PocketBase extends NativeActivity {
                 int percent=total>0?(int)(done*1000/total):0;
                 runOnUiThread(()->draw(first,total>0,percent,text));
             }
-            return !stop&&launchCurrent(turn);
+            return current();
         }
         private void draw(boolean first,boolean known,int percent,String text){
             if(first&&dialog==null&&!isFinishing()){
@@ -1129,26 +1254,20 @@ abstract class PocketBase extends NativeActivity {
         if(gone)return inLanguage(settings,"This game's file isn't in its folder any more. Your moment and your saves are safe; put the file back to carry on.","Die Datei des Spiels ist nicht mehr in seinem Ordner. Dein Moment und deine Spielstände bleiben erhalten; leg die Datei zurück, dann geht es weiter.","El archivo de este juego ya no está en su carpeta. Tu momento y tus partidas guardadas siguen a salvo; vuelve a poner el archivo para continuar.","O arquivo deste jogo não está mais na pasta dele. Seu momento e seus saves estão seguros; coloque o arquivo de volta para continuar.","Le fichier de ce jeu n'est plus dans son dossier. Ton instant et tes sauvegardes sont en sécurité\u00a0; remets le fichier pour continuer.","Il file di questo gioco non è più nella sua cartella. Il tuo momento e i tuoi save sono al sicuro; rimetti il file al suo posto per continuare.");
         return inLanguage(settings,"Android no longer lets pocket-ui read this file. Choose its folder again in Settings. Your moment and your saves are safe.","Android lässt pocket-ui diese Datei nicht mehr lesen. Wähle den Ordner in den Einstellungen unter „ROM-Ordner“ noch einmal. Dein Moment und deine Spielstände bleiben erhalten.","Android ya no deja que pocket-ui lea este archivo. Vuelve a elegir su carpeta en Ajustes. Tu momento y tus partidas guardadas siguen a salvo.","O Android não deixa mais o pocket-ui ler este arquivo. Escolha a pasta dele de novo em Configurações. Seu momento e seus saves estão seguros.","Android ne laisse plus pocket-ui lire ce fichier. Choisis de nouveau son dossier dans les paramètres. Ton instant et tes sauvegardes sont en sécurité.","Android non lascia più leggere questo file a pocket-ui. Scegli di nuovo la sua cartella in Impostazioni. Il tuo momento e i tuoi save sono al sicuro.");
     }
-    public String launchState() { return launchStatus; }
     /**
      * Called by Rust with a profile id and document URI. No URI is converted into a fake filesystem path. `preferred` is
      * the app chosen in Settings → Plays with ("": the first one on the phone).
      */
-    public String launchGame(String document, String relative, String profile, String preferred) {
-        final int turn;
-        synchronized (handOver) { if (!launching.compareAndSet(false, true)) return "Already opening a game"; turn = launchTurn; }
-        launchStatus = "Opening game...";
-        new Thread(() -> {
-            try {
-                Intent intent = EmulatorIntents.create(this, Uri.parse(document), relative, profile, preferred);
-                intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
-                whenReleased(turn, () -> {
-                    try { startGame(intent); launchStatus = ""; android.util.Log.i(TAG, "launch profile=" + profile + " ROM=" + document); }
-                    catch (Exception e) { launchStatus = e.getMessage(); launchError(turn, "Emulator couldn't start", e); }
-                    finally { launching.set(false); }
-                });
-            } catch (Exception e) { launchStatus = e.getMessage(); launchError(turn, "Emulator couldn't start", e); }
-        }, "pocket-launch").start();
+    public String launchGame(String attempt, String document, String relative, String profile, String preferred) {
+        final long id = Long.parseLong(attempt);
+        if (!LAUNCHES.begin(id)) return BUSY;
+        launchStep("pocket-launch", id, () -> {
+            Intent intent = EmulatorIntents.create(this, Uri.parse(document), relative, profile, preferred);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            whenReleased(id, () -> runOnUiThread(() -> {
+                if (handOver(id, intent, "open")) android.util.Log.i(TAG, "launch profile=" + profile + " ROM=" + document);
+            }));
+        });
         return "";
     }
     // Convert stick/hat transitions once, leaving repeat and navigation to Android key dispatch.
@@ -1167,6 +1286,8 @@ abstract class PocketBase extends NativeActivity {
         immersive();
         ((android.hardware.input.InputManager)getSystemService(Context.INPUT_SERVICE)).registerInputDeviceListener(padListener, null);
         if (ownsBrightness() && storedBrightness() >= 0) applyBrightness(storedBrightness());
+        // A film or a song on its way has the sound: asking for it here would pause it.
+        if (MediaBridge.active()) return;
         AudioManager audio = (AudioManager)getSystemService(Context.AUDIO_SERVICE);
         focusRequest = new android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
             .setAudioAttributes(new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_GAME)

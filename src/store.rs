@@ -37,6 +37,16 @@ pub fn tools_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("tools")
 }
 
+/// Whether this core comes from a folder that isn't ours: the player's (`/storage/cores`) or one that `POCKETUI_CORES`
+/// names. It may be of any version.
+pub fn is_players_core(core: &Path) -> bool {
+    core.starts_with(CORES_DIR) || in_named_folders(core)
+}
+
+fn in_named_folders(core: &Path) -> bool {
+    std::env::var("POCKETUI_CORES").is_ok_and(|dirs| dirs.split(':').any(|d| core.parent() == Some(Path::new(d))))
+}
+
 /// The core file pocket-core should load: one installed into `/storage/cores` wins over the
 /// image's, the same order the `/tmp/cores` overlay gives RetroArch. pocket-ui's own gpSP and DSperate come before the
 /// image's, its own bsnes-hd after it (only where the image has none), its own armGBA where nothing is installed.
@@ -483,7 +493,13 @@ pub fn changing() -> bool {
 }
 
 /// Counts one change in `CHANGING` while it lives.
-struct Changing;
+pub(crate) struct Changing;
+
+/// Makes a power-off wait as [`changing`] says, for short steps only: it waits half a minute at most.
+#[cfg(target_os = "linux")]
+pub(crate) fn change_guard() -> Changing {
+    Changing::start()
+}
 
 impl Changing {
     fn start() -> Changing {

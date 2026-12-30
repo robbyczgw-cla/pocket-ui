@@ -1405,10 +1405,28 @@ def test_zip_install_and_start_bios_seeding() -> None:
             subprocess.run(["/bin/sh", str(card / "System" / "launch_frontend.sh")], cwd=str(card), env=env, check=True, timeout=15)
             second_seeds = [l for l in log_file.read_text(encoding="utf-8").splitlines() if l.startswith("SEED_DATA ")]
             assert len(second_seeds) == 0, f"second boot should skip already-seeded BIOS data: {second_seeds}"
+            exported_env = json.loads(env_out.read_text(encoding="utf-8"))
+            assert exported_env.get("POCKETUI_PPSSPP_ASSETS") == str(app / "bios-data" / "bios" / "PPSSPP"), exported_env
+
+            # Symlinked parent bios-data directory must never be seeded from or exported as POCKETUI_PPSSPP_ASSETS.
+            outside = tmp / "outside-bios-data"
+            (outside / "PPSSPP").mkdir(parents=True)
+            (outside / "PPSSPP" / "ppge_atlas.zim").write_bytes(b"evil-atlas")
+            shutil.rmtree(app / "bios-data")
+            (app / "bios-data").symlink_to(outside)
+            (card / "Roms" / "bios" / ".pocket-ui-data").unlink()
+            log_file.write_text("", encoding="utf-8")
+            env_out.unlink()
+            subprocess.run(["/bin/sh", str(card / "System" / "launch_frontend.sh")], cwd=str(card), env=env, check=True, timeout=15)
+            sym_seeds = [l for l in log_file.read_text(encoding="utf-8").splitlines() if l.startswith("SEED_DATA ")]
+            assert len(sym_seeds) == 0, f"symlinked bios-data must not trigger seeding: {sym_seeds}"
+            sym_env = json.loads(env_out.read_text(encoding="utf-8"))
+            assert "POCKETUI_PPSSPP_ASSETS" not in sym_env, f"symlinked bios-data must not export POCKETUI_PPSSPP_ASSETS: {sym_env}"
         finally:
             rootfs.chmod(0o755)
 
-        # 2. Standalone ZIP packager installs PPSSPP and ScummVM assets into BOTH Roms/bios and app/bios-data
+        # 2. Standalone ZIP packager installs filtered PPSSPP and ScummVM assets into app/bios-data ONLY
+        #    (never under Roms/bios in the ZIP, so extracting over an existing card preserves player files).
         stage_app = tmp / "stage-app"
         (stage_app / "bin").mkdir(parents=True)
         (stage_app / "bin" / "pocket-ui").write_bytes(b"ELF-mock")
@@ -1418,8 +1436,11 @@ def test_zip_install_and_start_bios_seeding() -> None:
         (stage_app / "bios-data" / "bios" / "PPSSPP" / "ppge_atlas.zim").write_bytes(b"old-psp-atlas")
         stage_bios = tmp / "stage-bios"
         (stage_bios / "bios" / "PPSSPP" / "flash0" / "font").mkdir(parents=True)
+        (stage_bios / "bios" / "PPSSPP" / "debugger").mkdir(parents=True)
         (stage_bios / "bios" / "PPSSPP" / "ppge_atlas.zim").write_bytes(b"psp-atlas")
         (stage_bios / "bios" / "PPSSPP" / "flash0" / "font" / "ltn0.pgf").write_bytes(b"psp-font")
+        (stage_bios / "bios" / "PPSSPP" / "font_atlas.zim").write_bytes(b"excluded-ui-atlas")
+        (stage_bios / "bios" / "PPSSPP" / "debugger" / "index.html").write_bytes(b"excluded-debugger")
         (stage_bios / "bios" / "scummvm").mkdir(parents=True)
         (stage_bios / "bios" / "scummvm" / "scummmodern.zip").write_bytes(b"scumm-theme")
 
@@ -1449,14 +1470,19 @@ def test_zip_install_and_start_bios_seeding() -> None:
                 "pocket-ui/app/asoundrc",
                 "pocket-ui/app/hwroot/usr/bin/baseos-hdmi",
                 "pocket-ui/app/bios-data/PPSSPP/ppge_atlas.zim",
+                "pocket-ui/app/bios-data/PPSSPP/flash0/font/ltn0.pgf",
                 "pocket-ui/app/bios-data/scummvm/scummmodern.zip",
+            ):
+                assert req in names, f"missing {req} in ZIP"
+            for forbidden in (
                 "Roms/bios/PPSSPP/ppge_atlas.zim",
                 "Roms/bios/PPSSPP/flash0/font/ltn0.pgf",
                 "Roms/bios/scummvm/scummmodern.zip",
                 "Roms/bios/.pocket-ui-data",
+                "pocket-ui/app/bios-data/PPSSPP/font_atlas.zim",
+                "pocket-ui/app/bios-data/PPSSPP/debugger/index.html",
             ):
-                assert req in names, f"missing {req} in ZIP"
-            assert zf.read("Roms/bios/.pocket-ui-data").decode("utf-8").strip() == "0.12.2-zip"
+                assert forbidden not in names, f"forbidden {forbidden} in ZIP"
             assert zf.read("pocket-ui/start.sh") == (ROOT / "deploy" / "brick" / "boot.sh").read_bytes()
             assert zf.read("pocket-ui/app/BASEOS-PORT") == b"1\n"
             stale = sorted(n for n in names if n.startswith("pocket-ui/app/bios-data/bios/"))
@@ -3189,8 +3215,19 @@ exit 0
             assert "HW bl-set 88" in log_text and "ALSA restore -f" in log_text, log_text
             assert wait_until(lambda: slog.exists() and "lid reopened before mem entry" in slog.read_text(encoding="utf-8"), 5)
 
-            # 3b. Lid closed at entry (0) and stays closed (0) -> writes mem normally!
+            # 3a'. The lid asked for the sleep and is open again at entry -> exit 90, and nothing was switched off on the way
             flip_flag.unlink()
+            sos.write_text("16\n", encoding="utf-8")
+            shk.write_text("1\n", encoding="utf-8")
+            hw_log.write_text("", encoding="utf-8")
+            r = subprocess.run([*shell, suspend_bin], env={**senv, "POCKETUI_LID_SLEEP": "1"}, capture_output=True, text=True, timeout=15)
+            assert r.returncode == 90, (shell, r.returncode, r.stderr)
+            assert spower.read_text(encoding="utf-8").strip() == "freeze mem", "an open lid must never write mem"
+            assert hw_log.read_text(encoding="utf-8") == "", "nothing goes off for a sleep that doesn't come"
+            assert not (srun / "suspend-recovery.env").exists()
+            assert subprocess.run([*shell, suspend_bin, "busy"], env=senv).returncode == 1
+
+            # 3b. Lid closed at entry (0) and stays closed (0) -> writes mem normally!
             spower.write_text("freeze mem\n", encoding="utf-8")
             sos.write_text("16\n", encoding="utf-8")
             shk.write_text("0\n", encoding="utf-8")

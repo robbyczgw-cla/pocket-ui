@@ -86,6 +86,13 @@ pub fn active_target() -> Option<AudioTarget> {
     })
 }
 
+/// Whether the sound goes to PaperPlane's codec while that is silent (`codec-silent`, from the `volume` script). With its
+/// amplifier off the codec's clock stands (docs/H700-VOLUME.md), so nothing reads a stream that opens now.
+pub fn codec_may_stand() -> bool {
+    crate::paperplane::host() && active_target() == Some(AudioTarget::Codec)
+        && env_path("BRICK_RUN", "/run/pocket-ui").join("codec-silent").exists()
+}
+
 fn env_path(key: &str, default: &str) -> PathBuf {
     std::env::var_os(key).filter(|v| !v.is_empty()).map_or_else(|| default.into(), PathBuf::from)
 }

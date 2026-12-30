@@ -1127,8 +1127,8 @@ pub fn upright_xrgb(src: &[u8], w: usize, h: usize, bgra: bool, flip: bool) -> V
 
 impl BrickGles {
     /// The context for the core that asked for one (`hw_render::requested`), a framebuffer at its largest frame, `context_reset`
-    /// called. An error says why there is none: the game can't run without it.
-    pub fn new(max: (u32, u32)) -> Result<BrickGles, String> {
+    /// called, for which `first` is the right. An error says why there is none: the game can't run without it.
+    pub fn new(max: (u32, u32), first: crate::resume_gate::FirstContext) -> Result<BrickGles, String> {
         let request = hw_render::requested().ok_or("no hardware render request")?;
         if let Api::Gl { major, minor, .. } = request.api {
             return Err(format!("the core wants desktop OpenGL {major}.{minor}; this GPU has only GLES"));
@@ -1147,11 +1147,11 @@ impl BrickGles {
         if !egl.es3 && matches!(request.api, Api::Gles(3, _)) {
             return Err("the core wants GLES 3; only GLES 2 here".into());
         }
-        Self::with_context(egl, direct, request, max)
+        Self::with_context(egl, direct, request, max, first)
     }
 
     /// `new` once there is a context: our framebuffer in it at `max`, then the core's `context_reset`.
-    fn with_context(egl: Egl, direct: Option<Direct>, request: Request, max: (u32, u32)) -> Result<BrickGles, String> {
+    fn with_context(egl: Egl, direct: Option<Direct>, request: Request, max: (u32, u32), first: crate::resume_gate::FirstContext) -> Result<BrickGles, String> {
         // SAFETY: the context of `egl` is current on this thread from here on.
         let (fbo, color0, color1) = unsafe { (egl.gl.create_framebuffer()?, egl.gl.create_texture()?, egl.gl.create_texture()?) };
         let dump_at = std::env::var("POCKET_CORE_BRICK_DUMP_AT").ok().and_then(|v| v.parse::<u32>().ok());
@@ -1205,9 +1205,15 @@ impl BrickGles {
             eprintln!("[hw] direct: on the screen ({}x{}) itself after {CLAIM_AFTER} frames, the bridge's renderer on the core's context", d.screen.0, d.screen.1);
         }
         // SAFETY: the core's context is current; the core binds its framebuffer through `get_current_framebuffer`.
-        unsafe {
-            hw.egl.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(hw.fbo));
-            hw.request.reset_context();
+        unsafe { hw.egl.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(hw.fbo)) };
+        let watched = first.watched();
+        // SAFETY: as above.
+        if let Err(e) = first.start(|| unsafe { request.reset_context() }) {
+            if watched {
+                // A thread of the core may be at work with it: it stays as it is until the process ends.
+                std::mem::forget(hw);
+            }
+            return Err(e.to_string());
         }
         Ok(hw)
     }
@@ -2399,7 +2405,7 @@ mod tests {
         let mut o = Owner::default();
         // The screen dark, the game held or its switch-on running: read back, the count waits.
         assert_eq!(until_not_read_back(&mut o, true, 500), (500, Step::ReadBack));
-        assert_eq!(until_not_read_back(&mut o, false, 500), (CLAIM_AFTER, Step::Claim { force: false }), "the start's frames once nothing holds it");
+        assert_eq!(until_not_read_back(&mut o, false, 500), (8, Step::Claim { force: false }), "with the 8th frame once nothing holds it: well under half a second");
         o.claimed(Claimed::Ours);
         assert!(o.claimed && o.registered);
         assert_eq!(o.frame(false), Step::Show);
@@ -2649,7 +2655,7 @@ mod tests {
     }
 
     mod mock_gl_tests {
-        use super::super::{clear_fbo_minimal, rotate_ping_pong_fbo, with_pack_read_state, Kept, KeptScope, StateGl, CLAIM_AFTER};
+        use super::super::{clear_fbo_minimal, rotate_ping_pong_fbo, with_pack_read_state, Kept, KeptScope, StateGl};
         use std::cell::{Cell, RefCell};
         use std::collections::BTreeMap;
 
@@ -2971,12 +2977,6 @@ mod tests {
         }
 
         #[test]
-        fn claim_after_is_reduced_well_below_half_second() {
-            assert_eq!(CLAIM_AFTER, 8);
-            assert!(CLAIM_AFTER < 15);
-        }
-
-        #[test]
         fn read_back_neutralizes_pack_row_length_pbo_and_restores_core_state() {
             let gl = MockStateGl::core_state();
             let before_ints = gl.ints.borrow().clone();
@@ -3138,7 +3138,7 @@ mod tests {
             // Claimed without a bridge: nothing to tell it at the end.
             let owner = Owner { claimed: true, ..Owner::default() };
             let direct = Direct { screen: (SCREEN.0 as i32, SCREEN.1 as i32), owner, held: false, vao: None, layer, overlay: Some(overlay), last: None, fresh: false, shown: 0, draw: Duration::ZERO, swap: Duration::ZERO, worst: Duration::ZERO };
-            let mut hw = BrickGles::with_context(egl, Some(direct), hw_render::test_request(), MAX).expect("the core's framebuffer");
+            let mut hw = BrickGles::with_context(egl, Some(direct), hw_render::test_request(), MAX, crate::resume_gate::FirstContext::new(&crate::resume_gate::LIFE, None)).expect("the core's framebuffer");
             let values = values.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
             hw.set_picture(&crate::brick_picture::Request { system: "n64".into(), aspect: 4.0 / 3.0, turns: 0, frames_dirs: Vec::new(), values });
             hw

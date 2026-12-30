@@ -242,6 +242,23 @@ impl Model {
     }
 
 
+    /// How many analog sticks it has. The board tables only say whether there are any (`H700Board::sticks`); the
+    /// models with a single one, always the left, are named here.
+    pub fn stick_count(self) -> u8 {
+        let sticks = match self {
+            Model::PocketClassic | Model::RgRotate => false,
+            Model::H700(b) | Model::Rk3566(b) | Model::Rk3326(b) => b.sticks,
+            #[cfg(feature = "brick")]
+            Model::Brick(b) => b.sticks(),
+            _ => true,
+        };
+        match self.key() {
+            _ if !sticks => 0,
+            "rg40xx-v" | "rgb10x" | "miniloong" | "darkos-miniloong" | "rgdsplus" => 1,
+            _ => 2,
+        }
+    }
+
     /// The short names `POCKETUI_DEVICE` takes (and the model slug for anonymous usage counts).
     pub fn key(self) -> &'static str {
         match self {
@@ -366,6 +383,11 @@ impl Device {
     #[cfg(feature = "brick")]
     pub fn has_sticks(&self) -> bool {
         !self.model.is_some_and(|m| m == Model::PocketClassic || m == Model::RgRotate) && !{ #[cfg(feature = "brick")] { matches!(self.model, Some(Model::Brick(b)) if !b.sticks()) } #[cfg(not(feature = "brick"))] { false } } && !matches!(self.model, Some(Model::H700(b) | Model::Rk3566(b) | Model::Rk3326(b)) if !b.sticks)
+    }
+
+    /// `Model::stick_count`; an unknown handheld counts as one with two.
+    pub fn stick_count(&self) -> u8 {
+        self.model.map_or(2, Model::stick_count)
     }
 
     /// The R36S family has a status LED. Its sticks have no rings for the ROCKNIX stick-light controls.
@@ -603,6 +625,12 @@ pub fn from_override(v: &str) -> Device {
         Some(k) => (k, Panel::Visionox),
         None => (lower.as_str(), Panel::Original),
     };
+    // PaperPlaneOS writes these two without the hyphen.
+    let key = match key {
+        "rg40xxh" => "rg40xx-h",
+        "rg40xxv" => "rg40xx-v",
+        k => k,
+    };
     match Model::FIXED
         .into_iter()
         .chain(H700_BOARDS.iter().map(Model::H700))
@@ -784,12 +812,14 @@ pub const ANDROID_HIDES: &[&str] = &["leds", "haptics", "sync", "tailscale", "to
     "game_table",
     // Settings › System › Clock (24 or 12 hours): Android's handheld view writes the time as Android's own 12/24-hour
     // setting says (`phone_corner`), so a row of ours would be a second switch for the same thing.
-    "clock_format"];
+    "clock_format",
+    // Settings › System › Add-ons: Pocket Media is part of the app there (`android_pocket_media`), nothing to download.
+    "addons"];
 
 /// What only Android's handheld view has: System → Home app, Android extras, Save backup, Artwork storage, Run in
 /// background and Licences, Games → Hidden games and Ports & apps (a Linux handheld keeps its artwork on the games card
 /// already, `media_place`). Each is documented in docs/PLATFORMS.md (the parity ledger in `android_video_tests` checks).
-pub const ANDROID_ONLY: &[&str] = &["android_games", "android_hidden_games", "android_home", "android_extras", "android_saves", "android_media", "android_background", "android_licences"];
+pub const ANDROID_ONLY: &[&str] = &["android_games", "android_hidden_games", "android_home", "android_extras", "android_saves", "android_media", "android_pocket_media", "android_background", "android_licences"];
 
 pub use crate::option_table::{game_setting_out_in, ANDROID_PLAYER_SETTINGS};
 
@@ -1347,6 +1377,59 @@ mod tests {
         }
     }
 
+    /// PaperPlaneOS's `PP_DEVICE` names: each is its own H700 profile, with that handheld's screen, sticks, lid and Wi-Fi.
+    #[test]
+    fn every_paperplane_name_is_its_h700_profile() {
+        // (PP_DEVICE, model, screen, sticks, lid, wifi)
+        let rows: [(&str, &str, (u32, u32), u8, bool, bool); 11] = [
+            ("rg28xx", "Anbernic RG28XX", (640, 480), 0, false, false),
+            ("rg34xx", "Anbernic RG34XX", (720, 480), 0, false, true),
+            ("rg34xx-sp", "Anbernic RG34XX-SP", (720, 480), 2, true, true),
+            ("rg35xx-h", "Anbernic RG35XX H", (640, 480), 2, false, true),
+            ("rg35xx-plus", "Anbernic RG35XX Plus", (640, 480), 0, false, true),
+            ("rg35xx-pro", "Anbernic RG35XX Pro", (640, 480), 2, false, true),
+            ("rg35xx-sp", "Anbernic RG35XX SP", (640, 480), 0, true, true),
+            ("rg40xxh", "Anbernic RG40XX H", (640, 480), 2, false, true),
+            ("rg40xxv", "Anbernic RG40XX V", (640, 480), 1, false, true),
+            ("rg-sp", "Anbernic RG-SP", (720, 480), 0, true, true),
+            ("rgcubexx", "Anbernic RG CubeXX", (720, 720), 2, false, true),
+        ];
+        for (name, model, screen, sticks, lid, wifi) in rows {
+            let d = from_override(name);
+            let m = d.model.unwrap_or_else(|| panic!("{name} is unknown"));
+            assert!(m.is_h700(), "{name}");
+            assert_eq!(m.name(), model, "{name}");
+            assert_eq!((d.screen(), d.stick_count(), d.has_lid(), d.has_wifi()), (screen, sticks, lid, wifi), "{name}");
+            assert!(!d.has_fan() && !d.has_touch() && !d.android_beside() && d.has_second_card_slot(), "{name}");
+            assert_eq!(d.ram_mb(), Some(1024), "{name}");
+        }
+        assert_eq!(from_override("rg40xxh").model, from_override("rg40xx-h").model);
+        assert_eq!(from_override(" RG40XXV ").model, from_override("rg40xx-v").model);
+    }
+
+    /// A handheld has sticks exactly when it has one or two of them, and the ones with a single stick are these.
+    #[test]
+    fn the_stick_count_agrees_with_has_sticks_on_every_model() {
+        let models = Model::FIXED
+            .into_iter()
+            .chain(H700_BOARDS.iter().map(Model::H700))
+            .chain(RK3566_BOARDS.iter().map(Model::Rk3566))
+            .chain(RK3326_BOARDS.iter().map(Model::Rk3326));
+        let mut one = Vec::new();
+        for m in models {
+            let d = from_override(m.key());
+            assert_eq!(d.model, Some(m));
+            assert_eq!(d.has_sticks(), d.stick_count() > 0, "{}", m.key());
+            if d.stick_count() == 1 {
+                one.push(m.key());
+            }
+        }
+        one.sort_unstable();
+        assert_eq!(one, ["miniloong", "rg40xx-v", "rgb10x", "rgdsplus"]);
+        assert!(from_override("rg40xx-v").offers_stick_lights());
+        assert_eq!(identify("", b"").stick_count(), 2, "an unknown handheld");
+    }
+
     /// Guard: every Anbernic H700 board is non-experimental (matching Mini V2 and TrimUI Brick),
     /// keeps fanless and sleep capabilities intact, preserves `played_on()` for hardware-played boards,
     /// and never strips experimental status from dArkOS port rows or other experimental families.
@@ -1714,7 +1797,7 @@ pub fn brick() -> bool {
 }
 
 /// The name printed on the key that pauses a game and opens quick settings on the shelf (`Button::Mode`, or
-/// Android's `Button::Back` on handhelds where Android intercepts `KEYCODE_HOME`): "Your 4 buttons", Settings ›
+/// Android's `Button::Back` on handhelds where Android intercepts `KEYCODE_HOME`): Settings ›
 /// Help & tools › Shortcuts, the shelf footer and the Tour say it. Android TV keeps HOME (Guide key and remote sheet).
 pub fn pause_key() -> &'static str {
     pause_key_in(android_profile(), crate::tv_mode::on(), current().model)
@@ -1818,7 +1901,7 @@ mod pocket_sync_row_tests {
 mod pause_key_tests {
     use super::*;
 
-    /// "Your 4 buttons" and Shortcuts name the key printed on the handheld in your hands (HOME on an
+    /// The shelf's hints and Shortcuts name the key printed on the handheld in your hands (HOME on an
     /// RG35XX, whose key says MENU). Every family gets its proven word, and the word is the key the pad code turns into
     /// `Button::Mode`.
     #[test]

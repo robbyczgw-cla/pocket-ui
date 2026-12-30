@@ -126,8 +126,11 @@ no code is showing.**) for wrong, expired or inactive codes. Just generate a fre
   and any newer release (for example **1.0.0, new: 1.0.1**), check for updates, and start **Install** with live step
   progress. Updates come straight from pocket-ui, keep your games and settings, and never start while a game is
   running.
-- **Shelves**: Favourites and Curator's smart shelves (rename, delete; make them on the
-  Pocket with the Lens). A smart shelf lists its games in the order chosen for it on the Pocket. Deleting a shelf never deletes a game.
+- **Shelves**: Favourites and Curator's smart shelves. **New smart shelf** picks games by filters such as console, genre
+  or decade: each filter can be included or excluded. The number of games follows as you choose, and you
+  can look at them before you save. **Change filters** does the same for a shelf you already have; you can also rename or
+  delete it. The shelf shows up on the Pocket at once, in the order you chose. Not available while a game is running.
+  Deleting a shelf never deletes a game.
 - **Upload**:
   - **Games** go into their system's folder, chosen by the file type. A type that usually means one console goes there
     (`.md` the Mega Drive, `.sfc` the SNES); other types several systems take (`.iso`, `.chd`, `.zip`) bring a

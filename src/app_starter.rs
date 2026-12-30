@@ -8,7 +8,7 @@
 //! card (finding the folders, what is there already, free space) happens on that thread, never on the UI's.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use pocket_ui::gfx::Canvas;
@@ -63,15 +63,65 @@ impl Drop for StarterUi {
     fn drop(&mut self) { self.cancel.cancel(); }
 }
 
-/// Which of the two pills on the empty Home screen currently holds D-pad focus.
+/// Which of the pills on the empty Home screen currently holds D-pad focus, in the order they stand.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum HomeButton {
-    /// "Get the starter pack" (or "Connect to Wi-Fi" while offline).
+    /// The first pill, whatever it does here (`HomeLead`).
     #[default]
     Primary,
+    /// "Get the starter pack", where Add games leads.
+    Pack,
     /// "Add games" (the player's own ROMs).
     AddGames,
+    /// "Pocket Media", where it is on: a card with only films and music has no shelf with its tile (`App::media_there`).
+    Media,
 }
+
+/// What the first pill of the empty Home screen does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HomeLead {
+    /// "Get the starter pack".
+    Pack,
+    /// "Connect to Wi-Fi": the pack comes over the internet, and this handheld can go online here.
+    Wifi,
+    /// "Add games": the pack can't come now, and nothing pocket-ui offers changes that (no Wi-Fi chip, or Android without
+    /// a network, whose Wi-Fi is Android's).
+    AddGames,
+}
+
+/// The first pill's action. `offline`: there is no network.
+fn home_lead(android: bool, darkos: bool, kids: bool, chip: bool, offline: bool) -> HomeLead {
+    if darkos {
+        HomeLead::AddGames
+    } else if !android && chip && offline {
+        HomeLead::Wifi
+    // Kids Mode leaves adding games to the grown-ups: the pack's page says what is missing.
+    } else if !kids && (!chip || android && offline) {
+        HomeLead::AddGames
+    } else {
+        HomeLead::Pack
+    }
+}
+
+/// Where pills of these widths stand on a page `width` wide, from its first pill's corner: beside each other while they
+/// fit, else on the next row. With the height of all rows.
+fn place_pills(widths: &[i32], width: i32) -> (Vec<(i32, i32)>, i32) {
+    let (mut x, mut y) = (0, 0);
+    let places = widths
+        .iter()
+        .map(|&w| {
+            if x > 0 && x + w > width {
+                (x, y) = (0, y + PILL_H + 16);
+            }
+            let at = (x, y);
+            x += w + 20;
+            at
+        })
+        .collect();
+    (places, y + PILL_H)
+}
+
+const PILL_H: i32 = 72;
 
 #[derive(Default)]
 pub(crate) struct StarterUi {
@@ -101,6 +151,14 @@ pub(crate) struct StarterUi {
     home_primary_area: Option<Area>,
     /// Last painted touch area of the secondary pill ("Add games").
     home_own_area: Option<Area>,
+    /// Last painted touch area of the starter pack's pill where Add games is the first.
+    home_pack_area: Option<Area>,
+    /// Last painted touch area of the "Pocket Media" pill.
+    home_media_area: Option<Area>,
+    /// B on Android's "Read your games" (`app_android_files`): not asked again in this run.
+    pub(crate) files_later: bool,
+    /// Why Android's folder picker gave no games, on that sheet until a folder is asked for again (`app_android_files`).
+    pub(crate) folder_trouble: Option<&'static str>,
 }
 
 /// A row of the page.
@@ -129,10 +187,7 @@ impl StarterUi {
 
     /// Shifts recorded empty-Home pill touch areas when Home is painted inside a centered wide-screen column.
     pub(crate) fn shift_home_areas(&mut self, dx: i32) {
-        if let Some(a) = &mut self.home_primary_area {
-            a.x += dx;
-        }
-        if let Some(a) = &mut self.home_own_area {
+        for a in [&mut self.home_primary_area, &mut self.home_own_area, &mut self.home_pack_area, &mut self.home_media_area].into_iter().flatten() {
             a.x += dx;
         }
     }
@@ -215,12 +270,21 @@ impl App {
         self.screen == Screen::Home && self.load_error.is_none() && self.systems.is_empty() && !starter::games().is_empty() && self.starter.looking_around
     }
 
-    /// Whether Home's one button is "Connect to Wi-Fi": the games come over the internet and this handheld has a Wi-Fi
-    /// chip and no network. Without a chip the pack's page says what is missing.
+    /// What Home's first button does (`home_lead`), from the network as it is now (a snapshot's made-up one too).
+    fn starter_lead(&self) -> HomeLead {
+        let offline = self.starter.demo_offline.unwrap_or_else(|| pocket_ui::wifi::ip().is_none());
+        let (android, darkos) = (pocket_ui::device::android_profile(), pocket_ui::device::darkos_port());
+        home_lead(android, darkos, self.kids_live(), pocket_ui::device::current().has_wifi(), offline)
+    }
+
+    /// Whether Home's first button is "Connect to Wi-Fi", which opens pocket-ui's Wi-Fi page. Never on Android: it has none.
     pub(crate) fn starter_home_offline(&self) -> bool {
-        let chip = pocket_ui::device::current().has_wifi();
-        // A snapshot's made-up "offline" too: a handheld without a chip has no Wi-Fi to connect to.
-        self.starter.demo_offline.map_or_else(|| chip && pocket_ui::wifi::ip().is_none(), |d| d && chip)
+        self.starter_lead() == HomeLead::Wifi
+    }
+
+    /// Android without a network, where the pack waits for Android's own Wi-Fi settings.
+    fn starter_android_offline(&self) -> bool {
+        pocket_ui::device::android_profile() && self.starter.demo_offline.unwrap_or_else(|| pocket_ui::wifi::ip().is_none())
     }
 
     /// Settings → Games → Box art & downloads → Starter pack (`from_home`: opened by A on Home's hint).
@@ -237,21 +301,29 @@ impl App {
 
     /// Reads, on a thread, where each system's games live and which of the pack's are there.
     fn starter_scan(&mut self) {
-        let (proxy, es) = (self.proxy.clone(), self.es_systems.clone());
+        let (proxy, es, data) = (self.proxy.clone(), self.es_systems.clone(), self.data_dir.clone());
         let _ = std::thread::Builder::new().name("starter-scan".into()).spawn(move || {
             let known = pocket_ui::library::all_systems(&es);
             let mut folders = BTreeMap::new();
+            let mut all = BTreeMap::new();
             for g in starter::games() {
-                let path = match &known {
-                    Ok(list) => list.iter().find(|s| s.id == g.system).map(|s| s.path.clone()),
+                let mut paths: Vec<PathBuf> = match &known {
+                    Ok(list) => list.iter().filter(|s| s.id == g.system).map(|s| s.path.clone()).collect(),
                     // No es_systems.cfg to read (a computer): the places ROCKNIX uses.
-                    Err(_) => Some(PathBuf::from("/storage/roms").join(&g.system)),
+                    Err(_) => vec![PathBuf::from("/storage/roms").join(&g.system)],
                 };
-                if let Some(path) = path {
-                    folders.insert(g.system.clone(), path);
+                if paths.is_empty() {
+                    continue;
                 }
+                let dest = if pocket_ui::device::android_profile() { android_destination(&g.system, &paths, &data) } else { paths.first().cloned() };
+                let Some(dest) = dest else { continue };
+                if !paths.contains(&dest) {
+                    paths.push(dest.clone());
+                }
+                folders.insert(g.system.clone(), dest);
+                all.insert(g.system.clone(), paths);
             }
-            let there = starter::scan(&folders);
+            let there = starter::scan_all(&all);
             let _ = proxy.send_event(UserEvent::Starter(Event::Scanned { folders, there }));
         });
     }
@@ -272,6 +344,7 @@ impl App {
         let cancel = self.starter.cancel.clone();
         self.starter.busy = Some(Busy { id: games[0].id.clone(), title: games[0].title.clone(), position: 1, count, total: games[0].file.size, done: 0, since: Instant::now() });
         let (proxy, folders, work) = (self.proxy.clone(), self.starter.folders.clone(), self.data_dir.join("starter"));
+        let data = self.data_dir.clone();
         let _ = std::thread::Builder::new().name("starter".into()).spawn(move || {
             let send = |e| {
                 let _ = proxy.send_event(UserEvent::Starter(e));
@@ -289,6 +362,8 @@ impl App {
                     if pocket_ui::covers::game_on() { cancel.cancel(); }
                     send(Event::Progress(n));
                 });
+                // Before the shelf reads its folders again for it: the pack's own folder on Android is one of them now.
+                if let Ok(Outcome::Added(path)) = &result { keep_own_folder(path, &data); }
                 if cancel.is_cancelled() { break; }
                 // Without a network, or without room, the next game would meet the same wall.
                 let stop = matches!(result, Err(Failure::Offline | Failure::NoSpace { .. }));
@@ -412,8 +487,40 @@ impl App {
         Some(SettingsPage::Starter)
     }
 
+    /// The pills of the empty Home screen, left to right, each with its words.
+    fn starter_pills(&self) -> Vec<(HomeButton, &'static str)> {
+        let mut pills = match self.starter_lead() {
+            // The dArkOS port: one button for games, Add games (its folders).
+            HomeLead::AddGames if pocket_ui::device::darkos_port() => vec![(HomeButton::Primary, "Add games")],
+            HomeLead::AddGames => vec![(HomeButton::Primary, "Add games"), (HomeButton::Pack, "Get the starter pack")],
+            HomeLead::Wifi => vec![(HomeButton::Primary, "Connect to Wi-Fi"), (HomeButton::AddGames, "Add games")],
+            HomeLead::Pack => vec![(HomeButton::Primary, "Get the starter pack"), (HomeButton::AddGames, "Add games")],
+        };
+        if self.media_there() {
+            pills.push((HomeButton::Media, crate::app_media::NAME));
+        }
+        pills
+    }
+
+    /// The pill A runs. Kids Mode has no focus to move, and a pill that has gone since gives it back to the first.
+    fn starter_focus(&self) -> HomeButton {
+        let focus = self.starter.home_focus;
+        let there = !self.kids_live() && self.starter.busy.is_none() && self.starter_pills().iter().any(|p| p.0 == focus);
+        if there { focus } else { HomeButton::Primary }
+    }
+
+    /// Moves the focus one pill on or back; it stops at the ends. False where there is only one.
+    fn starter_focus_move(&mut self, on: bool) -> bool {
+        let pills = self.starter_pills();
+        let focus = self.starter_focus();
+        let at = pills.iter().position(|p| p.0 == focus).unwrap_or(0);
+        let to = if on { (at + 1).min(pills.len() - 1) } else { at.saturating_sub(1) };
+        self.starter.home_focus = pills[to].0;
+        pills.len() > 1
+    }
+
     /// Buttons on Home's hint (the card has no games): Left/Right (and Up/Down when stacked) move focus between the
-    /// starter pack and Add games, A runs the focused button, X opens Add games directly, B looks around, Y opens Game
+    /// starter pack, Add games and Pocket Media, A runs the focused button, X opens Add games directly, B looks around, Y opens Game
     /// check while files can't be read. On the empty shelf after B (`empty_home_around`), A brings the hint back, Y as
     /// on the hint.
     pub(crate) fn starter_home_press(&mut self, b: Button) -> bool {
@@ -435,6 +542,20 @@ impl App {
         if !self.showing_starter_screen() {
             return false;
         }
+        if !self.kids_live() && self.starter.busy.is_none() {
+            let moved = match b {
+                Button::Right | Button::Down => self.starter_focus_move(true),
+                Button::Left | Button::Up => self.starter_focus_move(false),
+                _ => false,
+            };
+            if moved {
+                return true;
+            }
+        }
+        if b == CONFIRM && self.starter_focus() == HomeButton::Media {
+            self.media_open();
+            return true;
+        }
         // The dArkOS port: A is Add games (dArkOS's folders); no starter pack, no looking around (`DARKOS_OWN_GAMES`).
         if pocket_ui::device::darkos_port() {
             if b == CONFIRM || b == Button::North {
@@ -443,27 +564,14 @@ impl App {
             }
             return false;
         }
-        if !self.kids_live() && self.starter.busy.is_none() {
-            match b {
-                Button::Right | Button::Down => {
-                    self.starter.home_focus = HomeButton::AddGames;
-                    return true;
-                }
-                Button::Left | Button::Up => {
-                    self.starter.home_focus = HomeButton::Primary;
-                    return true;
-                }
-                _ => {}
-            }
-        }
         if b == CONFIRM {
-            if !self.kids_live() && self.starter.busy.is_none() && self.starter.home_focus == HomeButton::AddGames {
-                self.setup = Some(self.new_setup().only(pocket_ui::setup::Only::Games));
-            } else if self.starter_home_offline() {
+            match (self.starter_focus(), self.starter_lead()) {
+                (HomeButton::AddGames, _) | (HomeButton::Primary, HomeLead::AddGames) => {
+                    self.setup = Some(self.new_setup().only(pocket_ui::setup::Only::Games));
+                }
                 // Not online: the Wi-Fi page first; Home with its pack hint is there when B comes back.
-                self.setup = Some(self.new_setup().only(pocket_ui::setup::Only::Wifi));
-            } else {
-                self.settings_page = self.open_starter(true);
+                (HomeButton::Primary, HomeLead::Wifi) => self.setup = Some(self.new_setup().only(pocket_ui::setup::Only::Wifi)),
+                _ => self.settings_page = self.open_starter(true),
             }
             return true;
         }
@@ -485,14 +593,22 @@ impl App {
         false
     }
 
-    /// Resolves a direct tap on one of the two empty-Home action pills so tapping either pill activates that exact
+    /// Resolves a direct tap on one of the empty-Home action pills so tapping either pill activates that exact
     /// action regardless of which pill currently has D-pad focus.
     pub(crate) fn starter_home_tap(&mut self, x: f32, y: f32) -> Option<Button> {
-        if !self.showing_starter_screen() || pocket_ui::device::darkos_port() || self.starter.busy.is_some() {
+        if !self.showing_starter_screen() || self.starter.busy.is_some() {
             return None;
+        }
+        if self.starter.home_media_area.is_some_and(|a| a.contains(x, y)) {
+            self.starter.home_focus = HomeButton::Media;
+            return Some(CONFIRM);
         }
         if self.starter.home_primary_area.is_some_and(|a| a.contains(x, y)) {
             self.starter.home_focus = HomeButton::Primary;
+            return Some(CONFIRM);
+        }
+        if self.starter.home_pack_area.is_some_and(|a| a.contains(x, y)) {
+            self.starter.home_focus = HomeButton::Pack;
             return Some(CONFIRM);
         }
         if !self.kids_live() && self.starter.home_own_area.is_some_and(|a| a.contains(x, y)) {
@@ -569,10 +685,12 @@ impl App {
         // step as their type grows (`type_scale::line`): a fixed 38 ran Large's 45 px lines into each other on the 720x720
         // square, whose type is the Brick's millimetres (`type_scale::density_for`).
         let dy = pocket_ui::ui_art::words_drop(c.h, pocket_ui::ui_art::Art::NoGames, EMPTY_ART_TOP, 300, 50);
-        let intro = self.text.wrap_prose(Face::Body, 28, starter_home_intro(), max_w);
+        let intro = self.text.wrap_prose(Face::Body, 28, self.starter_home_intro(), max_w);
         let clear = intro.first().map_or(0, |l| self.text.lower_under((Face::Title, 50, "No games yet"), (Face::Body, 28, l), 50));
         let mut y = 350 + dy + clear + line28 * intro.len() as i32;
         let darkos = pocket_ui::device::darkos_port();
+        // Where Add games leads, the first line is the way for one's own games already.
+        let own_first = self.starter_lead() == HomeLead::AddGames;
         if let Some(line) = self.starter_unread_line() {
             y += line28 * self.text.wrap(Face::Body, 28, line, max_w).len() as i32;
         }
@@ -580,19 +698,18 @@ impl App {
             y += line28 * self.text.wrap(Face::Body, 28, SYSTEM_LIST_LINE, max_w).len() as i32;
         }
         y += 24;
-        let own = if darkos { 0 } else { line28 * self.text.wrap_prose(Face::Body, 28, own_games_line(pocket_ui::device::android_profile()), max_w).len() as i32 };
+        let own = if own_first { 0 } else { line28 * self.text.wrap_prose(Face::Body, 28, own_games_line(pocket_ui::device::android_profile()), max_w).len() as i32 };
         // The last baseline may stand 6 px over the content's bottom, a button's lower edge on it.
         let need = |last: i32| last - (pocket_ui::kit::content_bottom(c.h) - 6);
         let lift = |last: i32| need(last).clamp(0, 110);
         if self.starter.busy_text().is_some() {
             return (lift(y + own + 36), true, true);
         }
+        let widths = self.starter_pill_widths();
+        let (_, h) = place_pills(&widths, max_w);
         if darkos {
-            return (lift(y + 72 + 6), true, true);
+            return (lift(y + h + 6), true, true);
         }
-        let (label, own_label) = (if self.starter_home_offline() { "Connect to Wi-Fi" } else { "Get the starter pack" }, "Add games");
-        let (w, own_w) = (self.text.width(Face::Body, 34, label) + 2 * NU_BTN_PAD, self.text.width(Face::Body, 34, own_label) + 2 * NU_BTN_PAD);
-        let h = if MARGIN + w + 20 + own_w <= c.w - MARGIN { 72 } else { 72 * 2 + 16 };
         let note = self.starter_home_note();
         let (line24, line26) = (pocket_ui::type_scale::line(24, 10), pocket_ui::type_scale::line(26, 10));
         let note_lines = self.text.wrap_prose(Face::Body, 24, &note, max_w).len() as i32;
@@ -620,9 +737,54 @@ impl App {
         }
     }
 
+    fn starter_pill_widths(&mut self) -> Vec<i32> {
+        self.starter_pills().iter().map(|(_, label)| self.text.width(Face::Body, 34, label) + 2 * NU_BTN_PAD).collect()
+    }
+
+    /// Paints the pills with the first one's corner at `y` and keeps where each can be touched: the height they take.
+    fn paint_starter_pills(&mut self, c: &mut Canvas, y: i32) -> i32 {
+        let (pills, widths, focus) = (self.starter_pills(), self.starter_pill_widths(), self.starter_focus());
+        let (places, height) = place_pills(&widths, c.w - 2 * MARGIN);
+        for (((button, label), w), (dx, dy)) in pills.into_iter().zip(widths).zip(places) {
+            let (x, y, h) = (MARGIN + dx, y + dy, PILL_H);
+            let ink = if button == focus {
+                pocket_ui::retro::select(c, x, y, w, h, h / 2, pal().select);
+                pocket_ui::nav_probe::focus(c, (x, y, w, h));
+                pal().ink
+            } else {
+                pocket_ui::retro::pill(c, x, y, w, h, h / 2, pal().spine);
+                pal().chalk
+            };
+            self.text.draw(c, Face::Body, 34, x + NU_BTN_PAD, y + h / 2 + pocket_ui::type_scale::mid(34), ink, label);
+            let area = Area::new(x, y, w, h);
+            self.hits.button(area, if button == HomeButton::AddGames { Button::North } else { CONFIRM });
+            *match button {
+                HomeButton::Primary => &mut self.starter.home_primary_area,
+                HomeButton::AddGames => &mut self.starter.home_own_area,
+                HomeButton::Pack => &mut self.starter.home_pack_area,
+                HomeButton::Media => &mut self.starter.home_media_area,
+            } = Some(area);
+        }
+        height
+    }
+
+    /// The first line under "No games yet" on Home's empty card: the free games, or the way for one's own where those can't
+    /// come now.
+    fn starter_home_intro(&self) -> &'static str {
+        if pocket_ui::device::darkos_port() {
+            DARKOS_OWN_GAMES
+        } else if self.starter_lead() == HomeLead::AddGames {
+            pocket_ui::setup::own_games_way()
+        } else {
+            "Grab a few free games and start playing now."
+        }
+    }
+
     /// The line under Home's buttons: what the starter pack needs or brings.
     fn starter_home_note(&self) -> String {
-        if pocket_ui::wifi::ip().is_none() && !pocket_ui::device::current().has_wifi() {
+        if self.starter_android_offline() {
+            starter::ANDROID_OFFLINE.to_string()
+        } else if pocket_ui::wifi::ip().is_none() && !pocket_ui::device::current().has_wifi() {
             "Needs a network; this handheld has no Wi-Fi.".to_string()
         } else if self.starter_home_offline() {
             "Free homebrew over Wi-Fi, ready when you connect.".to_string()
@@ -640,7 +802,7 @@ impl App {
         let dy = pocket_ui::ui_art::above_words(c, pocket_ui::ui_art::Art::NoGames, MARGIN, false, EMPTY_ART_TOP - up, 300 - up, 50);
         self.text.draw(c, Face::Title, 50, MARGIN, 300 - up + dy, pal().chalk, "No games yet");
         let max_w = c.w - 2 * MARGIN;
-        let lines = self.text.wrap_prose(Face::Body, 28, starter_home_intro(), max_w);
+        let lines = self.text.wrap_prose(Face::Body, 28, self.starter_home_intro(), max_w);
         // The first line clears the title (Large on the 720x720 square in Vietnamese ran "Chưa có game nào" into it).
         let clear = lines.first().map_or(0, |l| self.text.lower_under((Face::Title, 50, "No games yet"), (Face::Body, 28, l), 50));
         let mut y = 350 - up + dy + clear;
@@ -649,7 +811,7 @@ impl App {
             y += pocket_ui::type_scale::line(28, 10);
         }
         let darkos = pocket_ui::device::darkos_port();
-        if !darkos && with_own {
+        if self.starter_lead() != HomeLead::AddGames && with_own {
             let own = own_games_line(pocket_ui::device::android_profile());
             for line in self.text.wrap_prose(Face::Body, 28, own, max_w) {
                 self.text.draw(c, Face::Body, 28, MARGIN, y, pal().dust, &line);
@@ -671,53 +833,16 @@ impl App {
         y += 24;
         self.starter.home_primary_area = None;
         self.starter.home_own_area = None;
+        self.starter.home_pack_area = None;
+        self.starter.home_media_area = None;
         let busy = self.starter.busy_text();
         if let Some(text) = busy {
             // A job is running (the page was left meanwhile): say so, calmly, instead of offering it again.
             self.text.draw(c, Face::Body, 32, MARGIN, y + 36, pal().chalk, &text);
         } else if darkos {
-            // The dArkOS port: one button, Add games (its folders), A.
-            let (label, h) = ("Add games", 72);
-            let w = self.text.width(Face::Body, 34, label) + 2 * NU_BTN_PAD;
-            let area = Area::new(MARGIN, y, w, h);
-            pocket_ui::retro::select(c, MARGIN, y, w, h, h / 2, pal().select);
-            pocket_ui::nav_probe::focus(c, (MARGIN, y, w, h));
-            self.text.draw(c, Face::Body, 34, MARGIN + NU_BTN_PAD, y + h / 2 + pocket_ui::type_scale::mid(34), pal().ink, label);
-            self.hits.button(area, CONFIRM);
-            self.starter.home_primary_area = Some(area);
+            self.paint_starter_pills(c, y);
         } else {
-            let offline = self.starter_home_offline();
-            let label = if offline { "Connect to Wi-Fi" } else { "Get the starter pack" };
-            let w = self.text.width(Face::Body, 34, label) + 2 * NU_BTN_PAD;
-            let h = 72;
-            let base_dy = pocket_ui::type_scale::mid(34);
-            let own_focused = !self.kids_live() && self.starter.home_focus == HomeButton::AddGames;
-            let primary_area = Area::new(MARGIN, y, w, h);
-            if own_focused {
-                pocket_ui::retro::pill(c, MARGIN, y, w, h, h / 2, pal().spine);
-            } else {
-                pocket_ui::retro::select(c, MARGIN, y, w, h, h / 2, pal().select);
-                pocket_ui::nav_probe::focus(c, (MARGIN, y, w, h));
-            }
-            self.text.draw(c, Face::Body, 34, MARGIN + NU_BTN_PAD, y + h / 2 + base_dy, if own_focused { pal().chalk } else { pal().ink }, label);
-            self.hits.button(primary_area, CONFIRM);
-            self.starter.home_primary_area = Some(primary_area);
-            // The player's own games: reachable with D-pad Right/Down or directly with X, beside the first button when
-            // it fits, else under it.
-            let own_label = "Add games";
-            let own_w = self.text.width(Face::Body, 34, own_label) + 2 * NU_BTN_PAD;
-            let (ox, oy) = if MARGIN + w + 20 + own_w <= c.w - MARGIN { (MARGIN + w + 20, y) } else { (MARGIN, y + h + 16) };
-            let own_area = Area::new(ox, oy, own_w, h);
-            if own_focused {
-                pocket_ui::retro::select(c, ox, oy, own_w, h, h / 2, pal().select);
-                pocket_ui::nav_probe::focus(c, (ox, oy, own_w, h));
-            } else {
-                pocket_ui::retro::pill(c, ox, oy, own_w, h, h / 2, pal().spine);
-            }
-            self.text.draw(c, Face::Body, 34, ox + NU_BTN_PAD, oy + h / 2 + base_dy, if own_focused { pal().ink } else { pal().chalk }, own_label);
-            self.hits.button(own_area, Button::North);
-            self.starter.home_own_area = Some(own_area);
-            let h = if oy > y { h * 2 + 16 } else { h };
+            let h = self.paint_starter_pills(c, y);
             // Said before anyone tries: the games come over the internet. Wrapped like the message below: a long note
             // runs off the right edge in German.
             let mut my = y + h + 44;
@@ -748,20 +873,24 @@ impl App {
         }
         if with_hints && darkos {
             // Y Game check as on the other systems (the line said Y, the bar didn't).
-            let mut hints = vec![("A", "Add games"), ("START", "Settings")];
+            let first = if self.starter_focus() == HomeButton::Media { "Open" } else { "Add games" };
+            let mut hints = vec![("A", first), ("START", "Settings")];
             if self.starter_unread_line().is_some() && !self.kids_live() {
                 hints.insert(1, ("Y", "Game check"));
             }
             self.paint_hint_row(c, &hints);
         } else if with_hints {
             // Not offered again while it is under way.
-            let first = if self.starter_home_offline() { "Connect to Wi-Fi" } else { "Get the starter pack" };
-            // Not offered again while it is under way.
             let mut hints: Vec<(&str, &str)> = if self.starter.busy.is_some() {
                 vec![("X", "Add games"), ("B", "Look around"), ("START", "Settings")]
-            } else if !self.kids_live() && self.starter.home_focus == HomeButton::AddGames {
+            } else if matches!((self.starter_focus(), self.starter_lead()), (HomeButton::AddGames, _) | (HomeButton::Primary, HomeLead::AddGames)) {
                 vec![("A", "Add games"), ("B", "Look around"), ("START", "Settings")]
             } else {
+                let first = match self.starter_focus() {
+                    HomeButton::Media => "Open",
+                    HomeButton::Primary if self.starter_home_offline() => "Connect to Wi-Fi",
+                    _ => "Get the starter pack",
+                };
                 vec![("A", first), ("X", "Add games"), ("B", "Look around"), ("START", "Settings")]
             };
             // Files that can't be read: Y opens Game check (the line says so too, should the bar have no room for it).
@@ -896,7 +1025,10 @@ impl App {
             y += step;
         }
         // The dArkOS port adds no game (`starter::NOT_IN_DARKOS`): A offers nothing there.
-        let hint: &[(&str, &str)] = if self.starter.busy.is_some() || pocket_ui::device::darkos_port() {
+        let hint: &[(&str, &str)] = if self.starter.busy.is_some() {
+            // B ends the download (`starter_input`), so it says so.
+            &[("B", "Cancel")]
+        } else if pocket_ui::device::darkos_port() {
             &[("B", "Back")]
         } else {
             match rows.get(sel) {
@@ -950,6 +1082,7 @@ impl App {
                     Some("disk-error") => self.starter.message = Some((Failure::Disk("Read-only file system (os error 30) while writing /storage/roms/gb/Tobu Tobu Girl (World).gb.part".into()).message(), true)),
                     Some("wifi-off") => self.starter.demo_offline = Some(true),
                     Some("add-games") => self.starter.home_focus = HomeButton::AddGames,
+                    Some("media") => self.starter.home_focus = HomeButton::Media,
                     // B pressed: the empty shelf in the chosen look.
                     Some("around") => {
                         self.starter.looking_around = true;
@@ -996,9 +1129,36 @@ impl App {
 /// instead. Home offers only Add games there (A), no starter pack and no looking around.
 pub(crate) const DARKOS_OWN_GAMES: &str = "Copy games into dArkOS's EASYROMS folders (one per system), then restart pocket-ui.";
 
-/// The first line under "No games yet" on Home's empty card.
-fn starter_home_intro() -> &'static str {
-    if pocket_ui::device::darkos_port() { DARKOS_OWN_GAMES } else { "Grab a few free games and start playing now." }
+/// Where the pack's games of `system` go on Android (`starter::destination`): `folders` are what the shelf reads. Shared
+/// storage takes files by path only with All files access.
+fn android_destination(system: &str, folders: &[PathBuf], data: &Path) -> Option<PathBuf> {
+    let access = crate::app_android_files::has_files_access();
+    starter::destination(system, folders, &data.join(pocket_ui::android_handheld::picked::DIR), own_root(data).as_deref(), |f| access && starter::writable(f))
+}
+
+/// The pack's own folder on Android (`starter::OWN_DIR`); None while the shared storage is away.
+fn own_root(data: &Path) -> Option<PathBuf> {
+    #[cfg(all(target_os = "android", feature = "handheld"))]
+    let shared = {
+        let _ = data;
+        Some(pocket_ui::platform::android::string("diagnosticsPath")).filter(|p| !p.is_empty()).map(PathBuf::from)
+    };
+    #[cfg(not(all(target_os = "android", feature = "handheld")))]
+    let shared = Some(data.to_path_buf());
+    shared.map(|s| s.join(starter::OWN_DIR))
+}
+
+/// A game went into the pack's own folder: it is one of the games folders the view reads from now on, after a restart too.
+fn keep_own_folder(game: &Path, data: &Path) {
+    if !pocket_ui::device::android_profile() {
+        return;
+    }
+    if let Some(root) = own_root(data).filter(|r| game.starts_with(r)) {
+        #[cfg(all(target_os = "android", feature = "handheld"))]
+        crate::app_android::add_games_folder(&root);
+        #[cfg(not(all(target_os = "android", feature = "handheld")))]
+        pocket_ui::android_first_start::keep_folder(data, &root);
+    }
 }
 
 /// Home's empty shelf, under the starter pack: how to bring your own games. Android's Add games has no phone page and no
@@ -1045,6 +1205,25 @@ mod tests {
         assert!(own_games_line(false).contains("Add games"), "Linux keeps its line");
     }
 
+    /// The empty Home's first button always leads somewhere that works: pocket-ui's Wi-Fi page only with a chip of ours and
+    /// never on Android, and Add games where the pack can't come. A child gets no Add games.
+    #[test]
+    fn the_first_button_of_the_empty_home_works_on_every_device() {
+        for (android, darkos, kids, chip, offline, want) in [
+            (false, false, false, true, false, HomeLead::Pack),
+            (false, false, false, true, true, HomeLead::Wifi),
+            (false, false, true, true, true, HomeLead::Wifi),
+            (false, false, false, false, true, HomeLead::AddGames),
+            (false, false, true, false, true, HomeLead::Pack),
+            (true, false, false, true, false, HomeLead::Pack),
+            (true, false, false, true, true, HomeLead::AddGames),
+            (true, false, true, true, true, HomeLead::Pack),
+            (false, true, false, true, true, HomeLead::AddGames),
+        ] {
+            assert_eq!(home_lead(android, darkos, kids, chip, offline), want, "android {android} darkos {darkos} kids {kids} chip {chip} offline {offline}");
+        }
+    }
+
     #[test]
     fn the_page_offers_all_then_each_game_of_a_system_the_shelf_has() {
         let mut ui = StarterUi::default();
@@ -1071,14 +1250,27 @@ mod tests {
     }
 
     #[test]
+    fn the_pills_stand_beside_each_other_while_they_fit() {
+        assert_eq!(place_pills(&[320, 220], 600), (vec![(0, 0), (340, 0)], 72));
+        assert_eq!(place_pills(&[320, 220], 559), (vec![(0, 0), (0, 88)], 160));
+        assert_eq!(place_pills(&[320, 220, 260], 600), (vec![(0, 0), (340, 0), (0, 88)], 160));
+        assert_eq!(place_pills(&[320, 220, 260], 559), (vec![(0, 0), (0, 88), (240, 88)], 160));
+        assert_eq!(place_pills(&[900], 600), (vec![(0, 0)], 72), "one that is too wide still has its row");
+    }
+
+    #[test]
     fn empty_home_areas_shift_with_wide_column_and_default_focus_is_primary() {
         let mut ui = StarterUi::default();
         assert_eq!(ui.home_focus, HomeButton::Primary);
         ui.home_primary_area = Some(Area::new(40, 500, 320, 72));
         ui.home_own_area = Some(Area::new(380, 500, 220, 72));
+        ui.home_media_area = Some(Area::new(40, 588, 260, 72));
+        ui.home_pack_area = Some(Area::new(320, 588, 320, 72));
         ui.shift_home_areas(240);
+        assert_eq!(ui.home_pack_area, Some(Area::new(560, 588, 320, 72)));
         assert_eq!(ui.home_primary_area, Some(Area::new(280, 500, 320, 72)));
         assert_eq!(ui.home_own_area, Some(Area::new(620, 500, 220, 72)));
+        assert_eq!(ui.home_media_area, Some(Area::new(280, 588, 260, 72)));
     }
 }
 

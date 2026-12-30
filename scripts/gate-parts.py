@@ -112,7 +112,7 @@ SHELL_DATA = {"assets/data/devices.toml", "src/devices.rs"}
 # don't start every slow suite as other fixtures do.
 READER_FIXTURES = re.compile(r"^tests/fixtures/reader-(inventory|coverage|audit)\.tsv$")
 # The Brick's own code: its corpus/UI walk, F keys, text-fit and navigation cases run in the merge gate only for these.
-BRICK = re.compile(r"brick|^src/(input_corpus|fn_keys)")
+BRICK = re.compile(r"brick|^src/(input_corpus|fn_keys)|^tests/button_layout\.rs$")
 TEXT = ["text_size", "long_titles", "meta_line", "spine_titles", "spine_names", "small_screen", "home_panel_labels", "info_page",
         "first_start_cozy"]
 # Library tests that paint the Android player's pieces at phone and handheld formats (src/android_player_tests.rs includes

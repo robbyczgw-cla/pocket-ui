@@ -657,7 +657,8 @@ impl Sys {
                 );
                 by_hand.dim = synced;
                 let rows = [RowView::new("Time zone", zone.clone()), RowView::new("Network time", ntp), by_hand];
-                self.paint_rows(c, text, top, &rows, sel, c.h);
+                let rows = &rows[..time_rows()];
+                self.paint_rows(c, text, top, rows, sel, c.h);
                 let offset = match self.view.zone_offset {
                     None => "…".to_string(),
                     Some(o) => o.map_or("unknown".to_string(), timezone::fmt_offset),
@@ -683,10 +684,11 @@ impl Sys {
                 let pill_x = c.w - PAD - crate::kit::pill_width(text, (c.w, c.h), hints);
                 let footer_lines = crate::kit::footer_lines(text, &desc, c.w, pill_x, 4).len() as i32;
                 let footer_top = crate::kit::footer_baseline(c.h) - (footer_lines - 1).max(0) * crate::type_scale::line(crate::kit::footer_px(text, &desc, pill_x), 10) - crate::type_scale::px(SMALL) as i32;
-                let facts_end = |n: i32| top + 3 * row() + free + (n - 1) * step + row() / 2 + crate::type_scale::mid(FONT) + 8;
+                let below = top + rows.len() as i32 * row() + free;
+                let facts_end = |n: i32| below + (n - 1) * step + row() / 2 + crate::type_scale::mid(FONT) + 8;
                 let n_facts = if short { (1..=3).rev().find(|n| facts_end(*n) <= footer_top).unwrap_or(0) as usize } else { 3 };
                 for (i, (name, value)) in info.iter().enumerate().take(n_facts) {
-                    let base = top + 3 * row() + free + i as i32 * step + row() / 2 + crate::type_scale::mid(FONT);
+                    let base = below + i as i32 * step + row() / 2 + crate::type_scale::mid(FONT);
                     text.draw(c, Face::Body, FONT, PAD + BTN_PAD, base, pal().dust, name);
                     text.draw_right(c, Face::Body, FONT, c.w - PAD - BTN_PAD, base, pal().text, value);
                 }

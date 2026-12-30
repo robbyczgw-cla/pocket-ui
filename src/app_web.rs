@@ -136,13 +136,14 @@ pub(crate) struct WebUi {
     pub(crate) page: Option<WebPage>,
     /// What `publish` last stored, to store only changes.
     seen_game: Option<PathBuf>,
-    seen_index: usize,
     seen_private: bool,
     seen_update: Option<web::updates::UpdateSnapshot>,
     /// When a start failed: the next try waits [`RETRY_AFTER`] (never one per frame).
     failed_at: Option<Instant>,
     /// An upload added games: the library as the server read it, taken over at the next quiet moment.
     library_pending: Option<web::Systems>,
+    /// The Lens builder's saves and the shelves' numbers.
+    desk: web::lens::Desk,
     /// Where uploads go and where it listens: the device's own (tests put temporary folders and 127.0.0.1 here).
     roots: web::files::Roots,
     listen: Option<Vec<web::net::Listen>>,
@@ -210,11 +211,11 @@ impl WebUi {
             server: None,
             page: None,
             seen_game: None,
-            seen_index: 0,
             seen_private: false,
             seen_update: None,
             failed_at: None,
             library_pending: None,
+            desk: web::lens::Desk::default(),
             roots: web::files::Roots::default(),
             listen: None,
             background: view_behind(),
@@ -239,9 +240,8 @@ impl WebUi {
         }
         let shared = self.shared();
         install(&shared);
-        // `publish` stores the game, Curator's index and the screen afresh.
+        // `publish` stores the game and the screen afresh.
         self.seen_game = None;
-        self.seen_index = 0;
         self.seen_private = false;
         self.seen_update = None;
         *shared.problem.lock().unwrap() = None;
@@ -273,7 +273,7 @@ impl WebUi {
     /// One loop turn of the App (`App::web_sync` calls exactly this): starts the server when it is due, then stores
     /// what changed for it. Starting never comes back here (the old `web_start` called `web_sync`, which
     /// called `web_start` again, until the stack ran out).
-    fn turn(&mut self, since_start: Duration, install: impl FnOnce(&Shared), game: Option<Playing>, index: Option<&Arc<pocket_ui::curator::Index>>, private: bool) {
+    fn turn(&mut self, since_start: Duration, install: impl FnOnce(&Shared), game: Option<Playing>, private: bool) {
         if !self.prefs.enabled || self.background {
             return;
         }
@@ -283,12 +283,12 @@ impl WebUi {
             }
             self.start(install);
         }
-        self.publish(game, index, private);
+        self.publish(game, private);
     }
 
-    /// Stores what changed for the server: the game, Curator's index, whether the screen shows something private.
+    /// Stores what changed for the server: the game, whether the screen shows something private.
     /// Comparisons only when nothing changed; nothing at all while the server is not running.
-    fn publish(&mut self, game: Option<Playing>, index: Option<&Arc<pocket_ui::curator::Index>>, private: bool) {
+    fn publish(&mut self, game: Option<Playing>, private: bool) {
         let Some(shared) = self.shared.clone().filter(|_| self.server.is_some()) else { return };
         if game.map(|g| g.path) != self.seen_game.as_deref() {
             shared.game_running.store(game.is_some(), Ordering::Relaxed);
@@ -303,15 +303,18 @@ impl WebUi {
             });
             self.seen_game = game.map(|g| g.path.to_path_buf());
         }
-        let ix = index.map_or(0, |ix| Arc::as_ptr(ix) as usize);
-        if ix != self.seen_index {
-            *shared.curator.lock().unwrap() = index.cloned();
-            self.seen_index = ix;
-        }
         if private != self.seen_private {
             shared.screen_private.store(private, Ordering::Relaxed);
             self.seen_private = private;
         }
+    }
+
+    /// Curator's index and the smart shelves for the server (`web::lens`). New games from an upload that wait count as
+    /// waiting too.
+    fn publish_curator(&mut self, now: web::lens::Now) {
+        let waiting = now.waiting || self.library_pending.is_some();
+        let shared = self.shared();
+        self.desk.publish(&shared, &web::lens::Now { waiting, ..now });
     }
 
     /// Publishes the current software update snapshot to `Shared::update` only when something changed.
@@ -454,9 +457,46 @@ impl App {
     fn web_publish(&mut self) {
         let game = self.running.as_ref().map(|r| Playing { system: &r.system, name: &r.name, path: &r.path, started: r.started });
         let private = self.settings_page.is_some() || self.setup.is_some();
-        self.web.get_mut().publish(game, self.curator.index.as_ref(), private);
+        self.web.get_mut().publish(game, private);
+        self.web_publish_curator();
         let update = self.web_update_snapshot();
         self.web.get_mut().publish_update(update);
+    }
+
+    /// Stores Curator's index and the smart shelves for the server when they changed.
+    fn web_publish_curator(&mut self) {
+        let now = web::lens::Now {
+            index: self.curator.index.as_ref(),
+            prefs: &self.curator.prefs,
+            playing: self.running.is_some() || self.pending_launch.is_some() || self.launch_at.is_some(),
+            waiting: self.library_pending().is_some(),
+            restoring: self.settings_replaced(),
+        };
+        self.web.get_mut().publish_curator(now);
+    }
+
+    /// The Lens builder's save, or its question about one. A shelf it wrote is shown at once, as after an edit on the Pocket.
+    fn web_lens(&mut self, ask: &web::lens::Ask) {
+        self.web_publish_curator();
+        let before = self.curator.prefs.shelves.clone();
+        let web = self.web.get_mut();
+        let shared = web.shared();
+        let (outcome, written) = web.desk.answer(&ask.question, &shared, &mut self.curator.prefs, &self.data_dir);
+        ask.answer(outcome);
+        let Some(web::lens::Written { before: at, now }) = written else { return };
+        // A shelf with new filters and a new name would be another one to whatever holds it by its place
+        // (`curator::prefs::shelves_moved`): they follow in two steps.
+        let after = &self.curator.prefs.shelves;
+        if let Some(old) = at.map(|i| &before[i]).filter(|old| old.name != after[now].name && old.lens != after[now].lens) {
+            let after = after.clone();
+            self.curator.prefs.shelves[now].name.clone_from(&old.name);
+            let halfway = self.curator.prefs.shelves.clone();
+            self.curator_follow_shelves(&before);
+            self.curator.prefs.shelves = after;
+            self.curator_follow_shelves(&halfway);
+        } else {
+            self.curator_follow_shelves(&before);
+        }
     }
 
     /// Called every loop turn (`about_to_wait`): starts the server once the Pocket is up, and stores what changed
@@ -470,11 +510,13 @@ impl App {
         if self.web.get().background != behind {
             self.web.get_mut().set_in_front(!behind);
         }
+        // Before the server starts: its first answer has the shelves.
+        self.web_publish_curator();
         let since = self.started.elapsed();
         let game = self.running.as_ref().map(|r| Playing { system: &r.system, name: &r.name, path: &r.path, started: r.started });
         let private = self.settings_page.is_some() || self.setup.is_some();
         let proxy = &self.proxy;
-        self.web.get_mut().turn(since, |s| install(proxy, s, self.screenscraper.row.on), game, self.curator.index.as_ref(), private);
+        self.web.get_mut().turn(since, |s| install(proxy, s, self.screenscraper.row.on), game, private);
         if self.web.get().server.is_none() {
             return;
         }
@@ -505,7 +547,13 @@ impl App {
             Event::Edit(edit, reply) => {
                 // Switched off meanwhile: what was still on its way is not applied.
                 let on = self.web.get().server.is_some();
-                if take_edit(edit, &reply, |edit| if on { self.web_apply(edit) } else { Err("The web companion is off.".into()) }).is_some() {
+                if take_edit(edit, &reply, |edit| {
+                    let done = if on { self.web_apply(edit) } else { Err("The web companion is off.".into()) };
+                    // Before the browser hears: what it asks next has the change.
+                    self.web_publish_curator();
+                    done
+                })
+                .is_some() {
                     self.request_redraw();
                 }
             }
@@ -667,6 +715,10 @@ impl App {
                         self.screenscraper_show();
                     }
                 }
+                Ok(())
+            }
+            Edit::Lens(ask) => {
+                self.web_lens(&ask);
                 Ok(())
             }
             Edit::MigrationBundleRestored => self.reload_after_migration_bundle(),
@@ -1375,7 +1427,7 @@ mod tests {
 
     /// The App's loop turn: `App::web_sync` calls `WebUi::turn` with its game, Curator's index and screen.
     fn loop_turn(ui: &mut WebUi, since_start: Duration, installs: &std::cell::Cell<u32>) {
-        ui.turn(since_start, |_| installs.set(installs.get() + 1), None, None, false);
+        ui.turn(since_start, |_| installs.set(installs.get() + 1), None, false);
     }
 
     /// On in web.json, the companion starts once, START_AFTER after pocket-ui, and the loop turns that
@@ -1641,13 +1693,13 @@ mod tests {
         ui.start(|_| {});
         let shared = ui.shared.clone().unwrap();
         let path = PathBuf::from("/storage/roms/gba/Golden Sun.gba");
-        ui.publish(Some(Playing { system: "gba", name: "Golden Sun", path: &path, started: Instant::now() }), None, false);
+        ui.publish(Some(Playing { system: "gba", name: "Golden Sun", path: &path, started: Instant::now() }), false);
         assert!(shared.playing());
         assert_eq!(shared.now_playing.lock().unwrap().as_ref().map(|n| n.name.clone()), Some("Golden Sun".into()));
-        ui.publish(None, None, true);
+        ui.publish(None, true);
         assert!(!shared.playing());
         assert!(shared.screen_private.load(Ordering::Relaxed));
-        ui.publish(None, None, false);
+        ui.publish(None, false);
         ui.start_pairing();
         assert!(shared.screen_private.load(Ordering::Relaxed), "private before the code is shown");
         assert!(shared.pairing.lock().unwrap().is_some());

@@ -23,10 +23,10 @@ use pocket_ui::palette::*;
 use pocket_ui::romm::{self, Account, Catalog, Entry, Failure, Progress};
 use pocket_ui::romm_download::{self, BatchProgress, BatchSheet, RunReport, SheetMode, SheetOut};
 use pocket_ui::romm_pairing::{Slot, Verified};
-use pocket_ui::romm_saves;
+use pocket_ui::romm_saves::{self, choice};
 use pocket_ui::romm_states;
 use pocket_ui::romm_moment::{Launch, Step, SAVES_BEFORE_START, WAKE_GRACE};
-use pocket_ui::romm_page::{self, Action, Event, Row, RommPage, Summary, View};
+use pocket_ui::romm_page::{self, Action, ChoiceAct, ChoiceEnd, Event, Row, RommPage, SaveChoice, Summary, View};
 use pocket_ui::text::Face;
 use pocket_ui::touch::Area;
 
@@ -82,6 +82,10 @@ pub(crate) enum RommNews {
     BatchDone(Box<RunReport>, u64),
     /// A manual single-game save sync from a game card finished.
     ManualSyncDone { path: PathBuf, line: String, is_error: bool, came: bool },
+    /// A look at a game's two saves ended, or a choice between them (`ChoiceUi`).
+    Choice(Box<ChoiceNews>),
+    /// Where RomM's save of the open choice came from.
+    ChoiceFrom(u64, String),
     /// Background computation of RomM-owned save paths finished (`romm_saves_owned_update`).
     SavesOwned { gen: u64, found: Result<OwnedGames, OwnedUnknown> },
     /// Background scan of pending save/state retries finished (`romm_saves_retry`).
@@ -132,6 +136,26 @@ impl OwnedAsk {
 enum ManualSyncState {
     Running(PathBuf),
     Done { path: PathBuf, line: String },
+}
+
+/// The choice between two saves of a game (`romm_saves::choice`), open over its card.
+struct ChoiceUi {
+    page: SaveChoice,
+    path: PathBuf,
+    job: Arc<SaveSync>,
+    /// Which opening it is: news of one closed since changes nothing on the screen.
+    gen: u64,
+    /// The player went back.
+    stop: Arc<AtomicBool>,
+}
+
+#[derive(Debug)]
+pub(crate) struct ChoiceNews {
+    gen: u64,
+    path: PathBuf,
+    end: ChoiceEnd,
+    /// A save or Continue here was replaced.
+    came: bool,
 }
 
 /// One RomM game's save sync: the way to RomM and where the save is (`romm_saves`). Made on the UI thread, run on a
@@ -405,11 +429,65 @@ impl SaveSync {
         RommNews::Saves { line, came }
     }
 
+    /// Whether RomM can be asked at all: said at once instead of after a wait.
+    fn online() -> bool {
+        pocket_ui::device::android_profile() || pocket_ui::proc::mock() || has_route()
+    }
+
+    /// The two saves the player has to choose from, when there are two.
+    fn choice_open(&self) -> Option<choice::Seen> {
+        choice::open(&self.data, self.rom_id, &*save_place(&self.system, &self.game, &self.path)?)
+    }
+
+    /// The two saves for the choice's page, and whether a save came meanwhile.
+    fn choice_look(&self) -> (ChoiceEnd, bool) {
+        let mut came = false;
+        let end = romm_page::choice_look(&|| self.choice_open(), &mut || {
+            let (line, is_error, c) = self.manual();
+            came |= c;
+            (line, is_error)
+        });
+        (end, came)
+    }
+
+    /// Carries out what the player chose for what was `seen`.
+    fn choose(&self, seen: &choice::Seen, pick: choice::Choice, stop: &AtomicBool) -> (ChoiceEnd, bool) {
+        let done = if !Self::online() {
+            choice::Resolved::Offline(Failure::Unreachable)
+        } else if !self.romms_file() {
+            choice::Resolved::Failed("the file isn't RomM's any more".into())
+        } else if let Some(place) = save_place(&self.system, &self.game, &self.path) {
+            self.with_ctx(|ctx| choice::resolve(ctx, self.rom_id, Some(&self.rom_file), &*place, seen, pick, stop))
+        } else {
+            choice::Resolved::Failed("the save has no place here".into())
+        };
+        println!("romm: {pick:?} chosen for game {}: {done:?}", self.rom_id);
+        let mut came = done == choice::Resolved::Done && pick == choice::Choice::Romms;
+        let end = romm_page::choice_end(&done, pick, HISTORY, &|| self.choice_open(), &mut || {
+            let (line, is_error, c) = self.manual();
+            came |= c;
+            (line, is_error)
+        });
+        (end, came)
+    }
+
+    /// The handheld RomM's save came from, as the choice names it.
+    fn choice_from(&self, seen: &choice::Seen) -> Option<String> {
+        let device = seen.conflict.remote.device.as_deref()?;
+        if self.device_id.as_deref() == Some(device) {
+            return Some("From this Pocket".into());
+        }
+        if !Self::online() {
+            return None;
+        }
+        let name = self.with_ctx(|ctx| romm_saves::device_name(ctx.net, ctx.server, ctx.token, device, ctx.device_id))?;
+        Some(format!("From {}", pocket_ui::i18n::keep_name(&name)))
+    }
+
     /// Manual single-game save sync triggered from the game's card: syncs only this game's battery save and Continue
     /// state, returning `(message, is_error, came)`.
     fn manual(&self) -> (String, bool, bool) {
-        let online = pocket_ui::device::android_profile() || pocket_ui::proc::mock() || has_route();
-        if !online {
+        if !Self::online() {
             return (Failure::Unreachable.words(), true, false);
         }
         if !self.romms_file() {
@@ -679,6 +757,9 @@ pub(crate) struct RommUi {
     sheet: Option<BatchSheet>,
     /// Latest manual single-game save sync from a game card.
     manual_sync: Option<ManualSyncState>,
+    /// The choice between two saves, open over a game's card, and how many were opened so far.
+    choice: Option<ChoiceUi>,
+    choice_gen: u64,
     /// Monotonic generation for async `romm_saves_owned_update` workers.
     owned_gen: u64,
 }
@@ -697,6 +778,7 @@ impl RommUi {
             r.catalog_unread = false;
         }
         r.on.store(false, Ordering::Release);
+        r.gate.cancel_wake();
         r.book = romm_saves::Book::default();
         r.card_art.clear();
         r.bios_refused.store(false, Ordering::Release);
@@ -705,6 +787,7 @@ impl RommUi {
         }
         r.sheet = None;
         r.manual_sync = None;
+        r.close_choice();
         r.resume = None;
 
         let Some(verified) = verified else { return };
@@ -733,6 +816,23 @@ impl RommUi {
             p.shelf = r.shelf;
             p.error = None;
         }
+    }
+
+    /// The choice goes; one under way stops before its next step.
+    fn close_choice(&mut self) {
+        if let Some(c) = self.choice.take() {
+            c.stop.store(true, Ordering::Release);
+        }
+    }
+
+    /// The book as it is on the card now (news of syncs can arrive out of order); the switch is the page's.
+    fn read_book(&mut self, data: &Path) {
+        let mut book = romm_saves::Book::load(data);
+        book.on = self.book.on;
+        if let Some(p) = self.page.as_mut() {
+            p.saves = saves_of(&book);
+        }
+        self.book = book;
     }
 
     /// The on-screen keyboard while the page shows it.
@@ -793,6 +893,8 @@ impl RommUi {
             news_count: 0,
             sheet: None,
             manual_sync: None,
+            choice: None,
+            choice_gen: 0,
             owned_gen: 0,
         }
     }
@@ -1403,14 +1505,7 @@ impl App {
                 self.library_rescan("RomM unpaired");
             }
             RommNews::Saves { line, came } => {
-                let r = self.romm.get_mut();
-                // The book as it is on the card now (news of syncs can arrive out of order); the switch is the page's.
-                let mut book = romm_saves::Book::load(&self.data_dir);
-                book.on = r.book.on;
-                if let Some(p) = r.page.as_mut() {
-                    p.saves = saves_of(&book);
-                }
-                r.book = book;
+                self.romm.get_mut().read_book(&self.data_dir);
                 // The line only on the shelf, and never over a game (as Pocket Sync's): one that comes while a game starts
                 // or runs waits for the shelf.
                 if let Some(line) = line {
@@ -1491,24 +1586,45 @@ impl App {
             }
             RommNews::ManualSyncDone { path, line, is_error, came } => {
                 let r = self.romm.get_mut();
-                let mut book = romm_saves::Book::load(&self.data_dir);
-                book.on = r.book.on;
-                if let Some(p) = r.page.as_mut() {
-                    p.saves = saves_of(&book);
-                }
-                r.book = book;
+                r.read_book(&self.data_dir);
                 r.manual_sync = Some(ManualSyncState::Done { path: path.clone(), line: line.clone() });
                 self.romm_refresh_open_card(&path);
-                if self.running.is_none() && self.pending_launch.is_none() {
-                    if is_error {
-                        self.romm_notice(line);
-                    } else {
-                        self.toast = Some((line, std::time::Instant::now()));
-                    }
-                }
+                self.romm_say(line, is_error);
                 if came {
                     self.curator.touch();
                     self.case_saves_came();
+                }
+            }
+            RommNews::Choice(news) => {
+                let ChoiceNews { gen, path, end, came } = *news;
+                let r = self.romm.get_mut();
+                r.read_book(&self.data_dir);
+                if matches!(&r.manual_sync, Some(ManualSyncState::Running(p)) if *p == path) {
+                    r.manual_sync = None;
+                }
+                match (end.next, r.choice.as_mut().filter(|c| c.gen == gen)) {
+                    (Some(seen), Some(c)) => c.page.show(seen, end.say.map(|(line, _)| line)),
+                    // Closed meanwhile: the card's row says that there is still something to choose.
+                    (Some(_), None) => {}
+                    (None, open) => {
+                        if open.is_some() {
+                            r.choice = None;
+                        }
+                        if let Some((line, is_error)) = end.say {
+                            r.manual_sync = Some(ManualSyncState::Done { path: path.clone(), line: line.clone() });
+                            self.romm_say(line, is_error);
+                        }
+                    }
+                }
+                self.romm_refresh_open_card(&path);
+                if came {
+                    self.curator.touch();
+                    self.case_saves_came();
+                }
+            }
+            RommNews::ChoiceFrom(gen, from) => {
+                if let Some(c) = self.romm.get_mut().choice.as_mut().filter(|c| c.gen == gen) {
+                    c.page.from = Some(from);
                 }
             }
             RommNews::StartRefresh => {
@@ -1570,6 +1686,18 @@ impl App {
             }
         }
         self.request_redraw();
+    }
+
+    /// What a sync or a choice from the game's card did, unless a game starts or runs by now.
+    fn romm_say(&mut self, line: String, is_error: bool) {
+        if self.running.is_some() || self.pending_launch.is_some() {
+            return;
+        }
+        if is_error {
+            self.romm_notice(line);
+        } else {
+            self.toast = Some((line, std::time::Instant::now()));
+        }
     }
 
     /// The list from the server, when online and no game runs or starts.
@@ -2014,13 +2142,16 @@ impl App {
 
     // ---- single-game download, shelf batch download, and single-game save sync ------------------------------------
 
-    /// True when the RomM shelf download sheet is open.
+    /// True when a RomM sheet is open: the shelf download, or the choice between two saves over a game's card.
     pub(crate) fn romm_sheet_open(&self) -> bool {
-        self.romm.loaded().is_some_and(|r| r.sheet.is_some())
+        self.romm.loaded().is_some_and(|r| r.sheet.is_some() || r.choice.is_some())
     }
 
-    /// Selection mark for UI sounds while the RomM shelf download sheet is open.
+    /// Selection mark for UI sounds while a RomM sheet is open.
     pub(crate) fn romm_sheet_mark(&self) -> Option<(u8, usize)> {
+        if let Some(c) = self.romm.loaded().and_then(|r| r.choice.as_ref()) {
+            return Some((3 + c.page.busy as u8, c.page.sel));
+        }
         self.romm.loaded().and_then(|r| r.sheet.as_ref()).map(|s| match &s.mode {
             SheetMode::Confirm(_) => (0, 0),
             SheetMode::Running { sel, .. } => (1, *sel),
@@ -2087,6 +2218,10 @@ impl App {
         save_place(own, &entry.name, path)?;
         let line = match &r.manual_sync {
             Some(ManualSyncState::Running(p)) if p == path => "Syncing with RomM…".to_string(),
+            _ if r.book.conflict(entry.id).is_some() => {
+                let (title, line) = romm_page::TWO_SAVES_ROW;
+                return Some(pocket_ui::game_card::CuratorRow { kind: pocket_ui::game_card::RowKind::RommSyncSaves, title: title.into(), line: line.into() });
+            }
             Some(ManualSyncState::Done { path: p, line }) if p == path => line.clone(),
             _ if r.book.games.get(&entry.id).is_some_and(|b| b.waiting) => "A save is waiting to go to RomM".to_string(),
             _ => "Sync this game's save with RomM".to_string(),
@@ -2154,7 +2289,8 @@ impl App {
         self.toast = Some((format!("Downloading from RomM · {}", pocket_ui::i18n::keep_name(&name)), std::time::Instant::now()));
     }
 
-    /// A on the game card's Sync saves row: runs RomM save and Continue sync for this game only.
+    /// A on the game card's Sync saves row: runs RomM save and Continue sync for this game only. With two different saves
+    /// the row opens the choice between them instead.
     pub(crate) fn romm_card_sync_saves(&mut self) {
         let Some((system, path)) = self.card.as_ref().map(|o| (o.system.clone(), o.path.clone())) else {
             return;
@@ -2173,6 +2309,10 @@ impl App {
             job.core = Some(core.clone());
             job.runner = Some((emulator, core, mark));
         }
+        if self.romm.get().book.conflict(job.rom_id).is_some() {
+            self.romm_open_choice(path, job);
+            return;
+        }
         self.romm.get_mut().manual_sync = Some(ManualSyncState::Running(path.clone()));
         self.romm_refresh_open_card(&path);
         let proxy = self.proxy.clone();
@@ -2180,6 +2320,96 @@ impl App {
             let (line, is_error, came) = job.manual();
             Self::send_romm(&proxy, RommNews::ManualSyncDone { path, line, is_error, came });
         });
+    }
+
+    /// Opens the choice between the game's two saves; a thread reads them.
+    fn romm_open_choice(&mut self, path: PathBuf, job: SaveSync) {
+        let r = self.romm.get_mut();
+        r.close_choice();
+        r.choice_gen += 1;
+        let (gen, job) = (r.choice_gen, Arc::new(job));
+        r.choice = Some(ChoiceUi { page: SaveChoice::new(job.game.clone()), path: path.clone(), job: job.clone(), gen, stop: Default::default() });
+        let proxy = self.proxy.clone();
+        spawn("romm-save-look", move || {
+            let (end, came) = job.choice_look();
+            Self::send_romm_choice(&proxy, &job, ChoiceNews { gen, path, end, came });
+        });
+    }
+
+    /// The news of a choice, and after it where RomM's save came from (asking takes its time).
+    fn send_romm_choice(proxy: &winit::event_loop::EventLoopProxy<UserEvent>, job: &SaveSync, news: ChoiceNews) {
+        let (gen, next) = (news.gen, news.end.next.clone());
+        Self::send_romm(proxy, RommNews::Choice(Box::new(news)));
+        if let Some(from) = next.and_then(|seen| job.choice_from(&seen)) {
+            Self::send_romm(proxy, RommNews::ChoiceFrom(gen, from));
+        }
+    }
+
+    fn romm_choice_input(&mut self, b: Button) {
+        let r = self.romm.get_mut();
+        let Some(c) = r.choice.as_mut() else { return };
+        match c.page.press(b, CONFIRM, CANCEL) {
+            ChoiceAct::None => {}
+            ChoiceAct::Close => r.close_choice(),
+            ChoiceAct::Keep(seen, pick) => {
+                let (job, gen, path, stop) = (c.job.clone(), c.gen, c.path.clone(), c.stop.clone());
+                r.manual_sync = Some(ManualSyncState::Running(path.clone()));
+                self.romm_refresh_open_card(&path);
+                let proxy = self.proxy.clone();
+                spawn("romm-save-choice", move || {
+                    let (end, came) = job.choose(&seen, pick, &stop);
+                    Self::send_romm_choice(&proxy, &job, ChoiceNews { gen, path, end, came });
+                });
+            }
+        }
+    }
+
+    /// The choice between two saves: what it is about, a row for each save, and what becomes of the other one.
+    fn paint_romm_choice(&mut self, c: &mut Canvas, page: &SaveChoice) {
+        use pocket_ui::type_scale;
+        c.clear(pal().void);
+        self.sheet_header_sizes(c, romm_page::TWO_SAVES_ROW.0, &[50, 42, 37, 32]);
+        let rows = page.rows();
+        let foot = match () {
+            _ if page.busy => "Keeping…",
+            _ if rows.is_empty() => "Syncing with RomM…",
+            _ if HISTORY => "The other one stays in Older saves.",
+            _ => "The other one stays in the backup folder.",
+        };
+        let _ = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, page.hints(), foot, 2, pal().text);
+        let foot_top = pocket_ui::kit::footer_reserved_top(c.h, 2);
+        let (pad, left) = (NU_PAD, NU_PAD + NU_BTN_PAD);
+        let width = c.w - 2 * left;
+        // The rows keep their height; the words above them take what is left.
+        let row_h = type_scale::px(37) as i32 + type_scale::line(28, 8) + 36;
+        let mut y = pocket_ui::kit::header_bottom(c.h) + 18 + type_scale::px(37) as i32;
+        let game = self.text.fit_name(Face::Title, 37, &page.game, width);
+        self.text.draw_name(c, Face::Title, 37, left, y, pal().chalk, &game);
+        let step = type_scale::line(28, 8);
+        y += step + 8;
+        let bottom = foot_top - 2 * (row_h + 8) - 24;
+        // Why the last choice didn't count stands here, not beside the hints: it is too long for the foot in Large text.
+        let (words, color) = match &page.message {
+            Some(why) => (why.as_str(), pal().alert),
+            None => ("This Pocket and RomM have different saves of this game. Choose which one to keep playing.", pal().dust),
+        };
+        y = self.text.paragraph(c, Face::Body, 28, (left, y), width, step, bottom, color, words);
+        y += 4;
+        for (i, row) in rows.iter().enumerate() {
+            let selected = i == page.sel;
+            self.hits.row(Area::new(pad, y, c.w - 2 * pad, row_h), i);
+            if selected {
+                pocket_ui::kit::selection(c, pad, y, c.w - 2 * pad, row_h);
+            }
+            let (fg, dim) = if selected { (pal().ink, pal().label_dust) } else { (pal().text, pal().dust) };
+            let base = y + 18 + type_scale::px(37) as i32 * 4 / 5;
+            let label = self.text.fit(Face::Title, 37, row.label, width);
+            self.text.draw(c, Face::Title, 37, left, base, fg, &label);
+            let (px, line) = self.text.fit_sizes(Face::Body, &[28, 26, 24], &row.line, width);
+            self.text.draw(c, Face::Body, px, left, base + type_scale::line(28, 14), dim, &line);
+            y += row_h + 8;
+        }
+        self.hits.list(page.sel, rows.len(), 0.0, (row_h + 8) as f32);
     }
 
     /// The console shelf or Favourites shelf the user is currently browsing (or highlighting on Home).
@@ -2356,6 +2586,9 @@ impl App {
     }
 
     pub(crate) fn romm_sheet_input(&mut self, b: Button) {
+        if self.romm.get().choice.is_some() {
+            return self.romm_choice_input(b);
+        }
         let out = {
             let Some(sheet) = self.romm.get_mut().sheet.as_mut() else { return };
             sheet.press(b, CONFIRM, CANCEL)
@@ -2376,8 +2609,11 @@ impl App {
         }
     }
 
-    /// Paints the RomM shelf download sheet (`Confirm`, `Running`, `Done`).
+    /// Paints the choice between two saves, or the RomM shelf download sheet (`Confirm`, `Running`, `Done`).
     pub(crate) fn paint_romm_sheet(&mut self, c: &mut Canvas) {
+        if let Some(page) = self.romm.get().choice.as_ref().map(|u| u.page.clone()) {
+            return self.paint_romm_choice(c, &page);
+        }
         let (sheet, batch) = {
             let r = self.romm.get_mut();
             let Some(sheet) = r.sheet.take() else { return };
@@ -2558,7 +2794,7 @@ impl App {
     pub(crate) fn romm_snapshot(&mut self, state: &str) -> bool {
         let Some(rest) = state.strip_prefix("romm") else { return false };
         let mode = rest.trim_start_matches(':');
-        if matches!(mode, "batch-confirm" | "batch-nospace" | "batch-progress" | "batch-done" | "card-download" | "card-sync" | "card-sync-done") {
+        if matches!(mode, "batch-confirm" | "batch-nospace" | "batch-progress" | "batch-done" | "card-download" | "card-sync" | "card-sync-done" | "card-conflict" | "save-choice" | "save-choice-changed") {
             return self.romm_qol_snapshot(mode);
         }
         // Save sync (`romm_saves`): `saves` its row with the last sync, `savesoff` switched off, `saveswait` two saves that
@@ -2755,7 +2991,7 @@ impl App {
                 self.romm.get_mut().sheet = Some(BatchSheet::done(report));
                 return true;
             }
-            "card-download" | "card-sync" | "card-sync-done" => {
+            "card-download" | "card-sync" | "card-sync-done" | "card-conflict" | "save-choice" | "save-choice-changed" => {
                 // Pick a real GBA game from the library when available so the card has realistic metadata.
                 let found = self
                     .systems
@@ -2788,6 +3024,20 @@ impl App {
                     cover_url: None,
                     summary: None,
                 };
+                // Two different saves: the row on the card, the choice, and the choice asked again.
+                let two = matches!(mode, "card-conflict" | "save-choice" | "save-choice-changed");
+                let remote = romm_saves::Remote {
+                    save_id: 7,
+                    md5: String::new(),
+                    size: 32_768,
+                    updated: 1_796_500_000,
+                    played: None,
+                    device: Some("d-2".into()),
+                    snapshot_id: None,
+                    channel_id: None,
+                    rom_file_id: None,
+                };
+                let conflict = romm_saves::Conflict { why: romm_saves::Why::Other, head: remote.clone(), remote, since: 1_796_500_000 };
                 let account = Account { server: "http://192.0.2.10:8080".into(), user: "sam".into(), device_id: None, saves: true };
                 let cat = Arc::new(Catalog { server: account.server.clone(), fetched: now_secs(), games: vec![entry], ..Catalog::default() });
                 {
@@ -2796,6 +3046,9 @@ impl App {
                     r.token = Some("snap_token_0123456789abcdef".into());
                     r.catalog = Some(cat);
                     r.book = romm_saves::Book { on: Some(true), ..romm_saves::Book::default() };
+                    if two {
+                        r.book.games.entry(42).or_default().conflict = Some(Box::new(conflict.clone()));
+                    }
                     r.manual_sync = (mode == "card-sync-done").then(|| ManualSyncState::Done {
                         path: path.clone(),
                         line: "Synced: save sent to RomM".into(),
@@ -2811,16 +3064,38 @@ impl App {
                 };
                 if mode != "card-download" && !open.card.data.rows.iter().any(|r| r.kind == want) {
                     // Snapshot fixtures without POCKET_CORE_SAVE_DIR live outside /storage/roms.
-                    let line = if mode == "card-sync-done" {
-                        "Synced: save sent to RomM".into()
-                    } else {
-                        "Sync this game's save with RomM".into()
+                    let (title, line) = match mode {
+                        "card-sync-done" => ("Sync saves", "Synced: save sent to RomM"),
+                        _ if two => romm_page::TWO_SAVES_ROW,
+                        _ => ("Sync saves", "Sync this game's save with RomM"),
                     };
                     open.card.data.rows.insert(0, pocket_ui::game_card::CuratorRow {
                         kind: pocket_ui::game_card::RowKind::RommSyncSaves,
-                        title: "Sync saves".into(),
-                        line,
+                        title: title.into(),
+                        line: line.into(),
                     });
+                }
+                if two {
+                    open.card.show_details();
+                    for b in [Button::Right, CONFIRM, Button::Down] {
+                        open.card.press(b);
+                    }
+                    if mode != "card-conflict" {
+                        if let Some(job) = self.romm_save_job(&open.system.clone(), &open.path.clone()) {
+                            let mut page = SaveChoice::new(open.name.clone());
+                            let seen = choice::Seen { conflict, md5: String::new(), size: 32_768, time: 1_796_412_000 };
+                            let again = (mode == "save-choice-changed").then(|| "One of the saves changed. Choose again.".to_string());
+                            page.show(seen, again);
+                            page.from = Some("From RG35XX Plus".into());
+                            page.sel = 1;
+                            let path = open.path.clone();
+                            self.romm.get_mut().choice = Some(ChoiceUi { page, path, job: Arc::new(job), gen: 0, stop: Default::default() });
+                        } else {
+                            eprintln!("romm:{mode}: the game has no save sync here");
+                        }
+                    }
+                    self.card = Some(open);
+                    return true;
                 }
                 if let Some(idx) = open.card.data.rows.iter().position(|r| r.kind == want) {
                     open.card.focus = Some(idx);
@@ -3901,7 +4176,12 @@ mod romm_moment_tests {
         let gate = ui.gate.clone();
         let ctx = Ctx { net: &net, server: &host, token: "fixture", device_id: None, data_dir: data,
             emulator: "pocket-ui", wanted: &|| true, gate: &gate };
-        let place = |id| BackupPlace { sram_path: data.join(format!("Game{id}.srm")), backups: data.join("copies"), states: None };
+        // Where the Android player keeps them: the folder's name is the game's lock too.
+        let place = |id| {
+            let sram_path = data.join(format!("saves/{id:016x}/Game{id}.srm"));
+            fs::create_dir_all(sram_path.parent().unwrap()).unwrap();
+            BackupPlace { sram_path, backups: data.join("copies"), states: None }
+        };
         fs::write(place(1).sram_path, LOCAL).unwrap();
         fs::write(place(2).sram_path, b"old level").unwrap();
         romm_saves::update_book(data, |book| book.games.entry(1).or_default().waiting = true);
@@ -3993,7 +4273,8 @@ mod romm_moment_tests {
         let data = d.path();
         let gate = Gate::default();
         let pass = gate.romm_woke().unwrap();
-        let place = BackupPlace { sram_path: data.join("game.srm"), backups: data.join("copies"), states: None };
+        let place = BackupPlace { sram_path: data.join("saves/00000000000000aa/game.srm"), backups: data.join("copies"), states: None };
+        fs::create_dir_all(place.sram_path.parent().unwrap()).unwrap();
         fs::write(&place.sram_path, b"old save").unwrap();
         let (started, ready) = mpsc::channel();
         let (release, rx) = mpsc::channel();
@@ -4024,5 +4305,42 @@ mod romm_moment_tests {
         assert_eq!(fs::read(&place.sram_path).unwrap(), b"played on");
         drop(TcpStream::connect(addr).unwrap());
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn account_changed_cancels_active_wake_sync() {
+        use pocket_ui::romm::{Answer, Fetched, Net};
+        use pocket_ui::romm_pairing::Slot;
+        struct Server;
+        impl Net for Server {
+            fn call(&self, _: &str, url: &str, _: Option<&str>, _: Option<&str>) -> Answer {
+                let body: &[u8] = if url.ends_with("/exchange") {
+                    br#"{"raw_token":"example_token_abcdef0123456789"}"#
+                } else {
+                    br#"{"username":"Sam"}"#
+                };
+                Answer { status: 200, body: body.to_vec() }
+            }
+            fn fetch(&self, _: &str, _: &str, _: &Path, _: u64, _: &AtomicBool, _: &(dyn Fn(u64) + Sync)) -> Fetched {
+                unreachable!("pairing downloads nothing")
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path();
+        let mut ui = RommUi::load(data);
+
+        let pass = ui.gate.romm_woke().expect("first wake starts");
+        assert!(!pass.cancelled());
+        ui.account_changed(data, None);
+        assert!(pass.cancelled(), "signing out must cancel an active wake sync");
+
+        let next = ui.gate.romm_woke().expect("a new wake starts after sign-out");
+        assert!(!next.cancelled());
+        let verified = Slot::take(data)
+            .unwrap()
+            .pair(&Server, "https://games.test", Some("abcd1234"), &|| false, &|_| {})
+            .unwrap();
+        ui.account_changed(data, Some(verified));
+        assert!(next.cancelled(), "switching accounts must cancel an active wake sync");
     }
 }

@@ -112,8 +112,28 @@ impl System {
 /// ROCKNIX entries that are apps rather than game systems; they belong in settings, not on the shelf.
 /// ("moonlight" is Home's "PC streaming" entry, `moonlight.rs`: the `.sh` scripts ROCKNIX's menu writes for it
 /// don't start through runemu.sh. "imageviewer" is ES's "Screenshots" on `/storage/roms/screenshots`, where HOME + A
-/// keeps its pictures: they are Settings → Screen & sound → Screenshots, `gallery.rs`, never games.)
-const NOT_GAMES: &[&str] = &["tools", "music", "moonlight", "imageviewer"];
+/// keeps its pictures: they are Settings → Screen & sound → Screenshots, `gallery.rs`, never games. "mplayer" and "videos"
+/// are ES's film players: films are Pocket Media's.)
+const NOT_GAMES: &[&str] = &["tools", "music", "moonlight", "imageviewer", "mplayer", "videos"];
+
+/// Whether an entry of the system list holds no games, by its name or because its folder is Pocket Media's. Asked before
+/// the folder or a kept list of it is read.
+fn holds_no_games(name: &str, folder: &str) -> bool {
+    NOT_GAMES.contains(&name) || crate::pocket_media::library::is_media_system(Path::new(folder))
+}
+
+/// Takes out of a list kept by an earlier version what is Pocket Media's: such a list knows its games' files, not the
+/// folders of their systems. A system left without a game goes with them, as it does when the folders are read.
+pub fn drop_media(systems: &mut Vec<System>) {
+    systems.retain_mut(|s| {
+        if NOT_GAMES.contains(&s.name.as_str()) {
+            return false;
+        }
+        let before = s.games.len();
+        s.games.retain(|g| !g.path.to_str().is_some_and(|p| crate::document_library::is_media_document("", p)));
+        s.games.len() == before || !s.games.is_empty()
+    });
+}
 
 /// Entries the device brings itself (the Odin's Steam list, PortMaster's own launcher): they are on Home but not the
 /// player's games, so the first-start pages leave them out of "your games" (first-start walk 2026-11-04).
@@ -185,8 +205,9 @@ pub fn load_with_known(es_systems: &Path, gamelists: Option<&Gamelists>, use_car
         .descendants()
         .filter(|n| n.has_tag_name("system"))
         .filter_map(|sys| {
-            let name = child_text(sys, "name").filter(|n| !NOT_GAMES.contains(&n.as_str()))?;
-            let path = PathBuf::from(child_text(sys, "path")?);
+            let path = child_text(sys, "path")?;
+            let name = child_text(sys, "name").filter(|n| !holds_no_games(n, &path))?;
+            let path = PathBuf::from(path);
             let mut exts: Vec<String> = child_text(sys, "extension")
                 .unwrap_or_default()
                 .split_whitespace()
@@ -674,8 +695,8 @@ pub fn all_systems_status(es_systems: &Path) -> Result<(Vec<SysInfo>, SystemList
         .descendants()
         .filter(|n| n.has_tag_name("system"))
         .filter_map(|sys| {
-            let id = child_text(sys, "name").filter(|n| !NOT_GAMES.contains(&n.as_str()))?;
             let path = child_text(sys, "path")?;
+            let id = child_text(sys, "name").filter(|n| !holds_no_games(n, &path))?;
             // The share starts at /storage/roms; a few apps keep their files elsewhere and show their own path.
             let path = path.trim_end_matches('/');
             let folder = path.strip_prefix("/storage/").filter(|p| p.starts_with("roms/")).unwrap_or(path).to_string();
@@ -1537,6 +1558,33 @@ mod tests {
     use super::{all_systems, display_name, SysInfo};
     use crate::testutil::TestDir;
 
+    /// Films and music are Pocket Media's: whatever the system list calls their folders, the games, the systems to add games
+    /// to and the folders reported as unread stay as they are without them.
+    #[test]
+    fn a_film_player_in_the_system_list_changes_no_list_of_games() {
+        let dir = TestDir::new("library-media");
+        let roms = dir.join("roms");
+        for f in ["gba/Game.gba", "Videos/Show/1.mkv", "Videos/Extra/disc.bin", "Music/Album/1.wav", "psx/Music/Disc.cue"] {
+            std::fs::create_dir_all(roms.join(f).parent().unwrap()).unwrap();
+            std::fs::write(roms.join(f), b"x").unwrap();
+        }
+        std::fs::write(roms.join("psx/Music/Disc.cue"), "").unwrap();
+        let system = |id: &str, folder: &str, exts: &str| format!("<system><name>{id}</name><fullname>{id}</fullname><path>{}</path><extension>{exts}</extension></system>", roms.join(folder).display());
+        let games = system("gba", "gba", ".gba") + &system("psx", "psx", ".cue .bin");
+        let films = system("mplayer", "Videos", ".mkv .bin") + &system("films", "Videos", ".mkv") + &system("jukebox", "Music/Album", ".wav") + &system("videos", "clips", ".mkv");
+        let read = |name: &str, xml: &str| {
+            let cfg = dir.join(name);
+            std::fs::write(&cfg, format!("<systemList>{xml}</systemList>")).unwrap();
+            let shelves: Vec<_> = super::load(&cfg).unwrap().iter().map(|s| (s.name.clone(), s.games.iter().map(|g| g.path.clone()).collect::<Vec<_>>())).collect();
+            let known = all_systems(&cfg).unwrap();
+            (shelves, known.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), super::stray_folders(&roms, &known))
+        };
+        let without = read("without.cfg", &games);
+        // Only the folders straight in `roms` are media folders: a system's own folder called Music stays its games'.
+        assert_eq!(without.0.iter().map(|s| s.1.len()).collect::<Vec<_>>(), [1, 1]);
+        assert_eq!(read("with.cfg", &(films + &games)), without);
+    }
+
     /// One system in two folders (internal storage and a card in Android's handheld view): one entry on the shelf with the
     /// games of both, not two "Game Boy Advance".
     #[test]
@@ -2052,9 +2100,10 @@ mod tests {
         std::fs::write(&cfg, format!("<systemList><system><name>gba</name><path>{}</path><extension>.gba</extension></system></systemList>", gba.display())).unwrap();
         let data = dir.join("data");
         let systems = super::load_shown(&cfg, &data).unwrap();
+        let unchanged = crate::library_cache::remember_as_unchanged(&gba);
         std::fs::write(gba.join("Played.gba"), b"x").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(2150)); // The folder settles (`library_cache`).
-        crate::library_cache::remember_as_unchanged(&gba);
+        unchanged();
         let count = |remembered| super::installed_games(&cfg, remembered, "gba", &systems[0]).len();
         assert_eq!(count(Some(data.as_path())), 1, "the folder looks unchanged");
         assert_eq!(count(None), 2);

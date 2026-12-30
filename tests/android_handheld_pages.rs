@@ -227,7 +227,6 @@ const ANDROID_SURFACES: &[(&str, &str)] = &[
     ("manual:1", ""),
     ("manual:2", ""),
     ("achievements", "pocket-ui"),
-    ("setup:first-buttons", "BACK"),
 ];
 
 #[test]
@@ -287,7 +286,7 @@ fn the_card_offers_choose_cover_on_android_and_reset_once_one_is_chosen() {
 }
 
 /// "Read your games" (26.11.2026): Android's files dialog is a sheet of pocket-ui's own now, over the page, in the menus'
-/// language, with its two ways in the hint bar. `POCKETUI_TEST_SHOTS=<dir>` keeps the pictures to look at.
+/// language, with its ways in the hint bar. `POCKETUI_TEST_SHOTS=<dir>` keeps the pictures to look at.
 #[test]
 fn read_your_games_is_a_pocket_ui_sheet_in_the_menus_language() {
     // Dark and light (the sheet looked at in both).
@@ -304,7 +303,7 @@ fn read_your_games_is_a_pocket_ui_sheet_in_the_menus_language() {
     // The saves line points at Save backup (the copy into "pocket-ui saves" is only the Mobile view's);
     // one word of it, as the line wraps where the screen says.
     // 0.9.1: X is Android's folder picker (the Mobile view is gone).
-    for (lang, want) in [("en", ["Read your games", "Allow access", "Pick a folder", "backup"]), ("de", ["Deine Spiele lesen", "Zugriff erlauben", "Ordner wählen", "sichern"])] {
+    for (lang, want) in [("en", ["Read your games", "Allow access", "Pick a folder", "Later", "backup"]), ("de", ["Deine Spiele lesen", "Zugriff erlauben", "Ordner wählen", "Später", "sichern"])] {
         let page = card.paint("android-files", true, lang);
         for w in want {
             assert!(sees(&page, w), "{lang}: {w} is missing: {page}");
@@ -314,14 +313,14 @@ fn read_your_games_is_a_pocket_ui_sheet_in_the_menus_language() {
             let _ = std::fs::copy(card.dir.path().join("shot.png"), std::path::Path::new(&dir).join(format!("read-your-games-{lang}.png")));
         }
     }
-    // A finger gets out too: the two ways are the only targets, the pills at the bottom, nothing of the page
+    // A finger gets out too: its three ways are the only targets, the pills at the bottom, nothing of the page
     // behind (a tap there must never start a game).
     let hits = card.dir.path().join("hits.txt");
     card.paint_with_hits("android-files", true, "en", Some(&hits));
     let targets = std::fs::read_to_string(&hits).expect("the sheet's targets");
     let kinds: Vec<&str> = targets.lines().map(|l| l.splitn(5, ' ').nth(4).unwrap_or("")).collect();
-    assert_eq!(kinds.len(), 2, "only the two ways: {targets}");
-    assert!(kinds.contains(&"Button(East)") && kinds.contains(&"Button(North)"), "A and X: {targets}");
+    assert_eq!(kinds.len(), 3, "only its ways: {targets}");
+    assert!(["Button(East)", "Button(North)", "Button(South)"].iter().all(|b| kinds.contains(b)), "A, X and B: {targets}");
     // Without the sheet asked for, the same program paints none of it.
     let shelf = card.paint("home", true, "en");
     assert!(!sees(&shelf, "Read your games"), "{shelf}");
@@ -338,7 +337,7 @@ fn every_first_start_step_offers_its_a_pill_to_a_finger_on_android() {
         card.paint_with_hits(state, android, "en", Some(&hits));
         std::fs::read_to_string(&hits).unwrap_or_default()
     };
-    for step in ["setup:welcome", "setup:first-games", "setup:first-look", "setup:first-cozy", "setup:first-buttons"] {
+    for step in ["setup:welcome", "setup:first-games", "setup:first-look", "setup:first-cozy"] {
         let found = targets(step, true);
         assert!(found.lines().any(|l| l.ends_with("Button(East)")), "{step}: no A to tap on Android:\n{found}");
     }

@@ -75,7 +75,7 @@ cozy touches, each toggled individually in Settings → Look → [Cozy extras](s
 **Settings at once** (START jumps straight into settings rows with L1/R1 switching categories; see
 [Open Settings](settings.md#open-settings)), **Your year on pocket-ui** ([Curator](curator.md#your-year-on-pocket-ui)),
 **The TV fits your console**, **Search from the top shelf**, **Game Boy Advance runs lighter** (where Game Boy Advance starts on
-[armGBA](systems.md#armgba): the TrimUI Brick and Smart Pro, Android), **Old computer games start on disk**
+[arqGBA](systems.md#armgba): the TrimUI Brick and Smart Pro, Android), **Old computer games start on disk**
 ([Playing](playing.md#cozy-launch-animations)), **Frames that look like your console**
 ([Screen frame](options-screen.md#screen-frame)) and **SELECT now opens Search** (hold SELECT for Recent games; see
 [Finding a game](playing.md#finding-a-game)), plus **Game Table** ([Manual & notes](pause-menu.md#the-pause-menu-home)),
@@ -101,8 +101,12 @@ cozy touches, each toggled individually in Settings → Look → [Cozy extras](s
 **Mystery Box** ([Just Play](curator.md#just-play)),
 **Pixel Transparency strength** ([Look](options.md#look)),
 **Import existing library** ([Advanced](settings-system.md#advanced)),
-**Lights that match your game** (TrimUI handhelds with lights; see [LEDs](settings-sound.md#leds)) and
-**TV dock mode** (Android; see [Screen & sound](settings-sound.md#screen--sound)).
+**Lights that match your game** (TrimUI handhelds with lights; see [LEDs](settings-sound.md#leds)),
+**TV dock mode** (Android; see [Screen & sound](settings-sound.md#screen--sound)),
+**Lens & smart shelves** ([Lens](curator.md#lens)),
+**More Living Box Backs** ([Where you are in the game](library.md#where-you-are-in-the-game)),
+**Bigger 4:3 box art** ([Looks](playing.md#looks)) and
+**RomM pairing & save choices** ([Pair the Pocket](romm.md#pair-the-pocket)).
 
 **Real box pictures** and **Shelves by series** are not among first start's "Choose for yourself" cards: first start
 already asks for them on its own steps (ScreenScraper under Box art, Order on the look step).
@@ -136,6 +140,18 @@ until you change them. **Also new** then shows what your handheld has:
 - **Linux handhelds:** **Import existing library**.
 - **TrimUI Brick, Brick Pro and Smart Pro S:** **Lights that match your game**.
 - **Android:** **TV dock mode**.
+
+When you upgrade from 1.0 to 1.1.0, there is nothing new to choose, so the tour is one page, **Also new**:
+
+- **Lens & smart shelves:** press **X** on a value to [leave its games out](curator.md#lens), or build a smart shelf in the
+  [Web companion](web-companion.md#what-you-can-do).
+- **More Living Box Backs:** six more Game Boy Advance games [show your progress](library.md#where-you-are-in-the-game),
+  among them *Wario Land 4* and *Sonic Advance*.
+- **Bigger 4:3 box art:** on 4:3 screens, covers are bigger in **Cabinet**, **Split** and **Easy**, and in **Shelf** with
+  **Large** text.
+- **RomM pairing & save choices:** [pair](romm.md#pair-the-pocket) RomM 5.0 or newer in the Web companion. When a save conflict
+  appears and pocket-ui cannot tell which save is newer, [you choose which one to keep](romm.md#your-saves-on-every-pocket).
+  dArkOS has no RomM page, so it leaves this line out.
 
 Coming from an older version, you also see the choices you missed since then, as far as they fit.
 

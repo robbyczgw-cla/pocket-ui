@@ -939,7 +939,7 @@ Shelf look (`Medium::of`):
   cover's colour darkened. No cover: the print in the cover's colour with the title above the hole (a UMD: on its
   label), none where it would be under 14 px. The disc is composed at the size it is shown, not scaled up from the template's pixels: a disc's hub rings and rim come from the template's colours by distance from its middle (`DiscTemplate::profile`), a UMD's shell is sampled between its pixels, and the rim, the hole, the print's edges and the ring are anti-aliased circles, so it is as smooth as the case beside it; the launch scales it smoothly (`Pic::scaled_smooth`). It is made once per case and size (`App::box_game`, warmed with the
   box; the launch's first frame) from the cover already on the case's front, so nothing is decoded on the UI thread;
-  the templates are decoded on the cabinet's reader thread (`media::warm`). The launch scales the made disc on its way
+  the templates are decoded on the cabinet's reader thread (`media::warm_one`) once the first picture is there. The launch scales the made disc on its way
   to the drive, as a cartridge's picture; over the drive a GameCube disc and a UMD keep their size to a 12 cm one.
 - **Real sizes, one scale**: every case is drawn from the real thing's millimetres at 0.63 template
   pixels a millimetre (a DVD case's 190 mm is 120 px; `Medium::mm`, `Game::mm`), so a GBA box stands lower than a Game

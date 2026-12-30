@@ -9,14 +9,73 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::control::ipc;
 use crate::libretro::Frame;
+use crate::pocket_media_host::overlay as media;
 use crate::video::{Renderer, VideoSettings};
 
 const ASK: Duration = Duration::from_millis(300);
+/// Texts without an answer are sent again after this long.
+const TEXTS_AGAIN: Duration = Duration::from_millis(50);
+/// For the questions the bridge compiles shaders for before it answers (`pocket_shaders`, `pocket_picture`): with an empty shader cache
+/// the Mali driver takes far longer than [`ASK`] over them, once.
+const COMPILE_ASK: Duration = Duration::from_secs(5);
+/// How long a bridge that gave no usable answer is left alone before the next, short question.
+pub const ASK_AGAIN: Duration = Duration::from_secs(2);
+
+/// The bridge's answer to a question it may compile shaders for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Yes,
+    /// It said no, or this process has no bridge to ask.
+    No,
+    /// No word about the GPU yet: nothing in time (it may still be compiling), a connection that was refused or closed before the
+    /// answer, an answer that doesn't read, or a refusal for the moment ([`ipc::NOT_NOW`]).
+    Late,
+}
+
+fn ask(command: &str, timeout: Duration) -> Answer {
+    let Some(socket) = ipc::socket() else { return Answer::No };
+    match ipc::request_at(&socket, ipc::RUN_COMMAND, command, timeout) {
+        Ok(reply) => said(&reply),
+        Err(_) => Answer::Late,
+    }
+}
+
+/// The bridge's reply read: only one that says no itself is a no.
+fn said(reply: &[u8]) -> Answer {
+    if ipc::all_succeeded(reply) {
+        return Answer::Yes;
+    }
+    let results = serde_json::from_slice::<Vec<serde_json::Value>>(reply).unwrap_or_default();
+    let refused = |r: &serde_json::Value| r["success"].as_bool() == Some(false) && r["error"].as_str() != Some(ipc::NOT_NOW);
+    if results.iter().any(refused) { Answer::No } else { Answer::Late }
+}
+
+/// A question to the bridge that is asked again when its answer was [`Answer::Late`]: the first time with [`COMPILE_ASK`], then every [`ASK_AGAIN`]
+/// with [`ASK`], so a bridge that hangs costs a short wait now and then and one that has compiled meanwhile is found.
+#[derive(Default)]
+pub struct Patience {
+    late: Option<Instant>,
+}
+
+impl Patience {
+    /// The time the next question may take; None while a late bridge is left alone.
+    pub fn next(&self, now: Instant) -> Option<Duration> {
+        match self.late {
+            None => Some(COMPILE_ASK),
+            Some(at) => (now.saturating_duration_since(at) >= ASK_AGAIN).then_some(ASK),
+        }
+    }
+
+    /// What came back, `now` being when.
+    pub fn heard(&mut self, answer: Answer, now: Instant) {
+        self.late = (answer == Answer::Late).then_some(now);
+    }
+}
 
 /// The settings of the Picture group, which `pocket-fb` acts on (the frame colours and finishes are in it).
 pub fn keys() -> Vec<&'static str> {
@@ -34,15 +93,40 @@ pub fn values(data_dir: &Path, system: &str, rom: &Path, kids: bool) -> BTreeMap
     v
 }
 
-/// Whether the screen's bridge draws pictures with shaders and frames: asked once (`pocket_shaders`), said once in the log. Rows that
-/// need it (Settings > Screen frames, the pause menu's Picture rows) show only when this is true.
+/// Whether the screen's bridge draws pictures with shaders and frames. Rows that need it (Settings > Screen frames, the pause menu's
+/// Picture rows) show only when this is true. False too while the bridge has not answered ([`shaders_answer`]).
 pub fn shaders_available() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = ipc::request(ipc::RUN_COMMAND, "pocket_shaders", ASK).is_ok_and(|r| ipc::all_succeeded(&r));
+    shaders_answer() == Some(true)
+}
+
+/// The bridge's answer to `pocket_shaders`: asked until it says yes or no, which is kept and said once in the log. None while it has
+/// not said either; the next call after [`ASK_AGAIN`] asks again.
+pub fn shaders_answer() -> Option<bool> {
+    static ASKED: Mutex<Shaders> = Mutex::new(Shaders { known: None, patience: Patience { late: None } });
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).answer(|timeout| ask("pocket_shaders", timeout))
+}
+
+struct Shaders {
+    known: Option<bool>,
+    patience: Patience,
+}
+
+impl Shaders {
+    fn answer(&mut self, ask: impl FnOnce(Duration) -> Answer) -> Option<bool> {
+        if self.known.is_some() {
+            return self.known;
+        }
+        let answer = ask(self.patience.next(Instant::now())?);
+        self.patience.heard(answer, Instant::now());
+        if answer == Answer::Late {
+            println!("brick: the bridge has not said yet whether it draws shaders; asked again later");
+            return None;
+        }
+        let on = answer == Answer::Yes;
         println!("brick: shaders and screen frames {}", if on { "on the GPU (pocket-fb --gl)" } else { "off (no GPU path)" });
-        on
-    })
+        self.known = Some(on);
+        self.known
+    }
 }
 
 /// What pocket-core tells the bridge about the picture it hands over.
@@ -68,12 +152,29 @@ pub fn unhex(s: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// Beside the Picture settings in `Request::values`: the lines of the scanline effects. A bridge that doesn't know it draws the console's.
+const LINES: &str = "lines";
+
 impl Request {
+    /// With this many lines for the scanline effects instead of the console's (`Renderer::set_lines`, for films: `video::film_lines`).
+    pub fn with_lines(mut self, lines: Option<u32>) -> Request {
+        match lines {
+            Some(n) => self.values.insert(LINES.into(), n.to_string()),
+            None => self.values.remove(LINES),
+        };
+        self
+    }
+
+    pub fn lines(&self) -> Option<u32> {
+        self.values.get(LINES)?.parse().ok().filter(|n| *n > 0)
+    }
+
     /// `pocket_picture <system> <aspect> <turns> <frames folders, one per line, hex> key=value ...`; a value has no spaces (the test
-    /// below checks every choice).
+    /// below checks every choice). A film has no system and no folders: `-`.
     pub fn command(&self) -> String {
         let dirs: Vec<String> = self.frames_dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect();
-        let mut c = format!("pocket_picture {} {:.5} {} {}", hex(&self.system), self.aspect, self.turns, hex(&dirs.join("\n")));
+        let word = |s: &str| if s.is_empty() { "-".to_string() } else { hex(s) };
+        let mut c = format!("pocket_picture {} {:.5} {} {}", word(&self.system), self.aspect, self.turns, word(&dirs.join("\n")));
         for (k, v) in &self.values {
             c.push_str(&format!(" {k}={v}"));
         }
@@ -83,10 +184,11 @@ impl Request {
     /// `command` read back (the words after `pocket_picture`); None when it doesn't read.
     pub fn read(words: &str) -> Option<Request> {
         let mut w = words.split_whitespace();
-        let system = unhex(w.next()?)?;
+        let word = |w: &str| if w == "-" { Some(String::new()) } else { unhex(w) };
+        let system = word(w.next()?)?;
         let aspect: f32 = w.next()?.parse().ok()?;
         let turns: u32 = w.next()?.parse().ok()?;
-        let frames_dirs = unhex(w.next()?)?.split('\n').filter(|d| !d.is_empty()).map(PathBuf::from).collect();
+        let frames_dirs = word(w.next()?)?.split('\n').filter(|d| !d.is_empty()).map(PathBuf::from).collect();
         let values = w.map(|kv| kv.split_once('=').map(|(k, v)| (k.to_string(), v.to_string()))).collect::<Option<BTreeMap<_, _>>>()?;
         Some(Request { system, aspect: if aspect.is_finite() { aspect.max(0.0) } else { 0.0 }, turns: turns & 3, frames_dirs, values })
     }
@@ -96,9 +198,10 @@ impl Request {
     }
 }
 
-/// Tells the bridge how to show the picture. False when it won't (no GPU there): the CPU copy stays.
-pub fn send(request: &Request) -> bool {
-    ipc::request(ipc::RUN_COMMAND, &request.command(), ASK).is_ok_and(|r| ipc::all_succeeded(&r))
+/// Tells the bridge how to show the picture, waiting for its answer at most `timeout` ([`Patience::next`]). `No`: it won't (no GPU
+/// there), the CPU copy stays.
+pub fn send(request: &Request, timeout: Duration) -> Answer {
+    ask(&request.command(), timeout)
 }
 
 /// The pause menu's picture through the bridge's GPU (the shaders and the frame as the game shows them now): the bridge renders its last
@@ -140,6 +243,150 @@ pub fn read_overlay(words: &str) -> Option<[String; 4]> {
         }
     }
     Some(texts)
+}
+
+/// The same scene's words for a film: its subtitle and the bar with the time, the volume and short messages, each at most
+/// `media::MAX_TEXT` bytes, and "large" for both in that text size.
+pub const MEDIA_KEYS: [&str; 3] = ["sub", "seek", "size"];
+const LARGE: &str = "large";
+
+/// Asks whether the bridge draws [`MEDIA_KEYS`]. One from before them skips a key it doesn't know and still says yes, but refuses a word
+/// that doesn't read, as these are to it.
+fn media_question() -> String {
+    let asked = MEDIA_KEYS.map(|k| format!(" ?{k}"));
+    format!("pocket_overlay{}", asked.concat())
+}
+
+/// The bridge's side of [`media_question`]: `words` is a question, and whether every key asked for is drawn here.
+pub fn answer_overlay(words: &str) -> Option<bool> {
+    let asked = words.split_whitespace().map(|w| w.strip_prefix('?')).collect::<Option<Vec<_>>>().filter(|a| !a.is_empty())?;
+    Some(asked.iter().all(|k| OVERLAY_KEYS.contains(k) || MEDIA_KEYS.contains(k)))
+}
+
+/// `pocket_overlay` with a film's texts.
+pub fn media_command(texts: &media::Texts) -> String {
+    let mut c = String::from("pocket_overlay");
+    for (k, t) in MEDIA_KEYS.iter().zip([texts.sub.as_str(), &texts.seek, if texts.large { LARGE } else { "" }]) {
+        if !t.is_empty() {
+            c.push_str(&format!(" {k}={}", hex(media::cut(t))));
+        }
+    }
+    c
+}
+
+/// The bridge's side of `media_command`, missing texts empty; None when a word does not read or a text is too long.
+pub fn read_media(words: &str) -> Option<media::Texts> {
+    let mut texts = media::Texts::default();
+    for w in words.split_whitespace() {
+        let (k, v) = w.split_once('=')?;
+        let text = match k {
+            "sub" => &mut texts.sub,
+            "seek" => &mut texts.seek,
+            "size" => {
+                texts.large = unhex(v)? == LARGE;
+                continue;
+            }
+            _ => continue,
+        };
+        *text = unhex(v).filter(|t| t.len() <= media::MAX_TEXT)?;
+    }
+    Some(texts)
+}
+
+/// A film's texts on their way to the bridge, once it has said that it draws them.
+#[derive(Default)]
+struct MediaLink {
+    draws: Option<bool>,
+}
+
+impl MediaLink {
+    fn send_by(&mut self, texts: &media::Texts, ask: impl Fn(&str) -> Answer) -> Answer {
+        if self.draws.is_none() {
+            match ask(&media_question()) {
+                Answer::Late => return Answer::Late,
+                answer => self.draws = Some(answer == Answer::Yes),
+            }
+        }
+        if self.draws == Some(true) { ask(&media_command(texts)) } else { Answer::No }
+    }
+}
+
+/// How far the bridge is with what [`MediaSender`] gave its thread.
+#[derive(Default)]
+struct Told {
+    /// The bridge has confirmed the texts with this number: they are the last ones it got.
+    drawn: u64,
+    refused: bool,
+}
+
+/// Sends a film's texts on a thread of its own: the film never waits for the bridge, and of texts that wait only the newest are sent.
+pub struct MediaSender {
+    tx: std::sync::mpsc::Sender<(u64, media::Texts)>,
+    told: Arc<Mutex<Told>>,
+    asked: (u64, media::Texts),
+}
+
+impl MediaSender {
+    pub fn new() -> MediaSender {
+        MediaSender::with(|command| ask(command, ASK))
+    }
+
+    fn with(ask: impl Fn(&str) -> Answer + Send + 'static) -> MediaSender {
+        let (tx, rx) = std::sync::mpsc::channel::<(u64, media::Texts)>();
+        let told = Arc::<Mutex<Told>>::default();
+        let theirs = told.clone();
+        let _ = std::thread::Builder::new().name("brick-texts".into()).spawn(move || {
+            let mut link = MediaLink::default();
+            let mut next = rx.recv().ok();
+            while let Some(mut job) = next {
+                while let Ok(newer) = rx.try_recv() {
+                    job = newer;
+                }
+                let answer = link.send_by(&job.1, &ask);
+                let mut told = theirs.lock().unwrap_or_else(|e| e.into_inner());
+                match answer {
+                    Answer::Yes => told.drawn = job.0,
+                    Answer::No => told.refused = true,
+                    Answer::Late => {}
+                }
+                drop(told);
+                next = if answer == Answer::Late {
+                    // Nobody knows whether they arrived: the same once more, or what is newer by then.
+                    match rx.recv_timeout(TEXTS_AGAIN) {
+                        Ok(newer) => Some(newer),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Some(job),
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => None,
+                    }
+                } else {
+                    rx.recv().ok()
+                };
+            }
+        });
+        MediaSender { tx, told, asked: Default::default() }
+    }
+
+    /// Never waits. `Yes`: the bridge has confirmed exactly these texts, and nothing was sent after them. `Late`: they are on their way;
+    /// the same call again says more. `No`: this bridge doesn't draw them (or has no GPU), so they have to be said another way.
+    pub fn send(&mut self, texts: &media::Texts) -> Answer {
+        if self.asked.0 == 0 || self.asked.1 != *texts {
+            self.asked = (self.asked.0 + 1, texts.clone());
+            if self.tx.send(self.asked.clone()).is_err() {
+                return Answer::No;
+            }
+        }
+        let told = self.told.lock().unwrap_or_else(|e| e.into_inner());
+        match (told.refused, told.drawn == self.asked.0) {
+            (true, _) => Answer::No,
+            (_, true) => Answer::Yes,
+            _ => Answer::Late,
+        }
+    }
+}
+
+impl Default for MediaSender {
+    fn default() -> MediaSender {
+        MediaSender::new()
+    }
 }
 
 /// Sends `pocket_overlay` lines on a thread of its own (the game's thread never waits for the bridge): the newest one wins.
@@ -224,6 +471,7 @@ impl Layer {
             self.renderer.set_frame_source(&request.system, &request.frames_dirs);
         }
         self.renderer.set_rotation(request.turns);
+        self.renderer.set_lines(request.lines());
         self.renderer.warm(&settings);
         self.settings = settings;
         self.request = Some(request);
@@ -375,6 +623,126 @@ mod tests {
         let c = r.command();
         assert!(c.starts_with("pocket_picture "));
         assert_eq!(Request::read(c.trim_start_matches("pocket_picture")), Some(r));
+    }
+
+    #[test]
+    fn a_films_lines_travel_with_the_settings_and_a_game_has_none() {
+        let game = request();
+        assert_eq!(game.lines(), None);
+        assert!(!game.command().contains("lines="), "{}", game.command());
+        let film = Request { system: String::new(), frames_dirs: Vec::new(), ..request() }.with_lines(Some(200));
+        let read = Request::read(film.command().trim_start_matches("pocket_picture")).unwrap();
+        assert_eq!(read, film);
+        assert_eq!((read.lines(), read.settings()), (Some(200), game.settings()), "the settings stay what they were");
+        assert_eq!(film.with_lines(None).values, game.values);
+        assert!(!keys().contains(&LINES), "no Picture setting has this name");
+    }
+
+    fn media_texts() -> media::Texts {
+        media::Texts { sub: "Où est-il ?\n– Là-bas.".into(), seek: "75;4980;play;;".into(), large: true }
+    }
+
+    #[test]
+    fn a_films_texts_read_back_and_a_games_scene_has_none() {
+        let words = media_command(&media_texts());
+        let words = words.strip_prefix("pocket_overlay ").unwrap();
+        assert_eq!(read_media(words), Some(media_texts()));
+        assert_eq!(read_overlay(words), Some(Default::default()), "nothing for the game's overlay");
+        assert_eq!(read_media("fps=3630"), Some(Default::default()));
+        assert_eq!(read_media("sub=zz"), None);
+        let long = media::Texts { sub: "ä".repeat(1000), ..Default::default() };
+        let cut = read_media(media_command(&long).strip_prefix("pocket_overlay ").unwrap()).unwrap();
+        assert_eq!(cut.sub, "ä".repeat(300), "600 bytes");
+        assert_eq!(read_media(&format!("sub={}", hex(&"a".repeat(601)))), None, "the bridge takes no longer one");
+    }
+
+    #[test]
+    fn a_bridge_that_does_not_draw_a_films_texts_is_noticed() {
+        use std::cell::RefCell;
+        let yes = |ok: bool| if ok { Answer::Yes } else { Answer::No };
+        let bridge = |knows_media: bool, heard: &RefCell<Vec<String>>, command: &str| {
+            heard.borrow_mut().push(command.to_string());
+            let words = command.strip_prefix("pocket_overlay").unwrap().trim();
+            match answer_overlay(words) {
+                Some(draws) if knows_media => yes(draws),
+                _ => yes(read_overlay(words).is_some()),
+            }
+        };
+        let heard = RefCell::default();
+        let mut to_old = MediaLink::default();
+        for _ in 0..2 {
+            assert_eq!(to_old.send_by(&media_texts(), |c| bridge(false, &heard, c)), Answer::No);
+        }
+        assert_eq!(media_question(), "pocket_overlay ?sub ?seek ?size");
+        assert_eq!(heard.take(), [media_question()], "asked once, and no text is lost there");
+        assert_eq!(bridge(false, &heard, &media_command(&media_texts())), Answer::Yes, "without the question it would have said yes");
+        heard.take();
+
+        let mut to_new = MediaLink::default();
+        assert_eq!(to_new.send_by(&media_texts(), |_| Answer::Late), Answer::Late);
+        for _ in 0..2 {
+            assert_eq!(to_new.send_by(&media_texts(), |c| bridge(true, &heard, c)), Answer::Yes);
+        }
+        assert_eq!(heard.take(), [media_question(), media_command(&media_texts()), media_command(&media_texts())]);
+        assert_eq!(answer_overlay("?sub ?hologram"), Some(false));
+        assert_eq!((answer_overlay(""), answer_overlay("fps=3630")), (None, None), "no question");
+    }
+
+    #[test]
+    fn a_films_texts_never_wait_for_the_bridge_and_count_only_once_it_has_confirmed_them() {
+        // What the bridge draws now. It answers only while this lock is free, and every other answer is lost.
+        let screen = Arc::new(Mutex::new((String::new(), Vec::new(), 0)));
+        let bridge = screen.clone();
+        let mut sender = MediaSender::with(move |command| {
+            let mut on = bridge.lock().unwrap();
+            let words = command.strip_prefix("pocket_overlay").unwrap().trim();
+            if answer_overlay(words) == Some(true) {
+                return Answer::Yes;
+            }
+            on.0 = read_media(words).unwrap().sub;
+            let sub = on.0.clone();
+            on.1.push(sub);
+            on.2 += 1;
+            if on.2 % 2 == 1 { Answer::Late } else { Answer::Yes }
+        });
+        let texts = |sub: &str| media::Texts { sub: sub.into(), ..Default::default() };
+        let busy = screen.lock().unwrap();
+        let began = Instant::now();
+        for sub in ["one", "two", "three", ""] {
+            assert_eq!(sender.send(&texts(sub)), Answer::Late);
+        }
+        assert!(began.elapsed() < Duration::from_millis(250), "it didn't wait for the bridge");
+        drop(busy);
+        for sub in ["", "four", ""] {
+            let until = Instant::now() + Duration::from_secs(10);
+            while sender.send(&texts(sub)) != Answer::Yes {
+                assert!(Instant::now() < until, "never confirmed: {sub:?}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(screen.lock().unwrap().0, sub, "a yes means that it is on the screen");
+        }
+        let sent = screen.lock().unwrap().1.clone();
+        assert!(!sent.contains(&"two".to_string()) && !sent.contains(&"three".to_string()), "only the newest: {sent:?}");
+
+        let mut old = MediaSender::with(|_| Answer::No);
+        let until = Instant::now() + Duration::from_secs(10);
+        while old.send(&texts("one")) != Answer::No {
+            assert!(Instant::now() < until, "a bridge that doesn't draw them is never noticed");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_late_answer_about_the_shaders_is_asked_for_again_and_a_no_is_not() {
+        let mut s = Shaders { known: None, patience: Patience::default() };
+        assert_eq!(s.answer(|t| { assert!(t >= Duration::from_secs(4), "{t:?}: a cold compile"); Answer::Late }), None);
+        assert_eq!(s.answer(|_| panic!("asked again at once")), None, "a late bridge is left alone for a moment");
+        s.patience.late = Instant::now().checked_sub(ASK_AGAIN);
+        assert_eq!(s.answer(|t| { assert_eq!(t, ASK, "never the long wait twice"); Answer::Yes }), Some(true));
+        assert_eq!(s.answer(|_| panic!("asked after a yes")), Some(true));
+        let mut s = Shaders { known: None, patience: Patience::default() };
+        assert_eq!(s.answer(|_| Answer::No), Some(false));
+        assert_eq!(s.answer(|_| panic!("asked after a no")), Some(false));
     }
 
     #[test]

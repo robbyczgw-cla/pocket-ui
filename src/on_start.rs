@@ -66,21 +66,62 @@ pub struct LastGame {
     /// Set before dispatch, replaced by Playing as soon as the launch worker takes over.
     #[serde(default)]
     pending: bool,
+    /// With `pending`: there was no note before, so none is left when that start comes to nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    first: bool,
 }
 
 impl LastGame {
     pub(crate) fn new(path: &Path, ended: Ended) -> Self {
-        Self { path: path.into(), ended, app_version: Some(crate::update::app_version().into()), pending: false }
+        Self { path: path.into(), ended, app_version: Some(crate::update::app_version().into()), pending: false, first: false }
     }
 }
 
 const LAST_GAME_FILE: &str = "last-game.json";
 const BOOT_FILE: &str = "started-boot";
 
-/// Notes that the game `path` has just been started. An atomic replacement, without waiting for the card: a note lost to a
-/// power cut leaves an older one, and a power cut leaves a crash notice that sends the start to Home anyway (rule 4).
-pub fn note_started(data_dir: &Path, path: &Path) {
-    write(data_dir, &LastGame::new(path, Ended::Playing));
+/// Notes that the game `path` is being started, right before its process is. An atomic replacement, without waiting for the
+/// card: a note lost to a power cut leaves an older one, and a power cut leaves a crash notice that sends the start to Home
+/// anyway (rule 4). A start that gets no process after all gives the note back ([`StartNote::take_back`]).
+pub fn note_started(data_dir: &Path, path: &Path) -> std::io::Result<StartNote> {
+    let before = last_game(data_dir);
+    replace(data_dir, &LastGame::new(path, Ended::Playing))?;
+    Ok(StartNote { path: path.into(), before })
+}
+
+/// What the note said before a start put its own there.
+#[derive(Debug)]
+pub struct StartNote {
+    path: PathBuf,
+    before: Option<LastGame>,
+}
+
+impl StartNote {
+    /// The start came to nothing: the note says again how the game before ended. One that isn't this start's any more stays.
+    pub fn take_back(self, data_dir: &Path) -> std::io::Result<()> {
+        if last_game(data_dir).is_some_and(|l| l.path == self.path && l.ended == Ended::Playing && !l.pending) {
+            before_the_start(data_dir, self.before)?;
+        }
+        Ok(())
+    }
+}
+
+/// A start the Pocket made by itself was refused before it got its own note: that was no interruption ([`guarded_start`]).
+pub fn start_refused(data_dir: &Path) -> std::io::Result<()> {
+    match last_game(data_dir) {
+        Some(l) if l.pending => before_the_start(data_dir, Some(l)),
+        _ => Ok(()),
+    }
+}
+
+fn before_the_start(data_dir: &Path, before: Option<LastGame>) -> std::io::Result<()> {
+    match before.filter(|l| !l.first) {
+        Some(l) => replace(data_dir, &LastGame { pending: false, ..l }),
+        None => match std::fs::remove_file(data_dir.join(LAST_GAME_FILE)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        },
+    }
 }
 
 /// Whether a game's end counts as failed: it ended with an error and nobody asked it to quit. A standalone emulator
@@ -98,9 +139,11 @@ pub fn note_ended(data_dir: &Path, path: &Path, failed: bool) {
 }
 
 fn write(data_dir: &Path, last: &LastGame) {
-    if let Ok(json) = serde_json::to_vec(last) {
-        let _ = crate::fsutil::replace_file(&data_dir.join(LAST_GAME_FILE), &json);
-    }
+    let _ = replace(data_dir, last);
+}
+
+fn replace(data_dir: &Path, last: &LastGame) -> std::io::Result<()> {
+    crate::fsutil::replace_file(&data_dir.join(LAST_GAME_FILE), &serde_json::to_vec(last).map_err(std::io::Error::other)?)
 }
 
 /// The game started last and how it ended; None when nothing was noted or the note can't be read.
@@ -190,7 +233,7 @@ pub fn guarded_start(data: &Path, facts: &Facts, held: impl FnOnce() -> bool) ->
         return Decision::Home("B held at start");
     }
     let Some(path) = path else { return Decision::Home("no game to launch") };
-    let mut marker = facts.last_game.cloned().unwrap_or_else(|| LastGame::new(path, Ended::Playing));
+    let mut marker = facts.last_game.cloned().unwrap_or_else(|| LastGame { first: true, ..LastGame::new(path, Ended::Playing) });
     marker.pending = true;
     marker.app_version = Some(crate::update::app_version().into());
     if persist(data, &marker).is_err() {
@@ -367,7 +410,7 @@ mod tests {
             assert_eq!(boot(&d, resume, false), launch);
             assert!(matches!(boot(&d, resume, false), Decision::Home(_)), "crash before note_started");
             assert_eq!(boot(&d, resume, false), launch, "the interruption was acknowledged");
-            note_started(&d, path);
+            note_started(&d, path).unwrap();
             assert!(matches!(boot(&d, false, false), Decision::Home(_)), "still playing");
             note_ended(&d, path, false);
             assert_eq!(boot(&d, resume, false), launch, "normal handoff clears the marker");
@@ -386,18 +429,52 @@ mod tests {
     fn the_record_follows_start_and_end() {
         let d = dir("record");
         assert_eq!(last_game(&d), None);
-        note_started(&d, Path::new(ROM));
+        note_started(&d, Path::new(ROM)).unwrap();
         assert_eq!(last_game(&d), Some(ended(Ended::Playing)));
         note_ended(&d, Path::new(ROM), false);
         assert_eq!(last_game(&d), Some(ended(Ended::Ok)));
         note_ended(&d, Path::new(ROM), true);
         assert_eq!(last_game(&d), Some(ended(Ended::Failed)));
         // pocket-core failed to start it, RetroArch takes over (`fallback`): playing again, then its own end counts.
-        note_started(&d, Path::new(ROM));
+        note_started(&d, Path::new(ROM)).unwrap();
         note_ended(&d, Path::new(ROM), false);
         assert_eq!(last_game(&d), Some(ended(Ended::Ok)));
         std::fs::write(d.join(LAST_GAME_FILE), b"{garbage").unwrap();
         assert_eq!(last_game(&d), None);
+    }
+
+    /// A start that got no process: the next start of the Pocket decides as if A had never been pressed, whatever the note
+    /// said before, with one of its own or refused before it. A power cut under a running game still goes Home.
+    #[test]
+    fn a_refused_start_leaves_the_next_decision_as_it_was() {
+        let other = Path::new("/storage/roms/gba/other.gba");
+        let next = |d: &Path| {
+            let last = last_game(d);
+            let ok = ended(Ended::Ok);
+            decide(&Facts { last_game: last.as_ref(), ..facts(&ok) })
+        };
+        for before in [Some(ended(Ended::Ok)), Some(ended(Ended::Failed)), Some(ended(Ended::Playing)), None] {
+            let d = dir("refused");
+            if let Some(b) = &before { write(&d, b); }
+            let decided = next(&d);
+            note_started(&d, other).unwrap().take_back(&d).unwrap();
+            assert_eq!((last_game(&d), next(&d)), (before.clone(), decided), "{before:?}");
+            // Started by the Pocket itself, refused before and after its own note.
+            for noted in [false, true] {
+                let clean = ended(Ended::Ok);
+                let resume = Facts { resume_note: Some(Path::new(ROM)), last_game: before.as_ref(), ..facts(before.as_ref().unwrap_or(&clean)) };
+                assert_eq!(guarded_start(&d, &resume, || false), Decision::Resume);
+                if noted { note_started(&d, Path::new(ROM)).unwrap().take_back(&d).unwrap(); } else { start_refused(&d).unwrap(); }
+                assert_eq!((last_game(&d), next(&d)), (before.clone(), decided), "{before:?}, noted {noted}");
+            }
+        }
+        let d = dir("refused-late");
+        note_ended(&d, Path::new(ROM), false);
+        let first = note_started(&d, other).unwrap();
+        let _second = note_started(&d, Path::new(ROM)).unwrap();
+        first.take_back(&d).unwrap();
+        assert_eq!(last_game(&d), Some(ended(Ended::Playing)), "another start's note stays");
+        assert!(matches!(next(&d), Decision::Home(_)));
     }
 
     #[test]

@@ -4,13 +4,15 @@
 //! the fallback copy when present, otherwise opens its own short-lived document alias. Large direct documents retain
 //! the same checksum identity through tiny `.stage` metadata (`platform/android_content`). Content is checked before
 //! the core sees a state ([`at_start`]). A moment that isn't loaded goes to a free slot, or behind the slots when all are
-//! taken: Load finds it either way and no later Quit can overwrite it ([`set_aside`]). In-game saves aren't touched by
+//! taken: Load finds it either way and no later Quit can overwrite it (`moments::Session`). In-game saves aren't touched by
 //! anything here.
 
 use std::path::{Path, PathBuf};
 
 use crate::frozen::{self, AtLaunch, Game, Mark};
-use crate::libretro::Resume;
+use crate::libretro::{Core, Resume};
+use crate::moments::Session;
+use crate::resume_gate::Turn;
 use crate::slots;
 
 /// The only runner that can stand open on a phone: games handed to another app have no moment of ours.
@@ -22,9 +24,11 @@ const SAVE_NEWER: &str = "In-game save is newer: not resumed";
 /// After a session that ended without an exit save (a crash, a dead battery, a moment that didn't reach the card).
 pub const AGAIN: &str = "The game didn't close normally: back at your last saved moment";
 const FULL: &str = "Its moment is kept under Load, after the last slot";
-/// A handheld's Load has no places after the slots: the moment waits beside them for the first free one (`restore_kept`).
+/// A handheld's Load has no places after the slots: the moment waits beside them for the first free one (`Session::arrive`).
 const FULL_HANDHELD: &str = "Its moment is kept until it can move into a free slot";
 const STUCK: &str = "Its moment couldn't be moved and stays where it is";
+/// A start whose Continue couldn't be marked on the card (`moments::Blocked`): nobody loads it then.
+pub const UNPROTECTED: &str = "Your saved moment can't be protected right now, so it wasn't loaded. It is unchanged";
 
 /// `states/<key>/<stem>`, the common start of a game's files (`slots`).
 pub fn base(data: &Path, key: &str, name: &str) -> PathBuf {
@@ -163,24 +167,6 @@ pub enum Aside {
     Stuck,
 }
 
-fn kept_path(base: &Path, from: &Path) -> PathBuf {
-    let auto = slots::auto_path(base);
-    // Keep the source format so a full card needs only a rename, never a new compressed/raw copy.
-    let auto = if crate::state_file::legacy_path(from).is_none() {
-        crate::state_file::legacy_path(&auto).unwrap_or(auto)
-    } else {
-        auto
-    };
-    (0u32..)
-        .map(|n| {
-            let mut p = auto.clone().into_os_string();
-            p.push(format!(".kept{n}"));
-            PathBuf::from(p)
-        })
-        .find(|p| !p.exists())
-        .unwrap_or(auto)
-}
-
 /// The moments set aside with every slot taken, oldest first: Load shows them after the slots.
 pub fn kept(base: &Path) -> Vec<PathBuf> {
     let auto = slots::auto_path(base);
@@ -195,56 +181,6 @@ pub fn kept(base: &Path) -> Vec<PathBuf> {
         .collect();
     found.sort();
     found.into_iter().map(|(_, p)| p).collect()
-}
-
-/// A kept moment moves into a slot as soon as one is free, oldest first.
-pub fn restore_kept(base: &Path) {
-    let mut free = (0..slots::SLOTS).filter(|i| !slots::state_path(base, *i).exists());
-    for moment in kept(base) {
-        let Some(slot) = free.next() else { return };
-        let to = slots::state_path(base, slot);
-        if crate::state_file::move_file(&moment, &to).is_ok() {
-            let _ = std::fs::rename(slots::preview_path(&moment), slots::preview_path(&to));
-        }
-    }
-}
-
-/// Moves the state `from` out of what a start or a Quit touches, with the auto state's picture when there is one.
-pub fn set_aside(base: &Path, from: &Path) -> Aside {
-    let from = crate::state_file::resolve(from);
-    let free = (0..slots::SLOTS).find(|i| !slots::state_path(base, *i).exists());
-    let mut to = free.map_or_else(|| kept_path(base, &from), |i| slots::state_path(base, i));
-    let aside = if crate::state_file::move_file(&from, &to).is_ok() {
-        free.map_or(Aside::Kept, Aside::Slot)
-    } else {
-        // ENOSPC while expanding a compressed moment into a raw slot must not leave it in .taken.retry:
-        // a later successful Quit removes that name. A same-format rename keeps it outside that cleanup.
-        to = kept_path(base, &from);
-        if std::fs::rename(&from, &to).is_err() {
-            return Aside::Stuck;
-        }
-        Aside::Kept
-    };
-    let _ = std::fs::rename(slots::preview_path(&slots::auto_root(&from)), slots::preview_path(&to));
-    aside
-}
-
-/// A handheld's start that doesn't load the moment (`frozen::SKIP_RESUME_ENV`: another file's, another emulator's): every
-/// moment the start would have continued from goes aside. Where the first went, None when there was none.
-pub fn set_aside_all(base: &Path) -> Option<Aside> {
-    let mut first = None;
-    for from in files(base).into_iter().filter(|p| p.is_file()) {
-        let aside = set_aside(base, &from);
-        first.get_or_insert(aside);
-    }
-    first
-}
-
-/// After a handheld's `Core::resume` failed: the moment the core refused (`Core::resumed_from`) goes aside when it can be
-/// read (another core's, another version's: it may load again elsewhere). One that can't be read stays where `resume` left it.
-pub fn set_aside_refused(base: &Path, moment: Option<&Path>) -> Option<Aside> {
-    let moment = moment.filter(|p| crate::state_file::read(p).is_ok())?;
-    Some(set_aside(base, moment))
 }
 
 fn aside_line(aside: Aside) -> String {
@@ -274,45 +210,72 @@ pub struct Start {
 
 /// `rom`: the prepared copy or live descriptor alias of the document. `shown`: the shelf showed the game as frozen. Holds with the Frozen games
 /// switch off too: the switch closes the cases, it doesn't make a state load for another file.
-pub fn at_start(base: &Path, rom: &Path, core: &str, shown: bool) -> Start {
-    at_start_for_patches(base, rom, core, shown, &crate::softpatch::find(rom))
+pub fn at_start(session: &mut Session, base: &Path, rom: &Path, core: &str, shown: bool) -> Start {
+    at_start_for_patches(session, base, rom, core, shown, &crate::softpatch::find(rom))
 }
 
 /// [`at_start`] for an explicit active soft-patch stack (respecting "Original (unpatched)", a secondary patch
 /// inside `patches/<stem>/`, and Android document copies whose patches live beside `settings_rom`).
-pub fn at_start_for_patches(base: &Path, rom: &Path, core: &str, shown: bool, patches: &[PathBuf]) -> Start {
-    restore_kept(base);
+pub fn at_start_for_patches(session: &mut Session, base: &Path, rom: &Path, core: &str, shown: bool, patches: &[PathBuf]) -> Start {
+    session.arrive();
     let game = Game { system: String::new(), path: rom.into(), emulator: EMULATOR.into(), core: core.into(), mark: read_mark(base), patches: patches.to_vec() };
-    let found: Vec<PathBuf> = files(base).into_iter().filter(|f| f.exists()).collect();
-    match frozen::at_launch_with(&game, shown, !found.is_empty()) {
+    let found = files(base).iter().any(|f| f.exists());
+    match frozen::at_launch_with(&game, shown, found) {
         AtLaunch::Normal => Start { resume: true, note: Vec::new() },
         AtLaunch::Note(note) => Start { resume: true, note: vec![note.into()] },
         AtLaunch::Fresh(why) => {
             let why = if why == frozen::CHANGED { CHANGED } else { OTHER_EMULATOR };
-            let asides: Vec<Aside> = found.iter().map(|f| set_aside(base, f)).collect();
-            let stuck = asides.contains(&Aside::Stuck);
-            if !stuck {
+            let aside = session.set_all_aside().unwrap_or(Aside::Stuck);
+            if aside != Aside::Stuck {
                 let _ = std::fs::remove_file(mark_path(base));
                 let _ = slots::take_battery_unsaved(&slots::auto_path(base));
             }
-            let line = if stuck { Aside::Stuck } else { asides[0] };
-            Start { resume: false, note: vec![why.into(), aside_line(line)] }
+            Start { resume: false, note: vec![why.into(), aside_line(aside)] }
         }
     }
 }
 
-/// After `Core::resume`: what to say about how it went. A moment it didn't go back to is set aside: the next Quit would
-/// remove it where it lies (`slots::auto_written`). `moment` is `Core::resumed_from`: another namespace may contain
-/// an older crash point, so a compressed-name fallback alone cannot identify the state this start rejected.
-pub fn after_resume(base: &Path, resume: Resume, moment: Option<&Path>) -> Vec<String> {
-    let auto = slots::auto_path(base);
-    let (first, lies) = match resume {
-        Resume::NoState | Resume::Resumed => return Vec::new(),
+/// What a run of a started game led to for the moment it goes on from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartTurn {
+    /// Nothing is decided by it.
+    Going,
+    /// The start's moment is in the game, or never will be. Said once.
+    Decided(Resume),
+    /// The core ended itself, and the game with it: nothing in it may be called any more. Said once.
+    Died,
+}
+
+/// After each run of a game whose core says itself when it can have a moment (`Core::boot_turn`), with its context current.
+/// `due`: this start has one to go on from that the core hasn't been given yet. `now` counts only from one of these to the next
+/// (`Core::boot_rests`).
+pub fn start_turn(core: &mut Core, session: &mut Session, due: &mut bool, now: std::time::Instant) -> StartTurn {
+    match core.boot_turn(now) {
+        Turn::Opened | Turn::TimedOut { handed: false } if std::mem::take(due) => {
+            let boot = core.boot(session.epochs());
+            match core.resume(session, &boot) {
+                Resume::Handed => StartTurn::Going,
+                resume => StartTurn::Decided(resume),
+            }
+        }
+        Turn::Going | Turn::Opened | Turn::TimedOut { handed: false } => StartTurn::Going,
+        Turn::Settled => StartTurn::Decided(core.settle(session)),
+        Turn::TimedOut { handed: true } => StartTurn::Decided(core.give_up_moment(session)),
+        Turn::Died => StartTurn::Died,
+    }
+}
+
+/// After `Core::resume`: what to say about how it went. `aside`: where a moment went that isn't gone on from
+/// (`Session::put_aside`).
+pub fn after_resume(base: &Path, resume: Resume, aside: Option<Aside>) -> Vec<String> {
+    let first = match resume {
+        Resume::NoState | Resume::Resumed | Resume::NotReady | Resume::Handed => return Vec::new(),
         Resume::ResumedAgain => return vec![AGAIN.into()],
-        Resume::Failed => (frozen::REFUSED, slots::retry_auto_path(&auto)),
-        Resume::SaveIsNewer => (SAVE_NEWER, slots::taken_auto_path(&auto)),
+        Resume::Failed => frozen::REFUSED,
+        Resume::SaveIsNewer => SAVE_NEWER,
+        Resume::Unprotected => return vec![UNPROTECTED.into()],
     };
-    let aside = set_aside(base, moment.unwrap_or(&lies));
+    let aside = aside.unwrap_or(Aside::Stuck);
     if aside != Aside::Stuck {
         let _ = std::fs::remove_file(mark_path(base));
     }
@@ -322,6 +285,8 @@ pub fn after_resume(base: &Path, resume: Resume, moment: Option<&Path>) -> Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::moments::{self, Claim, Rotates};
+    use crate::resume_gate::Loaded;
     use crate::testutil::TestDir;
 
     /// A played game: its copy, its state and the mark of that session.
@@ -333,9 +298,30 @@ mod tests {
         let b = base(&d, "abc", "Game.gba");
         std::fs::create_dir_all(b.parent().unwrap()).unwrap();
         let auto = slots::auto_path(&b);
-        crate::state_file::write(&auto, b"moment").unwrap();
+        crate::state_file::lay_out(&auto, b"moment").unwrap();
         write_mark(&b, &Mark::new(EMULATOR, "mgba", &rom, None).unwrap());
         (d, rom, b, auto)
+    }
+
+    fn session(b: &Path) -> Session {
+        moments::open(b, b.parent().unwrap(), Rotates::No).begin(std::time::Duration::ZERO)
+    }
+
+    fn starts(b: &Path, rom: &Path, core: &str, shown: bool) -> Start {
+        at_start(&mut session(b), b, rom, core, shown)
+    }
+
+    fn starts_patched(b: &Path, rom: &Path, core: &str, shown: bool, patches: &[PathBuf]) -> Start {
+        at_start_for_patches(&mut session(b), b, rom, core, shown, patches)
+    }
+
+    /// A start whose core refuses the moment, or must not go on from it, and what is said.
+    fn refused(b: &Path, resume: Resume) -> Vec<String> {
+        let mut session = session(b);
+        let boot = Loaded::new(session.epochs());
+        assert!(matches!(session.claim(&boot), Claim::Ready(_)));
+        session.refuse();
+        after_resume(b, resume, session.put_aside())
     }
 
     fn candidate(rom: &Path, b: &Path, key: &str) -> Candidate {
@@ -347,7 +333,7 @@ mod tests {
     fn the_same_file_and_core_stand_open_and_load() {
         let (_d, rom, b, auto) = played("same");
         assert_eq!(stand_open(&[candidate(&rom, &b, "k")]), ["k"]);
-        assert_eq!(at_start(&b, &rom, "mgba", true), Start { resume: true, note: vec![] });
+        assert_eq!(starts(&b, &rom, "mgba", true), Start { resume: true, note: vec![] });
         assert!(auto.exists(), "nothing moved: Core::resume takes it");
     }
 
@@ -384,7 +370,7 @@ mod tests {
                     let base = d.join("state/Game");
                     std::fs::create_dir_all(base.parent().unwrap()).unwrap();
                     let auto = slots::auto_path(&base);
-                    crate::state_file::write(&auto, b"existing moment").unwrap();
+                    crate::state_file::lay_out(&auto, b"existing moment").unwrap();
                     write_mark(&base, &Mark::new(EMULATOR, "fixture-core", &rom, None).unwrap());
                     let mark_bytes = std::fs::read(mark_path(&base)).unwrap();
                     let game = Game { system: system.to_string(), path: rom.clone(), emulator: EMULATOR.into(), core: "fixture-core".into(), mark: read_mark(&base), patches: Vec::new() };
@@ -418,14 +404,14 @@ mod tests {
         patched[0] = 8;
         std::fs::write(&rom, patched).unwrap();
         assert!(stand_open(&[candidate(&rom, &b, "k")]).is_empty(), "the copy changed: closed");
-        let start = at_start(&b, &rom, "mgba", true);
+        let start = starts(&b, &rom, "mgba", true);
         assert!(!start.resume, "never loaded for another file");
         assert_eq!(start.note, [CHANGED.to_string(), "Its moment is in slot 1".to_string()]);
         assert_eq!(std::fs::read(slots::state_path(&b, 0)).unwrap(), b"moment");
         assert!(!auto.exists());
         assert_eq!(read_mark(&b), None, "the mark went with its state");
         // The next Quit writes a new auto state: the old moment stays.
-        crate::state_file::write(&auto, b"new").unwrap();
+        crate::state_file::lay_out(&auto, b"new").unwrap();
         slots::auto_written(&auto);
         assert_eq!(std::fs::read(slots::state_path(&b, 0)).unwrap(), b"moment");
     }
@@ -444,9 +430,9 @@ mod tests {
     fn another_core_starts_fresh_and_a_taken_state_goes_along() {
         let (_d, rom, b, auto) = played("core");
         let taken = slots::taken_auto_path(&auto);
-        crate::state_file::write(&taken, b"older").unwrap();
+        crate::state_file::lay_out(&taken, b"older").unwrap();
         assert!(stand_open(&[Candidate { game: Game { core: "gpsp".into(), ..candidate(&rom, &b, "k").game }, ..candidate(&rom, &b, "k") }]).is_empty());
-        let start = at_start(&b, &rom, "gpsp", false);
+        let start = starts(&b, &rom, "gpsp", false);
         assert!(!start.resume);
         assert_eq!(start.note[0], OTHER_EMULATOR);
         assert!(!auto.exists() && !taken.exists(), "nothing left a later start would load");
@@ -459,8 +445,8 @@ mod tests {
         let (_d, rom, b, auto) = played("gone");
         std::fs::remove_file(&auto).unwrap();
         assert!(stand_open(&[candidate(&rom, &b, "k")]).is_empty());
-        assert_eq!(at_start(&b, &rom, "mgba", false), Start { resume: true, note: vec![] }, "a closed case says nothing");
-        assert_eq!(at_start(&b, &rom, "mgba", true).note, ["Its saved moment is gone: started fresh"]);
+        assert_eq!(starts(&b, &rom, "mgba", false), Start { resume: true, note: vec![] }, "a closed case says nothing");
+        assert_eq!(starts(&b, &rom, "mgba", true).note, ["Its saved moment is gone: started fresh"]);
     }
 
     #[test]
@@ -474,7 +460,7 @@ mod tests {
         std::fs::write(mark_path(&b), old).unwrap();
         assert_eq!(read_mark(&b).unwrap().patches, None);
         assert_eq!(stand_open(&[candidate(&rom, &b, "k")]), ["k"]);
-        assert_eq!(at_start(&b, &rom, "mgba", true), Start { resume: true, note: vec![] });
+        assert_eq!(starts(&b, &rom, "mgba", true), Start { resume: true, note: vec![] });
     }
 
     #[test]
@@ -488,7 +474,7 @@ mod tests {
     fn a_mark_that_cannot_be_read_never_loads_the_state() {
         let (_d, rom, b, auto) = played("garbled");
         std::fs::write(mark_path(&b), b"{not json").unwrap();
-        let start = at_start(&b, &rom, "mgba", true);
+        let start = starts(&b, &rom, "mgba", true);
         assert!(!start.resume);
         assert!(!auto.exists());
         assert_eq!(std::fs::read(slots::state_path(&b, 0)).unwrap(), b"moment");
@@ -499,26 +485,24 @@ mod tests {
         let (_d, rom, b, _auto) = played("old");
         std::fs::remove_file(mark_path(&b)).unwrap();
         assert_eq!(stand_open(&[candidate(&rom, &b, "k")]), ["k"]);
-        assert!(at_start(&b, &rom, "mgba", true).resume);
+        assert!(starts(&b, &rom, "mgba", true).resume);
     }
 
     /// An app update keeps `files/`; a core that still takes the state goes on, one that refuses it is `after_resume`.
     #[test]
     fn after_an_update_a_refused_moment_is_kept_and_said() {
         let (_d, rom, b, auto) = played("update");
-        assert!(at_start(&b, &rom, "mgba", true).resume, "the same core id and file after the update");
-        let retry = slots::retry_auto_path(&auto);
-        std::fs::rename(&auto, &retry).unwrap(); // What `Core::resume` leaves when the core refuses.
-        assert_eq!(after_resume(&b, Resume::Failed, None), [frozen::REFUSED.to_string(), "Its moment is in slot 1".to_string()]);
+        assert!(starts(&b, &rom, "mgba", true).resume, "the same core id and file after the update");
+        assert!(auto.exists());
+        assert_eq!(refused(&b, Resume::Failed), [frozen::REFUSED.to_string(), "Its moment is in slot 1".to_string()]);
         assert_eq!(std::fs::read(slots::state_path(&b, 0)).unwrap(), b"moment");
         assert_eq!(read_mark(&b), None);
     }
 
     #[test]
     fn a_newer_in_game_save_says_so_and_the_moment_stays() {
-        let (_d, _rom, b, auto) = played("newer");
-        std::fs::rename(&auto, slots::taken_auto_path(&auto)).unwrap();
-        assert_eq!(after_resume(&b, Resume::SaveIsNewer, None)[0], SAVE_NEWER);
+        let (_d, _rom, b, _auto) = played("newer");
+        assert_eq!(refused(&b, Resume::SaveIsNewer)[0], SAVE_NEWER);
         assert_eq!(std::fs::read(slots::state_path(&b, 0)).unwrap(), b"moment");
         assert!(after_resume(&b, Resume::NoState, None).is_empty());
         assert_eq!(after_resume(&b, Resume::ResumedAgain, None), [AGAIN]);
@@ -537,9 +521,9 @@ mod tests {
         assert!(kept(&b).is_empty());
         let mut names = Vec::new();
         for n in 0..12 {
-            crate::state_file::write(&auto, format!("moment{n}").as_bytes()).unwrap();
+            crate::state_file::lay_out(&auto, format!("moment{n}").as_bytes()).unwrap();
             std::fs::write(slots::preview_path(&auto), b"picture").unwrap();
-            assert_eq!(set_aside(&b, &auto), Aside::Kept);
+            assert_eq!(session(&b).set_all_aside(), Some(Aside::Kept));
             names.push(format!("moment{n}"));
         }
         // Number 10 after number 2, and no picture among them: Load reads each of these as a state.
@@ -555,15 +539,15 @@ mod tests {
         let raw = crate::state_file::legacy_path(&auto).unwrap();
         std::fs::write(&raw, b"old progress").unwrap();
         fill_slots(&b);
-        assert_eq!(set_aside(&b, &raw), Aside::Kept);
+        assert_eq!(session(&b).set_all_aside(), Some(Aside::Kept));
         let saved = kept(&b);
         assert_eq!(saved.len(), 1);
         assert_eq!(std::fs::read(&saved[0]).unwrap(), b"old progress", "no format conversion while setting aside");
-        crate::state_file::write(&auto, b"new session").unwrap();
+        crate::state_file::lay_out(&auto, b"new session").unwrap();
         slots::auto_written(&auto);
         assert_eq!(crate::state_file::read(&saved[0]).unwrap(), b"old progress");
         std::fs::remove_file(slots::state_path(&b, 0)).unwrap();
-        restore_kept(&b);
+        session(&b).arrive();
         assert_eq!(std::fs::read(slots::state_path(&b, 0)).unwrap(), b"old progress");
     }
 
@@ -580,7 +564,7 @@ mod tests {
         write_mark(&base, &old);
         let document = crate::platform::android_content::DirectGame::new(std::fs::File::open(&copy).unwrap(), &d.join("direct-content/abc"), "Game.gba").unwrap();
         let saved = std::fs::read(&auto).unwrap();
-        let start = at_start(&base, document.path(), "mgba", true);
+        let start = starts(&base, document.path(), "mgba", true);
         assert!(start.resume, "switching from a copy to the same document must resume: {:?}", start.note);
         assert!(std::fs::symlink_metadata(document.path()).unwrap().file_type().is_symlink());
         assert!(std::fs::metadata(d.join("direct-content/abc/source.json")).unwrap().len() < 256, "only checksum metadata is stored");
@@ -608,7 +592,7 @@ mod tests {
             file.set_modified(original_mtime).unwrap();
             let saved = crate::state_file::read(&auto).unwrap();
             let document = crate::platform::android_content::DirectGame::new(std::fs::File::open(&source).unwrap(), &root, "Game.gba").unwrap();
-            assert!(!at_start(&base, document.path(), "mgba", true).resume);
+            assert!(!starts(&base, document.path(), "mgba", true).resume);
             assert_eq!(crate::state_file::read(&slots::state_path(&base, 0)).unwrap(), saved, "the old progress is kept under Load");
         });
     }
@@ -618,15 +602,15 @@ mod tests {
         let (_d, rom, b, auto) = played("kept-back");
         fill_slots(&b);
         for moment in ["first", "second"] {
-            crate::state_file::write(&auto, moment.as_bytes()).unwrap();
-            assert_eq!(set_aside(&b, &auto), Aside::Kept);
+            crate::state_file::lay_out(&auto, moment.as_bytes()).unwrap();
+            assert_eq!(session(&b).set_all_aside(), Some(Aside::Kept));
         }
-        crate::state_file::write(&auto, b"moment").unwrap();
+        crate::state_file::lay_out(&auto, b"moment").unwrap();
         // Still full: they stay where Load finds them, and the game's own moment goes on.
-        assert!(at_start(&b, &rom, "mgba", true).resume);
+        assert!(starts(&b, &rom, "mgba", true).resume);
         assert_eq!(kept(&b).len(), 2);
         std::fs::remove_file(slots::state_path(&b, 3)).unwrap();
-        assert!(at_start(&b, &rom, "mgba", true).resume);
+        assert!(starts(&b, &rom, "mgba", true).resume);
         assert_eq!(std::fs::read(slots::state_path(&b, 3)).unwrap(), b"first");
         assert_eq!(kept(&b).len(), 1);
         assert_eq!(crate::state_file::read(&kept(&b)[0]).unwrap(), b"second");
@@ -641,7 +625,7 @@ mod tests {
             std::fs::write(slots::state_path(&b, i), format!("slot{i}")).unwrap();
         }
         std::fs::write(&rom, b"another").unwrap();
-        let start = at_start(&b, &rom, "mgba", false);
+        let start = starts(&b, &rom, "mgba", false);
         assert_eq!(start.note[1], FULL);
         for i in 0..slots::SLOTS {
             assert_eq!(std::fs::read_to_string(slots::state_path(&b, i)).unwrap(), format!("slot{i}"));
@@ -663,7 +647,7 @@ mod tests {
                 std::fs::write(&rom, b"rom").unwrap();
                 let b = base(&d, &key, &name);
                 std::fs::create_dir_all(b.parent().unwrap()).unwrap();
-                crate::state_file::write(&slots::auto_path(&b), b"s").unwrap();
+                crate::state_file::lay_out(&slots::auto_path(&b), b"s").unwrap();
                 candidate(&rom, &b, &key)
             })
             .collect();
@@ -697,12 +681,12 @@ mod tests {
         assert!(active_none.is_empty());
         let base_none = slots::apply_patch_key(base(&d, "doc1", "Game.gba"), &active_none);
         std::fs::create_dir_all(base_none.parent().unwrap()).unwrap();
-        crate::state_file::write(&slots::auto_path(&base_none), b"orig-moment").unwrap();
+        crate::state_file::lay_out(&slots::auto_path(&base_none), b"orig-moment").unwrap();
         let mark_none = Mark::new_for_patches(EMULATOR, "mgba", &rom, &active_none, None).unwrap();
         write_mark(&base_none, &mark_none);
         let g_none = Game { system: "gba".into(), path: rom.clone(), emulator: EMULATOR.into(), core: "mgba".into(), mark: read_mark(&base_none), patches: active_none.clone() };
         assert!(frozen::is_frozen(&g_none, &files(&base_none)), "Original choice must stay frozen");
-        assert_eq!(at_start_for_patches(&base_none, &rom, "mgba", true, &active_none), Start { resume: true, note: vec![] });
+        assert_eq!(starts_patched(&base_none, &rom, "mgba", true, &active_none), Start { resume: true, note: vec![] });
 
         // Case 2: player chose the second patch, playing via Android document copy.
         let all = crate::softpatch::find_all(&rom);
@@ -711,12 +695,12 @@ mod tests {
         let active_second = crate::softpatch::active_patches(&data, &rom);
         assert_eq!(active_second, [second]);
         let base_second = slots::apply_patch_key(base(&d, "doc1", "Game.gba"), &active_second);
-        crate::state_file::write(&slots::auto_path(&base_second), b"second-moment").unwrap();
+        crate::state_file::lay_out(&slots::auto_path(&base_second), b"second-moment").unwrap();
         let mark_second = Mark::new_for_patches(EMULATOR, "mgba", &copy, &active_second, None).unwrap();
         write_mark(&base_second, &mark_second);
         let g_second = Game { system: "gba".into(), path: copy.clone(), emulator: EMULATOR.into(), core: "mgba".into(), mark: read_mark(&base_second), patches: active_second.clone() };
         assert!(frozen::is_frozen(&g_second, &files(&base_second)), "Second patch must stay frozen");
-        assert_eq!(at_start_for_patches(&base_second, &copy, "mgba", true, &active_second), Start { resume: true, note: vec![] });
+        assert_eq!(starts_patched(&base_second, &copy, "mgba", true, &active_second), Start { resume: true, note: vec![] });
     }
 
     #[test]
@@ -731,9 +715,9 @@ mod tests {
         std::fs::create_dir_all(pcsx.parent().unwrap()).unwrap();
         std::fs::create_dir_all(swan.parent().unwrap()).unwrap();
         assert_eq!(swanstation_note_for_system("psx", &swan, SWANSTATION_CORE), None);
-        crate::state_file::write(&slots::auto_path(&pcsx), b"pcsx moment").unwrap();
+        crate::state_file::lay_out(&slots::auto_path(&pcsx), b"pcsx moment").unwrap();
         assert_eq!(swanstation_note_for_system("psx", &swan, SWANSTATION_CORE), Some(crate::armgba::NOTE_NAMED.replace("{s}", "PCSX ReARMed")));
-        crate::state_file::write(&slots::auto_path(&swan), b"swan moment").unwrap();
+        crate::state_file::lay_out(&slots::auto_path(&swan), b"swan moment").unwrap();
         assert_eq!(swanstation_note_for_system("psx", &swan, SWANSTATION_CORE), None);
         std::fs::remove_file(slots::auto_path(&pcsx)).unwrap();
         assert_eq!(swanstation_note_for_system("psx", &pcsx, "pcsx_rearmed"), Some(crate::armgba::NOTE_NAMED.replace("{s}", "SwanStation")));

@@ -35,6 +35,9 @@ SKIP_FILES = {"doc_checks.rs", "bin/store_tool.rs", "manual.rs", "curator/tests.
               "case_knows_fuzz_tests.rs",
               # Pocket-to-Pocket sync's tests (`#[cfg(test)]`): made-up save paths and the simulation's log, never painted.
               "pocket_sync/tests.rs", "pocket_sync/tests/sim.rs", "pocket_sync/net_tests.rs",
+              # The saved moments' and the save import's tests: made-up games and what each step is called, never painted.
+              "moments/tests.rs", "moments/tests/from_outside.rs", "moments/tests/locks.rs", "save_import/tests.rs",
+              "save_import/tests/whose.rs",
               # RomM: the made-up server of the tests, and the requests (headers and addresses, nothing on screen).
               "romm_tests.rs", "romm_net.rs",
               # Regional console pairs' tests (`#[cfg(test)]`, `library::region_pairs_tests`): made-up cards, never painted.

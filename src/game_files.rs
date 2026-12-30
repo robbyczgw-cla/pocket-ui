@@ -68,6 +68,9 @@ pub struct Plan {
     pub history_root: Option<PathBuf>,
     /// pocket-ui's data directory (used to clear any saved soft-patch choice for the deleted ROM).
     pub data_dir: Option<PathBuf>,
+    /// The starts of its state names: nothing of it goes while one of them is locked (`moments::outside`), whether it has a
+    /// state yet or not.
+    pub bases: Vec<PathBuf>,
     /// pocket-ui's pictures of it (box art, game pictures, kept frame): always deleted with the game.
     pub pictures: Vec<PathBuf>,
     /// The folder the game had to itself, removed when nothing else is left in it.
@@ -194,6 +197,7 @@ pub fn plan(system: &str, path: &Path, places: &Places) -> Result<Plan, String> 
             }
         }
     }
+    plan.bases = plan.game.iter().filter_map(|it| it.path.file_stem()).map(|stem| places.states.join(system).join(stem)).collect();
     if !places.shared {
         plan.states = states_of(system, path, places.states).into_iter().map(|p| item(&p)).collect();
         plan.pictures = pictures_of(system, path, places.data).into_iter().filter(|p| p.exists()).collect();
@@ -462,6 +466,17 @@ fn delete_inner(
     protected: &[PathBuf],
     history_guard: Option<(&Path, &crate::save_history::ExternalWriteGuard<'_>)>,
 ) -> Result<u64, String> {
+    // Held until everything is gone: a game that plays keeps all of it, the file it was started from too.
+    let mut games = plan.bases.clone();
+    games.extend(plan.states.iter().filter_map(|it| crate::moments::outside::game_of(&it.path)));
+    let _locks = match &plan.data_dir {
+        Some(data) if !games.is_empty() => match crate::moments::outside::lock_all_soon(data, &games.iter().map(PathBuf::as_path).collect::<Vec<_>>()) {
+            Ok(Some(locks)) => locks,
+            Ok(None) => return Err(crate::i18n::tr(crate::save_copy::SAVES_IN_USE).into()),
+            Err(e) => return Err(format!("{} could not be deleted ({e}).", name(&games[0]))),
+        },
+        _ => Vec::new(),
+    };
     let mut freed = 0;
     for it in &plan.game {
         if is_protected(&it.path, protected) {
@@ -1067,6 +1082,63 @@ mod tests {
             if with_saves {
                 assert!(!t.0.join("roms/snes/patches/Chrono").exists(), "empty patches/<stem>/ removed");
             }
+        }
+    }
+
+    /// A game that runs keeps its file and every state of it. Afterwards exactly what the plan lists goes.
+    #[test]
+    fn a_delete_takes_only_what_was_chosen() {
+        let t = Tree::new("chosen");
+        let rom = t.put("roms/gba/Alpha.gba", 100);
+        t.put("roms/gba/Alpha.srm", 32);
+        t.put("roms/gba/Beta.srm", 32);
+        for name in ["Alpha.pstate", "Alpha.pstate.auto.z", "Alpha.pstate.auto.z.prev", "Beta.pstate.auto.z", "Alpha 2.pstate.auto.z", "Alpha.pstate.auto.z.held", ".pui-0123456789abcdef-1.out"] {
+            t.put(&format!("roms/savestates/gba/{name}"), 64);
+        }
+        let data = t.0.join("data");
+        let all = |t: &Tree| {
+            let mut found = Vec::new();
+            for dir in ["roms/gba", "roms/savestates/gba"] {
+                found.extend(fs::read_dir(t.0.join(dir)).unwrap().flatten().map(|e| e.path()));
+            }
+            found.sort();
+            found
+        };
+        let before = all(&t);
+        let (states, protected) = (t.0.join("roms/savestates"), t.protected());
+        let places = Places { states: &states, data: &data, protected: &protected, shared: false, shared_saves: false, saves_dir: None, history: None };
+        let plan = plan("gba", &rom, &places).unwrap();
+        let playing = crate::moments::outside::lock(&data, &states.join("gba/Alpha")).unwrap().unwrap();
+        assert_eq!(delete(&plan, true, &protected), Err(crate::i18n::tr(crate::save_copy::SAVES_IN_USE).into()));
+        assert_eq!(all(&t), before, "a game that runs loses nothing");
+        drop(playing);
+        delete(&plan, true, &protected).unwrap();
+        let chosen: Vec<PathBuf> = plan.game.iter().chain(&plan.saves).chain(&plan.states).map(|i| i.path.clone()).collect();
+        let names: Vec<_> = chosen.iter().map(|p| p.file_name().unwrap().to_str().unwrap()).collect();
+        assert_eq!(names, ["Alpha.gba", "Alpha.srm", "Alpha.pstate", "Alpha.pstate.auto.z"]);
+        assert_eq!(all(&t), before.into_iter().filter(|p| !chosen.contains(p)).collect::<Vec<_>>());
+        for name in ["Beta.pstate.auto.z", "Alpha 2.pstate.auto.z"] {
+            assert!(t.has(&format!("roms/savestates/gba/{name}")), "{name} is another game's");
+        }
+    }
+
+
+    /// A game that plays keeps the file it was started from and its battery save, whether it has a state or not, with or
+    /// without a patch.
+    #[test]
+    fn a_game_without_a_state_is_not_deleted_while_it_runs() {
+        for (saves, playing) in [(false, "gba/Alpha"), (true, "gba/Alpha"), (true, "gba/Alpha.patch-0123abcd"), (true, "gba/.cores/armgba/Alpha")] {
+            let t = Tree::new(&format!("lock-{saves}-{}", playing.len()));
+            let rom = t.put("roms/gba/Alpha.gba", 100);
+            t.put("roms/gba/Beta.gba", 100);
+            if saves {
+                t.put("roms/gba/Alpha.srm", 32);
+            }
+            let (states, data, protected) = (t.0.join("roms/savestates"), t.0.join("data"), t.protected());
+            let places = Places { states: &states, data: &data, protected: &protected, shared: false, shared_saves: false, saves_dir: None, history: None };
+            let plan = plan("gba", &rom, &places).unwrap();
+            crate::moments::tests::locks::waits("delete", &data, &states.join(playing), &[&t.0.join("roms")], &mut || delete(&plan, saves, &protected).is_ok());
+            assert!(!t.has("roms/gba/Alpha.gba") && !t.has("roms/gba/Alpha.srm") && t.has("roms/gba/Beta.gba"));
         }
     }
 }

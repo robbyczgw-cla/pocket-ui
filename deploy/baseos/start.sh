@@ -243,13 +243,20 @@ fi
 # 0. Seed bundled PSP/ScummVM BIOS engine data into Roms/bios on standalone ZIP installs and updates.
 #    Checked once per release via .pocket-ui-data; unchanged files are never rewritten.
 BIOS_SRC=
-if [ -d "$P/bios-data/bios" ] && [ ! -d "$P/bios-data/PPSSPP" ] && [ ! -d "$P/bios-data/scummvm" ]; then
-  BIOS_SRC="$P/bios-data/bios"
-elif [ -d "$P/bios-data" ]; then
-  BIOS_SRC="$P/bios-data"
+if [ -d "$P/bios-data" ] && [ ! -L "$P/bios-data" ]; then
+  if [ -d "$P/bios-data/bios" ] && [ ! -L "$P/bios-data/bios" ] && [ ! -d "$P/bios-data/PPSSPP" ] && [ ! -d "$P/bios-data/scummvm" ]; then
+    BIOS_SRC="$P/bios-data/bios"
+  else
+    BIOS_SRC="$P/bios-data"
+  fi
 fi
 SEED_REL=$APP_REL
-if [ -n "$BIOS_SRC" ] && [ -x "$P/bin/pocket-ui" ] && [ "$(first_line "$CARD/Roms/bios/.pocket-ui-data")" != "$SEED_REL" ]; then
+SEED_MARK="$CARD/Roms/bios/.pocket-ui-data"
+SEED_HAVE=
+if [ -f "$SEED_MARK" ] && [ ! -L "$SEED_MARK" ]; then
+  SEED_HAVE=$(first_line "$SEED_MARK")
+fi
+if [ -n "$BIOS_SRC" ] && [ -x "$P/bin/pocket-ui" ] && [ "$SEED_HAVE" != "$SEED_REL" ]; then
   seed_bios() {
     LD_LIBRARY_PATH="$P/lib:/usr/lib:/usr/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
       "$P/bin/pocket-ui" --brick-seed-data "$BIOS_SRC" "$CARD/Roms/bios" "$SEED_REL" >>"$LOG" 2>&1
@@ -259,6 +266,9 @@ if [ -n "$BIOS_SRC" ] && [ -x "$P/bin/pocket-ui" ] && [ "$(first_line "$CARD/Rom
   else
     say "BIOS-folder data seeding failed (continuing startup)"
   fi
+fi
+if [ -n "$BIOS_SRC" ] && [ ! -L "$P/bios-data" ] && [ ! -L "$BIOS_SRC" ] && [ -d "$BIOS_SRC/PPSSPP" ] && [ ! -L "$BIOS_SRC/PPSSPP" ]; then
+  export POCKETUI_PPSSPP_ASSETS="$BIOS_SRC/PPSSPP"
 fi
 
 # 1. Build private mount view over read-only BaseOS root
@@ -294,11 +304,22 @@ need_dir "$VIEW/storage/roms/savestates" "$VIEW/storage/cores"
 need_mount "/storage/roms/savestates <- $GAMES/Saves/savestates" --bind "$GAMES/Saves/savestates" "$VIEW/storage/roms/savestates"
 need_mount "/storage/cores <- $P/cores" --bind "$P/cores" "$VIEW/storage/cores"
 # Games on TF2: the PSP and ScummVM engine data this card carries in Roms/bios, unless TF2 has its own.
+# Refuse symlinks at every level on both cards so bind-mounting can never escape Roms/bios.
+is_real_dir() { [ -d "$1" ] && [ ! -L "$1" ]; }
 if [ "$GAMES" != "$CARD" ]; then
   for e in PPSSPP scummvm; do
-    [ -d "$CARD/Roms/bios/$e" ] || continue
+    if ! is_real_dir "$CARD/Roms" || ! is_real_dir "$CARD/Roms/bios" || ! is_real_dir "$CARD/Roms/bios/$e"; then
+      continue
+    fi
+    if ! is_real_dir "$GAMES/Roms" || { [ -e "$GAMES/Roms/bios" ] && ! is_real_dir "$GAMES/Roms/bios"; } ||
+       { [ -e "$GAMES/Roms/bios/$e" ] && ! is_real_dir "$GAMES/Roms/bios/$e"; }; then
+      say "cards: refusing symlink on TF2 Roms/bios/$e"
+      continue
+    fi
     [ -z "$(ls -A "$GAMES/Roms/bios/$e" 2>/dev/null)" ] || continue
-    if "$MKDIR" -p "$GAMES/Roms/bios/$e" 2>>"$LOG" && "$MOUNT" --bind "$CARD/Roms/bios/$e" "$VIEW/storage/roms/bios/$e" 2>>"$LOG"; then
+    if "$MKDIR" -p "$GAMES/Roms/bios/$e" 2>>"$LOG" &&
+       is_real_dir "$CARD/Roms/bios/$e" && is_real_dir "$GAMES/Roms/bios/$e" &&
+       "$MOUNT" --bind "$CARD/Roms/bios/$e" "$VIEW/storage/roms/bios/$e" 2>>"$LOG"; then
       say "cards: Roms/bios/$e from TF1"
     else
       say "cards: could not show TF1's Roms/bios/$e on TF2 (PSP/ScummVM need their own copy there)"

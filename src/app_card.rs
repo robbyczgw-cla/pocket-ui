@@ -480,10 +480,11 @@ impl App {
             return None;
         }
         let all = pocket_ui::softpatch::find_all(path);
-        if all.is_empty() {
+        let active = pocket_ui::softpatch::active_entry(&self.data_dir, path);
+        // Also for a chosen patch that isn't there any more: here the player takes another one.
+        if all.is_empty() && active.is_none() {
             return None;
         }
-        let active = pocket_ui::softpatch::active_entry(&self.data_dir, path);
         let line = match active {
             Some(entry) if all.len() > 1 => format!("{} (+{})", entry.label, all.len() - 1),
             Some(entry) => entry.label,
@@ -499,10 +500,11 @@ impl App {
             return;
         }
         let all = pocket_ui::softpatch::find_all(&path);
-        if all.is_empty() {
+        let active = pocket_ui::softpatch::active_entry(&self.data_dir, &path);
+        if all.is_empty() && active.is_none() {
             return;
         }
-        let active = pocket_ui::softpatch::active_entry(&self.data_dir, &path);
+        let missing = active.clone().filter(|a| all.iter().all(|e| e.id != a.id));
         let mut rows = vec![pocket_ui::game_card::PatchRow {
             id: pocket_ui::softpatch::CHOICE_NONE.into(),
             title: "Original (unpatched)".into(),
@@ -525,6 +527,9 @@ impl App {
                 translate_title: false,
             });
         }
+        if let Some(entry) = missing {
+            rows.push(pocket_ui::game_card::PatchRow { id: entry.id, title: entry.label, meta: "Not on the SD card any more".into(), current: true, translate_title: false });
+        }
         if let Some(open) = self.card.as_mut() {
             open.card.open_patch_picker(rows);
         }
@@ -540,11 +545,6 @@ impl App {
         let active = if patchable { pocket_ui::softpatch::active_entry(&self.data_dir, &path) } else { None };
         let active_files = active.as_ref().map(|e| e.files.clone()).unwrap_or_default();
         let core = self.core_for_path(&system, &path);
-        // Switching to the Original settles a 0.9 hack's files too: its save and moments leave the Original's place.
-        if patchable {
-            let mark = self.recents.list.iter().find(|r| r.path == path).and_then(|r| r.frozen.as_ref());
-            pocket_ui::softpatch::migrate_legacy_for_game(&self.data_dir, &system, &path, &core, mark);
-        }
         let patch_line = pocket_ui::softpatch::card_line(active.as_ref(), all.len());
         let fan_edition = patchable && pocket_ui::softpatch::show_fan_edition(&self.data_dir, &system, &path);
         let saves = game_card::CardSaves::of_core_patched(&system, &path, stripe(&system), &core, &active_files);
@@ -638,10 +638,7 @@ impl App {
             saves: {
                 let core = self.core_for_path(system, path);
                 let active_files = if self.can_softpatch(system, path) {
-                    let files = pocket_ui::softpatch::active_patches(&self.data_dir, path);
-                    let mark = self.recents.list.iter().find(|r| r.path == path).and_then(|r| r.frozen.as_ref());
-                    pocket_ui::softpatch::migrate_legacy_for_game(&self.data_dir, system, path, &core, mark);
-                    files
+                    pocket_ui::softpatch::active_patches(&self.data_dir, path)
                 } else {
                     Vec::new()
                 };
@@ -836,6 +833,7 @@ impl App {
             }
             // Just Play's card: another pick, on its own card (`app_curator`).
             Out::Another => self.curator_just_play_card(false),
+            Out::Row(RowKind::Crate) => self.card_crate_action(),
             Out::Row(kind) => self.curator_card_row(kind),
             Out::SetPatch(choice) => self.apply_patch_choice(choice),
             // A port has one emulator: START is its Performance & fan instead (`app_port_perf`).
@@ -1029,6 +1027,11 @@ impl App {
             Ok(()) => self.toast = Some((what.to_string(), Instant::now())),
             Err(e) => {
                 eprintln!("library: not saved: {e}");
+                // The card showed the change already: it goes back to what is saved.
+                if let Some(open) = self.card.as_mut() {
+                    let kept = self.library.get(&open.path);
+                    (open.card.data.status, open.card.data.rating, open.card.data.note) = (kept.status, kept.rating, kept.note);
+                }
                 self.warn("Could not save: is the SD card full?");
             }
         }
@@ -1074,7 +1077,7 @@ impl App {
             }
             let card = &self.card.as_ref().unwrap().card;
             let action = card.hints().into_iter().find(|h| h.0 == "A").map_or("Play", |h| h.1);
-            pocket_ui::kit::first_game_hints(c, &mut self.text, tip, card.boxed.is_some(), action);
+            pocket_ui::kit::first_game_hints(c, &mut self.text, tip, card.boxed.is_some(), action, None);
         } else {
             self.paint_card_view(c);
         }

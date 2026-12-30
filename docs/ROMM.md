@@ -274,6 +274,17 @@ and RomM's own player in the browser all use the slot `autosave` and MD5.
   comes down and ours is kept (below). On legacy slots, a 409 on a plain upload checks whether RomM's newest is still
   the version we agreed on (RomM only didn't know this Pocket has it) before retrying without `overwrite=true`, else
   treats it as played apart. A save without RomM's MD5 is left alone (never downloaded, never passed over).
+- **The player chooses.** Where clocks can't decide (`Why`: a late upload of this Pocket on top, a replacement that ended
+  half way, another save on RomM since a choice) the book keeps a `Conflict` for the game. The game plays on with the save
+  here, and neither save nor Continue goes up or comes down (`romm_saves::undecided`). The card's **Sync saves** row turns
+  into **Two different saves** (`App::romm_sync_card_row`, `romm_page::TWO_SAVES_ROW`); the start's note and the shelf's line
+  after a game point there. A opens the choice (`romm_page::SaveChoice`, painted by `App::paint_romm_choice`): a thread
+  reads both saves (`choice::open`) and shows date and size, for RomM's also the handheld (`device_name`, asked after the
+  page is there). A on one runs `choice::resolve` on a thread, B stops it. `romm_page::choice_end` says what follows:
+  `Done` syncs the game once more, so a Continue that was held goes too; `Changed` and `Unknown` sync first and then open
+  the choice again with the saves of now, or end it when nothing is left to choose; every other end says why and leaves
+  it open. Both saves are kept either way (`Place::keep`, `Place::install`). pocket-ui mini has no such page: a game with an
+  open choice stays unsynced there.
 - **Continue states.** Decisions are about battery saves only. One guard right before a save comes down
   (`Run::fetch`): when this Pocket's Continue state (`Place::continue_time`: `save_history::auto_state_time`, every state
   a restore would park; Android: `<files>/states/<key>`) is newer than its battery save (or there is none) and newer play
@@ -320,6 +331,9 @@ and RomM's own player in the browser all use the slot `autosave` and MD5.
   same bytes RomM has, so nothing goes twice.
 
 ## Continue
+
+While the player has to choose between two saves ("The player chooses" above), the game's Continue is neither sent nor
+taken; it goes on with the sync right after the choice.
 
 The Continue state (the moment Quit keeps, `<base>.pstate.auto.z`) of a RomM game goes to RomM after the game, beside its
 in-game save, and comes down before a start on a Pocket that plays the game with the same core (`romm_states`, wired in
@@ -469,6 +483,8 @@ write the token into a trace.
   card kept, a pairing approved without `firmware.read` refused; it removes the file, tokens and devices again.
 - `cargo test --lib romm_saves`: every case of `decide`, a cut or wrong download, 409, a clock never set, offline, the
   gate, a broken book, the save history's way; `pocket_sync::net` tests that a RomM game is left out both ways.
+- `cargo test --lib romm_page`: every line and row of the page, the choice between two saves (what it shows, one choice
+  at a time) and what follows each end of `choice::resolve`.
 - `cargo test --lib romm_states`: a Continue going round two Pockets byte for byte (marks beside and in the recent
   games), another core's left alone on both sides, a Continue another core made here never replaced, Previous quit
   with its picture, newer play here kept, the save that goes with it, a cut, wrong or offline download changing nothing

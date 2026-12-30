@@ -106,11 +106,16 @@ pub fn marks(progress: &pocket_ui::case_knows::Progress) -> Vec<Mark> {
             .iter()
             .flatten()
             .filter_map(|p| match p {
-                Part::Of(Goal::Emeralds | Goal::Cds, n, total) => Some(m(Icon::Gem, format!("{n}/{total}"))),
+                Part::Of(Goal::Emeralds | Goal::Cds | Goal::Gems | Goal::BossKeys | Goal::Secrets | Goal::GoldenBananas | Goal::Orbs | Goal::Treasures, n, total) => Some(m(Icon::Gem, format!("{n}/{total}"))),
+                Part::Of(Goal::Trophies | Goal::Cups | Goal::Circuits, n, total) => Some(m(Icon::Cup, format!("{n}/{total}"))),
                 Part::Of(Goal::Bosses, n, total) => Some(m(Icon::Badge, format!("{n}/{total}"))),
-                Part::Count(Counted::Caught, n) => Some(m(Icon::Team, n.to_string())),
+                Part::Of(Goal::Fighters, n, total) => Some(m(Icon::Team, format!("{n}/{total}"))),
+                Part::Count(Counted::Stars, n) => Some(m(Icon::Star, n.to_string())),
+                Part::Count(Counted::Medals, n) => Some(m(Icon::Badge, n.to_string())),
+                Part::Count(Counted::Caught | Counted::Friends, n) => Some(m(Icon::Team, n.to_string())),
+                Part::Percent(n) => Some(m(Icon::Percent, format!("{n}%"))),
                 Part::MapTenths(t) => Some(m(Icon::Percent, format!("{}.{}%", t / 10, t % 10))),
-                Part::Count(Counted::Seen, _) | Part::Lead(..) | Part::Hero(_) | Part::Stage(_) | Part::Team(_) => None,
+                Part::Count(Counted::Seen | Counted::Saves | Counted::Coins, _) | Part::Lead(..) | Part::Hero(_) | Part::Stage(_) | Part::Team(_) | Part::Level(_) | Part::Mode(_) | Part::Class(_) | Part::Chapter(_) => None,
             })
             .collect(),
         P::Hero { .. } | P::Chapter { .. } | P::Mission { .. } | P::DiscRpg { .. } | P::Stealth { .. } | P::Survival { .. } => Vec::new(),
@@ -365,7 +370,7 @@ mod tests {
 
     #[test]
     fn marks_come_from_the_structured_answer_and_only_what_it_says() {
-        use pocket_ui::case_knows::{Counted, Goal, Part, Progress as P, TeamArt};
+        use pocket_ui::case_knows::{Counted, CupClass, Goal, Part, Progress as P, TeamArt};
         let icons = |p: &P| marks(p).iter().map(|m| (m.icon, m.text.clone())).collect::<Vec<_>>();
         let gold = P::Pokemon { badges: 8, lead: None, hours: 31, minutes: 2, art: TeamArt { team: vec![1, 4, 7], badges: 0xff } };
         assert_eq!(icons(&gold), [(Icon::Badge, "8".into()), (Icon::Team, "3".into())]);
@@ -388,6 +393,47 @@ mod tests {
             [(Icon::Badge, "4/6".into()), (Icon::Gem, "7/16".into())]
         );
         assert_eq!(icons(&tally([Some(Part::Count(Counted::Caught, 87)), Some(Part::Count(Counted::Seen, 117)), None])), [(Icon::Team, "87".into())]);
+        // The newest PlayStation games: Crash Bandicoot, Crash Team Racing, Silent Hill, Chrono Cross, Tomb Raider II.
+        assert_eq!(
+            icons(&tally([Some(Part::Percent(31)), Some(Part::Of(Goal::Gems, 8, 26)), None])),
+            [(Icon::Percent, "31%".into()), (Icon::Gem, "8/26".into())]
+        );
+        assert_eq!(
+            icons(&tally([Some(Part::Of(Goal::Trophies, 12, 16)), Some(Part::Of(Goal::BossKeys, 3, 4)), None])),
+            [(Icon::Cup, "12/16".into()), (Icon::Gem, "3/4".into())]
+        );
+        assert!(icons(&tally([Some(Part::Mode("Hard mode")), Some(Part::Count(Counted::Saves, 28)), None])).is_empty());
+        assert_eq!(icons(&tally([Some(Part::Count(Counted::Friends, 43)), None, None])), [(Icon::Team, "43".into())]);
+        assert_eq!(icons(&tally([Some(Part::Level(9)), Some(Part::Of(Goal::Secrets, 24, 48)), None])), [(Icon::Gem, "24/48".into())]);
+        // The N64, SNES, NES, Game Boy and Mega Drive classics, all fifteen.
+        let of = |goal, n, total| Some(Part::Of(goal, n, total));
+        let lead = |name: &str, level| Some(Part::Lead(name.into(), level));
+        let count = |what, n| Some(Part::Count(what, n));
+        let retro: [(P, &[(Icon, &str)]); 17] = [
+            (P::Jiggies { done: 45, of: 90, notes: 450, hours: 5, minutes: 15 }, &[(Icon::Gem, "45/90")]),
+            (tally([of(Goal::GoldenBananas, 100, 201), of(Goal::BossKeys, 4, 8), None]), &[(Icon::Gem, "100/201"), (Icon::Gem, "4/8")]),
+            (tally([of(Goal::Cups, 1, 4), Some(Part::Class(CupClass::Expert)), None]), &[(Icon::Cup, "1/4")]),
+            (tally([of(Goal::Cups, 0, 4), None, None]), &[(Icon::Cup, "0/4")]),
+            (tally([of(Goal::Fighters, 10, 12), None, None]), &[(Icon::Team, "10/12")]),
+            (tally([count(Counted::Stars, 57), count(Counted::Coins, 4321), None]), &[(Icon::Star, "57")]),
+            (P::GoldCups { done: 5, of: 11 }, &[(Icon::Cup, "5/11")]),
+            (tally([of(Goal::Circuits, 2, 4), None, None]), &[(Icon::Cup, "2/4")]),
+            (tally([lead("HERO", 9), None, None]), &[]),
+            (tally([lead("HERO", 20), of(Goal::Orbs, 2, 4), None]), &[(Icon::Gem, "2/4")]),
+            (P::Complete { percent: 50, of: 100, clock: None }, &[(Icon::Percent, "50%")]),
+            (tally([of(Goal::Treasures, 7, 15), count(Counted::Coins, 999_999), None]), &[(Icon::Gem, "7/15")]),
+            (tally([of(Goal::Treasures, 25, 50), None, None]), &[(Icon::Gem, "25/50")]),
+            (tally([of(Goal::Treasures, 100, 100), None, None]), &[(Icon::Gem, "100/100")]),
+            (tally([count(Counted::Medals, 4), None, None]), &[(Icon::Badge, "4")]),
+            (tally([count(Counted::Medals, 0), None, None]), &[(Icon::Badge, "0")]),
+            (tally([Some(Part::Chapter(4)), lead("MAX", 14), None]), &[]),
+        ];
+        for (progress, wanted) in &retro {
+            let wanted: Vec<(Icon, String)> = wanted.iter().map(|(icon, text)| (*icon, text.to_string())).collect();
+            assert_eq!(icons(progress), wanted, "{}", progress.parts().join(" · "));
+        }
+        // No more than three, however many the game has.
+        assert_eq!(icons(&tally([of(Goal::Orbs, 1, 4), of(Goal::Cups, 2, 4), count(Counted::Medals, 3)])).len(), 3);
         assert!(marks(&P::Hero { lead: None, hours: 1, minutes: 1 }).is_empty(), "no number to show: no mark");
         assert!(marks(&P::DiscRpg { disc: 2, lead: None, lead_level: Some(30), hours: 14, minutes: 5 }).is_empty());
     }

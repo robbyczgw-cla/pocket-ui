@@ -22,6 +22,7 @@ use std::{
     cell::Cell,
     ffi::{c_char, c_uint, c_void, CStr, CString},
     num::NonZeroU32,
+    path::{Path, PathBuf},
     ptr,
     sync::{
         atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering},
@@ -30,6 +31,8 @@ use std::{
 };
 
 use super::{Callback, Picture};
+use crate::libretro::VulkanNote;
+use crate::resume_gate::{CoreEnded, FirstContext};
 
 // ---- libretro Vulkan ABI constants & structs (`libretro_vulkan.h`) ---------------------------------
 
@@ -891,8 +894,115 @@ pub fn disable_after_failed_start_for(core_id: &str) {
     }
 }
 
-/// Returns whether Vulkan is available for `core_id` (respecting per-core failure isolation).
+/// The start under way (`starting`), with what an earlier one left for it.
+struct StartNote {
+    file: PathBuf,
+    core_id: String,
+    /// The core's file as it is now: another one may do better.
+    core_file: String,
+    game: String,
+    /// An earlier start noted that this core, or this game in it, doesn't start on Vulkan here.
+    denied: bool,
+}
+
+static STARTING: Mutex<Option<StartNote>> = Mutex::new(None);
+
+/// The notes on the card: the app that wrote them, and for each core the file they are about.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Notes {
+    app: String,
+    #[serde(default)]
+    cores: std::collections::BTreeMap<String, CoreNotes>,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct CoreNotes {
+    file: String,
+    /// The core itself doesn't start on Vulkan here.
+    #[serde(default)]
+    all: bool,
+    #[serde(default)]
+    games: std::collections::BTreeSet<String>,
+}
+
+impl Notes {
+    /// What this version of the app noted in `file`; an unreadable file and another version's say nothing.
+    fn read(file: &Path) -> Notes {
+        let app = app_version();
+        std::fs::read(file)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Notes>(&b).ok())
+            .filter(|n| n.app == app)
+            .unwrap_or_else(|| Notes { app, cores: Default::default() })
+    }
+}
+
+fn app_version() -> String {
+    #[cfg(test)]
+    if let Some(v) = TEST_APP.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return v;
+    }
+    option_env!("POCKETUI_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")).to_string()
+}
+
+#[cfg(test)]
+static TEST_APP: Mutex<Option<String>> = Mutex::new(None);
+
+/// Another version of the app (None: this one), in a process that has just started.
+#[cfg(test)]
+pub fn new_process_for_test(app: Option<&str>) {
+    *TEST_APP.lock().unwrap_or_else(|e| e.into_inner()) = app.map(str::to_string);
+    *STARTING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    clear_failed_start_for_test();
+}
+
+/// Before a core loads: whether an earlier start of it, or of `game` in it, failed on Vulkan in a way that ended its process
+/// (`note_start`). It gets OpenGL ES then. The note is about this file of the core and this version of the app only.
+pub fn starting(file: &Path, core: &Path, core_id: &str, game: &str) {
+    let core_file = std::fs::metadata(core).map_or_else(
+        |_| String::new(),
+        |m| {
+            let at = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+            format!("{}-{at}", m.len())
+        },
+    );
+    let denied = Notes::read(file).cores.get(core_id).is_some_and(|c| c.file == core_file && (c.all || c.games.contains(game)));
+    if denied {
+        eprintln!("Vulkan failed for core={core_id} at an earlier start; it gets OpenGL ES");
+    }
+    *STARTING.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(StartNote { file: file.into(), core_id: core_id.into(), core_file, game: game.into(), denied });
+}
+
+/// The start under way failed and its process ends: what the next one does about Vulkan. On the card when this returns. True
+/// when the next start goes another way.
+pub fn note_start(note: VulkanNote) -> bool {
+    let mut starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(s) = starting.as_mut().filter(|_| note != VulkanNote::None) else { return false };
+    let mut notes = Notes::read(&s.file);
+    let core = notes.cores.entry(s.core_id.clone()).or_default();
+    if core.file != s.core_file {
+        *core = CoreNotes { file: s.core_file.clone(), ..Default::default() };
+    }
+    match note {
+        VulkanNote::ThisCore => core.all = true,
+        VulkanNote::ThisGame => drop(core.games.insert(s.game.clone())),
+        VulkanNote::None => {}
+    }
+    s.denied = true;
+    let written = serde_json::to_vec(&notes).map_err(std::io::Error::other).and_then(|b| crate::fsutil::write_atomic(&s.file, &b));
+    if let Err(e) = &written {
+        eprintln!("the note about Vulkan wasn't written: {e}");
+    }
+    written.is_ok()
+}
+
+/// Returns whether Vulkan is available for `core_id` (respecting per-core failure isolation, and what an earlier start of the
+/// core or its game noted, `starting`).
 pub fn available_for(core_id: &str) -> bool {
+    if STARTING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.denied && s.core_id == core_id) {
+        return false;
+    }
     if !core_id.is_empty() && failed_cores().lock().unwrap_or_else(|e| e.into_inner()).contains(core_id) {
         return false;
     }
@@ -2631,8 +2741,29 @@ struct MipCrop {
     serial: u64,
 }
 
+/// What the renderer made while it was being built. A core that boots on a thread of its own may already use it, so a start of
+/// one that fails leaves it as it is (`FirstContext::watched`); the process ends then.
+struct Building<T> {
+    made: Option<T>,
+    stays: bool,
+}
+
+impl<T> Building<T> {
+    fn done(mut self) -> Option<T> {
+        self.made.take()
+    }
+}
+
+impl<T> Drop for Building<T> {
+    fn drop(&mut self) {
+        if self.stays {
+            std::mem::forget(self.made.take());
+        }
+    }
+}
+
 pub struct VulkanContext {
-    _lib: libloading::Library,
+    _lib: Option<libloading::Library>,
     instance: VkInstance,
     surface: VkSurfaceKHR,
     #[cfg(target_os = "android")]
@@ -2657,16 +2788,32 @@ pub struct VulkanContext {
 }
 
 impl VulkanContext {
+    /// `first`: the right to the core's first `context_reset`; the calls that make its instance and device belong to it.
     pub fn create(
-        _width: u32,
-        _height: u32,
         bottom_left: bool,
         reset_cb: Option<Callback>,
         destroy_cb: Option<Callback>,
         negotiation: Option<Negotiation>,
+        first: FirstContext,
     ) -> Result<Self, String> {
+        let (lib, gipa) = load_vulkan_library().ok_or_else(|| "Vulkan loader (libvulkan.so) unavailable".to_string())?;
+        Self::create_with(Some(lib), gipa, bottom_left, reset_cb, destroy_cb, negotiation, first)
+    }
+
+    fn create_with(
+        lib: Option<libloading::Library>,
+        gipa: PfnVkGetInstanceProcAddr,
+        bottom_left: bool,
+        reset_cb: Option<Callback>,
+        destroy_cb: Option<Callback>,
+        negotiation: Option<Negotiation>,
+        first: FirstContext,
+    ) -> Result<Self, String> {
+        // Nothing the core may have a thread in is taken down after a failure.
+        let stays = first.watched();
+        let ended = |e: CoreEnded| e.to_string();
+        let lib = Building { made: lib, stays };
         unsafe {
-            let (lib, gipa) = load_vulkan_library().ok_or_else(|| "Vulkan loader (libvulkan.so) unavailable".to_string())?;
             let create_inst: unsafe extern "C" fn(*const VkInstanceCreateInfo, *const c_void, *mut VkInstance) -> VkResult =
                 proc_instance(gipa, ptr::null_mut(), c"vkCreateInstance")
                     .ok_or_else(|| "vkCreateInstance missing".to_string())?;
@@ -2685,7 +2832,9 @@ impl VulkanContext {
 
             let core_app = negotiation
                 .and_then(|n| n.get_application_info)
-                .map(|f| f())
+                .map(|f| first.step(|| f()))
+                .transpose()
+                .map_err(ended)?
                 .filter(|p| !p.is_null())
                 .map(|p| *p);
             let mut app = core_app.unwrap_or(VkApplicationInfo {
@@ -2735,7 +2884,9 @@ impl VulkanContext {
                     create_instance: create_inst,
                     extra_exts: inst_ext_names.clone(),
                 };
-                let inst = create_fn(gipa, &app, create_instance_wrapper, (&mut wrapper_state as *mut InstanceWrapperState).cast());
+                let inst = first
+                    .step(|| create_fn(gipa, &app, create_instance_wrapper, (&mut wrapper_state as *mut InstanceWrapperState).cast()))
+                    .map_err(ended)?;
                 if inst.is_null() {
                     return Err("Core Vulkan create_instance failed".into());
                 }
@@ -2764,7 +2915,7 @@ impl VulkanContext {
             // the instance goes whenever the core made the instance or the device.
             let destroy_device_cb = negotiation.and_then(|n| n.destroy_device);
             let core_cleanup = || {
-                if let Some(dd) = destroy_device_cb {
+                if let Some(dd) = destroy_device_cb.filter(|_| !stays) {
                     dd();
                 }
             };
@@ -2785,7 +2936,7 @@ impl VulkanContext {
             // Vulkan cores such as PPSSPP can query real driver surface capabilities without failing.
             let mut surface: VkSurfaceKHR = VK_NULL_HANDLE;
             #[cfg(target_os = "android")]
-            let mut dummy_reader: Option<DummyImageReader> = None;
+            let mut dummy_reader: Building<DummyImageReader> = Building { made: None, stays };
             if use_headless_surface {
                 if let Some(create_headless) = proc_instance::<
                     unsafe extern "C" fn(VkInstance, *const VkHeadlessSurfaceCreateInfoEXT, *const c_void, *mut VkSurfaceKHR) -> VkResult,
@@ -2813,13 +2964,16 @@ impl VulkanContext {
                             window,
                         };
                         if create_android(instance, &info, ptr::null(), &mut surface) == VK_SUCCESS {
-                            dummy_reader = Some(reader);
+                            dummy_reader.made = Some(reader);
                         }
                     }
                 }
             }
 
             let destroy_surface_and_instance = |surface: VkSurfaceKHR| {
+                if stays {
+                    return;
+                }
                 if surface != VK_NULL_HANDLE {
                     if let Some(ds) = destroy_surface_khr {
                         ds(instance, surface, ptr::null());
@@ -2962,23 +3116,20 @@ impl VulkanContext {
                     desired_exts: ahb_ext_names.clone(),
                     enabled: Vec::new(),
                 };
-                let ok = create2(
-                    &mut retro_ctx,
-                    instance,
-                    gpu,
-                    surface,
-                    gipa,
-                    create_device_wrapper,
-                    (&mut wrapper_state as *mut DeviceWrapperState).cast(),
-                ) || create2(
-                    &mut retro_ctx,
-                    instance,
-                    ptr::null_mut(),
-                    surface,
-                    gipa,
-                    create_device_wrapper,
-                    (&mut wrapper_state as *mut DeviceWrapperState).cast(),
-                );
+                let mut create = |gpu: VkPhysicalDevice| {
+                    first.step(|| {
+                        create2(
+                            &mut retro_ctx,
+                            instance,
+                            gpu,
+                            surface,
+                            gipa,
+                            create_device_wrapper,
+                            (&mut wrapper_state as *mut DeviceWrapperState).cast(),
+                        )
+                    })
+                };
+                let ok = create(gpu).map_err(ended)? || create(ptr::null_mut()).map_err(ended)?;
                 if ok && !retro_ctx.device.is_null() && !retro_ctx.queue.is_null() {
                     device_created_by_core = true;
                     // Empty when the core made its device without our wrapper: then CPU staging.
@@ -2988,18 +3139,23 @@ impl VulkanContext {
                 let ext_ptrs: Vec<*const c_char> = ahb_ext_names.iter().map(|s| s.as_ptr()).collect();
                 // Always pass a non-null zeroed VkPhysicalDeviceFeatures (some cores such as PPSSPP dereference it).
                 let required_features = VkPhysicalDeviceFeatures::default();
-                let mut ok = create1(
-                    &mut retro_ctx,
-                    instance,
-                    gpu,
-                    surface,
-                    gipa,
-                    if ext_ptrs.is_empty() { ptr::null() } else { ext_ptrs.as_ptr() },
-                    ext_ptrs.len() as c_uint,
-                    ptr::null(),
-                    0,
-                    &required_features,
-                );
+                let mut create = |retro_ctx: &mut RetroVulkanContext, exts: &[*const c_char]| {
+                    first.step(|| {
+                        create1(
+                            retro_ctx,
+                            instance,
+                            gpu,
+                            surface,
+                            gipa,
+                            if exts.is_empty() { ptr::null() } else { exts.as_ptr() },
+                            exts.len() as c_uint,
+                            ptr::null(),
+                            0,
+                            &required_features,
+                        )
+                    })
+                };
+                let mut ok = create(&mut retro_ctx, &ext_ptrs).map_err(ended)?;
                 let with_exts = ok && !retro_ctx.device.is_null() && !retro_ctx.queue.is_null();
                 if with_exts {
                     // A v1 core must enable the required extensions it accepts.
@@ -3007,18 +3163,7 @@ impl VulkanContext {
                 }
                 if !with_exts && !ext_ptrs.is_empty() {
                     // Retry without AHB extensions so cores still keep their own features via CPU staging.
-                    ok = create1(
-                        &mut retro_ctx,
-                        instance,
-                        gpu,
-                        surface,
-                        gipa,
-                        ptr::null(),
-                        0,
-                        ptr::null(),
-                        0,
-                        &required_features,
-                    );
+                    ok = create(&mut retro_ctx, &[]).map_err(ended)?;
                 }
                 if ok && !retro_ctx.device.is_null() && !retro_ctx.queue.is_null() {
                     device_created_by_core = true;
@@ -3066,7 +3211,7 @@ impl VulkanContext {
                     match proc_device(gdpa, dev, c"vkGetDeviceQueue") {
                         Some(f) => f,
                         None => {
-                            if let Some(dd) = proc_device::<unsafe extern "C" fn(VkDevice, *const c_void)>(gdpa, dev, c"vkDestroyDevice") {
+                            if let Some(dd) = proc_device::<unsafe extern "C" fn(VkDevice, *const c_void)>(gdpa, dev, c"vkDestroyDevice").filter(|_| !stays) {
                                 dd(dev, ptr::null());
                             }
                             cleanup_instance(surface);
@@ -3082,6 +3227,9 @@ impl VulkanContext {
             let core_resources = instance_created_by_core || device_created_by_core;
 
             let fail_device = |msg: String| -> Result<Self, String> {
+                if stays {
+                    return Err(msg);
+                }
                 if core_resources {
                     core_cleanup();
                 }
@@ -3255,14 +3403,21 @@ impl VulkanContext {
             ACTIVE_INTERFACE.store(iface_ptr, Ordering::Release);
 
             super::clear_shutdown_requested();
-            let lifecycle = LifecycleGuard::start(reset_cb, destroy_cb, destroy_device_cb, core_resources);
+            let lifecycle = match LifecycleGuard::start(first, reset_cb, destroy_cb, destroy_device_cb, core_resources) {
+                Ok(l) => l,
+                Err(e) => {
+                    // Only a core with a thread of its own ends here, and that may be in any of it.
+                    std::mem::forget((shared, interface));
+                    return Err(e.to_string());
+                }
+            };
 
             let ctx = Self {
-                _lib: lib,
+                _lib: lib.done(),
                 instance,
                 surface,
                 #[cfg(target_os = "android")]
-                _dummy_reader: dummy_reader,
+                _dummy_reader: dummy_reader.done(),
                 cmd_pool,
                 shared,
                 _interface: interface,
@@ -3280,7 +3435,7 @@ impl VulkanContext {
                 last_cpu: std::cell::RefCell::new(None),
             };
             if super::shutdown_requested() || ctx.shared.is_lost() {
-                drop(ctx);
+                if stays { std::mem::forget(ctx) } else { drop(ctx) }
                 return Err("Vulkan context_reset failed".into());
             }
 
@@ -3726,21 +3881,25 @@ pub(crate) struct LifecycleGuard {
 }
 
 impl LifecycleGuard {
+    /// `context_reset`, for which `first` is the right. An error: the core ended itself, nothing in it may be called again.
     pub fn start(
+        first: FirstContext,
         reset_cb: Option<Callback>,
         destroy_cb: Option<Callback>,
         destroy_device_cb: Option<RetroVulkanDestroyDeviceFn>,
         core_resources: bool,
-    ) -> Self {
-        if let Some(reset) = reset_cb {
-            unsafe { reset() };
-        }
-        Self {
+    ) -> Result<Self, CoreEnded> {
+        first.start(|| {
+            if let Some(reset) = reset_cb {
+                unsafe { reset() };
+            }
+        })?;
+        Ok(Self {
             initialized: true,
             core_resources,
             destroy_cb,
             destroy_device_cb,
-        }
+        })
     }
 
     /// Returns whether this call tore the context down (only the first one does).
@@ -4423,5 +4582,185 @@ mod bridge_tests {
         gpu(|g| g.wait_idle_result = VK_ERROR_DEVICE_LOST);
         assert!(!b.wait_device_idle("teardown"));
         assert!(b.is_lost(), "VK_ERROR_DEVICE_LOST during teardown wait marks the session lost");
+    }
+}
+
+/// The whole start of the renderer against a stand-in driver and a core that makes its own instance and device (as PPSSPP does):
+/// what is taken down after a failure, and by whom.
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+    use crate::resume_gate::Life;
+    use std::cell::RefCell;
+
+    static CORE: Life = Life::new();
+
+    #[derive(Clone, Copy, Default, PartialEq, Debug)]
+    enum At {
+        #[default]
+        Nowhere,
+        Instance,
+        Device,
+        Pool,
+        Reset,
+    }
+
+    thread_local! {
+        static CALLS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+        static FAILS: Cell<At> = const { Cell::new(At::Nowhere) };
+        /// The call in which the core ends itself.
+        static ENDS: Cell<At> = const { Cell::new(At::Nowhere) };
+    }
+
+    fn log(call: &'static str) {
+        CALLS.with_borrow_mut(|c| c.push(call));
+    }
+    /// Whether this call works out.
+    fn at(here: At) -> bool {
+        if ENDS.get() == here {
+            CORE.end();
+        }
+        FAILS.get() != here
+    }
+    const THING: *mut c_void = 0x10 as *mut c_void;
+
+    unsafe extern "C" fn nothing() -> VkResult {
+        VK_SUCCESS
+    }
+    unsafe extern "C" fn destroy_instance(_: VkInstance, _: *const c_void) {
+        log("vkDestroyInstance");
+    }
+    unsafe extern "C" fn destroy_device(_: VkDevice, _: *const c_void) {
+        log("vkDestroyDevice");
+    }
+    unsafe extern "C" fn one_gpu(_: VkInstance, n: *mut u32, out: *mut VkPhysicalDevice) -> VkResult {
+        *n = 1;
+        if !out.is_null() {
+            *out = THING.cast();
+        }
+        VK_SUCCESS
+    }
+    unsafe extern "C" fn queues(_: VkPhysicalDevice, n: *mut u32, out: *mut VkQueueFamilyProperties) {
+        *n = 1;
+        if !out.is_null() {
+            (*out).queue_flags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
+            (*out).queue_count = 1;
+        }
+    }
+    unsafe extern "C" fn no_extensions(_: VkPhysicalDevice, _: *const c_char, n: *mut u32, _: *mut VkExtensionProperties) -> VkResult {
+        *n = 0;
+        VK_SUCCESS
+    }
+    unsafe extern "C" fn pool(_: VkDevice, _: *const VkCommandPoolCreateInfo, _: *const c_void, _: *mut VkCommandPool) -> VkResult {
+        if at(At::Pool) { VK_SUCCESS } else { -1 }
+    }
+    unsafe extern "C" fn of_device(_: VkDevice, name: *const c_char) -> PfnVkVoidFunction {
+        let f: *const c_void = match CStr::from_ptr(name).to_str().unwrap() {
+            "vkDestroyDevice" => destroy_device as *const c_void,
+            "vkCreateCommandPool" => pool as *const c_void,
+            _ => nothing as *const c_void,
+        };
+        std::mem::transmute(f)
+    }
+    unsafe extern "C" fn of_instance(_: VkInstance, name: *const c_char) -> PfnVkVoidFunction {
+        let f: *const c_void = match CStr::from_ptr(name).to_str().unwrap() {
+            "vkCreateInstance" | "vkCreateDevice" | "vkGetPhysicalDeviceProperties" | "vkGetPhysicalDeviceMemoryProperties" => nothing as *const c_void,
+            "vkDestroyInstance" => destroy_instance as *const c_void,
+            "vkEnumeratePhysicalDevices" => one_gpu as *const c_void,
+            "vkGetPhysicalDeviceQueueFamilyProperties" => queues as *const c_void,
+            "vkEnumerateDeviceExtensionProperties" => no_extensions as *const c_void,
+            "vkGetDeviceProcAddr" => of_device as *const c_void,
+            _ => return None,
+        };
+        std::mem::transmute(f)
+    }
+
+    unsafe extern "C" fn core_instance(_: PfnVkGetInstanceProcAddr, _: *const VkApplicationInfo, _: RetroVulkanCreateInstanceWrapperFn, _: *mut c_void) -> VkInstance {
+        log("create_instance");
+        if at(At::Instance) { THING.cast() } else { ptr::null_mut() }
+    }
+    unsafe extern "C" fn core_device(
+        ctx: *mut RetroVulkanContext, _: VkInstance, gpu: VkPhysicalDevice, _: VkSurfaceKHR, _: PfnVkGetInstanceProcAddr, _: RetroVulkanCreateDeviceWrapperFn, _: *mut c_void,
+    ) -> bool {
+        log("create_device2");
+        if !at(At::Device) {
+            return false;
+        }
+        (*ctx).gpu = gpu;
+        (*ctx).device = THING.cast();
+        (*ctx).queue = THING.cast();
+        true
+    }
+    unsafe extern "C" fn core_destroy_device() {
+        log("destroy_device");
+    }
+    unsafe extern "C" fn core_reset() {
+        log("context_reset");
+        // A driver that gave up: the core asks for its end, which every frontend hears.
+        if !at(At::Reset) {
+            super::super::SHUTDOWN_REQUESTED.store(true, Ordering::Release);
+        }
+    }
+    unsafe extern "C" fn core_destroy() {
+        log("context_destroy");
+    }
+
+    /// One start; the calls it made, and whether the renderer was there.
+    fn start(watched: bool, fails: At, ends: At) -> (Vec<&'static str>, Result<VulkanContext, String>) {
+        FAILS.set(fails);
+        ENDS.set(ends);
+        let instance = CORE.begin();
+        let first = FirstContext::new(&CORE, watched.then_some(instance));
+        let made = Negotiation {
+            version: 2,
+            create_instance: Some(core_instance),
+            create_device2: Some(core_device),
+            destroy_device: Some(core_destroy_device),
+            ..Default::default()
+        };
+        let result = VulkanContext::create_with(None, of_instance, false, Some(core_reset), Some(core_destroy), Some(made), first);
+        (CALLS.take(), result)
+    }
+
+    #[test]
+    fn a_failed_start_takes_nothing_from_a_core_that_may_have_a_thread_in_it() {
+        let _turn = super::super::test_turn();
+        let (_gl, _headless) = crate::headless_gl::context().expect("headless GLES");
+        const DOWN: [&str; 3] = ["destroy_device", "vkDestroyDevice", "vkDestroyInstance"];
+        for (fails, made) in [
+            (At::Instance, vec!["create_instance"]),
+            (At::Pool, vec!["create_instance", "create_device2"]),
+            (At::Reset, vec!["create_instance", "create_device2", "context_reset"]),
+        ] {
+            let (calls, result) = start(true, fails, At::Nowhere);
+            assert!(result.is_err(), "{fails:?}");
+            assert_eq!(calls, made, "{fails:?}: nothing is taken down");
+            // Every other core goes in order, and can start again.
+            let (calls, result) = start(false, fails, At::Nowhere);
+            assert!(result.is_err(), "{fails:?}");
+            let down: Vec<_> = calls[made.len()..].iter().filter(|c| **c != "context_destroy").copied().collect();
+            assert_eq!(calls[..made.len()], made[..], "{fails:?}");
+            assert_eq!(down, if fails == At::Instance { vec![] } else { DOWN.to_vec() }, "{fails:?}");
+        }
+    }
+
+    #[test]
+    fn a_core_that_ends_itself_in_a_step_gets_no_call_after_it() {
+        let _turn = super::super::test_turn();
+        let (_gl, _headless) = crate::headless_gl::context().expect("headless GLES");
+        for (ends, made) in [
+            (At::Instance, vec!["create_instance"]),
+            (At::Device, vec!["create_instance", "create_device2"]),
+            (At::Reset, vec!["create_instance", "create_device2", "context_reset"]),
+        ] {
+            let (calls, result) = start(true, At::Nowhere, ends);
+            assert_eq!(result.err().as_deref(), Some("the core ended itself"), "{ends:?}");
+            assert_eq!(calls, made, "{ends:?}");
+        }
+        // One that starts is taken down once, in order.
+        let (calls, result) = start(true, At::Nowhere, At::Nowhere);
+        assert_eq!(calls, ["create_instance", "create_device2", "context_reset"]);
+        drop(result.unwrap());
+        assert_eq!(CALLS.take(), ["context_destroy", "destroy_device", "vkDestroyDevice", "vkDestroyInstance"]);
     }
 }

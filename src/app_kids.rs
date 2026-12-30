@@ -197,6 +197,7 @@ impl App {
 
     fn kids_enter(&mut self) {
         self.leave = None;
+        self.media_leave();
         self.kids.entered = true;
         self.kids.normal.get_or_insert((self.theme, self.remember_quit));
         self.theme = super::Theme::Shelf;
@@ -1002,6 +1003,7 @@ impl App {
         match item {
             Item::Game(s, g) => self.systems[s].games[g].name.clone(),
             Item::Recent(i) => self.recents.list[i].name.clone(),
+            Item::Media => super::app_media::NAME.into(),
             _ => String::new(),
         }
     }

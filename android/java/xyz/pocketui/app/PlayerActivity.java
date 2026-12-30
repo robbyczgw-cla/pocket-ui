@@ -176,6 +176,25 @@ public final class PlayerActivity extends Activity {
             android.os.Process.killProcess(android.os.Process.myPid());
         });
     }
+    /** The core can't be taken down any more: this window and its session end, then the process, without another call into
+     *  the core. Called on the GL thread with everything of the game already on the card. */
+    String endStuckCore() {
+        ready = false;
+        tornDown = true;
+        coreGate.close();
+        android.util.Log.w("PocketMvp", "player: the core can't be ended, the process goes");
+        final java.util.concurrent.CountDownLatch left = new java.util.concurrent.CountDownLatch(1);
+        runOnUiThread(() -> {
+            endSecondarySession("stuck core", true);
+            finish();
+            left.countDown();
+        });
+        // The UI thread may itself be waiting for this one (`teardownCoreBounded`).
+        try { left.await(1, java.util.concurrent.TimeUnit.SECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        android.os.Process.killProcess(android.os.Process.myPid());
+        return "";
+    }
     /** Hands `:handheld` this process's death watch for the launch before anything here may block or end the process
      *  (`PlayerSlot.activate`), so a player that dies before `MSG_PLAYER_STARTED` still ends the session. */
     private void reportSecondaryAttached() {
@@ -425,16 +444,24 @@ public final class PlayerActivity extends Activity {
     public String raRequest(String address, String post, String contentType, String userAgent) { return RaHttp.request(address, post, contentType, userAgent); }
     public String raDownload(String address, String destination, String userAgent) { return RaHttp.download(address, destination, userAgent); }
     public String dataPath(){return getFilesDir().getAbsolutePath();}
+    /** Names the PSP files this APK carries: another one after every update of the app. */
+    public String pspAssetSet(){
+        try{
+            android.content.pm.PackageInfo app=getPackageManager().getPackageInfo(getPackageName(),0);
+            return "apk-"+app.versionCode+"-"+app.lastUpdateTime;
+        }catch(android.content.pm.PackageManager.NameNotFoundException error){return "";}
+    }
+    /** Unpacks them into a new folder and answers its path (`player.rs` installs from it and removes it), or "!" and the reason. */
     public String preparePspAssets(){
         try{
             final android.content.res.AssetManager assets=getAssets();
-            int count=SystemAssets.install(new SystemAssets.Source(){
+            SystemAssets.sweep(getCacheDir(),System.currentTimeMillis()-3600000L);
+            java.io.File folder=SystemAssets.unpack(new SystemAssets.Source(){
                 public String[] list(String path)throws java.io.IOException{return assets.list(path);}
                 public java.io.InputStream open(String path)throws java.io.IOException{return assets.open(path);}
-            },"system/PPSSPP",new java.io.File(getFilesDir(),"bios/PPSSPP"));
-            android.util.Log.i("PocketMvp","PPSSPP system assets prepared: copied="+count);
-            return "";
-        }catch(java.io.IOException error){return error.toString();}
+            },"system/PPSSPP",getCacheDir());
+            return folder.getAbsolutePath();
+        }catch(java.io.IOException error){return "!"+error;}
     }
     /** The low-battery guard's reading (`player_battery.rs`, `low_battery::parse_android`): "percent,plugged" from Android's
      *  sticky battery broadcast (no receiver stays registered); "-1,0" without a battery. Any thread. */

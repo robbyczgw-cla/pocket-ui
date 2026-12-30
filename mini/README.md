@@ -76,6 +76,8 @@ cd mini
 - **Box art:** the card's own `Imgs/<rom>.png|jpg` first, then `.pocket-mini/covers/<system>/`. With Wi-Fi on, games
   without a picture get one from the libretro thumbnail collection (`src/boxart.rs`, Settings > Box art). With Wi-Fi
   off, or on a handheld without Wi-Fi (the Mini v4), nothing goes online and the online rows are not shown.
+  Settings > pocket-ui covers only (off by default, there without Wi-Fi too) passes over `Imgs/`: only `.pocket-mini/covers/` shows,
+  and games that had just an `Imgs/` picture get a cover fetched. Pictures in `spines/` stay.
 - **Spines:** the card's own `Roms/<SYSTEM>/spines/<rom>.png|jpg` first, then `.pocket-mini/boxsides/<system>/` (where
   the big pocket-ui keeps ScreenScraper's), else the painted spine. With Wi-Fi on, ScreenScraper brings real spines and
   the covers the libretro collection lacks (`src/scraper.rs`, the library's `screenscraper` client and rules, HTTPS

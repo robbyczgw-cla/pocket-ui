@@ -170,7 +170,13 @@ fn the_target_comes_from_the_game_never_from_the_name_sent() {
     // States: their ending is kept, the folder is made.
     assert_eq!(t("Emerald.pstate3").unwrap(), (Kind::State, real("savestates/gba/Pokemon - Emerald Version (USA).pstate3")));
     assert_eq!(t("Super Mario Bros. 3.state1").unwrap().1, real("savestates/gba/Pokemon - Emerald Version (USA).state1"));
-    assert_eq!(t("Emerald.pstate.auto").unwrap().1, real("savestates/gba/Pokemon - Emerald Version (USA).pstate.auto"));
+    // Continue has one name, whichever version sent it. One that a start is using is nobody's to send.
+    for name in ["Emerald.pstate.auto", "Emerald.pstate.auto.z"] {
+        assert_eq!(t(name).unwrap().1, real("savestates/gba/Pokemon - Emerald Version (USA).pstate.auto.z"), "{name}");
+    }
+    for name in ["Emerald.pstate.auto.z.taken", "Emerald.pstate.auto.z.taken.retry", "Emerald.pstate.auto.taken"] {
+        assert!(t(name).is_err(), "{name}");
+    }
     assert_eq!(t("Emerald.gba.s01").unwrap().1, real("savestates/gba/Pokemon - Emerald Version (USA).gba.s01"), "Dolphin's form keeps the type");
     for bad in ["Emerald.gba", "evil.sh", "Emerald.pstate.png", "", "..", ".srm2"] {
         assert!(t(bad).is_err(), "{bad:?}");
@@ -580,4 +586,91 @@ fn a_save_in_the_own_saves_folder_is_in_the_zip_once() {
     let mut names: Vec<&str> = listed.iter().map(|(n, _, _, _)| n.as_str()).collect();
     names.sort();
     assert_eq!(names, ["saves/gba/Game.srm", "saves/psp/PSP/SAVEDATA/ULUS10041000/DATA.BIN"], "{listed:?}");
+}
+
+/// An uploaded Continue goes through every promise of a writer from outside (`moments::tests::from_outside`).
+#[test]
+fn an_uploaded_continue_keeps_what_every_writer_from_outside_promises() {
+    use crate::moments::tests::from_outside::{check, Route, Source};
+    check("web companion", &|set, file| {
+        // An upload wants more room left than a memory disk may have.
+        let root = crate::testutil::TestDir::new("web-moment");
+        let ctx = super::tests::alone(&root);
+        let base = root.join(format!("roms/savestates/gba/{GAME}"));
+        set(&base);
+        let id = super::api::game_id(&root.join(format!("roms/gba/{GAME}.gba")));
+        let query = [("id", id.as_str()), ("name", "Mine.pstate.auto.z"), ("replace", "1")].map(|(k, v)| (k.to_string(), v.to_string())).to_vec();
+        let req = super::http::Request { method: "POST".into(), path: "/api/saves/upload".into(), query, content_length: Some(file.len() as u64), ..Default::default() };
+        let file = file.to_vec();
+        Route {
+            keep: Box::new(root),
+            base,
+            data: crate::moments::outside::data_dir(),
+            rotates: false,
+            source: Source::File(Box::new(|p| p.extension().is_some_and(|e| e == "upload"))),
+            run: Box::new(move || {
+                let answer = saves::upload(&ctx, &req, &mut &file[..]);
+                if let super::http::Body::Bytes(b) = &answer.body {
+                    println!("{} {}", answer.status, String::from_utf8_lossy(b));
+                }
+                answer.status == 200
+            }),
+        }
+    });
+}
+
+/// An upload of `body` for the game's `name` on this thread. `during` runs when the browser has sent everything.
+fn send(ctx: &super::api::Ctx, id: &str, name: &str, body: &[u8], during: &dyn Fn()) -> u16 {
+    struct Sent<'a>(&'a [u8], &'a dyn Fn());
+    impl std::io::Read for Sent<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = std::io::Read::read(&mut self.0, buf)?;
+            if n > 0 && self.0.is_empty() {
+                (self.1)();
+            }
+            Ok(n)
+        }
+    }
+    let query = [("id", id), ("name", name), ("replace", "1")].map(|(k, v)| (k.to_string(), v.to_string())).to_vec();
+    let req = super::http::Request { method: "POST".into(), path: "/api/saves/upload".into(), query, content_length: Some(body.len() as u64), ..Default::default() };
+    saves::upload(ctx, &req, &mut std::io::BufReader::new(Sent(body, during))).status
+}
+
+/// Whatever is uploaded waits for the game's lock, not only a Continue: the battery save, its clock and a slot too.
+#[test]
+fn no_upload_goes_past_the_games_lock() {
+    for name in ["x.srm", "x.rtc", "x.pstate3", "x.pstate.auto.z"] {
+        let root = crate::testutil::TestDir::new("web-lock");
+        let ctx = super::tests::alone(&root);
+        let (id, roms) = (super::api::game_id(&root.join(format!("roms/gba/{GAME}.gba"))), root.join("roms"));
+        std::fs::write(roms.join(format!("gba/{GAME}.srm")), b"battery").unwrap();
+        let body = if name.ends_with(".z") { crate::state_file::pack(b"new").unwrap() } else { b"new".to_vec() };
+        let base = roms.join("savestates/gba").join(GAME);
+        crate::moments::tests::locks::waits(name, &crate::moments::outside::data_dir(), &base, &[&roms], &mut || send(&ctx, &id, name, &body, &|| ()) == 200);
+    }
+}
+
+/// The yes counts for the save that was there when the upload began. One that was written since, as long and in the same
+/// second, stays, and no backup of it is left that nobody asked for.
+#[test]
+fn a_save_written_during_the_upload_stays() {
+    for (name, own) in [("x.srm", format!("gba/{GAME}.srm")), ("x.pstate3", format!("savestates/gba/{GAME}.pstate3")), ("x.pstate.auto.z", format!("savestates/gba/{GAME}.pstate.auto.z"))] {
+        let root = crate::testutil::TestDir::new("web-drift");
+        let ctx = super::tests::alone(&root);
+        let (id, roms) = (super::api::game_id(&root.join(format!("roms/gba/{GAME}.gba"))), root.join("roms"));
+        let pack = |bytes: &[u8]| if name.ends_with(".z") { crate::state_file::pack(bytes).unwrap() } else { bytes.to_vec() };
+        let at = roms.join(own);
+        let put = |bytes: &[u8]| {
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(&at, pack(bytes)).unwrap();
+            std::fs::File::options().write(true).open(&at).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_750_000_000)).unwrap();
+        };
+        put(b"shown");
+        assert_ne!(send(&ctx, &id, name, &pack(b"sent"), &|| put(b"later")), 200, "{name}");
+        assert_eq!(std::fs::read(&at).unwrap(), pack(b"later"), "{name}");
+        let other: Vec<_> = walk(&roms).into_iter().filter(|p| *p != at && p.extension().is_none_or(|e| e != "gba")).collect();
+        assert!(other.is_empty(), "{name}: {other:?}");
+        assert_eq!(send(&ctx, &id, name, &pack(b"sent"), &|| ()), 200, "{name}: asked again");
+        assert_eq!(std::fs::read(&at).unwrap(), pack(b"sent"), "{name}");
+    }
 }

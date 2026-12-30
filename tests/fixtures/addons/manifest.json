@@ -1,0 +1,58 @@
+{
+ "schema": "pocket-ui-addon-runtime/1",
+ "id": "pocket-media",
+ "version": "1.0.0",
+ "engine_abi": 1,
+ "min_app": "1.1.0",
+ "target": "linux-aarch64-glibc2.17",
+ "hosts": [
+  "baseos"
+ ],
+ "files": [
+  {
+   "name": "LICENCES/FFmpeg-LICENSE.md",
+   "size": 4376,
+   "sha256": "cb48bf09a11f5fb576cddb0431c8f5ed0a60157a9ec942adffc13907cbe083f2"
+  },
+  {
+   "name": "LICENCES/LGPL-2.1.txt",
+   "size": 26517,
+   "sha256": "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30"
+  },
+  {
+   "name": "LICENCES/pocket-media.txt",
+   "size": 20037,
+   "sha256": "104caf98bf00d297e8d33113f26f9630da4ef036abe2c12e8ff36045d5665023"
+  },
+  {
+   "name": "LICENCES/selftest-origin.txt",
+   "size": 166,
+   "sha256": "f6e3292def9f38f11bf8c1e86bc06020cc4258ed24eaa7c5c1aae4c8f3e7a0b1"
+  },
+  {
+   "name": "LICENCES/zig-compiler-rt.txt",
+   "size": 7375,
+   "sha256": "ab4467ce7b5da7bdfef189a65462a3b9a3e3b13fb23d18f4ffff3c70366850e3"
+  },
+  {
+   "name": "LICENCES/zlib.txt",
+   "size": 1002,
+   "sha256": "845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243"
+  },
+  {
+   "name": "SOURCE.txt",
+   "size": 1076,
+   "sha256": "61ebeae51f038df95075c0ed30ecaad6bbbeb55b1f47c574bc49ae637242e9f5"
+  },
+  {
+   "name": "pocketmedia.so",
+   "size": 4748752,
+   "sha256": "22b825b1816c33c98c53a0f7dbe982228529464113195251dd172ae4bb68753c"
+  },
+  {
+   "name": "selftest.mkv",
+   "size": 80286,
+   "sha256": "ae03ffe6c236d019a4b9ce9bd3b3623f69e371867482f09e4034aef521f93c50"
+  }
+ ]
+}

@@ -174,6 +174,11 @@ pub trait IpcHandler {
     fn outputs(&self) -> serde_json::Value;
     fn tree(&self) -> serde_json::Value;
     fn run_action(&mut self, criteria: Option<&Criteria>, action: &str, peer_pid: Option<i32>) -> bool;
+
+    /// Whether the refusal of `action` just now only holds for the moment: the answer says so ([`ipc::NOT_NOW`](crate::control::ipc::NOT_NOW)).
+    fn refused_for_now(&self, _action: &str) -> bool {
+        false
+    }
 }
 
 /// Lifecycle state returned by [`serve_conn`].
@@ -322,17 +327,17 @@ pub fn run_command_line(handler: &mut impl IpcHandler, line: &str, peer_pid: Opt
         };
         if parsed_criteria.is_none() && keeps_commas_unsplit(&actions) {
             let ok = handler.run_action(None, &actions, peer_pid);
-            results.push(action_result(ok));
+            results.push(action_result(handler, &actions, ok));
             continue;
         }
         let parts = split_actions(&actions);
         if parts.is_empty() {
-            results.push(action_result(false));
+            results.push(action_result(handler, "", false));
             continue;
         }
         for action in parts {
             let ok = handler.run_action(parsed_criteria.as_ref(), &action, peer_pid);
-            results.push(action_result(ok));
+            results.push(action_result(handler, &action, ok));
         }
     }
     serde_json::Value::Array(results)
@@ -347,9 +352,11 @@ fn invalid_criteria_result() -> serde_json::Value {
     serde_json::json!({"success": false, "error": concat!("Invalid ", "criteria.")})
 }
 
-fn action_result(ok: bool) -> serde_json::Value {
+fn action_result(handler: &impl IpcHandler, action: &str, ok: bool) -> serde_json::Value {
     if ok {
         serde_json::json!({"success": true})
+    } else if handler.refused_for_now(action) {
+        serde_json::json!({"success": false, "error": crate::control::ipc::NOT_NOW})
     } else {
         serde_json::json!({"success": false, "error": "No matching node."})
     }

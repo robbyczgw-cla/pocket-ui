@@ -860,6 +860,11 @@ Your cheat file can't be read	Không đọc được tệp mã gian lận của 
 Found a .cht file for this game but couldn't read it, so it was skipped.	Tìm thấy tệp .cht cho game này nhưng không đọc được nên đã bỏ qua.
 Your cheat file has no cheats in it	Tệp mã gian lận của bạn không có mã nào
 Found a .cht file, but it has no valid cheats (cheat0_desc and cheat0_code), so it was skipped.	Tìm thấy tệp .cht nhưng không có mã hợp lệ (cheat0_desc và cheat0_code) nên đã bỏ qua.
+Cheats aren't available with this PSP core	Core PSP này không hỗ trợ mã gian lận
+The game didn't take these cheats, so they stay off	Game không nhận các mã này nên chúng vẫn tắt
+Not every cheat could be applied	Một số mã gian lận không áp dụng được
+Cheats go off when the game starts again	Mã gian lận sẽ tắt khi game khởi động lại
+Your own PSP cheat file rests until the next start	Tệp mã gian lận PSP của riêng bạn tạm nghỉ đến lần khởi động sau
 
 # --- Console pages
 Before	Trước đó
@@ -1335,7 +1340,7 @@ A on a controller makes it the selected player.	Nhấn A trên tay cầm để g
 This controller	Tay cầm này
 
 # --- Feature cards (first start, Settings → Tour, New in this version)
-Pick each feature with a preview: on, off, or later.	Bật, tắt hoặc để sau từng mục.
+Pick each feature with a preview: on, off, or later.	Xem trước từng tính năng: bật, tắt hoặc để sau.
 Combine mood, genre and length filters, then pin any mix as an auto-updating shelf.	Kết hợp bộ lọc tâm trạng, thể loại và thời lượng, rồi ghim thành một kệ tự cập nhật.
 On every game card: similar games you already own, with a short reason why.	Trên mỗi thẻ game: gợi ý các game tương tự bạn đã có, kèm lý do ngắn gọn.
 When you quit a game, one line on the shelf suggests a game of yours like it. X plays it; nothing starts by itself.	Khi bạn thoát game, một dòng trên kệ sẽ gợi ý game tương tự của bạn. Nhấn X để chơi; không có gì tự khởi chạy.
@@ -1387,7 +1392,7 @@ The shelf	Kệ game
 Enthusiast	Chuyên sâu
 Choose for yourself	Tự chọn
 How do you like to play?	Bạn thích chơi kiểu nào?
-Pick a starting vibe. You can toggle every option in Settings.	Chọn phong cách khởi đầu. Bạn có thể bật tắt lại từng mục trong Cài đặt.
+Pick a starting point. You can change every option in Settings.	Chọn một điểm khởi đầu. Bạn có thể đổi mọi tùy chọn trong Cài đặt.
 {n} cards, each with a small picture of what it does.	{n} thẻ, mỗi thẻ kèm ảnh nhỏ minh họa tính năng.
 Press START to skip the rest; what you haven't picked stays as it is.	Nhấn START để bỏ qua phần còn lại; những mục chưa chọn sẽ giữ nguyên.
 On: {t}.	Bật: {t}.
@@ -1410,7 +1415,7 @@ a light tick as you move	rung nhẹ khi di chuyển
 lights around the sticks	đèn quanh cần gạt
 less input delay in older games	giảm độ trễ thao tác trong game cũ
 Clean shelf, ready out of the box.	Kệ game gọn gàng, sẵn sàng chơi ngay.
-Curator picks, play stats, Pixel Path and frames, all on.	Gợi ý Curator, thống kê chơi, Pixel Path và khung màn hình, bật tất cả.
+Curator picks, play stats, Pixel Path and frames.	Gợi ý Curator, thống kê chơi, Pixel Path và khung màn hình.
 Take this	Áp dụng
 Skip	Bỏ qua
 
@@ -2292,7 +2297,7 @@ Cards	Thẻ
 Cabinet	Tủ game
 Games lined up on a shelf, showing the selected game's box art.	Game xếp thành hàng trên kệ, hiện ảnh bìa của game đang chọn.
 List on the left, details on the right.	Danh sách bên trái, chi tiết bên phải.
-Cases lined up on a wooden shelf. Pull any case out to see its box art.	Hộp game xếp hàng trên kệ gỗ. Kéo hộp bất kỳ ra để xem ảnh bìa.
+Cases lined up on a wooden shelf. Up and Down switch consoles.	Hộp game trên kệ gỗ. Lên và Xuống để đổi hệ máy.
 Dark	Tối
 Light	Sáng
 Automatic	Tự động
@@ -3177,7 +3182,7 @@ No PC paired	Chưa ghép đôi PC
 {n} PCs	{n} PC
 Power…	Nguồn…
 Asked again in Settings › Help & tools › Tour. Changed any time in	Xem lại trong Cài đặt › Trợ giúp & công cụ › Hướng dẫn làm quen. Đổi bất kỳ lúc nào trong
-More in Settings › System › Time.	Xem thêm trong Cài đặt › Hệ thống › Thời gian.
+More in Settings › System › Advanced › Time.	Xem thêm trong Cài đặt › Hệ thống › Nâng cao › Thời gian.
 Hidden systems stay out of this list (Settings › Games › Systems on the shelf).	Các hệ máy bị ẩn không hiện trong danh sách này (Cài đặt › Trò chơi › Hệ máy trên kệ).
 {s} ended at once with an error. The log has the details (Settings › Help & tools › About shows where it is).	{s} đã dừng ngay lập tức do lỗi. Xem chi tiết trong nhật ký (Cài đặt › Trợ giúp & công cụ › Thông tin cho biết vị trí tệp).
 File sharing is off. Turn it on in Settings › Games › Add games (X).	Chia sẻ tệp đang tắt. Bật trong Cài đặt › Trò chơi › Thêm game (X).
@@ -3683,6 +3688,7 @@ Every game in the pack is already here.	Mọi game trong gói đều đã có s�
 {s} is already here.	{s} đã có sẵn.
 {s} is already here. Nothing was changed.	{s} đã có sẵn. Không có gì thay đổi.
 This Pocket is offline. Connect to Wi-Fi in Settings and try again.	Pocket này đang ngoại tuyến. Hãy kết nối Wi-Fi trong Cài đặt rồi thử lại.
+This device is offline. Connect to Wi-Fi in Android's settings, then try again.	Thiết bị này đang ngoại tuyến. Hãy kết nối Wi-Fi trong cài đặt Android rồi thử lại.
 Not enough space on the SD card: {n} MB free, {m} MB needed.	Thẻ SD không đủ dung lượng: còn {n} MB, cần {m} MB.
 Download failed verification. Nothing was added.	Tệp tải về không qua được bước xác minh. Chưa thêm gì cả.
 Download didn't match the expected game. Nothing was added.	Tệp tải về không khớp với game cần tải. Chưa thêm gì cả.
@@ -3727,6 +3733,19 @@ Couldn't read your save from the SD card, so nothing overwrote it. It stays inta
 Couldn't save. Quit anyway?	Không thể lưu. Vẫn thoát?
 Keep playing	Chơi tiếp
 Quit anyway	Vẫn thoát
+Quit without saving	Thoát mà không lưu
+The save couldn't be confirmed on the SD card. Quitting now can lose progress since your last good save (that save stays safe).	Không thể xác nhận bản lưu đã vào thẻ SD. Thoát ngay có thể mất tiến trình từ lần lưu tốt gần nhất (bản lưu đó vẫn an toàn).
+The game looked frozen, so this moment wasn't saved. Quitting now keeps your last good save.	Game có vẻ bị treo nên khoảnh khắc này chưa được lưu. Thoát bây giờ vẫn giữ bản lưu tốt gần nhất.
+The game doesn't answer. Quitting now ends it and can lose progress since your last good save.	Game không phản hồi. Thoát ngay sẽ đóng game và có thể mất tiến trình từ lần lưu tốt gần nhất.
+Return to the game. What it saves from now on goes into the copy.	Quay lại game. Từ giờ những gì game lưu sẽ vào bản sao.
+Another save arrived for this game. Yours goes into a copy.	Có bản lưu khác cho game này. Bản của bạn vào một bản sao.
+Another save took this one's place on the SD card, and the game starts from that one next time. Yours is kept beside it, named .conflict.	Một bản lưu khác đã thế chỗ trên thẻ SD, và lần sau game sẽ bắt đầu từ bản đó. Bản của bạn được giữ bên cạnh, có tên .conflict.
+Another save arrived while you played. It is the game's save now; yours is beside it, named .conflict.	Một bản lưu khác đã đến khi bạn đang chơi. Giờ đó là bản lưu của game; bản của bạn ở bên cạnh, có tên .conflict.
+The game is still starting. Try again in a moment.	Game vẫn đang khởi động. Hãy thử lại sau giây lát.
+The game has to start again. Pick it once more.	Game phải khởi động lại. Hãy chọn lại game.
+The emulator's graphics couldn't start. Start the game again: it uses OpenGL ES then.	Đồ họa của trình giả lập không khởi động được. Hãy mở lại game: khi đó game dùng OpenGL ES.
+{s} ended while it started	{s} đã tắt khi đang khởi động
+the graphics have started already	đồ họa đã khởi động rồi
 Couldn't save. Switch off?	Không lưu được. Tắt máy?
 Couldn't save. Restart?	Không lưu được. Khởi động lại?
 Game didn't quit. Switch off?	Game chưa thoát. Tắt máy?
@@ -3744,6 +3763,7 @@ Stayed on: the game closed without a confirmed save. Switch off again to go on.	
 Didn't restart: the game closed without a confirmed save. Restart again to go on.	Chưa khởi động lại: game đã đóng mà chưa có bản lưu được xác nhận. Khởi động lại lần nữa để tiếp tục.
 The game closed before its save was confirmed. Your last good save is safe.	Game đã đóng trước khi bản lưu được xác nhận. Bản lưu tốt gần nhất của bạn vẫn an toàn.
 The SD card isn't answering. Nothing was changed.	Thẻ SD không phản hồi. Không có gì thay đổi.
+Your watch history is full. Remove some titles from it first. Nothing was changed.	Lịch sử xem đã đầy. Hãy xóa bớt vài mục trước. Không có gì bị thay đổi.
 Return to the game. It keeps retrying; the warning clears once a save succeeds.	Quay lại game. Máy vẫn tiếp tục thử lưu lại; cảnh báo sẽ tắt ngay khi lưu thành công.
 Return to the game. Nothing is written over your save on the SD card this session.	Quay lại game. Bản lưu trên thẻ SD sẽ không bị ghi đè trong phiên chơi này.
 # Saves with two versions (src/sync_conflicts.rs, sync_conflict_page.rs, app_sync_conflicts.rs)
@@ -3787,6 +3807,7 @@ Two versions of the memory card. Choose one…	Hai phiên bản của thẻ nh�
 That version is not there any more.	Phiên bản đó không còn nữa.
 That version is not there any more. Nothing was moved.	Phiên bản đó không còn nữa. Không có gì được di chuyển.
 The version in use is not there any more. Nothing was moved.	Phiên bản đang dùng không còn nữa. Không có gì được di chuyển.
+The version in use changed. Nothing was moved.	Phiên bản đang dùng đã thay đổi. Không có gì được di chuyển.
 # A genre of the offline game list (Advance Wars)
 Turn-based tactics	Chiến thuật theo lượt
 Showing on the TV	Đang hiển thị trên TV
@@ -3903,7 +3924,12 @@ Output unknown	Không rõ đầu ra
 The clock looks wrong. Play history, the night light and the dates on saves follow it. Set it under Date and time, or wait for network time to set it over Wi-Fi.	Đồng hồ có vẻ bị sai. Lịch sử chơi, ánh sáng đêm và ngày lưu game đều dùng giờ này. Hãy chỉnh trong Ngày và giờ, hoặc chờ giờ mạng tự cập nhật qua Wi-Fi.
 The clock looks wrong. Play history, the night light and the dates on saves follow it. Set it under Date and time, or turn Wi-Fi on.	Đồng hồ có vẻ bị sai. Lịch sử chơi, ánh sáng đêm và ngày lưu game đều dùng giờ này. Hãy chỉnh trong Ngày và giờ, hoặc bật Wi-Fi.
 Wi-Fi is off, and no time server has set the clock since it started, so it may be a little off. Set it under Date and time, or turn Wi-Fi on.	Wi-Fi đang tắt và chưa có máy chủ thời gian nào cập nhật đồng hồ từ lúc khởi động, nên giờ có thể hơi lệch. Hãy chỉnh trong Ngày và giờ, hoặc bật Wi-Fi.
-# Settings › System › Time › Date and time (manual_time)
+The clock looks wrong. Play history, the night light and the dates on saves follow it.	Đồng hồ có vẻ bị sai. Lịch sử chơi, ánh sáng đêm và ngày lưu game đều dùng giờ này.
+The clock looks wrong. Play history, the night light and the dates on saves follow it. Network time will set it over Wi-Fi.	Đồng hồ có vẻ bị sai. Lịch sử chơi, ánh sáng đêm và ngày lưu game đều dùng giờ này. Giờ mạng sẽ tự cập nhật qua Wi-Fi.
+The clock looks wrong. Play history, the night light and the dates on saves follow it. Turn Wi-Fi on so network time can set it.	Đồng hồ có vẻ bị sai. Lịch sử chơi, ánh sáng đêm và ngày lưu game đều dùng giờ này. Hãy bật Wi-Fi để giờ mạng cập nhật đồng hồ.
+Wi-Fi is off, and no time server has set the clock since it started, so it may be a little off. Turn Wi-Fi on.	Wi-Fi đang tắt và chưa có máy chủ thời gian nào cập nhật đồng hồ từ lúc khởi động, nên giờ có thể hơi lệch. Hãy bật Wi-Fi.
+The clock looks wrong, so play history and save dates will be off. Connect to Wi-Fi.	Đồng hồ có vẻ sai nên lịch sử chơi và ngày lưu sẽ lệch. Hãy kết nối Wi-Fi.
+# Settings › System › Advanced › Time › Date and time (manual_time)
 Date and time	Ngày và giờ
 Day	Ngày
 Hour	Giờ
@@ -4722,7 +4748,7 @@ This game won't start right now. Press a button to pick another one.	Game này h
 {n} hidden	Đã ẩn {n}
 No Wi-Fi on this handheld, so downloads aren't available.	Máy cầm tay này không có Wi-Fi nên không thể tải về.
 Splore is PICO-8's game browser, not a game, and it needs the PICO-8 program from lexaloffle.com in roms/pico-8. Your own PICO-8 games work without it.	Splore là trình duyệt game của PICO-8, không phải trò chơi, và cần chương trình PICO-8 từ lexaloffle.com trong roms/pico-8. Các game PICO-8 của bạn vẫn chạy bình thường mà không cần tệp này.
-The clock is on UTC. Set your time zone in Settings › System › Time.	Đồng hồ đang ở múi giờ UTC. Hãy đặt múi giờ trong Cài đặt › Hệ thống › Thời gian.
+The clock is on UTC. Set your time zone in Settings › System › Advanced › Time.	Đồng hồ đang ở múi giờ UTC. Hãy đặt múi giờ trong Cài đặt › Hệ thống › Nâng cao › Thời gian.
 Forgot it? Put a file called {s} on the card and restart.	Quên mã PIN? Hãy đặt tệp tên {s} lên thẻ SD rồi khởi động lại.
 Grown-ups: hold SELECT and START.	Người lớn: giữ SELECT và START.
 1 of the picked games isn't on the card any more.	1 trong số các game đã chọn không còn trên thẻ SD nữa.
@@ -4767,7 +4793,7 @@ Show the starter pack	Xem gói khởi đầu
 Press A for the starter pack or to add your own games.	Nhấn A để mở gói khởi đầu hoặc thêm game của riêng bạn.
 After setup, power off, pop the card into a computer and copy games to the GAMES drive.	Sau khi thiết lập xong, hãy tắt nguồn, cắm thẻ SD vào máy tính rồi chép game vào ổ GAMES.
 Just Play	Chơi ngay
-Less browsing. More playing.	Bớt lướt chọn. Chơi nhiều hơn.
+Picks a game for you and starts it.	Chọn giúp bạn một game và mở ngay.
 One press	Một lần bấm
 Nothing to play yet. Add a game first	Chưa có game nào để chơi. Hãy thêm game trước
 None of the games tried would start. Their files may be gone from the card.	Không game nào vừa thử mở lên được. Có thể tệp của chúng không còn trên thẻ SD.
@@ -4887,6 +4913,16 @@ Not here yet	Chưa tới đây
 {n} hearts	{n} trái tim
 {n} of {m} stars	{n}/{m} ngôi sao
 {n} of {m} gold cups	{n}/{m} cúp vàng
+{n} of {m} golden bananas	{n}/{m} chuối vàng
+{n} of {m} cups	{n}/{m} cúp
+{n} of {m} fighters	{n}/{m} đấu sĩ
+{n} of {m} circuits	{n}/{m} giải đấu
+{n} of {m} orbs	{n}/{m} quả cầu
+{n} of {m} treasures	{n}/{m} kho báu
+Novice class	Hạng Novice
+Standard class	Hạng Standard
+Expert class	Hạng Expert
+Master class	Hạng Master
 {n} of {m} golden balloons	{n}/{m} bóng bay vàng
 1 medal	1 huy chương
 {n} medals	{n} huy chương
@@ -4986,7 +5022,7 @@ The update list names too many download servers. Nothing was installed.	Danh sá
 The SD card is too full for this update: it needs {n} MB more. Nothing was changed.	Thẻ SD không đủ dung lượng cho bản cập nhật này: cần thêm {n} MB. Không có gì thay đổi.
 The update couldn't be saved: the SD card is full or can't be written. Nothing was installed.	Không thể lưu bản cập nhật: thẻ SD đã đầy hoặc không ghi được. Chưa có gì được cài đặt.
 The download is too slow on this network. Nothing was installed. Try again on a faster Wi-Fi.	Tốc độ tải trên mạng này quá chậm. Chưa có gì được cài đặt. Hãy thử lại trên mạng Wi-Fi nhanh hơn.
-The clock looks wrong, so the update server can't be checked. Set it in Settings › System › Time, or wait for network time over Wi-Fi.	Đồng hồ có vẻ bị sai nên không thể xác minh máy chủ cập nhật. Hãy chỉnh trong Cài đặt › Hệ thống › Thời gian hoặc chờ đồng bộ giờ qua Wi-Fi.
+The clock looks wrong, so the update server can't be checked. Set it in Settings › System › Advanced › Time, or wait for network time over Wi-Fi.	Đồng hồ có vẻ bị sai nên không thể xác minh máy chủ cập nhật. Hãy chỉnh trong Cài đặt › Hệ thống › Nâng cao › Thời gian hoặc chờ đồng bộ giờ qua Wi-Fi.
 {t} {n}%	{t} {n}%
 
 # Standalone card asset verification
@@ -5968,6 +6004,8 @@ Download diagnosis ZIP	Tải ZIP chẩn đoán
 Diagnosis	Chẩn đoán
 App version	Phiên bản ứng dụng
 Device model	Mẫu thiết bị
+Kernel	Kernel
+Filesystem	Hệ thống tệp
 Device model unavailable	Không rõ dòng thiết bị
 The ZIP contains the version, device model and recent app events.	Tệp ZIP chứa phiên bản, dòng thiết bị và các sự kiện ứng dụng gần đây.
 No shareable log entries yet.	Chưa có mục nhật ký nào để chia sẻ.
@@ -6016,6 +6054,68 @@ Deleted	Đã xóa
 Smart shelves	Kệ thông minh
 Make smart shelves on the Pocket with Curator's Lens.	Tạo kệ thông minh trên Pocket bằng Lens của Curator.
 Curator is still reading the library; the shelves' games show in a moment.	Curator vẫn đang đọc thư viện; danh sách game trên kệ sẽ hiện sau giây lát.
+The Pocket's answer could not be read.	Không đọc được phản hồi của Pocket.
+Left out: {s}. The Pocket does not offer this filter for a shelf now.	Đã bỏ: {s}. Hiện Pocket không có bộ lọc này cho kệ.
+A shelf takes {n} filters at most.	Mỗi kệ có tối đa {n} bộ lọc.
+This is a new shelf now. Check its filters, then save it.	Giờ đây là kệ mới. Kiểm tra bộ lọc rồi lưu lại.
+Your library changed. Check the result and save again.	Thư viện đã thay đổi. Kiểm tra kết quả rồi lưu lại.
+The name has a character the Pocket cannot use.	Tên có ký tự mà Pocket không dùng được.
+The name can have {n} characters at most.	Tên có tối đa {n} ký tự.
+Nothing has changed yet.	Chưa có gì thay đổi.
+Lens is off on the Pocket. Tick “Turn Lens on” to save this shelf.	Lens đang tắt trên Pocket. Đánh dấu “Bật Lens” để lưu kệ này.
+These are too many changes for one save. Undo some of them.	Quá nhiều thay đổi cho một lần lưu. Hãy hoàn tác bớt.
+This browser cannot keep the draft, so nothing was sent. Leave private browsing or free some space, then try again.	Trình duyệt này không giữ được bản nháp nên chưa gửi gì. Hãy thoát chế độ riêng tư hoặc giải phóng dung lượng rồi thử lại.
+Saved “{s}”	Đã lưu “{s}”
+Not sure “{s}” was saved. Open its filters to check.	Không chắc “{s}” đã được lưu. Mở bộ lọc của kệ để kiểm tra.
+“{s}” was not saved. Its filters are kept.	“{s}” chưa được lưu. Bộ lọc vẫn được giữ.
+Another shelf has this name. Choose a different one.	Đã có kệ khác dùng tên này. Hãy chọn tên khác.
+The Pocket has no room for another smart shelf.	Pocket không còn chỗ cho kệ thông minh nữa.
+The Pocket couldn't save it.	Pocket không thể lưu được.
+Check your shelves, then save again if it's missing.	Kiểm tra các kệ, rồi lưu lại nếu còn thiếu.
+It was not saved.	Chưa được lưu.
+Reload this page, then save again.	Tải lại trang này rồi lưu lại.
+The Pocket did not accept this shelf. Check its name and filters.	Pocket không nhận kệ này. Kiểm tra tên và bộ lọc.
+An earlier save is still open: “{s}”.	Một lần lưu trước vẫn chưa xong: “{s}”.
+Check it	Kiểm tra
+Filters	Bộ lọc
+Pick a group to see its filters.	Chọn một nhóm để xem bộ lọc.
+Include	Bao gồm
+Exclude	Loại trừ
+Filter groups	Nhóm bộ lọc
+Lens is off on the Pocket. Saving turns it on, so the shelf shows on Home.	Lens đang tắt trên Pocket. Lưu sẽ bật Lens để kệ hiện trên Home.
+Turn Lens on	Bật Lens
+New smart shelf	Kệ thông minh mới
+Change filters	Đổi bộ lọc
+No games match. Remove a filter to see games again.	Không có game phù hợp. Bỏ bớt một bộ lọc để thấy lại game.
+Dashed filters match nothing in your library now.	Bộ lọc viền nét đứt hiện không khớp với game nào trong thư viện.
+No filters yet, so this shelf shows every game.	Chưa có bộ lọc nên kệ này hiện mọi game.
+Undo changes	Hoàn tác thay đổi
+!not {t}	trừ {t}
+!Not {t}	Trừ {t}
+not {s}	trừ {s}
+Remove {s}	Bỏ {s}
+{n} included	Bao gồm: {n}
+{n} excluded	Loại trừ: {n}
+Include {s}	Bao gồm {s}
+Exclude {s}	Loại trừ {s}
+Use “{s}”	Dùng “{s}”
+No games match.	Không có game phù hợp.
+The Pocket sent fewer games than it counted. Try again.	Pocket gửi ít game hơn số đã đếm. Hãy thử lại.
+Not sure “{s}” was saved.	Không chắc “{s}” đã được lưu.
+This shelf changed on the Pocket.	Kệ này đã thay đổi trên Pocket.
+This shelf is no longer there.	Kệ này không còn nữa.
+The Pocket restarted since you opened this shelf.	Pocket đã khởi động lại từ khi bạn mở kệ này.
+Use as a new shelf	Dùng làm kệ mới
+Discard my changes	Hủy thay đổi
+Back to shelves	Quay lại các kệ
+Curator is reading your library. This takes a moment.	Curator đang đọc thư viện của bạn. Chờ một chút nhé.
+New games are waiting. Go to Home on the Pocket to add them.	Có game mới đang chờ. Vào Home trên Pocket để thêm.
+A game is running. Your filters stay here until it ends.	Đang có game chạy. Bộ lọc của bạn vẫn ở đây cho đến khi game kết thúc.
+The Pocket is restoring a backup. Your filters stay here until it is done.	Pocket đang khôi phục bản sao lưu. Bộ lọc của bạn vẫn ở đây cho đến khi xong.
+The Pocket has {n} smart shelves, and that is the most it takes. Delete one to make a new one.	Pocket đã có {n} kệ thông minh, mức tối đa. Hãy xóa một kệ để tạo kệ mới.
+On the Pocket now: {s}	Hiện có trên Pocket: {s}
+There are no smart shelves on the Pocket now.	Hiện không có kệ thông minh nào trên Pocket.
+A smart shelf shows every game that fits its filters, and updates itself.	Kệ thông minh hiện mọi game khớp với bộ lọc và tự cập nhật.
 The connection dropped. Nothing was kept.	Kết nối bị ngắt. Chưa lưu gì cả.
 Waiting	Đang chờ
 The Pocket did not answer. Nothing was sent.	Pocket không phản hồi. Chưa gửi gì cả.
@@ -6595,13 +6695,13 @@ Shows more of the 3D world at the sides on a wide screen. With backgrounds: the 
 Fills the screen, stretching the picture. Off keeps the arcade's shape and lets Widescreen show more.	Lấp đầy màn hình, kéo giãn hình. Tắt giữ tỉ lệ máy arcade và để Màn hình rộng hiện nhiều hơn.
 The emulated arcade CPU. Auto: the speed ROCKNIX set for this game. Lower: runs faster on this handheld, some games then stutter. Higher: fewer slowdowns inside the game, needs more of this device's CPU.	CPU của máy arcade được giả lập. Tự động: tốc độ ROCKNIX đặt cho game này. Thấp hơn: chạy nhanh hơn trên máy cầm tay này, vài game sẽ giật. Cao hơn: game ít bị chậm hơn, cần nhiều CPU của máy hơn.
 
-# --- armGBA in Runs on: its own moments (src/armgba.rs), its line in the list (emu_choice::note)
+# --- arqGBA in Runs on: its own moments (src/armgba.rs), its line in the list (emu_choice::note)
 Your other saved moments of this game are for {s}: choose it in Runs on to load them. Your in-game save is shared.	Các khoảnh khắc đã lưu khác của game này dành cho {s}: chọn nó trong Chạy bằng để tải lại. Dữ liệu lưu trong game được dùng chung.
 Your other saved moments of this game are for another emulator: choose it in Runs on to load them. Your in-game save is shared.	Các khoảnh khắc đã lưu khác của game này dành cho một trình giả lập khác: chọn trình đó trong Chạy bằng để tải lại. Dữ liệu lưu trong game được dùng chung.
-pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	Trình chạy riêng của pocket-ui với armGBA: tiếp tục chỗ bạn dừng, tám ô lưu, Tùy chọn và thành tựu. Khoảnh khắc đã lưu gắn liền với trình giả lập đã tạo ra nó; dữ liệu lưu trong game được dùng chung.
+pocket-ui's own host with arqGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	Trình chạy riêng của pocket-ui với arqGBA: tiếp tục chỗ bạn dừng, tám ô lưu, Tùy chọn và thành tựu. Khoảnh khắc đã lưu gắn liền với trình giả lập đã tạo ra nó; dữ liệu lưu trong game được dùng chung.
 pocket-ui's own player with GBA DS: shows game maps and status on the second screen on dual-screen handhelds. Saved moments stay with the emulator that made them; in-game saves are shared.	Trình phát riêng của pocket-ui với GBA DS: hiển thị bản đồ và trạng thái trò chơi trên màn hình thứ hai của máy cầm tay hai màn hình. Khoảnh khắc đã lưu gắn liền với trình giả lập đã tạo ra nó; dữ liệu lưu trong game được dùng chung.
-# --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
-armGBA plays Game Boy Advance in pocket-ui's player and is a choice for the Game Boys. Saved moments stay with their emulator; in-game saves are shared.	armGBA chạy Game Boy Advance trong trình phát của pocket-ui và có thể chọn cho các máy Game Boy. Khoảnh khắc đã lưu đi theo trình giả lập tương ứng; dữ liệu lưu trong game được dùng chung.
+# --- arqGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
+arqGBA plays Game Boy Advance in pocket-ui's player and is a choice for the Game Boys. Saved moments stay with their emulator; in-game saves are shared.	arqGBA chạy Game Boy Advance trong trình phát của pocket-ui và có thể chọn cho các máy Game Boy. Khoảnh khắc đã lưu đi theo trình giả lập tương ứng; dữ liệu lưu trong game được dùng chung.
 # --- Android: the home screen's Continue asked for a game that can't start now (android/handheld/app_android.rs)
 {s} isn't on your shelf right now.	{s} hiện không có trên kệ của bạn.
 {s} didn't start: NetherSX2 can't open games from your folders. Allow it All files access in Android's settings, or choose ARMSX2 on the game's Runs on page.	{s} không khởi động được: NetherSX2 không mở được game từ thư mục của bạn. Hãy cho phép nó truy cập tất cả tệp trong cài đặt Android, hoặc chọn ARMSX2 ở trang Chạy bằng của game.
@@ -6672,9 +6772,144 @@ Couldn't get RomM's newer save · playing this Pocket's save	Không lấy đư�
 Couldn't get RomM's newer save of {s} · it comes next time	Không lấy được dữ liệu lưu mới hơn của {s} từ RomM · lần sau sẽ lấy
 {s}: took RomM's save, yours is in Older saves	{s}: đã dùng dữ liệu lưu của RomM, bản của bạn nằm trong Dữ liệu lưu cũ hơn
 {s}: took RomM's save, yours is in the backup folder	{s}: đã dùng dữ liệu lưu của RomM, bản của bạn nằm trong thư mục sao lưu
+{s}: two different saves · choose one on its card	{s}: hai bản lưu khác nhau · chọn một bản trên thẻ game
+Two different saves	Hai bản lưu khác nhau
+Choose this Pocket's save or RomM's. Nothing syncs until then.	Chọn bản lưu của Pocket này hoặc của RomM. Chưa chọn thì chưa đồng bộ.
+Two different saves. Choose one on this card.	Hai bản lưu khác nhau. Chọn một bản trên thẻ này.
+This Pocket and RomM have different saves of this game. Choose which one to keep playing.	Pocket này và RomM có bản lưu khác nhau của game này. Chọn bản để chơi tiếp.
+This Pocket's save	Bản lưu của Pocket này
+RomM's save	Bản lưu của RomM
+From this Pocket	Từ Pocket này
+Date unknown	Không rõ ngày
+The other one stays in Older saves.	Bản còn lại vẫn nằm trong Dữ liệu lưu cũ hơn.
+The other one stays in the backup folder.	Bản còn lại vẫn nằm trong thư mục sao lưu.
+One of the saves changed. Choose again.	Một bản lưu đã thay đổi. Hãy chọn lại.
+RomM didn't confirm the save. Choose again.	RomM chưa xác nhận bản lưu. Hãy chọn lại.
+RomM plays this game in Hardcore and takes no save from here.	Trên RomM, game này ở chế độ Hardcore nên không nhận bản lưu từ đây.
+That didn't work. Both saves are still there.	Không thành công. Cả hai bản lưu vẫn còn.
 Not synced: the name isn't unique	Chưa đồng bộ: tên bị trùng
 By console now. Back: Settings › Look › Layout	Giờ theo máy. Đổi lại: Cài đặt › Giao diện › Bố cục
 Save shelf	Lưu
+!{t} or {t2}	{t} hoặc {t2}
+!{t} …	{t} …
+started	đã bắt đầu
+rated	có đánh giá
+already played	đã chơi
+grinding not ruled out	không loại trừ cày cuốc
+english	tiếng Anh
+japanese	tiếng Nhật
+french	tiếng Pháp
+german	tiếng Đức
+spanish	tiếng Tây Ban Nha
+italian	tiếng Ý
+dutch	tiếng Hà Lan
+portuguese	tiếng Bồ Đào Nha
+swedish	tiếng Thụy Điển
+norwegian	tiếng Na Uy
+danish	tiếng Đan Mạch
+finnish	tiếng Phần Lan
+polish	tiếng Ba Lan
+russian	tiếng Nga
+korean	tiếng Hàn
+chinese	tiếng Trung
+greek	tiếng Hy Lạp
+turkish	tiếng Thổ Nhĩ Kỳ
+arabic	tiếng Ả Rập
+hebrew	tiếng Do Thái
+hungarian	tiếng Hungary
+czech	tiếng Séc
+catalan	tiếng Catalan
+romanian	tiếng Romania
+croatian	tiếng Croatia
+indonesian	tiếng Indonesia
+vietnamese	tiếng Việt
+thai	tiếng Thái
+fan translation	bản dịch cộng đồng
+solo	chơi đơn
+two or more	hai người trở lên
+playing now	đang chơi
+starred	đã đánh dấu sao
+not starred	chưa đánh dấu sao
+plays well on a d-pad	chơi tốt bằng D-pad
+film or tv tie-in	ăn theo phim hoặc TV
+1970s	Thập niên 1970
+1980s	Thập niên 1980
+1990s	Thập niên 1990
+2010s	Thập niên 2010
+2020s	Thập niên 2020
+32X	32X
+3DO	3DO
+3DS	3DS
+Amiga	Amiga
+Amstrad CPC	Amstrad CPC
+Atari 2600	Atari 2600
+Atari 5200	Atari 5200
+Atari 7800	Atari 7800
+Atari 800	Atari 800
+Atari ST	Atari ST
+Atomiswave	Atomiswave
+C64	C64
+CD-i	CD-i
+CD32	CD32
+Channel F	Channel F
+ColecoVision	ColecoVision
+DOS	DOS
+Dreamcast	Dreamcast
+FBNeo	FBNeo
+FDS	FDS
+Famicom	Famicom
+GB	GB
+Game Gear	Game Gear
+GameCube	GameCube
+Genesis	Genesis
+Intellivision	Intellivision
+J2ME	J2ME
+Jaguar	Jaguar
+Lutro	Lutro
+Lynx	Lynx
+MSX	MSX
+Master System	Master System
+Mega Drive	Mega Drive
+Mega-CD	Mega-CD
+Moonlight	Moonlight
+N64	N64
+NES	NES
+NGP	NGP
+NGPC	NGPC
+Naomi	Naomi
+Neo Geo	Neo Geo
+Odyssey 2	Odyssey 2
+OpenBOR	OpenBOR
+PC Engine	PC Engine
+PC Engine CD	PC Engine CD
+PC-98	PC-98
+PC-FX	PC-FX
+PICO-8	PICO-8
+PS1	PS1
+PS2	PS2
+PS3	PS3
+Pokémon Mini	Pokémon Mini
+Ports	Ports
+SG-1000	SG-1000
+SNES	SNES
+Saturn	Saturn
+ScummVM	ScummVM
+Sega CD	Sega CD
+Super Famicom	Super Famicom
+SuperGrafx	SuperGrafx
+TIC-80	TIC-80
+TurboGrafx-16	TurboGrafx-16
+TurboGrafx-CD	TurboGrafx-CD
+Vectrex	Vectrex
+Virtual Boy	Virtual Boy
+Vita	Vita
+WSC	WSC
+Wii	Wii
+Wii U	Wii U
+WonderSwan	WonderSwan
+Xbox	Xbox
+Xbox 360	Xbox 360
+ZX Spectrum	ZX Spectrum
 Press A to check it in Game check, SELECT for more, B to close.	Nhấn A để xem trong Kiểm tra game, SELECT để biết thêm, B để đóng.
 Press A to check it in Game check, B to close.	Nhấn A để xem trong Kiểm tra game, B để đóng.
 Press A to set the clock, SELECT for more, B to close.	Nhấn A để chỉnh đồng hồ, SELECT để biết thêm, B để đóng.
@@ -6890,9 +7125,7 @@ Found a bug? Report a problem in Help & tools gathers the details for a bug repo
 Quick settings on the shelf; pause menu in a game.	Cài đặt nhanh trên kệ; menu tạm dừng trong game.
 Quick settings on the shelf; pause menu in a game (Back too).	Cài đặt nhanh trên kệ; menu tạm dừng trong game (hoặc nút Quay lại).
 Quick settings on Home; back in menus; pause menu in a game.	Cài đặt nhanh ở Màn hình chính; quay lại trong menu; menu tạm dừng trong game.
-Pause a game, or open quick settings on the shelf.	Tạm dừng game, hoặc mở cài đặt nhanh trên kệ.
 Pause a game, or open quick settings on the shelf. Back pauses too.	Tạm dừng game, hoặc mở cài đặt nhanh trên kệ. Nút Quay lại cũng tạm dừng được.
-Open quick settings on Home, or pause a game.	Mở cài đặt nhanh ở Màn hình chính, hoặc tạm dừng game.
 Quick-save (R1) and quick-load (L1) in a game.	Lưu nhanh (R1) và tải nhanh (L1) trong game.
 Change brightness on the shelf and in a game.	Chỉnh độ sáng trên kệ và trong game.
 Search your games. Hold it for Recent games.	Tìm game. Giữ để mở Chơi gần đây.
@@ -6929,12 +7162,6 @@ pocket-ui stopped unexpectedly	pocket-ui đã dừng đột ngột
 the device shut down unexpectedly	thiết bị đã tắt đột ngột
 a game stopped unexpectedly	một trò chơi đã dừng đột ngột
 Just a preview. Keep it, or switch back.	Chỉ là xem trước. Giữ lại hoặc quay về ngôn ngữ cũ.
-Your 4 buttons	4 nút cơ bản
-Everything you need to play and get around.	Đủ mọi thứ để chơi và di chuyển.
-Open, pick, or start a game.	Mở, chọn hoặc bắt đầu game.
-Go back or close a menu.	Quay lại hoặc đóng menu.
-Open Settings from the shelf.	Mở Cài đặt từ kệ game.
-More shortcuts any time in Settings › Help & tools › Shortcuts.	Xem thêm phím tắt bất cứ lúc nào tại Cài đặt › Trợ giúp & công cụ › Phím tắt.
 Couldn't load where you quit. Load › Where I quit tries again.	Không tải được chỗ bạn đã thoát. Tải › Chỗ vừa thoát để thử lại.
 Couldn't load where you quit, so the game started from its own save. That moment is kept: Load lists it.	Không tải được chỗ bạn đã thoát nên game bắt đầu từ bản lưu của chính nó. Thời điểm đó vẫn được giữ: có trong mục Tải.
 Couldn't load where you quit, and the card is too full to keep that moment and save a new one. This session wasn't saved; your earlier moment is still there.	Không tải được chỗ bạn đã thoát, và thẻ nhớ quá đầy để vừa giữ thời điểm đó vừa lưu thời điểm mới. Lượt chơi này chưa được lưu; thời điểm trước của bạn vẫn còn.
@@ -7030,6 +7257,31 @@ Fan Edition	Bản fan
 Use	Dùng
 Could not save the patch choice.	Không thể lưu lựa chọn bản vá.
 This file is damaged or not a valid patch.	Tệp này bị hỏng hoặc không phải bản vá hợp lệ.
+Whose saves are these?	Bản lưu này là của bản nào?
+Whose save states are these?	Các trạng thái đã lưu này là của bản nào?
+Older versions kept one in-game save for the original and the patch. Which one did you play?	Các phiên bản cũ dùng chung một bản lưu cho bản gốc và bản vá. Bạn đã chơi bản nào?
+Older versions kept one set of save states for the original and the patch. Which one did you play?	Các phiên bản cũ dùng chung các trạng thái đã lưu cho bản gốc và bản vá. Bạn đã chơi bản nào?
+From now on each has its own. Nothing is deleted.	Từ giờ mỗi bản có dữ liệu riêng. Không có gì bị xóa.
+The original's	Của bản gốc
+The patch's	Của bản vá
+The patch is gone	Không còn bản vá
+{s} isn't on the SD card any more. The original has saves of its own.	{s} không còn trên thẻ SD. Bản gốc có bản lưu riêng.
+The patch	Bản vá
+Play the original	Chơi bản gốc
+Not on the SD card any more	Không còn trên thẻ SD
+This game has saves from an older version. Start it from its page in pocket-ui and choose whose they are.	Game này có bản lưu từ phiên bản cũ. Hãy mở game từ trang của nó trong pocket-ui và chọn chúng thuộc bản nào.
+The saves of this game couldn't be sorted. Nothing was changed. Try again in a moment.	Không thể sắp xếp các bản lưu của game này. Chưa có gì thay đổi. Hãy thử lại sau giây lát.
+pocket-ui can't read which patch this game plays with. Check the SD card and start the game again.	pocket-ui không đọc được game này dùng bản vá nào. Hãy kiểm tra thẻ SD rồi mở lại game.
+The patch {s} changed while the game was starting. {t}	Bản vá {s} đã thay đổi khi game đang khởi động. {t}
+Start the game again.	Hãy mở lại game.
+The patch {s} isn't on the SD card any more. {t}	Bản vá {s} không còn trên thẻ SD. {t}
+Choose another patch or the original on the game's page.	Hãy chọn bản vá khác hoặc bản gốc trên trang của game.
+Leave them in the backup	Để lại trong bản sao lưu
+Files: {n}. The newest is from {s}.	Số tệp: {n}. Mới nhất từ {s}.
+Question {n} of {m}.	Câu hỏi {n}/{m}.
+Not sorted yet, staying in the backup: {n}.	Chưa sắp xếp, vẫn ở trong bản sao lưu: {n}.
+Nothing to put back. {t}	Không có gì để đưa về. {t}
+A PSP save was being put back when the power went, and the note about it is damaged. Nothing was deleted. Look into PSP/SAVEDATA on a computer.	Một bản lưu PSP đang được đưa về thì mất điện, và ghi chú về nó bị hỏng. Không có gì bị xóa. Hãy xem thư mục PSP/SAVEDATA trên máy tính.
 Checking patch…	Đang kiểm tra bản vá…
 Choose an .ips, .bps or .ups patch file.	Hãy chọn tệp bản vá .ips, .bps hoặc .ups.
 Patch ready for {s}	Bản vá đã sẵn sàng cho {s}
@@ -8078,6 +8330,27 @@ Full details	Chi tiết đầy đủ
 Story, facts and game connections.	Cốt truyện, thông tin và liên kết game.
 Developer, publisher, play time and more.	Nhà phát triển, nhà phát hành, thời gian chơi và hơn nữa.
 
+{s} didn't start: its saved moment can't be protected, because the file {s2} is in the way. Your moment is unchanged. Rename that file, then try again.	{s} không khởi động: không thể bảo vệ trạng thái đã lưu vì vướng tệp {s2}. Trạng thái của bạn vẫn nguyên vẹn. Hãy đổi tên tệp đó rồi thử lại.
+{s} didn't start: its saved moment can't be protected, because the SD card is full. Your moment is unchanged. Free some space, then try again.	{s} không khởi động: không thể bảo vệ trạng thái đã lưu vì thẻ SD đã đầy. Trạng thái của bạn vẫn nguyên vẹn. Hãy giải phóng dung lượng rồi thử lại.
+{s} didn't start: its saved moment can't be protected, because the SD card can't be written to right now. Your moment is unchanged.	{s} không khởi động: không thể bảo vệ trạng thái đã lưu vì hiện không ghi được vào thẻ SD. Trạng thái của bạn vẫn nguyên vẹn.
+Your saved moment can't be protected right now, so it wasn't loaded. It is unchanged	Hiện không thể bảo vệ trạng thái đã lưu nên nó chưa được tải. Trạng thái vẫn nguyên vẹn
+Press A to try again, X to start without Continue, SELECT for more, B to go back.	Nhấn A để thử lại, X để bắt đầu mà không dùng Tiếp tục, SELECT để biết thêm, B để quay lại.
+Press A to try again, X to start without Continue, B to go back.	Nhấn A để thử lại, X để bắt đầu mà không dùng Tiếp tục, B để quay lại.
+Start without it	Bắt đầu không dùng
+Play without this moment	Chơi không dùng mốc này
+Continue import	Tiếp tục nhập
+Import couldn't finish. Your saves are unchanged.	Không nhập xong. Dữ liệu lưu của bạn không đổi.
+Your saves changed while unpacking. Choose again.	Dữ liệu lưu đã đổi khi giải nén. Hãy chọn lại.
+Your saves changed while unpacking. Continue the import?	Dữ liệu lưu đã đổi khi giải nén. Tiếp tục nhập?
+The backup file can't be read anymore. Nothing was changed.	Không đọc được tệp sao lưu nữa. Chưa có gì thay đổi.
+A kept moment couldn't be found. Try again or play without it.	Không tìm thấy một mốc đã giữ. Thử lại hoặc chơi không cần nó.
+This moment is still waiting for an unfinished import.	Mốc này đang chờ một lần nhập chưa xong.
+This game's saves are still in use. Try again in a moment.	Dữ liệu lưu của trò chơi này vẫn đang được dùng. Hãy thử lại sau giây lát.
+The import isn't finished yet. It goes on the next time pocket-ui starts.	Việc nhập chưa xong. Nó sẽ tiếp tục khi pocket-ui khởi động lần tới.
+The save import is finished.	Đã nhập xong dữ liệu lưu.
+Files the backup didn't replace are kept in {s}	Các tệp mà bản sao lưu không thay thế được giữ ở {s}
+Press A to try again, X to play without this moment, B to go back.	Nhấn A để thử lại, X để chơi không dùng mốc này, B để quay lại.
+Press A to try again, B to go back.	Nhấn A để thử lại, B để quay lại.
 # The 1.0.0 update tour, and a ROCKNIX card in slot 2 at the first start.
 how your games are shown	cách hiển thị game của bạn
 Pick how your games stand on Home. Your current look stays until you change it.	Chọn cách game của bạn xuất hiện trên Home. Giao diện hiện tại giữ nguyên cho đến khi bạn đổi.
@@ -8148,3 +8421,154 @@ Not all settings could be reset. The backup “Before reset” in this list has 
 Games can't start in this preview.	Bản xem trước chưa chạy được trò chơi.
 Updates are disabled on this system.	Bản cập nhật đã bị tắt trên hệ thống này.
 Ports can't start on this system. The game itself is fine.	Không thể khởi chạy port trên hệ thống này. Bản thân tệp game vẫn ổn.
+Your own films and music	Phim và nhạc của riêng bạn
+Films and music	Phim và nhạc
+Looking at your card…	Đang đọc thẻ của bạn…
+Your games card is not there.	Không thấy thẻ trò chơi của bạn.
+Put it back in, then press A.	Lắp lại thẻ rồi nhấn A.
+Your card can't be read right now.	Hiện không đọc được thẻ của bạn.
+No videos yet	Chưa có video nào
+Put them in Roms/Videos on your card.	Chép vào Roms/Videos trên thẻ của bạn.
+No music yet	Chưa có nhạc
+Put albums in Roms/Music.	Chép album vào Roms/Music.
+Press A again to do this. It can't be undone.	Nhấn A lần nữa để thực hiện. Không thể hoàn tác.
+Your watch history needs a repair. Press X.	Lịch sử xem cần được sửa. Nhấn X.
+Your watch history is full. Press X to make room.	Lịch sử xem đã đầy. Nhấn X để dọn chỗ.
+Your place can't be saved right now.	Hiện không lưu được vị trí đang xem.
+There is more on your card than fits here.	Thẻ của bạn có nhiều hơn mức hiển thị được ở đây.
+Some folders can't be read.	Có thư mục không đọc được.
+1 file has a name that can't be shown.	1 tệp có tên không hiển thị được.
+{n} files have names that can't be shown.	{n} tệp có tên không hiển thị được.
+Film	Phim
+{n} episodes	{n} tập
+1 song	1 bài hát
+{n} songs	{n} bài hát
+Watched	Đã xem
+Stop the music first, then try again.	Hãy dừng nhạc trước rồi thử lại.
+That didn't work. Please try again.	Không được. Hãy thử lại.
+This file is gone.	Tệp này không còn nữa.
+This file can't be read.	Không đọc được tệp này.
+Pocket Media can't play on this device yet.	Pocket Media chưa phát được trên máy này.
+Videos or music	Video hoặc nhạc
+Two folders on your card are for videos. Which one should be used?	Thẻ của bạn có hai thư mục video. Dùng thư mục nào?
+Two folders on your card are for music. Which one should be used?	Thẻ của bạn có hai thư mục nhạc. Dùng thư mục nào?
+Continue at {s}?	Tiếp tục từ {s}?
+Videos	Video
+Music	Nhạc
+Look at the card again	Đọc lại thẻ
+Clear watch history	Xóa lịch sử xem
+Remove what you have watched	Xóa những gì đã xem
+Start fresh	Bắt đầu lại từ đầu
+Use the copy from {s}	Dùng bản sao ngày {s}
+Opening…	Đang mở…
+The end	Hết
+Episode	Tập
+Track	Bài
+Songs without an album	Bài hát không có album
+Still watching?	Bạn còn đang xem không?
+Next episode in {s} s	Tập tiếp theo sau {s} giây
+Press R1 again for the next episode.	Nhấn R1 lần nữa để sang tập tiếp theo.
+Press L1 again for the episode before.	Nhấn L1 lần nữa để về tập trước.
+Next episode	Tập tiếp theo
+Nothing to change in this one.	Không có gì để đổi ở đây.
+Subtitles	Phụ đề
+Subtitle timing	Độ lệch phụ đề
+Shuffle	Phát ngẫu nhiên
+Repeat	Lặp lại
+This song	Bài này
+{n} of {m} trophies	{n}/{m} cúp
+{n} of {m} boss keys	{n}/{m} chìa khóa trùm
+{n} of {m} secrets	{n}/{m} bí mật
+Level {n}	Màn {n}
+Your own films and music, from folders you choose.	Phim và nhạc của riêng bạn, từ thư mục bạn chọn.
+Videos folder	Thư mục video
+Music folder	Thư mục nhạc
+Pocket Media only reads these folders. It never changes or deletes a file.	Pocket Media chỉ đọc các thư mục này. Nó không bao giờ sửa hay xóa tệp.
+One moment…	Chờ một chút…
+Playing stopped. Please try again.	Đã dừng phát. Hãy thử lại.
+Pocket Media isn't installed.	Pocket Media chưa được cài.
+Pocket Media may not read this folder any more. Please choose it again.	Pocket Media không còn được đọc thư mục này. Hãy chọn lại.
+Pocket Media needs a repair. Please install it again.	Pocket Media cần được sửa. Hãy cài lại.
+Press A to choose a folder.	Nhấn A để chọn thư mục.
+Something is still busy. Please try again in a moment.	Vẫn còn việc đang chạy. Hãy thử lại sau giây lát.
+Subtitles can't be shown here.	Không thể hiện phụ đề ở đây.
+That took too long. Please try again.	Mất quá nhiều thời gian. Hãy thử lại.
+The picture can't be shown.	Không thể hiện hình.
+The picture stopped. Please try again.	Hình đã dừng. Hãy thử lại.
+The sound is gone. Press A to try again.	Mất tiếng. Nhấn A để thử lại.
+The sound stopped. Please try again.	Tiếng đã dừng. Hãy thử lại.
+There are none in this folder. Press X to choose another one.	Thư mục này không có gì. Nhấn X để chọn thư mục khác.
+This device can't choose folders, so Pocket Media can't be used.	Máy này không chọn được thư mục nên không dùng được Pocket Media.
+This file can't be played.	Không phát được tệp này.
+This one can't jump to another place.	Tệp này không nhảy đến chỗ khác được.
+This takes longer than usual…	Lâu hơn bình thường một chút…
+This version of Pocket Media can't be used any more. Please update it.	Phiên bản Pocket Media này không dùng được nữa. Hãy cập nhật.
+Where are your videos?	Video của bạn ở đâu?
+Where is your music?	Nhạc của bạn ở đâu?
+Your place couldn't be saved.	Không lưu được chỗ đang xem.
+Your place isn't saved this time.	Lần này chỗ đang xem không được lưu.
+Chapter	Chương
+
+# Settings › System › Add-ons (app_addons)
+Add-ons	Tiện ích bổ sung
+Connect to Wi-Fi, or put the add-on files on your card.	Hãy kết nối Wi-Fi hoặc chép tệp tiện ích vào thẻ của bạn.
+Couldn't remove Pocket Media. Please try again.	Không gỡ được Pocket Media. Hãy thử lại.
+Downloads it over Wi-Fi. Your own files stay as they are.	Tải qua Wi-Fi. Tệp của bạn vẫn giữ nguyên.
+Found on your card: version {s}. No network needed.	Tìm thấy trên thẻ: phiên bản {s}. Không cần mạng.
+Frees {s}. Your films, music and places stay.	Giải phóng {s}. Phim, nhạc và vị trí đang xem vẫn còn.
+Go back to the previous version	Quay lại phiên bản trước
+If the new version keeps stopping, the one before is still here.	Nếu phiên bản mới cứ bị dừng, phiên bản trước vẫn còn ở đây.
+Install again	Cài lại
+Installing and testing. This takes a moment…	Đang cài và kiểm tra. Chờ một chút nhé…
+It couldn't be tested just now. Please try again.	Hiện chưa kiểm tra được. Hãy thử lại.
+Loading: {s} of {s2}.	Đang tải: {s} trên {s2}.
+Looking for the newest version…	Đang tìm phiên bản mới nhất…
+Looks for a newer version over Wi-Fi.	Tìm phiên bản mới hơn qua Wi-Fi.
+This handheld has no Wi-Fi. Put the add-on files on your card.	Máy cầm tay này không có Wi-Fi. Hãy chép tệp tiện ích vào thẻ của bạn.
+Put the add-on files on your card. Your own files stay as they are.	Hãy chép tệp tiện ích vào thẻ của bạn. Tệp của bạn vẫn giữ nguyên.
+Looks for a newer version.	Tìm phiên bản mới hơn.
+Needs pocket-ui 1.1 or newer.	Cần pocket-ui 1.1 trở lên.
+New: version {s}, {s2}.	Mới: phiên bản {s}, {s2}.
+No secure connection. Please check your clock.	Không có kết nối an toàn. Hãy kiểm tra giờ.
+Not enough room: it needs {s} and {s2} is free.	Không đủ chỗ: cần {s} và còn trống {s2}.
+Pocket Media is ready. You'll find it on Home.	Pocket Media đã sẵn sàng. Bạn sẽ thấy nó ở Home.
+Pocket Media is removed.	Đã gỡ Pocket Media.
+Pocket Media is removed. 1 file we don't recognise was left in addons/pocket-media.	Đã gỡ Pocket Media. Còn 1 tệp lạ trong addons/pocket-media.
+Pocket Media is removed. Please check your card on a computer.	Đã gỡ Pocket Media. Hãy kiểm tra thẻ trên máy tính.
+Pocket Media is removed. {n} files we don't recognise were left in addons/pocket-media.	Đã gỡ Pocket Media. Còn {n} tệp lạ trong addons/pocket-media.
+Pocket Media needs a repair.	Pocket Media cần được sửa.
+Pocket Media, for your own films and music.	Pocket Media, cho phim và nhạc của riêng bạn.
+Removing isn't finished. Try again.	Chưa gỡ xong. Hãy thử lại.
+Stopped. Install goes on where it stopped.	Đã dừng. Cài đặt sẽ tiếp tục từ chỗ dừng.
+The add-on can't be loaded right now. Please try again later.	Hiện không tải được tiện ích. Hãy thử lại sau.
+The connection broke. Install goes on where it stopped.	Mất kết nối. Cài đặt sẽ tiếp tục từ chỗ dừng.
+The download is damaged. Nothing was installed.	Tệp tải về bị hỏng. Chưa cài gì cả.
+The previous version is back.	Đã quay lại phiên bản trước.
+The server can't be reached. Please check your Wi-Fi.	Không kết nối được máy chủ. Hãy kiểm tra Wi-Fi.
+This card can't be updated safely.	Không thể cập nhật thẻ này một cách an toàn.
+This version doesn't work on your device. Nothing was changed.	Phiên bản này không chạy trên máy của bạn. Không có gì thay đổi.
+This version has a known problem. Please update it.	Phiên bản này có lỗi đã biết. Hãy cập nhật.
+Version {s}, {s2}	Phiên bản {s}, {s2}
+You already had a newer list of add-ons. Please try again later.	Bạn đã có danh sách tiện ích mới hơn. Hãy thử lại sau.
+You have the newest version.	Bạn đang dùng phiên bản mới nhất.
+Your card is full. Nothing was installed.	Thẻ của bạn đã đầy. Chưa cài gì cả.
+Your card needs a check on a computer first.	Trước tiên cần kiểm tra thẻ của bạn trên máy tính.
+Your films in Roms/Videos and your albums in Roms/Music.	Phim của bạn trong Roms/Videos và album trong Roms/Music.
+Your films, music and places stay. Press A again to remove Pocket Media.	Phim, nhạc và vị trí đang xem vẫn còn. Nhấn A lần nữa để gỡ Pocket Media.
+The import couldn't start. Nothing was changed. Press A to try again.	Không thể bắt đầu nhập. Chưa có gì thay đổi. Bấm A để thử lại.
+This device has no folder picker. Allow all files access instead, then pocket-ui finds your ROMs folder by itself.	Thiết bị này không có trình chọn thư mục. Hãy cho phép truy cập mọi tệp, pocket-ui sẽ tự tìm thư mục ROMs của bạn.
+No folder was picked. Nothing changed.	Chưa chọn thư mục nào. Không có gì thay đổi.
+pocket-ui can't read this folder. Pick one on this device's storage or its SD card.	pocket-ui không đọc được thư mục này. Hãy chọn thư mục trong bộ nhớ của thiết bị hoặc trên thẻ SD.
+This folder has more than 50,000 files and folders. Pick a smaller one, such as your ROMs folder.	Thư mục này có hơn 50.000 tệp và thư mục. Hãy chọn thư mục nhỏ hơn, ví dụ thư mục ROMs của bạn.
+Take it out of the crate onto a free spot	Lấy khỏi thùng đặt lên chỗ trống
+Shelf is full · open Crate to swap it in	Kệ đầy · mở Thùng để đổi vào
+Mix of favourites & recent	Kết hợp yêu thích & gần đây
+# The 1.1.0 update tour.
+More Living Box Backs	Thêm mặt sau hộp sống động
+Bigger 4:3 box art	Ảnh bìa lớn hơn trên màn hình 4:3
+RomM pairing & save choices	Ghép đôi RomM & chọn bản lưu
+Press X on a value to leave its games out, or build a shelf in the Web companion.	Nhấn X trên một giá trị để loại trừ các game đó, hoặc tạo kệ trong Web đồng hành.
+Wario Land 4, Sonic Advance and four more Game Boy Advance games show your progress.	Wario Land 4, Sonic Advance và bốn game Game Boy Advance khác cho thấy tiến trình của bạn.
+On 4:3 screens, covers are bigger in Cabinet, Split and Easy, and in Shelf with Large text.	Trên màn hình 4:3, ảnh bìa lớn hơn trong Tủ game, Chia đôi và Đơn giản, và trong Kệ game khi dùng chữ lớn.
+Pair RomM 5.0 or newer in the Web companion, and choose which save to keep on a save conflict.	Ghép đôi RomM 5.0 trở lên trong Web đồng hành và chọn giữ bản lưu nào khi có xung đột.
+Settings › Games › RomM	Cài đặt › Trò chơi › RomM

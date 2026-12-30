@@ -105,10 +105,32 @@ stale = sorted(set(rows) - set(hosted))
 for core in stale:
     print(f"NOTE  {core}: in the table but no longer hosted")
 
+pin_mismatches = 0
+brick_build = root / "scripts" / "brick-build-cores.sh"
+if brick_build.is_file():
+    brick_rows = dict(rows)
+    brick_table = root / "deploy" / "brick" / "core-licences.txt"
+    if brick_table.is_file():
+        for line in brick_table.read_text().splitlines():
+            if not line.strip() or line.lstrip().startswith("#") or "|" not in line:
+                continue
+            parts = [p.strip() for p in line.split("|", 3)]
+            if len(parts) >= 4:
+                brick_rows.setdefault(parts[0], (parts[1], parts[2], parts[3]))
+    for core, rev in re.findall(r"^([a-z0-9_]+)\|https://[^|]+\|([0-9a-f]{40})\|", brick_build.read_text(), re.M):
+        if core not in brick_rows:
+            continue
+        recorded = brick_rows[core][1].split("+", 1)[0]
+        if not rev.startswith(recorded):
+            print(f"FAIL  {core}: licence table commit '{recorded}' does not match brick-build-cores.sh pin {rev[:12]}", file=sys.stderr)
+            pin_mismatches += 1
+
 if warns:
     print(f"{warns} hosted core(s) are GPL-2.0-only (or contain GPL-2.0-only files): "
           "not combinable with the Apache-2.0 crates under GPLv2" + (" -- strict mode: failing" if strict else " -- report mode, exit 0"))
 else:
     print(f"all hosted cores are GPLv3-compatible ({len(hosted)} cores checked, {notes} non-commercial)")
+if pin_mismatches:
+    sys.exit(1)
 sys.exit(1 if (strict and warns) else 0)
 PY

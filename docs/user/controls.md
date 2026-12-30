@@ -84,10 +84,11 @@ are on the left and their values on the right:
 |---|---|
 | D-pad Up / Down | Move within the active column (L1 / R1 jump six rows). |
 | D-pad Right, or A on a filter | Enter its values (D-pad Left returns to filters). |
-| A on a value | Toggle that filter value on or off. |
-| Y | Tap: clear all picks in the highlighted filter. Hold for half a second: clear every filter. |
+| A on a value | Pick that value, or let it go again. |
+| X on a value | Exclude: leave out every game with that value, or let them back in. |
+| Y | Tap: clear everything picked or excluded in the highlighted filter. Hold for half a second: clear every filter. |
 | START | Show matching games (B returns to Lens). |
-| X | Save current filters and sort order as a smart shelf. |
+| X on a filter | Save current filters and sort order as a smart shelf. |
 | SELECT | Open the **Order** list and pick how results are sorted: Name, Last played first, Most played first, Best rated first, Oldest first or Shortest first ([Lens](curator.md#lens)). |
 | B | Go back (Lens remembers your picks and order until pocket-ui restarts). |
 

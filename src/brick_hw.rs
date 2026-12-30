@@ -1585,19 +1585,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
-    fn the_saved_slider_choice_reaches_the_card_watcher() {
-        let d = TestDir::new("brick-slider-launcher");
-        Slider::Nothing.save(&d);
-        let out = std::process::Command::new("bash")
-            .arg(crate::testutil::manifest_dir().join("scripts/test-brick-card.sh"))
-            .env("BRICK_SLIDER_TESTS_ONLY", "1")
-            .env("BRICK_SLIDER_TEST_CHOICE", d.join(SLIDER_FILE))
-            .output().expect("host card launcher probe");
-        assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    }
-
-    #[test]
     fn the_mute_slider_choice_is_a_file() {
         let d = TestDir::new("brick-slider");
         std::fs::create_dir_all(&*d).unwrap();

@@ -1,9 +1,8 @@
 //! Exercise the Android core's real negotiation on the host, without creating a GPU context.
-#[allow(dead_code)]
-#[path = "../src/platform/android_hw_render.rs"]
-mod hw;
+use crate::android_test_hw as hw;
+use crate::libretro::{StartError, VulkanNote};
+use crate::resume_gate::FirstContext;
 use std::ffi::{c_char, c_void};
-static EGL_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[repr(C)]
 struct Request {
     kind: u32, reset: Option<unsafe extern "C" fn()>,
@@ -14,15 +13,7 @@ struct Request {
 }
 #[test]
 fn saturn_can_request_gles31_and_desktop_contexts_are_refused() {
-    struct ResetProbe;
-    impl Drop for ResetProbe {
-        fn drop(&mut self) {
-            hw::set_gles_max_minor_override_for_test(None);
-            hw::reset();
-        }
-    }
-    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
-    let _reset = ResetProbe;
+    let _turn = hw::test_turn();
     hw::set_gles_max_minor_override_for_test(Some(1));
     let mut r=Request {kind:5,reset:None,framebuffer:None,proc_address:None,depth:true,stencil:true,bottom_left:true,major:3,minor:1,cache:false,destroy:None,debug:false};
     unsafe {
@@ -39,15 +30,7 @@ fn saturn_can_request_gles31_and_desktop_contexts_are_refused() {
 
 #[test]
 fn azahar_and_dolphin_gles32_negotiation_fallback_and_shared_context() {
-    struct ResetProbe;
-    impl Drop for ResetProbe {
-        fn drop(&mut self) {
-            hw::set_gles_max_minor_override_for_test(None);
-            hw::reset();
-        }
-    }
-    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
-    let _reset = ResetProbe;
+    let _turn = hw::test_turn();
     const ENV_SET_HW_RENDER: u32 = 14;
     const ENV_SET_HW_SHARED_CONTEXT: u32 = 44 | 0x10000;
 
@@ -152,7 +135,7 @@ fn azahar_and_dolphin_gles32_negotiation_fallback_and_shared_context() {
         hw::reset();
         let mut cb = make_req(4, 3, 2);
         if unsafe { hw::environment(ENV_SET_HW_RENDER, (&mut cb as *mut Request).cast()) } == Some(true) {
-            let core = hw::HwContext::create(16, 16).unwrap().unwrap();
+            let core = hw::HwContext::create(16, 16, FirstContext::for_test()).unwrap().unwrap();
             assert_eq!(core.gles_minor(), Some(2), "accepted Azahar 3.2 must create a 3.2 context");
             assert_eq!(core.renderer_label(), "GLES 3.2 (isolated EGL context)");
             drop(core);
@@ -166,7 +149,7 @@ fn azahar_and_dolphin_gles32_negotiation_fallback_and_shared_context() {
 #[test]
 fn a_new_gles_scene_stays_visible_when_the_core_leaves_no_read_buffer() {
     use glow::HasContext;
-    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = hw::test_turn();
     let (gl, headless) = match crate::headless_gl::context() {
         Ok(context) => context,
         Err(error) if std::env::var_os("POCKET_REQUIRE_GL").is_some() => panic!("no headless GLES: {error}"),
@@ -176,7 +159,7 @@ fn a_new_gles_scene_stays_visible_when_the_core_leaves_no_read_buffer() {
     hw::reset();
     let mut r=Request {kind:4,reset:None,framebuffer:None,proc_address:None,depth:false,stencil:false,bottom_left:false,major:3,minor:0,cache:false,destroy:None,debug:false};
     unsafe { assert_eq!(hw::environment(14,(&mut r as *mut Request).cast()),Some(true)); }
-    let core = hw::HwContext::create(8, 8).unwrap().unwrap();
+    let core = hw::HwContext::create(8, 8, FirstContext::for_test()).unwrap().unwrap();
     core.core_current();
     unsafe {
         let fbo = std::num::NonZeroU32::new(r.framebuffer.unwrap()() as u32).map(glow::NativeFramebuffer);
@@ -209,7 +192,7 @@ fn a_new_gles_scene_stays_visible_when_the_core_leaves_no_read_buffer() {
 #[test]
 fn gles_ping_pong_alternates_textures_and_isolates_tentative_core_draws() {
     use glow::HasContext;
-    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = hw::test_turn();
     let (gl, _headless) = match crate::headless_gl::context() {
         Ok(context) => context,
         Err(error) if std::env::var_os("POCKET_REQUIRE_GL").is_some() => panic!("no headless GLES: {error}"),
@@ -223,7 +206,7 @@ fn gles_ping_pong_alternates_textures_and_isolates_tentative_core_draws() {
     };
     unsafe { assert_eq!(hw::environment(14, (&mut r as *mut Request).cast()), Some(true)); }
     let fbo_cb = r.framebuffer.expect("framebuffer callback");
-    let core = hw::HwContext::create(16, 16).unwrap().unwrap();
+    let core = hw::HwContext::create(16, 16, FirstContext::for_test()).unwrap().unwrap();
     assert!(core.shared(), "headless GLES 3 must enable shared zero-copy ping-pong");
     let fbo_id = unsafe { fbo_cb() };
     let fbo = std::num::NonZeroU32::new(fbo_id as u32).map(glow::NativeFramebuffer);
@@ -283,7 +266,7 @@ fn gles_ping_pong_alternates_textures_and_isolates_tentative_core_draws() {
 
 #[test]
 fn a_recreated_activity_context_is_never_used_to_activate_the_old_core() {
-    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = hw::test_turn();
     let context = || match crate::headless_gl::context() {
         Ok(context) => Some(context),
         Err(error) if std::env::var_os("POCKET_REQUIRE_GL").is_some() => panic!("no headless GLES: {error}"),
@@ -311,7 +294,7 @@ fn android_hw_context_teardown_runs_callback_once_before_object_release() {
         DESTROYS.fetch_add(1, Ordering::SeqCst);
     }
 
-    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = hw::test_turn();
     let (gl, _headless) = match crate::headless_gl::context() {
         Ok(context) => context,
         Err(error) if std::env::var_os("POCKET_REQUIRE_GL").is_some() => panic!("no headless GLES: {error}"),
@@ -328,7 +311,7 @@ fn android_hw_context_teardown_runs_callback_once_before_object_release() {
         cache: false, destroy: Some(on_destroy), debug: false,
     };
     unsafe { assert_eq!(hw::environment(14, (&mut r as *mut Request).cast()), Some(true)); }
-    let mut core = hw::HwContext::create(8, 8).unwrap().unwrap();
+    let mut core = hw::HwContext::create(8, 8, FirstContext::for_test()).unwrap().unwrap();
     core.destroy_callback();
     assert_eq!(DESTROYS.load(Ordering::SeqCst), 1, "context_destroy runs once on destroy_callback");
     assert_eq!(unsafe { gl.get_error() }, glow::NO_ERROR);
@@ -340,7 +323,7 @@ fn android_hw_context_teardown_runs_callback_once_before_object_release() {
 
     // Direct `Drop` without prior `destroy_callback`: runs `context_destroy` once before GL deletes.
     DESTROYS.store(0, Ordering::SeqCst);
-    let core = hw::HwContext::create(8, 8).unwrap().unwrap();
+    let core = hw::HwContext::create(8, 8, FirstContext::for_test()).unwrap().unwrap();
     drop(core);
     assert_eq!(DESTROYS.load(Ordering::SeqCst), 1, "Drop runs context_destroy once when destroy_callback was not called");
     assert_eq!(unsafe { gl.get_error() }, glow::NO_ERROR);
@@ -350,7 +333,7 @@ fn android_hw_context_teardown_runs_callback_once_before_object_release() {
 #[test]
 fn android_hw_fbo_resizes_for_3x_resolution_preserving_core_bindings_and_pixels() {
     use glow::HasContext;
-    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = hw::test_turn();
     let (gl, headless) = match crate::headless_gl::context() {
         Ok(context) => context,
         Err(error) if std::env::var_os("POCKET_REQUIRE_GL").is_some() => panic!("no headless GLES: {error}"),
@@ -368,7 +351,7 @@ fn android_hw_fbo_resizes_for_3x_resolution_preserving_core_bindings_and_pixels(
     let fbo_cb = r.framebuffer.expect("framebuffer callback");
 
     // Start at 2x (1280x960) and grow to 3x Dreamcast (1920x1440).
-    let core = hw::HwContext::create(1280, 960).unwrap().unwrap();
+    let core = hw::HwContext::create(1280, 960, FirstContext::for_test()).unwrap().unwrap();
     let initial_fbo_id = unsafe { fbo_cb() };
     assert_ne!(initial_fbo_id, 0);
     assert_eq!(core.size(), (1280, 960));
@@ -516,7 +499,7 @@ fn android_hw_fbo_resizes_for_3x_resolution_preserving_core_bindings_and_pixels(
 #[test]
 fn android_hw_picture_auto_grows_fbo_when_core_raises_resolution_without_av_info() {
     use glow::HasContext;
-    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = hw::test_turn();
     let (gl, _headless) = match crate::headless_gl::context() {
         Ok(context) => context,
         Err(error) if std::env::var_os("POCKET_REQUIRE_GL").is_some() => panic!("no headless GLES: {error}"),
@@ -532,7 +515,7 @@ fn android_hw_picture_auto_grows_fbo_when_core_raises_resolution_without_av_info
     unsafe { assert_eq!(hw::environment(14, (&mut r as *mut Request).cast()), Some(true)); }
     let fbo_id = r.framebuffer.expect("framebuffer callback");
 
-    let core = hw::HwContext::create(640, 480).unwrap().unwrap();
+    let core = hw::HwContext::create(640, 480, FirstContext::for_test()).unwrap().unwrap();
     let handle = unsafe { fbo_id() };
     assert_eq!(core.size(), (640, 480));
 
@@ -576,7 +559,7 @@ fn android_hw_picture_auto_grows_fbo_when_core_raises_resolution_without_av_info
 #[test]
 fn android_hw_resize_marks_context_broken_when_rollback_fails() {
     use glow::HasContext;
-    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = hw::test_turn();
     let (gl, _headless) = match crate::headless_gl::context() {
         Ok(context) => context,
         Err(error) if std::env::var_os("POCKET_REQUIRE_GL").is_some() => panic!("no headless GLES: {error}"),
@@ -592,7 +575,7 @@ fn android_hw_resize_marks_context_broken_when_rollback_fails() {
     unsafe { assert_eq!(hw::environment(14, (&mut r as *mut Request).cast()), Some(true)); }
     let fbo_cb = r.framebuffer.expect("framebuffer callback");
 
-    let core = hw::HwContext::create(640, 480).unwrap().unwrap();
+    let core = hw::HwContext::create(640, 480, FirstContext::for_test()).unwrap().unwrap();
     let initial_fbo_id = unsafe { fbo_cb() };
     assert_ne!(initial_fbo_id, 0);
     assert!(!core.is_broken());
@@ -675,6 +658,9 @@ fn android_hw_resize_marks_context_broken_when_rollback_fails() {
     hw::reset();
 }
 
+use crate::android_test_hw as hw_render;
+#[path = "../android/player/src/core_session.rs"]
+mod core_session;
 #[path = "../android/player/src/player_live.rs"]
 mod player_live;
 /// The liveness flags are process-wide: their tests take turns.
@@ -718,25 +704,19 @@ fn a_retiring_player_stays_alive_until_its_saves_are_settled_and_noted() {
     let session = Session(player_live::LiveFlag::claim());
     assert!(player_live::is_alive());
     let mut seen_while_noting = None;
-    player_live::retire(session, || {
+    let mut order = Vec::new();
+    player_live::retire(session, |_| order.push(player_live::is_alive()), || {
         // The settle and the launcher's copy-back note run after the lock went; the shelf must not hear "ended" yet.
         seen_while_noting = Some(player_live::is_alive());
     });
+    assert_eq!(order, [true], "what it holds is put on the card first");
     assert_eq!(seen_while_noting, Some(true), "the player counted as gone before its saves were noted");
     assert!(!player_live::is_alive(), "alive once the teardown finished");
 }
 
 #[test]
 fn vulkan_preferred_hw_render_and_gles_fallback_follow_availability_and_core() {
-    struct OverrideGuard;
-    impl Drop for OverrideGuard {
-        fn drop(&mut self) {
-            hw::vulkan::set_availability_override_for_test(None);
-            hw::reset();
-        }
-    }
-    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
-    let _guard = OverrideGuard;
+    let _turn = hw::test_turn();
     const ENV_SET_HW_RENDER: u32 = 14;
     const ENV_GET_PREFERRED_HW_RENDER: u32 = 56;
     const ENV_GET_HW_RENDER_INTERFACE: u32 = 0x10029;
@@ -832,11 +812,11 @@ fn vulkan_context_lifecycle_runs_reset_wait_destroy_and_destroy_device_in_order(
     unsafe extern "C" fn on_destroy_device() { LOG.lock().unwrap().push("destroy_device"); }
     let take = || std::mem::take(&mut *LOG.lock().unwrap());
 
-    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = hw::test_turn();
     take();
 
     // Core-negotiated Vulkan device: reset -> wait -> context_destroy -> wait -> destroy_device, once only.
-    let mut guard = hw::vulkan::LifecycleGuard::start(Some(on_reset), Some(on_destroy), Some(on_destroy_device), true);
+    let mut guard = hw::vulkan::LifecycleGuard::start(FirstContext::for_test(), Some(on_reset), Some(on_destroy), Some(on_destroy_device), true).unwrap();
     assert_eq!(take(), ["context_reset"]);
     guard.destroy_callback(|| LOG.lock().unwrap().push("vkDeviceWaitIdle"));
     assert_eq!(take(), ["vkDeviceWaitIdle", "context_destroy", "vkDeviceWaitIdle", "destroy_device"]);
@@ -844,7 +824,7 @@ fn vulkan_context_lifecycle_runs_reset_wait_destroy_and_destroy_device_in_order(
     assert!(take().is_empty(), "second destroy_callback must be a no-op");
 
     // Frontend-created instance and device (the core made neither): destroy_device is not called.
-    let mut guard = hw::vulkan::LifecycleGuard::start(Some(on_reset), Some(on_destroy), Some(on_destroy_device), false);
+    let mut guard = hw::vulkan::LifecycleGuard::start(FirstContext::for_test(), Some(on_reset), Some(on_destroy), Some(on_destroy_device), false).unwrap();
     assert_eq!(take(), ["context_reset"]);
     guard.destroy_callback(|| LOG.lock().unwrap().push("vkDeviceWaitIdle"));
     assert_eq!(take(), ["vkDeviceWaitIdle", "context_destroy", "vkDeviceWaitIdle"]);
@@ -852,24 +832,15 @@ fn vulkan_context_lifecycle_runs_reset_wait_destroy_and_destroy_device_in_order(
 
 #[test]
 fn an_auto_core_whose_vulkan_start_fails_starts_again_on_gles() {
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            hw::vulkan::clear_failed_start_for_test();
-            hw::vulkan::set_availability_override_for_test(None);
-            hw::reset();
-        }
-    }
-    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
-    let _restore = Restore;
+    let _turn = hw::test_turn();
     hw::vulkan::clear_failed_start_for_test();
     // The probe found a Vulkan GPU, but this device's real Vulkan start fails.
     hw::vulkan::set_availability_override_for_test(Some(true));
     let mut starts = Vec::new();
     let started = hw::start_with_gles_fallback(|| {
-        // A fresh load of PPSSPP: it asks what to render with, then requests that.
+        // A fresh load of the core: it asks what to render with, then requests that.
         hw::reset();
-        hw::core_loading("ppsspp");
+        hw::core_loading("dolphin");
         let mut preferred = 0u32;
         assert_eq!(unsafe { hw::environment(56, (&mut preferred as *mut u32).cast()) }, Some(true));
         let mut r = Request {
@@ -891,7 +862,7 @@ fn an_auto_core_whose_vulkan_start_fails_starts_again_on_gles() {
     // A start that fails for another reason is not repeated.
     hw::vulkan::clear_failed_start_for_test();
     let mut attempts = 0;
-    let failed: Result<(), String> = hw::start_with_gles_fallback(|| {
+    let failed: Result<(), StartError> = hw::start_with_gles_fallback(|| {
         attempts += 1;
         hw::Start::Failed("missing BIOS".into())
     });
@@ -903,7 +874,7 @@ fn an_auto_core_whose_vulkan_start_fails_starts_again_on_gles() {
     let recovered = hw::start_core_with_gles_fallback(
         || {
             hw::reset();
-            hw::core_loading("ppsspp");
+            hw::core_loading("dolphin");
             let mut preferred = 0u32;
             assert_eq!(unsafe { hw::environment(56, (&mut preferred as *mut u32).cast()) }, Some(true));
             let mut r = Request {
@@ -919,7 +890,7 @@ fn an_auto_core_whose_vulkan_start_fails_starts_again_on_gles() {
                 Ok("loaded on GLES")
             }
         },
-        |core| Ok(core),
+        Ok,
     );
     assert_eq!(recovered, Ok("loaded on GLES"));
     assert_eq!(load_apis, [hw::vulkan::CONTEXT_VULKAN, 4]);
@@ -930,7 +901,7 @@ fn an_auto_core_whose_vulkan_start_fails_starts_again_on_gles() {
     let recovered = hw::start_core_with_gles_fallback(
         || {
             hw::reset();
-            hw::core_loading("ppsspp");
+            hw::core_loading("dolphin");
             let mut preferred = 0u32;
             assert_eq!(unsafe { hw::environment(56, (&mut preferred as *mut u32).cast()) }, Some(true));
             let mut r = Request {
@@ -959,7 +930,7 @@ fn an_auto_core_whose_vulkan_start_fails_starts_again_on_gles() {
     // A non-Vulkan retro_load_game failure is never retried.
     hw::vulkan::clear_failed_start_for_test();
     let mut non_vk_attempts = 0;
-    let err: Result<(), String> = hw::start_core_with_gles_fallback(
+    let err: Result<(), StartError> = hw::start_core_with_gles_fallback(
         || {
             hw::reset();
             non_vk_attempts += 1;
@@ -972,16 +943,7 @@ fn an_auto_core_whose_vulkan_start_fails_starts_again_on_gles() {
 
 #[test]
 fn vulkan_always_uses_top_left_origin_and_isolates_failed_cores_and_high_ceilings() {
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            hw::vulkan::clear_failed_start_for_test();
-            hw::vulkan::set_availability_override_for_test(None);
-            hw::reset();
-        }
-    }
-    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
-    let _restore = Restore;
+    let _turn = hw::test_turn();
     hw::vulkan::clear_failed_start_for_test();
     hw::vulkan::set_availability_override_for_test(Some(true));
 
@@ -1139,7 +1101,7 @@ mod player_lower_core_tests {
             Decision::Arm(a) => comp.model.armed = Some(a),
             Decision::Act(Action::Save(i, print)) => {
                 assert_eq!(print, crate::lower_deck::slot_fingerprint(base));
-                crate::state_file::write(&crate::slots::state_path(base, i), b"replacement").unwrap();
+                crate::state_file::lay_out(&crate::slots::state_path(base, i), b"replacement").unwrap();
             }
             _ => {}
         }
@@ -1409,4 +1371,202 @@ mod player_lower_core_tests {
         assert!(worker_result.2.is_some());
         assert_eq!(crate::scaled_layout::step(), 2, "worker thread override must not touch main thread step");
     }
+}
+
+/// A core with a thread of its own is still loaded after a start that failed: the next one needs a new process, so what it does
+/// about Vulkan is on the card, and only for what failed.
+#[test]
+fn a_start_that_ends_its_process_leaves_the_next_one_another_way() {
+    let _turn = hw::test_turn();
+    let dir = tempfile::tempdir().unwrap();
+    let (file, core) = (dir.path().join("vulkan-notes.json"), dir.path().join("ppsspp_libretro.so"));
+    std::fs::write(&core, b"core").unwrap();
+    let offered = |core_id: &str| {
+        let mut wanted = 0u32;
+        assert_eq!(unsafe { hw::environment(56, (&mut wanted as *mut u32).cast()) }, Some(true));
+        assert_eq!(wanted == hw::vulkan::CONTEXT_VULKAN, hw::vulkan::available_for(core_id));
+        wanted == hw::vulkan::CONTEXT_VULKAN
+    };
+    // A start in a new process, as the player makes it.
+    let start = |app: Option<&str>, core_id: &str, game: &str| {
+        hw::vulkan::new_process_for_test(app);
+        hw::vulkan::set_availability_override_for_test(Some(true));
+        hw::reset();
+        hw::core_loading(core_id);
+        hw::vulkan::starting(&file, &core, core_id, game);
+        offered(core_id)
+    };
+    assert!(start(None, "ppsspp", "a"), "nothing noted yet");
+    assert!(!hw::vulkan::note_start(VulkanNote::None), "nothing to do another way");
+    assert!(start(None, "ppsspp", "a"), "a start that says nothing about Vulkan changes nothing");
+
+    // The game wasn't loaded: it may as well be the game.
+    assert!(hw::vulkan::note_start(VulkanNote::ThisGame));
+    assert!(!offered("ppsspp"), "not in this process either");
+    assert!(!start(None, "ppsspp", "a"));
+    assert!(start(None, "ppsspp", "b"), "another game of the core keeps Vulkan");
+    assert!(start(None, "dolphin", "a"), "another core keeps Vulkan");
+
+    // The core's own graphics didn't start.
+    assert!(!start(None, "ppsspp", "a"));
+    assert!(start(None, "ppsspp", "b") && hw::vulkan::note_start(VulkanNote::ThisCore));
+    assert!(!start(None, "ppsspp", "a") && !start(None, "ppsspp", "c"), "every game of the core");
+    assert!(start(None, "dolphin", "c"));
+
+    // Another version of the app may do better, and so may another file of the core.
+    assert!(start(Some("99.0"), "ppsspp", "a"), "a new version of the app tries again");
+    assert!(!start(None, "ppsspp", "a"), "looking alone changes nothing");
+    std::fs::write(&core, b"a newer core").unwrap();
+    assert!(start(None, "ppsspp", "a"), "another file of the core tries again");
+    assert!(hw::vulkan::note_start(VulkanNote::ThisGame));
+    assert!(!start(None, "ppsspp", "a") && start(None, "ppsspp", "c"), "the note about the older file is gone");
+
+    std::fs::write(&file, b"{").unwrap();
+    assert!(start(None, "ppsspp", "a"), "a damaged note stops nothing");
+    hw::vulkan::new_process_for_test(None);
+}
+
+/// No second load in the process a core was left in: its library is the same one, with a thread at work.
+#[test]
+fn a_core_left_loaded_is_not_started_again_in_its_process() {
+    let _turn = hw::test_turn();
+    hw::vulkan::set_availability_override_for_test(Some(true));
+    let ask_for_vulkan = || {
+        hw::reset();
+        hw::core_loading("ppsspp");
+        let mut r = Request {
+            kind: hw::vulkan::CONTEXT_VULKAN, reset: None, framebuffer: None, proc_address: None,
+            depth: false, stencil: false, bottom_left: false, major: 1, minor: 0,
+            cache: false, destroy: None, debug: false,
+        };
+        assert_eq!(unsafe { hw::environment(14, (&mut r as *mut Request).cast()) }, Some(true));
+    };
+    for (at_load, note) in [(true, VulkanNote::ThisGame), (false, VulkanNote::ThisCore)] {
+        let left = StartError::Abandoned { line: "it didn't start".into(), note };
+        let (mut loads, mut starts) = (0, 0);
+        let result: Result<(), StartError> = hw::start_core_with_gles_fallback(
+            || {
+                ask_for_vulkan();
+                loads += 1;
+                if at_load { Err(left.clone()) } else { Ok(()) }
+            },
+            |()| {
+                starts += 1;
+                Err(left.clone())
+            },
+        );
+        assert_eq!((result, loads, starts), (Err(left.clone()), 1, u32::from(!at_load)));
+
+        // Left loaded by the second try, on OpenGL ES: whoever hears of it still learns that this process is used up.
+        let mut loads = 0;
+        let result: Result<(), StartError> = hw::start_core_with_gles_fallback(
+            || {
+                loads += 1;
+                if loads == 1 { ask_for_vulkan() } else { hw::reset() }
+                if loads == 1 { Err(StartError::Failed("no Vulkan".into())) } else if at_load { Err(left.clone()) } else { Ok(()) }
+            },
+            |()| Err(left.clone()),
+        );
+        assert_eq!((result, loads), (Err(left), 2));
+        hw::vulkan::new_process_for_test(None);
+        hw::vulkan::set_availability_override_for_test(Some(true));
+    }
+}
+
+/// Android takes the window and its context away while a game is on (`nativeStop(false)`). A core that draws with OpenGL ES can't be
+/// taken down then, so the process ends there: by that time the battery save as the game has it, the writes under way and the
+/// launcher's note are on the card.
+#[test]
+fn a_game_that_loses_its_window_has_its_save_on_the_card_before_the_process_ends() {
+    use std::sync::{Arc, Mutex};
+    let _turn = hw::test_turn();
+    let _live = LIVE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let _globals = crate::libretro::core_test_globals();
+    let (_gl, _headless) = match crate::headless_gl::context() {
+        Ok(context) => context,
+        Err(error) if std::env::var_os("POCKET_REQUIRE_GL").is_some() => panic!("no headless GLES: {error}"),
+        Err(error) => { eprintln!("GLES teardown test skipped: {error}; POCKET_REQUIRE_GL=1 requires it"); return; }
+    };
+    let dir = crate::testutil::TestDir::new("gles-stop");
+    let so = crate::libretro::build_stub_core(&dir, "stub_libretro.so", &[]);
+    std::fs::write(dir.join("Game.gb"), b"rom").unwrap();
+    std::fs::write(dir.join("Game.srm"), [b'A'; 64]).unwrap();
+    let core = crate::libretro::Core::load(&so, &dir.join("Game.gb"), &dir, &dir, &[]).unwrap();
+    hw::reset();
+    let mut r = Request { kind: 4, reset: None, framebuffer: None, proc_address: None, depth: false, stencil: false, bottom_left: false, major: 3, minor: 0, cache: false, destroy: None, debug: false };
+    unsafe { assert_eq!(hw::environment(14, (&mut r as *mut Request).cast()), Some(true)); }
+    let mut session = core_session::CoreSession::new(core).unwrap_or_else(|_| panic!("the core starts"));
+    assert!(session.hw.is_some(), "it draws with OpenGL ES");
+    session.memory(0).unwrap().fill(b'B');
+    session.write_sram_in_background();
+    session.memory(0).unwrap().fill(b'C');
+    session.frontend_current();
+    // Another context is current: the core's can't be had any more.
+    let _other = crate::headless_gl::context().unwrap();
+    let (said, save) = (Arc::new(Mutex::new(Vec::new())), dir.join("Game.srm"));
+    let note = { let (said, save) = (said.clone(), save.clone()); move |who: &str| said.lock().unwrap().push((who.to_string(), std::fs::read(&save).unwrap()[0])) };
+    let (put, end) = (note.clone(), note.clone());
+    let rest = session.core.writes_left();
+    hw::before_any_end(move || { rest.wait(); end("the end"); });
+    let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        player_live::retire(session, |s| { let _ = s.keep_battery(true); put("put"); }, || note("after"));
+    }));
+    hw::nothing_left();
+    assert!(gone.is_err(), "the process ends here; on a host it panics instead");
+    assert_eq!(*said.lock().unwrap(), [("put".to_string(), b'C'), ("the end".to_string(), b'C')]);
+}
+
+/// Whatever ends the process while a game is on, what was handed to the card writer is on the card and noted first. A game that is
+/// gone has nothing left to say.
+#[test]
+fn every_end_of_the_process_waits_for_the_saves_under_way() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _turn = hw::test_turn();
+    let ends: [fn(); 3] = [|| hw::stop_lost_player(), || hw::stop_lost_vulkan_device(), || hw::end_process()];
+    for end in ends {
+        static WRITTEN: AtomicUsize = AtomicUsize::new(0);
+        WRITTEN.store(0, Ordering::SeqCst);
+        let writer = crate::save_writer::SaveWriter::with(|_, bytes| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            WRITTEN.store(bytes.len(), Ordering::SeqCst);
+            Ok(())
+        });
+        let rest = writer.rest();
+        let noted = std::sync::Arc::new(AtomicUsize::new(0));
+        let at = noted.clone();
+        hw::before_any_end(move || { rest.wait(); at.store(WRITTEN.load(Ordering::SeqCst), Ordering::SeqCst); });
+        writer.submit("Game.srm".into(), b"SAVE-B".to_vec());
+        assert!(std::panic::catch_unwind(end).is_err(), "the process ends here; on a host it panics instead");
+        assert_eq!(noted.load(Ordering::SeqCst), 6);
+        hw::nothing_left();
+        noted.store(0, Ordering::SeqCst);
+        assert!(std::panic::catch_unwind(end).is_err());
+        assert_eq!(noted.load(Ordering::SeqCst), 0, "said once");
+    }
+}
+
+/// The graphics can go while the game starts, in a call from the core: the process ends there, so what the next start needs is
+/// written first. Once the game shows, nothing of the sort is said any more.
+#[test]
+fn graphics_lost_while_the_game_starts_are_noted_before_the_process_ends() {
+    let _turn = hw::test_turn();
+    let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let listen = || {
+        let said = said.clone();
+        hw::until_it_shows(move |vulkan| said.lock().unwrap().push(vulkan));
+    };
+    // The process ends in both; on a host they panic instead.
+    let lose = |vulkan: bool| std::panic::catch_unwind(move || if vulkan { hw::stop_lost_vulkan_device() } else { hw::stop_lost_player() }).unwrap_err();
+    listen();
+    lose(true);
+    assert_eq!(*said.lock().unwrap(), [true]);
+    lose(true);
+    assert_eq!(*said.lock().unwrap(), [true], "said once");
+    listen();
+    lose(false);
+    assert_eq!(*said.lock().unwrap(), [true, false], "OpenGL ES says nothing about Vulkan");
+    listen();
+    hw::it_shows();
+    lose(true);
+    assert_eq!(said.lock().unwrap().len(), 2, "a game that was seen started fine");
 }

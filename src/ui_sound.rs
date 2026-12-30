@@ -1173,7 +1173,7 @@ pub fn play(sound: Sound, ctx: &Ctx) -> bool {
 /// [`play`], `after` from now (at most `MAX_AFTER`) and `db` louder (below 0: quieter) than the UI volume: queued at
 /// once, the mixer thread starts it on time (to a chunk, 2.7 ms) and keeps the output open for it.
 pub fn play_after(sound: Sound, ctx: &Ctx, after: Duration, db: f32) -> bool {
-    if !allowed(ctx) || (is_case_sound(sound) && !crate::cozy_extras::on(crate::cozy_extras::Extra::CaseSounds)) {
+    if HELD.load(Ordering::SeqCst) || !allowed(ctx) || (is_case_sound(sound) && !crate::cozy_extras::on(crate::cozy_extras::Extra::CaseSounds)) {
         return false;
     }
     if matches!(sound, Sound::Nav | Sound::Volume) {
@@ -1190,6 +1190,19 @@ pub fn play_after(sound: Sound, ctx: &Ctx, after: Duration, db: f32) -> bool {
     crate::frame_dump::event(|| format!("sound {sound:?} {} {db}", after.min(MAX_AFTER).as_millis()));
     let gain = ctx.config.gain() * 10f32.powf(db.min(0.0) / 20.0);
     TX.get().is_some_and(|tx| tx.try_send(Msg::Play(sound, gain, ctx.in_game, Instant::now(), after.min(MAX_AFTER))).is_ok())
+}
+
+static HELD: AtomicBool = AtomicBool::new(false);
+
+/// A film or music has the sound, from before its player starts until it is gone: no sound of ours plays, whoever asks, the
+/// ones waiting are dropped, and the output is not kept open. Where one stream holds the chip ours is closed when this returns
+/// ([`release_chip_for_game`]): the key's own click kept it for [`KEEP_OPEN`], longer than a player tries to open it.
+pub fn hold(on: bool) {
+    if !HELD.swap(on, Ordering::SeqCst) && on {
+        forget_waiting();
+        keep_warm(false);
+        release_chip_for_game();
+    }
 }
 
 static PLAYED: AtomicBool = AtomicBool::new(false);
@@ -1231,6 +1244,7 @@ pub fn close_when_done(restore_quantum: bool) {
 static WARM: AtomicBool = AtomicBool::new(false);
 
 pub fn keep_warm(warm: bool) {
+    let warm = warm && !HELD.load(Ordering::SeqCst);
     // Reconcile the route fence every turn, even without a Warm transition: a next game's missing ROM may have
     // returned to the shelf without game_ended, while sleep or Sounds Off must revoke periodic route work.
     SHELF_REQUESTED.store(warm, Ordering::SeqCst);
@@ -2866,6 +2880,32 @@ mod tests {
             let (tx, _) = sync_channel(1);
             drop(std::mem::replace(&mut self.tx, tx));
             self.mixer.take().unwrap().join().unwrap();
+        }
+    }
+
+    /// A press on a film clicks, and the film opens its sound within a second: less than the click's stream stays open. Where one
+    /// stream holds the chip it is closed before the player starts, and nothing opens it again until the film is over.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn a_film_right_after_a_click_finds_the_chip_free() {
+        let Ok(host) = std::env::var("POCKETUI_TEST_SOUND_HOST") else {
+            return crate::testutil::on_sound_hosts("ui_sound::tests::a_film_right_after_a_click_finds_the_chip_free", &[]);
+        };
+        let rig = Rig::start_with(true, Some(&CLOSE_FIRST));
+        assert!(TX.set(rig.tx.clone()).is_ok(), "this process has no other mixer");
+        assert_eq!(crate::audio_route::exclusive_pcm_host(), host.starts_with("baseos"), "{host}");
+        rig.press();
+        let until = Instant::now() + Duration::from_secs(5);
+        while rig.open_now() == 0 {
+            assert!(Instant::now() < until, "{host}: no click");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        rig.press();
+        hold(true);
+        if host.starts_with("baseos") {
+            assert_eq!(rig.open_now(), 0, "{host}: the click still holds the chip");
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!((rig.open_now(), rig.opens()), (0, 1), "{host}: something opened it again");
         }
     }
 

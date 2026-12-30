@@ -28,9 +28,22 @@ impl Document {
     pub fn key(&self) -> String {
         format!("{}:{}", self.authority, self.id)
     }
+    /// Whether it is Pocket Media's (`is_media_document`). A file's id on the phone's own storage is its whole path, which
+    /// tells a console's folder above the chosen one, and a card's top whatever the card is called; else the chosen
+    /// folder's name has to do.
+    pub fn is_media(&self) -> bool {
+        // With more than one chosen folder each has its own mark in front (`@root/`).
+        let relative = self.relative.split_once('/').filter(|(mark, _)| mark.starts_with('@')).map_or(self.relative.as_str(), |(_, rest)| rest);
+        let above = self.id.split_once(':').and_then(|(_, path)| path.strip_suffix(relative)).filter(|above| above.is_empty() || above.ends_with('/'));
+        is_media_document(above.unwrap_or(&self.root_name), relative)
+    }
     /// A nearer system folder wins; otherwise the chosen root supplies the same alias-aware context.
     pub fn folder_system(&self) -> Option<(&'static str, &'static str, &'static str, u32)> {
         folder_system(&self.relative).or_else(|| system(&self.root_name))
+    }
+    /// In a `bios` folder: one of its folders, or the chosen folder itself.
+    pub fn in_bios(&self) -> bool {
+        in_bios_folder(&self.relative) || self.root_name.eq_ignore_ascii_case("bios")
     }
 }
 #[derive(Clone)]
@@ -136,7 +149,7 @@ pub fn ps1_bios(documents: &[Document]) -> Vec<Part> {
 
 /// A BIOS accepted by our bundled players: system, private relative name and exact length. No ROMs are bundled.
 /// Names are matched without case; Dreamcast's files go in Flycast's `dc/` system subfolder, and Sega CD's region
-/// files normalize to PicoDrive's canonical `bios_CD_{U,E,J}.bin` names.
+/// files, also under their common dump names (`us_scd1_9210.bin`), normalize to PicoDrive's canonical `bios_CD_{U,E,J}.bin`.
 pub fn bios_file(name: &str) -> Option<(&'static str, String, i64)> {
     let name = name.to_ascii_lowercase();
     let leaf = name.strip_prefix("dc/").unwrap_or(&name);
@@ -148,7 +161,9 @@ pub fn bios_file(name: &str) -> Option<(&'static str, String, i64)> {
         "gb_bios.bin" => ("gb", leaf.to_string(), 256),
         "gbc_bios.bin" => ("gbc", leaf.to_string(), 2304),
         "gba_bios.bin" => ("gba", leaf.to_string(), 16384),
-        "bios_cd_e.bin" | "bios_cd_u.bin" | "bios_cd_j.bin" => ("segacd", format!("bios_CD_{}.bin", leaf[8..9].to_ascii_uppercase()), 128 << 10),
+        "bios_cd_u.bin" | "us_scd1_9210.bin" => ("segacd", "bios_CD_U.bin".into(), 128 << 10),
+        "bios_cd_e.bin" | "eu_mcd1_9210.bin" => ("segacd", "bios_CD_E.bin".into(), 128 << 10),
+        "bios_cd_j.bin" | "jp_mcd1_9112.bin" => ("segacd", "bios_CD_J.bin".into(), 128 << 10),
         // PC Engine CD's System Cards (Beetle PCE Fast, `android/cores.lock.json`) and FDS BIOS (Nestopia).
         // `BiosFiles.java` takes the same names and sizes.
         "syscard3.pce" | "syscard2.pce" | "syscard1.pce" => ("pcenginecd", leaf.to_string(), 256 << 10),
@@ -158,6 +173,15 @@ pub fn bios_file(name: &str) -> Option<(&'static str, String, i64)> {
         _ => return None,
     };
     Some((system, dest, size))
+}
+/// The other common names [`bios_file`] takes for the BIOS the player keeps as `kept`, in lower case.
+pub fn bios_aliases(kept: &str) -> &'static [&'static str] {
+    match kept {
+        "bios_CD_U.bin" => &["us_scd1_9210.bin"],
+        "bios_CD_E.bin" => &["eu_mcd1_9210.bin"],
+        "bios_CD_J.bin" => &["jp_mcd1_9112.bin"],
+        _ => &[],
+    }
 }
 pub const SATURN_BIOS_MISSING: &str = "Saturn needs a BIOS. Put saturn_bios.bin, sega_101.bin or mpr-17933.bin in a selected folder, then run Game check.";
 pub const DREAMCAST_BIOS_MISSING: &str = "No Dreamcast BIOS. Flycast uses its built-in replacement. For better compatibility, add dc_boot.bin and dc_flash.bin to a selected bios folder.";
@@ -364,8 +388,26 @@ pub fn in_bios_folder(relative: &str) -> bool {
 pub fn folder_system(relative: &str) -> Option<(&'static str, &'static str, &'static str, u32)> {
     Path::new(relative).parent().and_then(|p| p.ancestors().filter_map(|p| p.file_name()?.to_str()).find_map(|s| system(&s.to_ascii_lowercase())))
 }
+/// Pocket Media's folders, beside the systems' folders: films, then music.
+pub const MEDIA_FOLDERS: [&str; 2] = ["Videos", "Music"];
+/// Whether a folder straight in `roms` is one of Pocket Media's: never a system, a game's folder or a stray.
+pub fn is_media_folder(name: &str) -> bool {
+    MEDIA_FOLDERS.iter().any(|f| name.eq_ignore_ascii_case(f))
+}
+/// Whether a file is Pocket Media's: `chosen` is the folder the player picked, with those above it as far as they are known,
+/// `relative` the file below it. `Videos` or `Music` was picked itself, or lies straight in the picked folder or in a `Roms`
+/// folder. Whatever a console's folder holds is the console's: `gba/Music/` and `psx` picked with a `Music` in it are games.
+pub fn is_media_document(chosen: &str, relative: &str) -> bool {
+    let dirs = |path| str::split(path, '/').filter(|d| !d.is_empty());
+    let top = dirs(chosen).count();
+    let path: Vec<&str> = dirs(chosen).chain(dirs(folder_part(relative))).collect();
+    let is_media = |i: usize| is_media_folder(path[i]) && (i + 1 == top || i == top || (i > 0 && path[i - 1].eq_ignore_ascii_case("roms")));
+    (0..path.len()).find(|i| is_media(*i)).is_some_and(|at| !path[..at].iter().any(|d| system(d).is_some()))
+}
 /// Sheets are the launchable game; referenced discs/tracks are hidden, missing dependencies remain visible as advice.
-pub fn scan(documents: Vec<Document>) -> Vec<Game> {
+pub fn scan(mut documents: Vec<Document>) -> Vec<Game> {
+    // Films and music in the chosen folder are Pocket Media's, before any of them could count as a disc or a picture.
+    documents.retain(|d| !d.is_media());
     let mut dependencies = HashSet::new();
     let mut missing = HashMap::<String, Vec<String>>::new();
     for (sheet, file, path) in sheet_files(&documents) {
@@ -397,7 +439,7 @@ pub fn scan(documents: Vec<Document>) -> Vec<Game> {
     let mut games = Vec::new();
     for d in documents {
         let key = d.key();
-        if !seen.insert(key.clone()) || dependencies.contains(&d.relative) || in_bios_folder(&d.relative) || d.root_name.eq_ignore_ascii_case("bios") || bios_file(d.relative.rsplit('/').next().unwrap_or_default()).is_some() {
+        if !seen.insert(key.clone()) || dependencies.contains(&d.relative) || d.in_bios() || bios_file(d.relative.rsplit('/').next().unwrap_or_default()).is_some() {
             continue;
         }
         let ext = game_type(&d.relative);
@@ -454,6 +496,48 @@ mod tests {
             root_name: String::new(),
             sheet: sheet.into(),
         }
+    }
+    /// The folder chosen for the games may be the one above `Videos` and `Music`, or a card's top.
+    #[test]
+    fn films_and_music_in_the_chosen_folder_are_no_games() {
+        let games = [doc("g", "psx/Game.cue", "FILE \"Game.bin\" BINARY"), doc("t", "psx/Game.bin", ""), doc("m", "gba/Music/Song Maker.gba", "")];
+        let mut media = Vec::new();
+        for (n, path) in ["Videos/Show/1.mkv", "Videos/psx/Disc.cue", "Videos/psx/Disc.bin", "music/gba/Theme.gba", "Roms/Videos/gba/x.gba", "@second/Music/snes/y.sfc"].iter().enumerate() {
+            media.push(doc(&format!("v{n}"), path, if path.ends_with("cue") { "FILE \"Disc.bin\" BINARY" } else { "" }));
+        }
+        let mut chosen = doc("c", "@third/gba/z.gba", "");
+        chosen.root_name = "Videos".into();
+        media.push(chosen);
+        let shelf = |documents: Vec<Document>| scan(documents).into_iter().map(|g| (g.relative, g.size, g.missing, g.parts.len())).collect::<Vec<_>>();
+        let without = shelf(games.to_vec());
+        assert_eq!(without.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["psx/Game.cue", "gba/Music/Song Maker.gba"]);
+        assert_eq!(shelf(media.into_iter().chain(games).collect()), without);
+    }
+    /// A console's folder chosen itself keeps its `Music` and `Videos`: a game there still has its tracks.
+    #[test]
+    fn a_console_s_own_music_folder_stays_with_its_games() {
+        let with = |path: &str, root: &str, id: &str, sheet: &str| Document { root_name: root.into(), id: id.into(), ..doc("", path, sheet) };
+        let cue = "FILE \"Track.bin\" BINARY";
+        for (root, above) in [("psx", "primary:ROMs/psx/"), ("PlayStation", "opaque-"), ("RPG", "1234-ABCD:psx/RPG/"), ("Music", "1234-ABCD:Roms/psx/Music/")] {
+            for folder in ["Music/", "Videos/", "Roms/Music/", "@second/Music/"] {
+                let file = |name: &str, sheet: &str| {
+                    let relative = format!("{folder}{name}");
+                    with(&relative, root, &format!("{above}{}", relative.trim_start_matches("@second/")), sheet)
+                };
+                let (sheet, track) = (file("Game.cue", cue), file("Track.bin", ""));
+                assert!(!sheet.is_media() && !track.is_media(), "{root}: {folder}");
+                // Which console a folder named after none belongs to is not this rule's question.
+                if system(root).is_some() {
+                    let games = scan(vec![sheet, track]);
+                    assert_eq!(games.len(), 1, "{root}: {folder}");
+                    assert!(games[0].missing.is_empty() && games[0].parts.len() == 1, "{root}: {folder}: its track comes along");
+                }
+            }
+        }
+        // A card's top is no console's folder, also when the card is called like one; nor is a card called "Music" music.
+        assert!(with("Videos/psx/Disc.cue", "PSX", "1234-ABCD:Videos/psx/Disc.cue", cue).is_media());
+        assert!(!with("gba/Game.gba", "MUSIC", "1234-ABCD:gba/Game.gba", "").is_media());
+        assert!(with("psx/Disc.cue", "Videos", "primary:Movies/Videos/psx/Disc.cue", cue).is_media(), "the films' folder chosen itself");
     }
     #[test]
     fn a_system_s_other_folder_names_are_that_system_and_ngc_stays_neo_geo_pocket_color() {
@@ -525,7 +609,7 @@ mod tests {
         let java = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/android/java/xyz/pocketui/app/BiosFiles.java")).unwrap();
         let to_an_app: [&str; 0] = [];
         for name in ["saturn_bios.bin", "sega_101.bin", "mpr-17933.bin", "dc_boot.bin", "dc_bios.bin", "dc_flash.bin", "gb_bios.bin", "gbc_bios.bin",
-            "gba_bios.bin", "bios_CD_E.bin", "bios_cd_u.bin", "bios_CD_J.bin", "SYSCARD3.PCE", "syscard2.pce", "syscard1.pce", "gexpress.pce", "disksys.rom", "DISKSYS.ROM", "scph5501.bin", "SCPH1001.BIN"] {
+            "gba_bios.bin", "bios_CD_E.bin", "bios_cd_u.bin", "bios_CD_J.bin", "us_scd1_9210.bin", "EU_MCD1_9210.BIN", "jp_mcd1_9112.bin", "SYSCARD3.PCE", "syscard2.pce", "syscard1.pce", "gexpress.pce", "disksys.rom", "DISKSYS.ROM", "scph5501.bin", "SCPH1001.BIN"] {
             let (system, kept, size) = bios_file(name).unwrap_or_else(|| panic!("{name} is a BIOS"));
             if to_an_app.contains(&system) {
                 assert!(crate::play_route::bundled_core(system).is_none(), "{system} plays in our player now: hand {name} over");
@@ -544,6 +628,21 @@ mod tests {
         }
         assert_eq!(bios_file("SYSCARD3.PCE").map(|b| b.0), Some("pcenginecd"), "PC Engine CD uses its own bundled system");
         assert_eq!(bios_file("DISKSYS.ROM").map(|b| (b.0, b.1, b.2)), Some(("fds", "disksys.rom".into(), 8 << 10)));
+    }
+
+    /// A Sega CD BIOS under its common dump name wasn't one: only `bios_CD_{U,E,J}.bin` counted, and every test used those.
+    #[test]
+    fn a_sega_cd_bios_under_its_dump_name_is_handed_over_under_the_players_name_at_its_exact_size() {
+        for (name, kept) in [("us_scd1_9210.bin", "bios_CD_U.bin"), ("eu_mcd1_9210.bin", "bios_CD_E.bin"), ("jp_mcd1_9112.bin", "bios_CD_J.bin")] {
+            for name in [name.to_string(), name.to_ascii_uppercase()] {
+                let given = |size| player_bios(&[sized("b", &format!("bios/{name}"), "", size)]).into_iter().map(|p| p.name).collect::<Vec<_>>();
+                assert_eq!(given(131_072), [kept], "{name}");
+                assert!(given(131_071).is_empty() && given(131_073).is_empty() && given(0).is_empty(), "{name}: another size is no BIOS");
+                let found = player_bios(&[sized("b", &format!("bios/{name}"), "", 131_072)]);
+                assert_eq!(bios_hint("segacd", &found, tempfile::tempdir().unwrap().path()), None, "{name}: no hint before the start");
+                assert!(scan(vec![sized("b", &format!("segacd/{name}"), "", 131_072)]).is_empty(), "{name} is no game");
+            }
+        }
     }
 
     #[test]

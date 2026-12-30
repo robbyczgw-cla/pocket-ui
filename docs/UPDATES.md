@@ -10,7 +10,7 @@ newest app and OS release. Code: `src/update.rs`; page: Settings → System → 
 ```
 
 `url` is absolute or relative to update.json. The channel URL is `update::DEFAULT_URL`,
-`https://pocketui.xyz/updates/stable/update.json` (the signed list on the website; app files can be hosted there with GitHub Releases as fallback), or `update_url` in `/storage/.config/pocket-ui/settings.json` (`file://` works too, which the
+`https://pocketui.xyz/updates/stable/update.json` (the signed list on the website; release files live on GitHub Releases by default, with a website copy only as an emergency opt-in), or `update_url` in `/storage/.config/pocket-ui/settings.json` (`file://` works too, which the
 device test uses). Only `https://` and `file://` are fetched, and a redirect is followed only to `https://`
 (`--proto =https,file --proto-redir =https`); hosting, signing and the release procedure are in
 [UPDATE-CHANNEL.md](UPDATE-CHANNEL.md). `sd_image` and `install_zip` in the list are for people; a device ignores them.
@@ -22,9 +22,10 @@ Without `preferred_sources`, `url` is the first source. From 0.3.2, an optional 
 `"preferred_sources": ["https://github.com/owner/repo/releases/download/vX/file"]`
 is tried before `url`, then `mirrors`. Duplicate resolved addresses are tried once; at most four distinct
 sources are allowed. Every source serves **identical bytes**, with the same mandatory size and SHA-256 check.
-The stable channel keeps the website in `url`: clients 0.1.0 through 0.2.5 ignore both optional source fields,
-and 0.3.0 through 0.3.1 ignore `preferred_sources`. They can still install the normal transition update.
-New clients prefer GitHub and fall back to that website copy. A changed preference requires a new signature.
+Every channel names one source, the GitHub release, in `url`, and leaves `mirrors` empty by default.
+Clients 0.1.0 through 0.2.5 read only `url`, and 0.3.0 through 0.3.1 ignore `preferred_sources`,
+so all of them can install such an update. A website copy is for an emergency only
+([UPDATE-CHANNEL.md](UPDATE-CHANNEL.md#when-github-cannot-serve-the-files)). A changed source requires a new signature.
 The complete list of sources is signed with the existing Ed25519 key. Size and SHA-256 checks
 apply equally to every source. HTTPS and HTTPS-only redirects remain enforced (`file://` for offline tests).
 A changed mirror list without a fresh signature is refused.
@@ -49,14 +50,20 @@ a stalled final source reports “The download server stopped responding. Nothin
 Try again.” Failure leaves the active installation unchanged. Source-index failures go to the
 UI log without URLs or credentials. The progress counter restarts on a change of host.
 
-`scripts/release-channel.sh --direct-app …` prepares the app beside the signed website list
-under `/updates/<channel>/`, with GitHub as the signed fallback. It refuses an app over
-80,000,000 bytes to leave margin below the Hobby upload limit. It publishes nothing.
+By default, `scripts/release-channel.sh` writes only the signed list under `/updates/<channel>/`,
+pointing directly at GitHub Releases (`--github-primary` is the default, with no website mirror).
+A website copy is emergency-only when GitHub Releases cannot serve the files:
+`scripts/release-channel.sh --direct-app …` adds identical app (and hakuX, if present) bytes beside the
+signed website list on `pocketui.xyz` (refusing files over 80,000,000 bytes to stay below the Hobby upload
+limit; stable puts the website in `url` with GitHub in `preferred_sources` and `mirrors`),
+`brick-update-pack.py --site-mirror` adds the website mirror for Brick, and
+`SITE_MIRROR=1 deploy/darkos/prepare-update.sh` does the same for dArkOS. None of them publishes anything.
+`scripts/check-channel-sources.py` refuses website URLs unless `--site-mirror` is passed.
 `store-tool mirror KEY update.json app URL [URL] [URL]` signs alternate sources;
 `store-tool prefer KEY update.json app URL [URL] [URL]` signs preferred sources for new clients;
 `store-tool list` and `release-channel.sh --check` check every source, not only the primary.
-Card images, source archives and installers can stay on the release. Check the complete
-website deployment size and remaining monthly transfer before requesting a public deploy.
+Card images, source archives and installers stay on the GitHub release. Before requesting any emergency
+public deploy with website copies, check the complete website deployment size and remaining monthly transfer.
 
 ## The hint on the shelf
 

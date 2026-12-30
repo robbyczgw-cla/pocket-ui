@@ -7,9 +7,10 @@
 //! (that page is Android's own and can't be ours), X Android's folder picker: a picked folder is read through Android
 //! without the access (`android_handheld::picked`). Each time the view comes back in front, and again once background
 //! picked-folder sync finishes (`UserEvent::FoldersRead`), it looks again (`android_files_check`): access given or a
-//! folder picked, the sheet is gone and the folders are read. Every other
-//! button but volume, power and HOME waits behind it, as the dialog did (it couldn't be cancelled either). On a touch
-//! screen the two hint pills are the ways (a tap is that button's press); nothing else of the page can be touched.
+//! folder picked, the sheet is gone and the folders are read. B puts it off for this run (a player without games yet, a TV
+//! without a folder picker): "Your games" and Add games keep both ways. Every other button but volume, power and HOME waits
+//! behind it. On a touch screen the hint pills are the ways (a tap is that button's press); nothing else of the page can be
+//! touched. The first start's welcome comes before it: while that page is up the sheet neither shows nor takes a button.
 
 use pocket_ui::gfx::Canvas;
 use pocket_ui::pad::Button;
@@ -17,7 +18,15 @@ use pocket_ui::palette::*;
 use pocket_ui::text::Face;
 use pocket_ui::type_scale;
 
-use super::{App, CONFIRM, NU_PAD};
+use std::sync::Mutex;
+
+use super::{App, CANCEL, CONFIRM, NU_PAD};
+
+thread_local! {
+    /// The sheet waits behind the welcome (`App::android_files_wait`), so the page keeps its buttons (`takes`). The UI's thread
+    /// alone paints and presses.
+    static WAITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 pub(crate) const TITLE: &str = "Read your games";
 /// What it is for, what pocket-ui does there, and the way without it (three paragraphs, each a line of the tables).
@@ -28,6 +37,93 @@ pub(crate) const SAVES: &str = "Your saves live in the app's own folder. Setting
 pub(crate) const WITHOUT: &str = "Press A to allow all files access first (recommended). Prefer one folder only? Press X to pick it.";
 pub(crate) const ALLOW: &str = "Allow access";
 pub(crate) const PICK: &str = "Pick a folder";
+pub(crate) const LATER: &str = "Later";
+
+/// Why Android's folder picker, or a folder picked with it, gave the view no games.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Trouble {
+    NoPicker,
+    Cancelled,
+    Refused,
+    Big,
+}
+
+impl Trouble {
+    const ALL: [Trouble; 4] = [Trouble::NoPicker, Trouble::Cancelled, Trouble::Refused, Trouble::Big];
+
+    /// The words of `PocketBase.folderTrouble` and `listingTrouble`.
+    fn of(word: &str) -> Option<Trouble> {
+        match word {
+            "no-picker" => Some(Trouble::NoPicker),
+            "cancelled" => Some(Trouble::Cancelled),
+            "refused" => Some(Trouble::Refused),
+            "big" => Some(Trouble::Big),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn line(self) -> &'static str {
+        match self {
+            Trouble::NoPicker => "This device has no folder picker. Allow all files access instead, then pocket-ui finds your ROMs folder by itself.",
+            Trouble::Cancelled => "No folder was picked. Nothing changed.",
+            Trouble::Refused => "pocket-ui can't read this folder. Pick one on this device's storage or its SD card.",
+            Trouble::Big => "This folder has more than 50,000 files and folders. Pick a smaller one, such as your ROMs folder.",
+        }
+    }
+}
+
+/// What the threads that ask Android left for `App::android_files_check`: the trouble, and whether it was found as the app
+/// started (then only the sheet says it, no notice at every start).
+static TROUBLE: Mutex<Option<(Trouble, bool)>> = Mutex::new(None);
+/// The folders whose trouble was told since a folder was last asked for: each return to the front reads them all again.
+static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn locked<T>(m: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Android's folder picker is opened: what was told before may be told again.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn folder_asked() {
+    locked(&TOLD).clear();
+}
+
+/// The picker's own word (`PocketBase.folderTrouble`). True when there is something to say.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn picker_said(word: &str) -> bool {
+    let trouble = Trouble::of(word);
+    if let Some(t) = trouble {
+        *locked(&TROUBLE) = Some((t, false));
+    }
+    trouble.is_some()
+}
+
+/// The picked folder `tree` was not read now, `word` says why. `listed`: its last listing is still on the shelf; then only a
+/// folder grown too big is news (a card that is out comes back).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn folder_unread(tree: &str, listed: bool, word: &str, at_start: bool) {
+    let trouble = if Trouble::of(word) == Some(Trouble::Big) { Trouble::Big } else { Trouble::Refused };
+    if listed && trouble != Trouble::Big {
+        return;
+    }
+    let mut told = locked(&TOLD);
+    if !told.iter().any(|t| t == tree) {
+        told.push(tree.to_string());
+        *locked(&TROUBLE) = Some((trouble, at_start));
+    }
+}
+
+fn take_trouble() -> Option<(Trouble, bool)> {
+    // Under the headless test driver Android's word comes from a file in its folder.
+    if let Some(dir) = super::test_driver_dir() {
+        let file = dir.join("folder-trouble");
+        if let Ok(word) = std::fs::read_to_string(&file) {
+            let _ = std::fs::remove_file(&file);
+            picker_said(word.trim());
+        }
+    }
+    locked(&TROUBLE).take()
+}
 
 /// Folders picked with Android's folder picker (`android_handheld::picked`), all and those read through Android.
 fn picked(data_dir: &std::path::Path) -> (usize, usize) {
@@ -70,7 +166,7 @@ pub(crate) fn should_ask(android_profile: bool, snapshot: bool, readable: bool, 
 /// The buttons the sheet keeps from the page behind it: everything a page would act on. Volume, power and HOME (the
 /// quick settings) keep their own ways.
 pub(crate) fn takes(b: Button) -> bool {
-    !matches!(b, Button::VolUp | Button::VolDown | Button::Power | Button::Mode)
+    !WAITS.get() && !matches!(b, Button::VolUp | Button::VolDown | Button::Power | Button::Mode)
 }
 
 impl App {
@@ -81,7 +177,9 @@ impl App {
         if let Some(s) = self.setup.as_mut() {
             s.set_android_files_access(has_access);
         }
-        let ask = should_ask(pocket_ui::device::android_profile(), super::snapshot_run(), has_access, &self.data_dir);
+        let ask = !self.starter.files_later && should_ask(pocket_ui::device::android_profile(), super::snapshot_run(), has_access, &self.data_dir);
+        self.android_files_wait();
+        self.android_folder_trouble(ask);
         if ask != self.android_files_ask {
             println!("files access: {}", if ask { "not allowed, asking" } else { "allowed" });
             self.android_files_ask = ask;
@@ -95,23 +193,63 @@ impl App {
         self.android_files_access = has_access;
     }
 
-    /// A: Android's page for the access; X: Android's folder picker. Every other button the sheet takes waits.
+    /// Why the folder picker gave no games: on the sheet while that is up (a notice would wait unseen behind it), else over the
+    /// page: a picker the player closed is a short word, the rest stays until it is read.
+    fn android_folder_trouble(&mut self, sheet: bool) {
+        if !sheet {
+            self.starter.folder_trouble = None;
+        }
+        match take_trouble() {
+            Some((t, _)) if sheet => {
+                self.starter.folder_trouble = Some(t.line());
+                self.request_redraw();
+            }
+            Some((Trouble::Cancelled, _)) => {
+                self.toast = Some((pocket_ui::i18n::tr(Trouble::Cancelled.line()), std::time::Instant::now()));
+                self.toast_over_page = true;
+                self.request_redraw();
+            }
+            Some((t, false)) => self.warn(t.line()),
+            _ => {}
+        }
+    }
+
+    /// The language comes first: whether the welcome is up, with the sheet behind it.
+    fn android_files_wait(&mut self) -> bool {
+        let waits = self.setup.as_ref().is_some_and(|s| s.at() == "welcome");
+        WAITS.set(waits);
+        waits
+    }
+
+    /// A: Android's page for the access; X: Android's folder picker; B: not now. Every other button the sheet takes waits.
     pub(crate) fn android_files_press(&mut self, b: Button) {
         if b == CONFIRM {
             self.play_sound(pocket_ui::ui_sound::Sound::Confirm);
             ask_files_access();
         } else if b == Button::North {
             self.play_sound(pocket_ui::ui_sound::Sound::Confirm);
+            self.starter.folder_trouble = None;
+            self.request_redraw();
             #[cfg(all(target_os = "android", feature = "handheld"))]
-            if let Err(e) = pocket_ui::platform::android::strings("chooseFolderAt", &[""]) {
-                eprintln!("files access: chooseFolderAt: {e}");
+            {
+                if let Err(e) = pocket_ui::platform::android::strings("chooseFolderAt", &[""]) {
+                    eprintln!("files access: chooseFolderAt: {e}");
+                }
+                super::app_android::watch_picker();
             }
+        } else if b == CANCEL {
+            self.play_sound(pocket_ui::ui_sound::Sound::Back);
+            self.starter.files_later = true;
+            self.android_files_check();
         }
     }
 
     /// The sheet over the page, and its hints (as the Battery page's "Reset the battery reading?").
     pub(crate) fn paint_android_files(&mut self, c: &mut Canvas) {
-        // Only the sheet can be touched: the page's targets go, its two ways are the hint pills (a tap is that button's
+        if self.android_files_wait() {
+            return;
+        }
+        // Only the sheet can be touched: the page's targets go, its ways are the hint pills (a tap is that button's
         // press, `tap_button`), so a device without a pad gets out too.
         self.hits.clear();
         c.shade_rect(0, 0, c.w, c.h, pal().void, 225);
@@ -119,7 +257,9 @@ impl App {
         let w = type_scale::wide(900, 30).min(c.w - 2 * NU_PAD - 96);
         let small = 30u32;
         let step = type_scale::line(small, 10);
-        let paragraphs: Vec<Vec<String>> = [WHAT, SAVES, WITHOUT].into_iter().map(|p| self.text.wrap_prose(Face::Body, small, p, w)).collect();
+        // What went wrong comes first; what the access is for was read before the picker was opened and gives it the room.
+        let first = self.starter.folder_trouble.unwrap_or(WHAT);
+        let paragraphs: Vec<Vec<String>> = [first, SAVES, WITHOUT].into_iter().map(|p| self.text.wrap_prose(Face::Body, small, p, w)).collect();
         let title_h = type_scale::px(50) as i32;
         let body_h: i32 = paragraphs.iter().map(|p| p.len() as i32 * step).sum::<i32>() + (paragraphs.len() as i32 - 1) * 16;
         let h = title_h + 36 + body_h;
@@ -139,13 +279,15 @@ impl App {
         }
         // The page's own hints go, as under a dialog (`app_rescue::paint_dialog`): only the sheet's are left to read and tap.
         c.rect(0, pocket_ui::kit::hint_bar_top(c.h) - 12, c.w, c.h - pocket_ui::kit::hint_bar_top(c.h) + 12, pal().void);
-        self.nu_hints(c, &[("A", ALLOW), ("X", PICK)]);
+        self.nu_hints(c, &[("A", ALLOW), ("X", PICK), ("B", LATER)]);
     }
 
-    /// `--snapshot android-files` (any page with `:files-ask`): the sheet as Android shows it without the access.
+    /// `--snapshot android-files` (any page with `:files-ask`): the sheet as Android shows it without the access, with
+    /// `:trouble=<word>` after a folder picker that gave no games (`Trouble::of`).
     pub(crate) fn android_files_snapshot(&mut self, state: &str) {
         if state == "android-files" || state.split(':').any(|p| p == "files-ask") {
             self.android_files_ask = true;
+            self.starter.folder_trouble = state.split(':').find_map(|p| Trouble::of(p.strip_prefix("trouble=")?)).map(Trouble::line);
         }
     }
 }
@@ -201,6 +343,37 @@ mod tests {
         }
     }
 
+    /// What Android left about a picked folder is told once until a folder is asked for again: every return to the front reads
+    /// the folders anew. A folder still on the shelf from its last listing (its card is out) says nothing, unless it grew
+    /// too big. What was found as the app started stays off the shelf (`App::android_folder_trouble`).
+    #[test]
+    fn a_folder_without_games_is_told_once_until_the_next_pick() {
+        folder_asked();
+        assert!(!picker_said("") && !picker_said("later"), "nothing to say");
+        assert_eq!(take_trouble(), None);
+        for t in Trouble::ALL {
+            let word = ["no-picker", "cancelled", "refused", "big"].into_iter().find(|w| Trouble::of(w) == Some(t)).expect("Android has a word for it");
+            assert!(picker_said(word));
+            assert_eq!((take_trouble(), take_trouble()), (Some((t, false)), None), "{word}");
+            for lang in pocket_ui::i18n::Lang::ALL {
+                let said = pocket_ui::i18n::tr_in(lang, t.line());
+                assert!(lang == pocket_ui::i18n::Lang::En || said != t.line(), "{lang:?} has {word}");
+            }
+        }
+        folder_unread("a", true, "", false);
+        assert_eq!(take_trouble(), None, "its games are still here");
+        folder_unread("a", false, "", false);
+        assert_eq!(take_trouble(), Some((Trouble::Refused, false)));
+        folder_unread("a", false, "", false);
+        assert_eq!(take_trouble(), None, "told already");
+        folder_unread("b", true, "big", false);
+        assert_eq!(take_trouble(), Some((Trouble::Big, false)));
+        folder_asked();
+        folder_unread("b", false, "big", true);
+        assert_eq!(take_trouble(), Some((Trouble::Big, true)), "asked again: told again");
+        folder_asked();
+    }
+
     #[test]
     fn should_ask_follows_access_and_picked_document_folders() {
         use pocket_ui::android_handheld::picked;
@@ -247,7 +420,7 @@ mod tests {
         assert!(WHAT.contains("faster") && WHAT.contains("box art") && WHAT.contains("spines") && WHAT.contains("saves"));
         assert!(WITHOUT.contains("Press A") && WITHOUT.contains("Press X"));
         for lang in pocket_ui::i18n::Lang::ALL {
-            for line in [WHAT, WITHOUT, ALLOW, PICK] {
+            for line in [WHAT, WITHOUT, ALLOW, PICK, LATER] {
                 let tr = pocket_ui::i18n::tr_in(lang, line);
                 assert!(!tr.contains('—') && !tr.contains('–'), "{lang:?} uses dash in {tr}");
                 if lang != pocket_ui::i18n::Lang::En {

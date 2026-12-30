@@ -861,6 +861,11 @@ Your cheat file can't be read	チートファイルを読み取れません
 Found a .cht file for this game but couldn't read it, so it was skipped.	このゲームの .cht ファイルが見つかりましたが読み取れなかったため、スキップされました。
 Your cheat file has no cheats in it	チートファイルにチートが入っていません
 Found a .cht file, but it has no valid cheats (cheat0_desc and cheat0_code), so it was skipped.	.cht ファイルは見つかりましたが、有効なチート（cheat0_desc と cheat0_code）がないためスキップされました。
+Cheats aren't available with this PSP core	この PSP コアではチートを使えません
+The game didn't take these cheats, so they stay off	ゲームがこのチートを受け付けなかったため、オフのままです
+Not every cheat could be applied	一部のチートを適用できませんでした
+Cheats go off when the game starts again	ゲームを再起動するとチートはオフになります
+Your own PSP cheat file rests until the next start	自分の PSP チートファイルは次の起動まで休止します
 
 # --- Console pages
 Before	前機種
@@ -1388,7 +1393,7 @@ The shelf	基本の棚
 Enthusiast	こだわり派
 Choose for yourself	自分で選ぶ
 How do you like to play?	どのプレイスタイルがお好みですか？
-Pick a starting vibe. You can toggle every option in Settings.	初期スタイルを選びます。各項目は後から設定で切り替えられます。
+Pick a starting point. You can change every option in Settings.	まずは好みのスタイルを選びます。どの項目も後から設定で変えられます。
 {n} cards, each with a small picture of what it does.	全 {n} 枚のカードで、機能ごとのプレビューを見ながら選べます。
 Press START to skip the rest; what you haven't picked stays as it is.	START で残りをスキップできます。未選択の項目はそのまま維持されます。
 On: {t}.	オン：{t}。
@@ -1411,7 +1416,7 @@ a light tick as you move	移動時の軽い操作振動
 lights around the sticks	スティック周囲のライト
 less input delay in older games	旧機種での入力遅延を低減
 Clean shelf, ready out of the box.	すっきりした棚で、そのまま遊べます。
-Curator picks, play stats, Pixel Path and frames, all on.	Curator の提案、プレイ統計、Pixel Path、フレームをすべてオンにします。
+Curator picks, play stats, Pixel Path and frames.	Curator の提案、プレイ統計、Pixel Path、フレーム。
 Take this	これにする
 Skip	スキップ
 
@@ -2293,7 +2298,7 @@ Cards	カード
 Cabinet	キャビネット
 Games lined up on a shelf, showing the selected game's box art.	ゲームが棚に並び、選んだゲームのカバーが表示されます。
 List on the left, details on the right.	左にリスト、右に詳細を表示します。
-Cases lined up on a wooden shelf. Pull any case out to see its box art.	木製の棚にケースが並びます。引き出すとカバーが見えます。
+Cases lined up on a wooden shelf. Up and Down switch consoles.	木製の棚にケースが並びます。上下で機種を切り替えます。
 Dark	ダーク
 Light	ライト
 Automatic	自動
@@ -3178,7 +3183,7 @@ No PC paired	PC 未ペアリング
 {n} PCs	{n} 台の PC
 Power…	電源…
 Asked again in Settings › Help & tools › Tour. Changed any time in	「設定 › ヘルプとツール › ツアー」で再確認できます。変更はいつでも以下から：
-More in Settings › System › Time.	詳細は「設定 › システム › 時刻」にあります。
+More in Settings › System › Advanced › Time.	詳細は「設定 › システム › 詳細設定 › 時刻」にあります。
 Hidden systems stay out of this list (Settings › Games › Systems on the shelf).	非表示の機種はこの一覧に出ません（設定 › ゲーム › 棚に表示する機種）。
 {s} ended at once with an error. The log has the details (Settings › Help & tools › About shows where it is).	{s} がエラーで即終了しました。詳細はログを確認してください（場所は「設定 › ヘルプとツール › 情報」にあります）。
 File sharing is off. Turn it on in Settings › Games › Add games (X).	ファイル共有がオフです。設定 › ゲーム › ゲームを追加（X）でオンにしてください。
@@ -3684,6 +3689,7 @@ Every game in the pack is already here.	パック内のゲームはすべて追�
 {s} is already here.	{s} はすでに追加されています。
 {s} is already here. Nothing was changed.	{s} はすでに追加されています。変更はありません。
 This Pocket is offline. Connect to Wi-Fi in Settings and try again.	この Pocket はオフラインです。設定から Wi-Fi に接続して再試行してください。
+This device is offline. Connect to Wi-Fi in Android's settings, then try again.	この端末はオフラインです。Android の設定から Wi-Fi に接続して再試行してください。
 Not enough space on the SD card: {n} MB free, {m} MB needed.	SD カードの空き容量が不足しています：空き {n} MB、必要 {m} MB。
 Download failed verification. Nothing was added.	ダウンロードの検証に失敗しました。何も追加されませんでした。
 Download didn't match the expected game. Nothing was added.	ダウンロードした内容が対象のゲームと一致しませんでした。何も追加されませんでした。
@@ -3728,6 +3734,19 @@ Couldn't read your save from the SD card, so nothing overwrote it. It stays inta
 Couldn't save. Quit anyway?	保存できませんでした。このまま終了しますか？
 Keep playing	プレイを続ける
 Quit anyway	このまま終了
+Quit without saving	保存せずに終了
+The save couldn't be confirmed on the SD card. Quitting now can lose progress since your last good save (that save stays safe).	SD カードに保存できたか確認できませんでした。今終了すると、最後に正常保存した時点以降の進行状況が失われることがあります（そのセーブは安全です）。
+The game looked frozen, so this moment wasn't saved. Quitting now keeps your last good save.	ゲームがフリーズしているようだったため、この時点は保存されませんでした。今終了しても、最後の正常なセーブは残ります。
+The game doesn't answer. Quitting now ends it and can lose progress since your last good save.	ゲームが応答しません。今終了するとゲームが閉じ、最後に正常保存した時点以降の進行状況が失われることがあります。
+Return to the game. What it saves from now on goes into the copy.	ゲームに戻ります。これ以降のセーブはコピーに保存されます。
+Another save arrived for this game. Yours goes into a copy.	別のセーブが届きました。あなたのセーブはコピーに保存されます。
+Another save took this one's place on the SD card, and the game starts from that one next time. Yours is kept beside it, named .conflict.	SD カードでは別のセーブに置き換わり、次回はそのセーブから始まります。あなたのセーブは .conflict という名前で隣に残ります。
+Another save arrived while you played. It is the game's save now; yours is beside it, named .conflict.	プレイ中に別のセーブが届きました。今はそれがこのゲームのセーブです。あなたのセーブは .conflict という名前で隣にあります。
+The game is still starting. Try again in a moment.	ゲームはまだ起動中です。少し待ってからもう一度お試しください。
+The game has to start again. Pick it once more.	ゲームを起動し直す必要があります。もう一度選んでください。
+The emulator's graphics couldn't start. Start the game again: it uses OpenGL ES then.	エミュレーターのグラフィックを起動できませんでした。ゲームをもう一度起動すると、OpenGL ES を使います。
+{s} ended while it started	{s} が起動中に終了しました
+the graphics have started already	グラフィックはすでに起動しています
 Couldn't save. Switch off?	保存できませんでした。電源を切りますか？
 Couldn't save. Restart?	保存できませんでした。再起動しますか？
 Game didn't quit. Switch off?	ゲームが終了しません。電源を切りますか？
@@ -3745,6 +3764,7 @@ Stayed on: the game closed without a confirmed save. Switch off again to go on.	
 Didn't restart: the game closed without a confirmed save. Restart again to go on.	再起動しませんでした：確認済みのセーブなしでゲームが終了しました。もう一度再起動すると続行します。
 The game closed before its save was confirmed. Your last good save is safe.	セーブが確認される前にゲームが終了しました。最後の正常なセーブは安全です。
 The SD card isn't answering. Nothing was changed.	SDカードが応答しません。何も変更されていません。
+Your watch history is full. Remove some titles from it first. Nothing was changed.	視聴履歴がいっぱいです。先にいくつかのタイトルを削除してください。何も変更されていません。
 Return to the game. It keeps retrying; the warning clears once a save succeeds.	ゲームに戻ります。保存の再試行を続け、成功すると警告は消えます。
 Return to the game. Nothing is written over your save on the SD card this session.	ゲームに戻ります。今回のプレイでは SD カードのセーブは上書きされません。
 # Saves with two versions (src/sync_conflicts.rs, sync_conflict_page.rs, app_sync_conflicts.rs)
@@ -3788,6 +3808,7 @@ Two versions of the memory card. Choose one…	メモリーカードに 2 つの
 That version is not there any more.	そのバージョンはもうありません。
 That version is not there any more. Nothing was moved.	そのバージョンはもうありません。移動は行われませんでした。
 The version in use is not there any more. Nothing was moved.	使用中のバージョンはもうありません。移動は行われませんでした。
+The version in use changed. Nothing was moved.	使用中のバージョンが変わりました。移動は行われませんでした。
 # A genre of the offline game list (Advance Wars)
 Turn-based tactics	ターン制タクティクス
 Showing on the TV	テレビに表示中
@@ -3904,7 +3925,12 @@ Output unknown	出力不明
 The clock looks wrong. Play history, the night light and the dates on saves follow it. Set it under Date and time, or wait for network time to set it over Wi-Fi.	時計がずれているようです。プレイ履歴、ナイトライト、セーブの日時は時計に従います。「日付と時刻」で設定するか、Wi-Fi 経由のネットワーク時刻同期をお待ちください。
 The clock looks wrong. Play history, the night light and the dates on saves follow it. Set it under Date and time, or turn Wi-Fi on.	時計がずれているようです。プレイ履歴、ナイトライト、セーブの日時は時計に従います。「日付と時刻」で設定するか、Wi-Fi をオンにしてください。
 Wi-Fi is off, and no time server has set the clock since it started, so it may be a little off. Set it under Date and time, or turn Wi-Fi on.	Wi-Fi がオフで起動後に時刻サーバーと同期していないため、時計が少しずれている場合があります。「日付と時刻」で設定するか、Wi-Fi をオンにしてください。
-# Settings › System › Time › Date and time (manual_time)
+The clock looks wrong. Play history, the night light and the dates on saves follow it.	時計がずれているようです。プレイ履歴、ナイトライト、セーブの日時は時計に従います。
+The clock looks wrong. Play history, the night light and the dates on saves follow it. Network time will set it over Wi-Fi.	時計がずれているようです。プレイ履歴、ナイトライト、セーブの日時は時計に従います。Wi-Fi 経由のネットワーク時刻同期で設定されます。
+The clock looks wrong. Play history, the night light and the dates on saves follow it. Turn Wi-Fi on so network time can set it.	時計がずれているようです。プレイ履歴、ナイトライト、セーブの日時は時計に従います。Wi-Fi をオンにすると、ネットワーク時刻同期で設定されます。
+Wi-Fi is off, and no time server has set the clock since it started, so it may be a little off. Turn Wi-Fi on.	Wi-Fi がオフで起動後に時刻サーバーと同期していないため、時計が少しずれている場合があります。Wi-Fi をオンにしてください。
+The clock looks wrong, so play history and save dates will be off. Connect to Wi-Fi.	時計がずれているようなので、プレイ履歴とセーブの日付がずれます。Wi-Fi につないでください。
+# Settings › System › Advanced › Time › Date and time (manual_time)
 Date and time	日付と時刻
 Day	日
 Hour	時
@@ -4723,7 +4749,7 @@ This game won't start right now. Press a button to pick another one.	このゲ�
 {n} hidden	{n} 件非表示
 No Wi-Fi on this handheld, so downloads aren't available.	この携帯機には Wi-Fi がないため、ダウンロードは利用できません。
 Splore is PICO-8's game browser, not a game, and it needs the PICO-8 program from lexaloffle.com in roms/pico-8. Your own PICO-8 games work without it.	Splore はゲームではなく PICO-8 のゲームブラウザであり、lexaloffle.com の PICO-8 本体プログラムが roms/pico-8 に必要です。手持ちの PICO-8 ゲームはこれなしで動きます。
-The clock is on UTC. Set your time zone in Settings › System › Time.	時計が UTC になっています。「設定 › システム › 時刻」でタイムゾーンを設定してください。
+The clock is on UTC. Set your time zone in Settings › System › Advanced › Time.	時計が UTC になっています。「設定 › システム › 詳細設定 › 時刻」でタイムゾーンを設定してください。
 Forgot it? Put a file called {s} on the card and restart.	忘れた場合は、カードに {s} というファイルを置いて再起動してください。
 Grown-ups: hold SELECT and START.	保護者の方へ：SELECT と START を長押し。
 1 of the picked games isn't on the card any more.	選んだゲームのうち 1 本がカードに見つかりません。
@@ -4768,7 +4794,7 @@ Show the starter pack	スターターパックを見る
 Press A for the starter pack or to add your own games.	A でスターターパックや自分のゲームを追加する方法を開きます。
 After setup, power off, pop the card into a computer and copy games to the GAMES drive.	設定後、電源を切ってカードを PC に差し込み、GAMES ドライブにゲームをコピーしてください。
 Just Play	おまかせプレイ
-Less browsing. More playing.	探す手間を減らし、すぐ遊ぶ。
+Picks a game for you and starts it.	ゲームを1本選んで、すぐに始めます。
 One press	1 回押すだけ
 Nothing to play yet. Add a game first	遊べるゲームがまだありません。先にゲームを追加してください
 None of the games tried would start. Their files may be gone from the card.	試したゲームはいずれも起動できませんでした。カードからファイルが消えている可能性があります。
@@ -4888,6 +4914,16 @@ Not here yet	未到達
 {n} hearts	ハート {n} 個
 {n} of {m} stars	スター {n} / {m}
 {n} of {m} gold cups	ゴールドカップ {n} / {m}
+{n} of {m} golden bananas	ゴールデンバナナ {n}/{m}
+{n} of {m} cups	カップ {n}/{m}
+{n} of {m} fighters	ファイター {n}/{m}
+{n} of {m} circuits	サーキット {n}/{m}
+{n} of {m} orbs	クリスタル {n}/{m}
+{n} of {m} treasures	お宝 {n}/{m}
+Novice class	ノービスクラス
+Standard class	スタンダードクラス
+Expert class	エキスパートクラス
+Master class	マスタークラス
 {n} of {m} golden balloons	ゴールドバルーン {n} / {m}
 1 medal	メダル 1 個
 {n} medals	メダル {n} 個
@@ -4987,7 +5023,7 @@ The update list names too many download servers. Nothing was installed.	アッ�
 The SD card is too full for this update: it needs {n} MB more. Nothing was changed.	このアップデートには SD カードの空き容量が {n} MB 足りません。変更は行われませんでした。
 The update couldn't be saved: the SD card is full or can't be written. Nothing was installed.	アップデートを保存できませんでした：SD カードがいっぱいか書き込みできません。インストールは行われませんでした。
 The download is too slow on this network. Nothing was installed. Try again on a faster Wi-Fi.	このネットワークではダウンロードが遅すぎます。インストールは行われませんでした。より速い Wi-Fi でお試しください。
-The clock looks wrong, so the update server can't be checked. Set it in Settings › System › Time, or wait for network time over Wi-Fi.	時計がずれているためアップデートサーバーを確認できません。「設定 › システム › 時刻」で合わせるか、Wi-Fi の時刻同期をお待ちください。
+The clock looks wrong, so the update server can't be checked. Set it in Settings › System › Advanced › Time, or wait for network time over Wi-Fi.	時計がずれているためアップデートサーバーを確認できません。「設定 › システム › 詳細設定 › 時刻」で合わせるか、Wi-Fi の時刻同期をお待ちください。
 {t} {n}%	{t} {n}%
 
 # Standalone card asset verification
@@ -5969,6 +6005,8 @@ Download diagnosis ZIP	診断 ZIP をダウンロード
 Diagnosis	診断
 App version	アプリバージョン
 Device model	機種モデル
+Kernel	カーネル
+Filesystem	ファイルシステム
 Device model unavailable	機種モデル不明
 The ZIP contains the version, device model and recent app events.	ZIP にはバージョン、機種モデル、最近のアプリイベントが含まれます。
 No shareable log entries yet.	共有可能なログはまだありません。
@@ -6017,6 +6055,68 @@ Deleted	削除済み
 Smart shelves	スマートシェルフ
 Make smart shelves on the Pocket with Curator's Lens.	Pocket 本体の Curator の Lens でスマートシェルフを作成できます。
 Curator is still reading the library; the shelves' games show in a moment.	Curator がライブラリを読み込み中です。まもなく棚のゲームが表示されます。
+The Pocket's answer could not be read.	Pocket からの応答を読み取れませんでした。
+Left out: {s}. The Pocket does not offer this filter for a shelf now.	除きました：{s}。このフィルターは現在、棚に使えません。
+A shelf takes {n} filters at most.	1 つの棚に使えるフィルターは {n} 個までです。
+This is a new shelf now. Check its filters, then save it.	新しい棚になりました。フィルターを確認して保存してください。
+Your library changed. Check the result and save again.	ライブラリが更新されました。結果を確認して再保存してください。
+The name has a character the Pocket cannot use.	Pocket で使えない文字が名前に含まれています。
+The name can have {n} characters at most.	名前は {n} 文字までです。
+Nothing has changed yet.	まだ何も変更されていません。
+Lens is off on the Pocket. Tick “Turn Lens on” to save this shelf.	Pocket で Lens がオフです。この棚を保存するには「Lens をオンにする」にチェックを入れてください。
+These are too many changes for one save. Undo some of them.	一度に保存できる変更数を超えています。いくつか元に戻してください。
+This browser cannot keep the draft, so nothing was sent. Leave private browsing or free some space, then try again.	このブラウザでは下書きを保持できないため、何も送信していません。プライベートブラウズを終了するか空き容量を増やして、もう一度お試しください。
+Saved “{s}”	「{s}」を保存しました
+Not sure “{s}” was saved. Open its filters to check.	「{s}」が保存されたか不明です。フィルターを開いて確認してください。
+“{s}” was not saved. Its filters are kept.	「{s}」は保存されませんでした。フィルターは残っています。
+Another shelf has this name. Choose a different one.	同じ名前の棚があります。別の名前にしてください。
+The Pocket has no room for another smart shelf.	Pocket にはこれ以上スマートシェルフを追加できません。
+The Pocket couldn't save it.	Pocket に保存できませんでした。
+Check your shelves, then save again if it's missing.	棚を確認し、なければもう一度保存してください。
+It was not saved.	保存されませんでした。
+Reload this page, then save again.	このページを再読み込みして、もう一度保存してください。
+The Pocket did not accept this shelf. Check its name and filters.	Pocket がこの棚を受け付けませんでした。名前とフィルターを確認してください。
+An earlier save is still open: “{s}”.	前回の保存がまだ完了していません：「{s}」
+Check it	確認する
+Filters	フィルター
+Pick a group to see its filters.	グループを選ぶとフィルターが表示されます。
+Include	含める
+Exclude	除外
+Filter groups	フィルターのグループ
+Lens is off on the Pocket. Saving turns it on, so the shelf shows on Home.	Pocket で Lens がオフです。保存するとオンになり、ホームに表示されます。
+Turn Lens on	Lens をオンにする
+New smart shelf	新しいスマートシェルフ
+Change filters	フィルターを変更
+No games match. Remove a filter to see games again.	一致するゲームがありません。フィルターを外すと再び表示されます。
+Dashed filters match nothing in your library now.	破線のフィルターに合うゲームは、現在ライブラリにありません。
+No filters yet, so this shelf shows every game.	フィルターがまだないため、この棚にはすべてのゲームが表示されます。
+Undo changes	変更を元に戻す
+!not {t}	{t} 以外
+!Not {t}	{t} 以外
+not {s}	{s} 以外
+Remove {s}	{s} を外す
+{n} included	{n} 件を含む
+{n} excluded	{n} 件を除外
+Include {s}	{s} を含める
+Exclude {s}	{s} を除外
+Use “{s}”	「{s}」を使う
+No games match.	一致するゲームがありません。
+The Pocket sent fewer games than it counted. Try again.	Pocket から届いたゲームが集計より少なくなっています。もう一度お試しください。
+Not sure “{s}” was saved.	「{s}」が保存されたか不明です。
+This shelf changed on the Pocket.	この棚は Pocket で変更されました。
+This shelf is no longer there.	この棚はもう存在しません。
+The Pocket restarted since you opened this shelf.	この棚を開いた後に Pocket が再起動しました。
+Use as a new shelf	新しい棚として使う
+Discard my changes	変更を破棄
+Back to shelves	棚の一覧に戻る
+Curator is reading your library. This takes a moment.	Curator がライブラリを読み込んでいます。少しお待ちください。
+New games are waiting. Go to Home on the Pocket to add them.	新しいゲームが待っています。Pocket でホームを開くと追加されます。
+A game is running. Your filters stay here until it ends.	ゲームが起動中です。終わるまでフィルターはここに残ります。
+The Pocket is restoring a backup. Your filters stay here until it is done.	Pocket がバックアップを復元中です。終わるまでフィルターはここに残ります。
+The Pocket has {n} smart shelves, and that is the most it takes. Delete one to make a new one.	Pocket のスマートシェルフは上限の {n} 個です。新しく作るには 1 つ削除してください。
+On the Pocket now: {s}	現在 Pocket にある棚：{s}
+There are no smart shelves on the Pocket now.	現在 Pocket にスマートシェルフはありません。
+A smart shelf shows every game that fits its filters, and updates itself.	スマートシェルフはフィルターに合うゲームをすべて表示し、自動で更新されます。
 The connection dropped. Nothing was kept.	接続が切れました。データは保存されませんでした。
 Waiting	待機中
 The Pocket did not answer. Nothing was sent.	Pocket から応答がありませんでした。何も送信されませんでした。
@@ -6596,13 +6696,13 @@ Shows more of the 3D world at the sides on a wide screen. With backgrounds: the 
 Fills the screen, stretching the picture. Off keeps the arcade's shape and lets Widescreen show more.	画面いっぱいに引き伸ばして表示します。オフはアーケードの形のままで、ワイド画面でより広く見えます。
 The emulated arcade CPU. Auto: the speed ROCKNIX set for this game. Lower: runs faster on this handheld, some games then stutter. Higher: fewer slowdowns inside the game, needs more of this device's CPU.	エミュレートするアーケード基板の CPU です。自動：ROCKNIX がこのゲーム用に設定した速度。低く：この携帯機で速く動きますが、カクつくゲームもあります。高く：ゲーム内の処理落ちが減りますが、この端末の CPU をより使います。
 
-# --- armGBA in Runs on: its own moments (src/armgba.rs), its line in the list (emu_choice::note)
+# --- arqGBA in Runs on: its own moments (src/armgba.rs), its line in the list (emu_choice::note)
 Your other saved moments of this game are for {s}: choose it in Runs on to load them. Your in-game save is shared.	このゲームの他のステートは {s} 用です。読み込むには「実行コア」で選んでください。ゲーム内セーブは共有されます。
 Your other saved moments of this game are for another emulator: choose it in Runs on to load them. Your in-game save is shared.	このゲームの他のステートは別のエミュレーター用です。読み込むには「実行コア」でそのエミュレーターを選んでください。ゲーム内セーブは共有されます。
-pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	armGBA を使う pocket-ui 独自のホストです。前回の続きから再開でき、8 つのスロット、オプション、実績に対応します。ステートは作成したエミュレーター専用で、ゲーム内セーブは共有されます。
+pocket-ui's own host with arqGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	arqGBA を使う pocket-ui 独自のホストです。前回の続きから再開でき、8 つのスロット、オプション、実績に対応します。ステートは作成したエミュレーター専用で、ゲーム内セーブは共有されます。
 pocket-ui's own player with GBA DS: shows game maps and status on the second screen on dual-screen handhelds. Saved moments stay with the emulator that made them; in-game saves are shared.	GBA DS を使う pocket-ui 独自のプレイヤーです。2 画面携帯機ではマップやステータスを 2 つ目の画面に表示します。ステートは作成したエミュレーター専用で、ゲーム内セーブは共有されます。
-# --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
-armGBA plays Game Boy Advance in pocket-ui's player and is a choice for the Game Boys. Saved moments stay with their emulator; in-game saves are shared.	armGBA は pocket-ui のプレイヤーで Game Boy Advance を動かし、Game Boy でも選べます。ステートは各エミュレーター専用ですが、ゲーム内セーブは共有されます。
+# --- arqGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
+arqGBA plays Game Boy Advance in pocket-ui's player and is a choice for the Game Boys. Saved moments stay with their emulator; in-game saves are shared.	arqGBA は pocket-ui のプレイヤーで Game Boy Advance を動かし、Game Boy でも選べます。ステートは各エミュレーター専用ですが、ゲーム内セーブは共有されます。
 # --- Android: the home screen's Continue asked for a game that can't start now (android/handheld/app_android.rs)
 {s} isn't on your shelf right now.	{s} は今、棚にありません。
 {s} didn't start: NetherSX2 can't open games from your folders. Allow it All files access in Android's settings, or choose ARMSX2 on the game's Runs on page.	{s} を起動できませんでした：NetherSX2 はフォルダーのゲームを開けません。Android の設定ですべてのファイルへのアクセスを許可するか、ゲームの「実行コア」ページで ARMSX2 を選んでください。
@@ -6673,9 +6773,144 @@ Couldn't get RomM's newer save · playing this Pocket's save	RomM の新しい�
 Couldn't get RomM's newer save of {s} · it comes next time	{s} の RomM の新しいセーブを取得できませんでした · 次回取得します
 {s}: took RomM's save, yours is in Older saves	{s}：RomM のセーブを使い、こちらのセーブは「以前のセーブ」にあります
 {s}: took RomM's save, yours is in the backup folder	{s}：RomM のセーブを使い、こちらのセーブはバックアップフォルダにあります
+{s}: two different saves · choose one on its card	{s}：異なるセーブが 2 つあります · ゲームカードで選んでください
+Two different saves	異なる 2 つのセーブ
+Choose this Pocket's save or RomM's. Nothing syncs until then.	この Pocket か RomM のセーブを選んでください。選ぶまで同期されません。
+Two different saves. Choose one on this card.	異なるセーブが 2 つあります。このゲームカードで選んでください。
+This Pocket and RomM have different saves of this game. Choose which one to keep playing.	この Pocket と RomM でこのゲームのセーブが異なります。続きに使う方を選んでください。
+This Pocket's save	この Pocket のセーブ
+RomM's save	RomM のセーブ
+From this Pocket	この Pocket より
+Date unknown	日付不明
+The other one stays in Older saves.	もう一方は「以前のセーブ」に残ります。
+The other one stays in the backup folder.	もう一方はバックアップフォルダに残ります。
+One of the saves changed. Choose again.	セーブの一方が変わりました。もう一度選んでください。
+RomM didn't confirm the save. Choose again.	RomM でセーブを確認できませんでした。もう一度選んでください。
+RomM plays this game in Hardcore and takes no save from here.	RomM ではこのゲームがハードコアのため、ここからのセーブは受け付けません。
+That didn't work. Both saves are still there.	うまくいきませんでした。どちらのセーブも残っています。
 Not synced: the name isn't unique	同期なし：名前が重複しています
 By console now. Back: Settings › Look › Layout	機種別にしました。戻すには: 設定 › 外観 › レイアウト
 Save shelf	保存
+!{t} or {t2}	{t} または {t2}
+!{t} …	{t} …
+started	開始済み
+rated	評価済み
+already played	プレイ済み
+grinding not ruled out	レベル上げ・稼ぎの可能性あり
+english	英語
+japanese	日本語
+french	フランス語
+german	ドイツ語
+spanish	スペイン語
+italian	イタリア語
+dutch	オランダ語
+portuguese	ポルトガル語
+swedish	スウェーデン語
+norwegian	ノルウェー語
+danish	デンマーク語
+finnish	フィンランド語
+polish	ポーランド語
+russian	ロシア語
+korean	韓国語
+chinese	中国語
+greek	ギリシャ語
+turkish	トルコ語
+arabic	アラビア語
+hebrew	ヘブライ語
+hungarian	ハンガリー語
+czech	チェコ語
+catalan	カタルーニャ語
+romanian	ルーマニア語
+croatian	クロアチア語
+indonesian	インドネシア語
+vietnamese	ベトナム語
+thai	タイ語
+fan translation	ファン翻訳
+solo	1 人プレイ
+two or more	2人以上
+playing now	プレイ中
+starred	星付き
+not starred	星なし
+plays well on a d-pad	十字キーで快適に遊べる
+film or tv tie-in	映画・TV タイアップ
+1970s	1970年代
+1980s	1980年代
+1990s	1990年代
+2010s	2010年代
+2020s	2020年代
+32X	32X
+3DO	3DO
+3DS	3DS
+Amiga	Amiga
+Amstrad CPC	Amstrad CPC
+Atari 2600	Atari 2600
+Atari 5200	Atari 5200
+Atari 7800	Atari 7800
+Atari 800	Atari 800
+Atari ST	Atari ST
+Atomiswave	Atomiswave
+C64	C64
+CD-i	CD-i
+CD32	CD32
+Channel F	Channel F
+ColecoVision	ColecoVision
+DOS	DOS
+Dreamcast	Dreamcast
+FBNeo	FBNeo
+FDS	FDS
+Famicom	Famicom
+GB	GB
+Game Gear	Game Gear
+GameCube	GameCube
+Genesis	Genesis
+Intellivision	Intellivision
+J2ME	J2ME
+Jaguar	Jaguar
+Lutro	Lutro
+Lynx	Lynx
+MSX	MSX
+Master System	Master System
+Mega Drive	Mega Drive
+Mega-CD	Mega-CD
+Moonlight	Moonlight
+N64	N64
+NES	NES
+NGP	NGP
+NGPC	NGPC
+Naomi	Naomi
+Neo Geo	Neo Geo
+Odyssey 2	Odyssey 2
+OpenBOR	OpenBOR
+PC Engine	PC Engine
+PC Engine CD	PC Engine CD
+PC-98	PC-98
+PC-FX	PC-FX
+PICO-8	PICO-8
+PS1	PS1
+PS2	PS2
+PS3	PS3
+Pokémon Mini	Pokémon Mini
+Ports	Ports
+SG-1000	SG-1000
+SNES	SNES
+Saturn	Saturn
+ScummVM	ScummVM
+Sega CD	Sega CD
+Super Famicom	Super Famicom
+SuperGrafx	SuperGrafx
+TIC-80	TIC-80
+TurboGrafx-16	TurboGrafx-16
+TurboGrafx-CD	TurboGrafx-CD
+Vectrex	Vectrex
+Virtual Boy	Virtual Boy
+Vita	Vita
+WSC	WSC
+Wii	Wii
+Wii U	Wii U
+WonderSwan	WonderSwan
+Xbox	Xbox
+Xbox 360	Xbox 360
+ZX Spectrum	ZX Spectrum
 Press A to check it in Game check, SELECT for more, B to close.	A でゲームチェックを開く、SELECT で詳しく、B で閉じます。
 Press A to check it in Game check, B to close.	A でゲームチェックを開く、B で閉じます。
 Press A to set the clock, SELECT for more, B to close.	A で時計を合わせる、SELECT で詳しく、B で閉じます。
@@ -6891,9 +7126,7 @@ Found a bug? Report a problem in Help & tools gathers the details for a bug repo
 Quick settings on the shelf; pause menu in a game.	棚ではクイック設定、ゲーム中はポーズメニューを開きます。
 Quick settings on the shelf; pause menu in a game (Back too).	棚ではクイック設定、ゲーム中はポーズメニュー（戻るボタンも可）。
 Quick settings on Home; back in menus; pause menu in a game.	ホームではクイック設定、メニューでは戻る、ゲーム中はポーズメニュー。
-Pause a game, or open quick settings on the shelf.	ゲーム中は一時停止し、棚ではクイック設定を開きます。
 Pause a game, or open quick settings on the shelf. Back pauses too.	ゲーム中は一時停止し、棚ではクイック設定を開きます。戻るボタンでも一時停止できます。
-Open quick settings on Home, or pause a game.	ホームではクイック設定を開き、ゲーム中は一時停止します。
 Quick-save (R1) and quick-load (L1) in a game.	ゲーム中のクイックセーブ（R1）とクイックロード（L1）。
 Change brightness on the shelf and in a game.	棚やゲーム中で画面の明るさを調整します。
 Search your games. Hold it for Recent games.	ゲームを検索。長押しで最近のゲーム。
@@ -6930,12 +7163,6 @@ pocket-ui stopped unexpectedly	pocket-ui が予期せず終了しました
 the device shut down unexpectedly	本体の電源が予期せず切れました
 a game stopped unexpectedly	ゲームが予期せず終了しました
 Just a preview. Keep it, or switch back.	プレビュー中です。このまま使うか、元の言語に戻せます。
-Your 4 buttons	基本の4ボタン
-Everything you need to play and get around.	遊ぶのも移動するのも、これで十分です。
-Open, pick, or start a game.	開く、選ぶ、ゲームを始める。
-Go back or close a menu.	前に戻る、メニューを閉じる。
-Open Settings from the shelf.	棚から設定を開きます。
-More shortcuts any time in Settings › Help & tools › Shortcuts.	ほかの操作はいつでも 設定 › ヘルプとツール › ショートカット で確認できます。
 Couldn't load where you quit. Load › Where I quit tries again.	終了した場面をロードできませんでした。ロード › 終了時点 でもう一度試せます。
 Couldn't load where you quit, so the game started from its own save. That moment is kept: Load lists it.	終了した場面をロードできなかったため、ゲーム内のセーブから始まりました。その場面は残してあります：ロードに表示されます。
 Couldn't load where you quit, and the card is too full to keep that moment and save a new one. This session wasn't saved; your earlier moment is still there.	終了した場面をロードできず、カードの空きが足りないため、その場面を残したまま新しい場面を保存できません。今回のプレイは保存されていません。前の場面はそのまま残っています。
@@ -7031,6 +7258,31 @@ Fan Edition	ファン版
 Use	使う
 Could not save the patch choice.	パッチの選択を保存できませんでした。
 This file is damaged or not a valid patch.	このファイルは破損しているか、有効なパッチではありません。
+Whose saves are these?	どちらのセーブですか？
+Whose save states are these?	どちらのステートセーブですか？
+Older versions kept one in-game save for the original and the patch. Which one did you play?	以前のバージョンでは、オリジナルとパッチ版が 1 つのセーブを共有していました。どちらを遊びましたか？
+Older versions kept one set of save states for the original and the patch. Which one did you play?	以前のバージョンでは、オリジナルとパッチ版が同じステートセーブを共有していました。どちらを遊びましたか？
+From now on each has its own. Nothing is deleted.	これからはそれぞれ別になります。何も削除されません。
+The original's	オリジナルのもの
+The patch's	パッチ版のもの
+The patch is gone	パッチがありません
+{s} isn't on the SD card any more. The original has saves of its own.	{s} は SD カードにもうありません。オリジナルには別のセーブがあります。
+The patch	パッチ
+Play the original	オリジナルを遊ぶ
+Not on the SD card any more	SD カードにもうありません
+This game has saves from an older version. Start it from its page in pocket-ui and choose whose they are.	このゲームには以前のバージョンのセーブがあります。pocket-ui のゲームページから起動して、どちらのものか選んでください。
+The saves of this game couldn't be sorted. Nothing was changed. Try again in a moment.	このゲームのセーブを振り分けられませんでした。何も変更していません。少し待ってからもう一度お試しください。
+pocket-ui can't read which patch this game plays with. Check the SD card and start the game again.	このゲームで使うパッチの設定を読み込めません。SD カードを確認して、ゲームをもう一度起動してください。
+The patch {s} changed while the game was starting. {t}	ゲームの起動中にパッチ {s} が変わりました。{t}
+Start the game again.	ゲームをもう一度起動してください。
+The patch {s} isn't on the SD card any more. {t}	パッチ {s} は SD カードにもうありません。{t}
+Choose another patch or the original on the game's page.	ゲームのページで別のパッチかオリジナルを選んでください。
+Leave them in the backup	バックアップに残す
+Files: {n}. The newest is from {s}.	ファイル：{n}。最新は {s}。
+Question {n} of {m}.	質問 {n}/{m}。
+Not sorted yet, staying in the backup: {n}.	未振り分けのためバックアップに残るもの：{n}。
+Nothing to put back. {t}	戻すものはありません。{t}
+A PSP save was being put back when the power went, and the note about it is damaged. Nothing was deleted. Look into PSP/SAVEDATA on a computer.	PSP のセーブを戻している途中で電源が切れ、その記録が破損しています。何も削除されていません。パソコンで PSP/SAVEDATA を確認してください。
 Checking patch…	パッチを確認中…
 Choose an .ips, .bps or .ups patch file.	.ips、.bps、または .ups のパッチファイルを選んでください。
 Patch ready for {s}	{s} のパッチを準備しました
@@ -8079,6 +8331,27 @@ Full details	詳細情報
 Story, facts and game connections.	概要、基本情報、関連ゲームのつながり。
 Developer, publisher, play time and more.	開発元、発売元、プレイ時間など。
 
+{s} didn't start: its saved moment can't be protected, because the file {s2} is in the way. Your moment is unchanged. Rename that file, then try again.	{s} は起動しませんでした：ファイル {s2} があるため、前回の場面を保護できません。前回の場面はそのまま残っています。そのファイルの名前を変えてから、もう一度お試しください。
+{s} didn't start: its saved moment can't be protected, because the SD card is full. Your moment is unchanged. Free some space, then try again.	{s} は起動しませんでした：SD カードがいっぱいのため、前回の場面を保護できません。前回の場面はそのまま残っています。空き容量を増やしてから、もう一度お試しください。
+{s} didn't start: its saved moment can't be protected, because the SD card can't be written to right now. Your moment is unchanged.	{s} は起動しませんでした：今は SD カードに書き込めないため、前回の場面を保護できません。前回の場面はそのまま残っています。
+Your saved moment can't be protected right now, so it wasn't loaded. It is unchanged	今は前回の場面を保護できないため、読み込みませんでした。場面はそのまま残っています
+Press A to try again, X to start without Continue, SELECT for more, B to go back.	A でもう一度試す、X で「続きから」を使わずに起動、SELECT で詳しく、B で戻る。
+Press A to try again, X to start without Continue, B to go back.	A でもう一度試す、X で「続きから」を使わずに起動、B で戻る。
+Start without it	使わずに起動
+Play without this moment	この記録なしで遊ぶ
+Continue import	インポートを続ける
+Import couldn't finish. Your saves are unchanged.	インポートを完了できませんでした。セーブは変更されていません。
+Your saves changed while unpacking. Choose again.	展開中にセーブが変わりました。もう一度選んでください。
+Your saves changed while unpacking. Continue the import?	展開中にセーブが変わりました。インポートを続けますか？
+The backup file can't be read anymore. Nothing was changed.	バックアップを読み込めなくなりました。何も変更されていません。
+A kept moment couldn't be found. Try again or play without it.	保管した記録が見つかりません。再試行するか、なしで遊べます。
+This moment is still waiting for an unfinished import.	この記録は未完了のインポートを待っています。
+This game's saves are still in use. Try again in a moment.	このゲームのセーブはまだ使用中です。少し待ってからもう一度お試しください。
+The import isn't finished yet. It goes on the next time pocket-ui starts.	インポートはまだ終わっていません。次に pocket-ui を起動すると続きます。
+The save import is finished.	セーブのインポートが終わりました。
+Files the backup didn't replace are kept in {s}	バックアップで置き換えなかったファイルの保管場所: {s}
+Press A to try again, X to play without this moment, B to go back.	A でもう一度、X でこの記録なしで遊ぶ、B で戻る。
+Press A to try again, B to go back.	A でもう一度、B で戻る。
 # The 1.0.0 update tour, and a ROCKNIX card in slot 2 at the first start.
 how your games are shown	ゲームの見せ方
 Pick how your games stand on Home. Your current look stays until you change it.	ホームでのゲームの並び方を選べます。変更するまで今の外観のままです。
@@ -8149,3 +8422,154 @@ Not all settings could be reset. The backup “Before reset” in this list has 
 Games can't start in this preview.	このプレビューではゲームを起動できません。
 Updates are disabled on this system.	このシステムでは更新が無効です。
 Ports can't start on this system. The game itself is fine.	このシステムではポートを起動できません。ゲームファイル自体は問題ありません。
+Your own films and music	自分の映画と音楽
+Films and music	映画と音楽
+Looking at your card…	カードを読み込んでいます…
+Your games card is not there.	ゲームのカードがありません。
+Put it back in, then press A.	入れ直して A を押してください。
+Your card can't be read right now.	今はカードを読み込めません。
+No videos yet	動画はまだありません
+Put them in Roms/Videos on your card.	カードの Roms/Videos に入れてください。
+No music yet	音楽はまだありません
+Put albums in Roms/Music.	アルバムを Roms/Music に入れてください。
+Press A again to do this. It can't be undone.	もう一度 A で実行します。元に戻せません。
+Your watch history needs a repair. Press X.	視聴履歴の修復が必要です。X を押してください。
+Your watch history is full. Press X to make room.	視聴履歴がいっぱいです。X で空きを作れます。
+Your place can't be saved right now.	今は再生位置を保存できません。
+There is more on your card than fits here.	カードにはここに表示しきれないファイルがあります。
+Some folders can't be read.	読み込めないフォルダがあります。
+1 file has a name that can't be shown.	名前を表示できないファイルが 1 個あります。
+{n} files have names that can't be shown.	名前を表示できないファイルが {n} 個あります。
+Film	映画
+{n} episodes	{n} 話
+1 song	1 曲
+{n} songs	{n} 曲
+Watched	視聴済み
+Stop the music first, then try again.	先に音楽を止めてから、もう一度試してください。
+That didn't work. Please try again.	うまくいきませんでした。もう一度試してください。
+This file is gone.	このファイルはもうありません。
+This file can't be read.	このファイルは読み込めません。
+Pocket Media can't play on this device yet.	この端末では Pocket Media の再生にまだ対応していません。
+Videos or music	動画／音楽
+Two folders on your card are for videos. Which one should be used?	カードに動画用のフォルダが 2 つあります。どちらを使いますか？
+Two folders on your card are for music. Which one should be used?	カードに音楽用のフォルダが 2 つあります。どちらを使いますか？
+Continue at {s}?	{s} から続けますか？
+Videos	動画
+Music	音楽
+Look at the card again	カードを読み直す
+Clear watch history	視聴履歴を消去
+Remove what you have watched	視聴済みを削除
+Start fresh	最初からやり直す
+Use the copy from {s}	{s} のコピーを使う
+Opening…	開いています…
+The end	終わり
+Episode	エピソード
+Track	トラック
+Songs without an album	アルバムなしの曲
+Still watching?	まだ見ていますか？
+Next episode in {s} s	次のエピソードまで {s} 秒
+Press R1 again for the next episode.	もう一度 R1 で次のエピソードへ。
+Press L1 again for the episode before.	もう一度 L1 で前のエピソードへ。
+Next episode	次のエピソード
+Nothing to change in this one.	変更できる項目はありません。
+Subtitles	字幕
+Subtitle timing	字幕のタイミング
+Shuffle	シャッフル
+Repeat	リピート
+This song	この曲
+{n} of {m} trophies	トロフィー {n}/{m}
+{n} of {m} boss keys	ボスキー {n}/{m}
+{n} of {m} secrets	シークレット {n}/{m}
+Level {n}	ステージ {n}
+Your own films and music, from folders you choose.	自分で選んだフォルダの映画と音楽。
+Videos folder	ビデオのフォルダ
+Music folder	音楽のフォルダ
+Pocket Media only reads these folders. It never changes or deletes a file.	Pocket Media はこれらのフォルダを読むだけです。ファイルを変えたり消したりしません。
+One moment…	少しお待ちください…
+Playing stopped. Please try again.	再生が止まりました。もう一度お試しください。
+Pocket Media isn't installed.	Pocket Media はインストールされていません。
+Pocket Media may not read this folder any more. Please choose it again.	Pocket Media はこのフォルダを読めなくなりました。もう一度選んでください。
+Pocket Media needs a repair. Please install it again.	Pocket Media の修復が必要です。もう一度インストールしてください。
+Press A to choose a folder.	A ボタンでフォルダを選びます。
+Something is still busy. Please try again in a moment.	まだ処理中です。少し待ってからもう一度お試しください。
+Subtitles can't be shown here.	ここでは字幕を表示できません。
+That took too long. Please try again.	時間がかかりすぎました。もう一度お試しください。
+The picture can't be shown.	映像を表示できません。
+The picture stopped. Please try again.	映像が止まりました。もう一度お試しください。
+The sound is gone. Press A to try again.	音が出なくなりました。A ボタンでもう一度試します。
+The sound stopped. Please try again.	音が止まりました。もう一度お試しください。
+There are none in this folder. Press X to choose another one.	このフォルダにはありません。X ボタンで別のフォルダを選びます。
+This device can't choose folders, so Pocket Media can't be used.	この端末ではフォルダを選べないため、Pocket Media は使えません。
+This file can't be played.	このファイルは再生できません。
+This one can't jump to another place.	これは別の場所へ移動できません。
+This takes longer than usual…	いつもより時間がかかっています…
+This version of Pocket Media can't be used any more. Please update it.	このバージョンの Pocket Media はもう使えません。更新してください。
+Where are your videos?	ビデオはどこにありますか？
+Where is your music?	音楽はどこにありますか？
+Your place couldn't be saved.	再生位置を保存できませんでした。
+Your place isn't saved this time.	今回は再生位置が保存されません。
+Chapter	チャプター
+
+# Settings › System › Add-ons (app_addons)
+Add-ons	アドオン
+Connect to Wi-Fi, or put the add-on files on your card.	Wi-Fi に接続するか、アドオンのファイルをカードに入れてください。
+Couldn't remove Pocket Media. Please try again.	Pocket Media を削除できませんでした。もう一度お試しください。
+Downloads it over Wi-Fi. Your own files stay as they are.	Wi-Fi でダウンロードします。自分のファイルはそのまま残ります。
+Found on your card: version {s}. No network needed.	カードにバージョン {s} が見つかりました。ネットワークは不要です。
+Frees {s}. Your films, music and places stay.	{s} 空きます。映画、音楽、再生位置はそのまま残ります。
+Go back to the previous version	前のバージョンに戻す
+If the new version keeps stopping, the one before is still here.	新しいバージョンが何度も止まる場合は、前のバージョンに戻せます。
+Install again	再インストール
+Installing and testing. This takes a moment…	インストールしてテストしています。少しお待ちください…
+It couldn't be tested just now. Please try again.	今はテストできませんでした。もう一度お試しください。
+Loading: {s} of {s2}.	ダウンロード中: {s2} 中 {s}。
+Looking for the newest version…	最新バージョンを確認しています…
+Looks for a newer version over Wi-Fi.	Wi-Fi で新しいバージョンを確認します。
+This handheld has no Wi-Fi. Put the add-on files on your card.	この携帯機には Wi-Fi がありません。アドオンのファイルをカードに入れてください。
+Put the add-on files on your card. Your own files stay as they are.	アドオンのファイルをカードに入れてください。自分のファイルはそのまま残ります。
+Looks for a newer version.	新しいバージョンを確認します。
+Needs pocket-ui 1.1 or newer.	pocket-ui 1.1 以降が必要です。
+New: version {s}, {s2}.	新しいバージョン {s}、{s2}。
+No secure connection. Please check your clock.	安全な接続ができません。時刻を確認してください。
+Not enough room: it needs {s} and {s2} is free.	空き容量が足りません。{s} 必要ですが、空きは {s2} です。
+Pocket Media is ready. You'll find it on Home.	Pocket Media の準備ができました。ホームにあります。
+Pocket Media is removed.	Pocket Media を削除しました。
+Pocket Media is removed. 1 file we don't recognise was left in addons/pocket-media.	Pocket Media を削除しました。不明なファイル 1 個を addons/pocket-media に残しました。
+Pocket Media is removed. Please check your card on a computer.	Pocket Media を削除しました。パソコンでカードをチェックしてください。
+Pocket Media is removed. {n} files we don't recognise were left in addons/pocket-media.	Pocket Media を削除しました。不明なファイル {n} 個を addons/pocket-media に残しました。
+Pocket Media needs a repair.	Pocket Media の修復が必要です。
+Pocket Media, for your own films and music.	自分の映画と音楽を楽しむ Pocket Media。
+Removing isn't finished. Try again.	削除が完了していません。もう一度お試しください。
+Stopped. Install goes on where it stopped.	停止しました。「インストール」で続きから再開します。
+The add-on can't be loaded right now. Please try again later.	今はアドオンをダウンロードできません。後でもう一度お試しください。
+The connection broke. Install goes on where it stopped.	接続が切れました。「インストール」で続きから再開します。
+The download is damaged. Nothing was installed.	ダウンロードしたファイルが壊れています。何もインストールされていません。
+The previous version is back.	前のバージョンに戻しました。
+The server can't be reached. Please check your Wi-Fi.	サーバーに接続できません。Wi-Fi を確認してください。
+This card can't be updated safely.	このカードは安全にアップデートできません。
+This version doesn't work on your device. Nothing was changed.	このバージョンはこの機器では動きません。何も変更されていません。
+This version has a known problem. Please update it.	このバージョンには既知の問題があります。アップデートしてください。
+Version {s}, {s2}	バージョン {s}、{s2}
+You already had a newer list of add-ons. Please try again later.	すでに新しいアドオン一覧を取得済みです。後でもう一度お試しください。
+You have the newest version.	最新バージョンです。
+Your card is full. Nothing was installed.	カードの空きがありません。何もインストールされていません。
+Your card needs a check on a computer first.	先にパソコンでカードをチェックしてください。
+Your films in Roms/Videos and your albums in Roms/Music.	Roms/Videos の映画と Roms/Music のアルバム。
+Your films, music and places stay. Press A again to remove Pocket Media.	映画、音楽、再生位置はそのまま残ります。もう一度 A を押すと Pocket Media を削除します。
+The import couldn't start. Nothing was changed. Press A to try again.	インポートを開始できませんでした。何も変更されていません。A でもう一度試します。
+This device has no folder picker. Allow all files access instead, then pocket-ui finds your ROMs folder by itself.	このデバイスにはフォルダー選択画面がありません。代わりにすべてのファイルへのアクセスを許可すると、pocket-ui が ROMs フォルダーを自動で見つけます。
+No folder was picked. Nothing changed.	フォルダーは選ばれませんでした。何も変わっていません。
+pocket-ui can't read this folder. Pick one on this device's storage or its SD card.	pocket-ui はこのフォルダーを読めません。このデバイスのストレージか SD カードのフォルダーを選んでください。
+This folder has more than 50,000 files and folders. Pick a smaller one, such as your ROMs folder.	このフォルダーにはファイルとフォルダーが 50,000 個以上あります。ROMs フォルダーなど、もっと小さいフォルダーを選んでください。
+Take it out of the crate onto a free spot	収納箱から空き枠に出します
+Shelf is full · open Crate to swap it in	棚がいっぱい · 収納箱から入替
+Mix of favourites & recent	お気に入りと最近のミックス
+# The 1.1.0 update tour.
+More Living Box Backs	進み具合がわかる箱の裏を追加
+Bigger 4:3 box art	4:3 画面でカバーが大きく
+RomM pairing & save choices	RomM のペアリングとセーブの選択
+Press X on a value to leave its games out, or build a shelf in the Web companion.	値の上で X を押すと、そのゲームを除外できます。シェルフは Web コンパニオンでも作れます。
+Wario Land 4, Sonic Advance and four more Game Boy Advance games show your progress.	『Wario Land 4』『Sonic Advance』など、ゲームボーイアドバンスの 6 本で進み具合がわかります。
+On 4:3 screens, covers are bigger in Cabinet, Split and Easy, and in Shelf with Large text.	4:3 画面では、キャビネット、分割、かんたんのカバーが大きくなりました。文字が「大」のシェルフも同じです。
+Pair RomM 5.0 or newer in the Web companion, and choose which save to keep on a save conflict.	RomM 5.0 以降を Web コンパニオンでペアリングし、セーブの競合時に残す方を選べます。
+Settings › Games › RomM	設定 › ゲーム › RomM

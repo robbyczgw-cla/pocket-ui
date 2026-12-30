@@ -214,6 +214,16 @@ pub(crate) enum TimePage {
 pub(crate) const TIME_ZONE_ROW: usize = 0;
 pub(crate) const BY_HAND_ROW: usize = 2;
 
+/// How many of those rows this system has, from the top: without a way to set the clock by hand no Date and time, and
+/// then without Wi-Fi no Network time either.
+pub(crate) fn time_rows() -> usize {
+    match crate::device::hides_here("set_clock") {
+        false => 3,
+        true if crate::device::no_wifi_chip() => 1,
+        true => 2,
+    }
+}
+
 /// The power menu (long press of the power button), over whatever was open.
 pub(crate) struct PowerMenu {
     pub sel: usize,
@@ -634,6 +644,11 @@ impl Sys {
 
     pub fn quiet_game_controls(&self, ctx: &Ctx) -> bool {
         self.quiet_game_osd && ctx.game != Game::None
+    }
+
+    /// The volume while its display is up, for a film whose window covers it.
+    pub fn volume_shown(&self, now: Instant) -> Option<u8> {
+        self.osd.as_ref().filter(|o| o.data.label == "Volume").and_then(|_| self.volume_now(now))
     }
 
     pub fn has_visible_content(&self) -> bool {
@@ -1716,7 +1731,7 @@ impl Sys {
         (self.profiles.cpufreq, self.profiles.fan) = (cpufreq, fan);
     }
 
-    /// Opens the time page (Settings > Time).
+    /// Opens the time page (Settings > System > Advanced > Time).
     /// Opens at once with what is known (the rows say "…" for the rest); the zone list, the zone and its offset come
     /// from the worker (they were read here, and again in every frame).
     pub fn open_time(&mut self, now: Instant) {
@@ -2703,8 +2718,8 @@ impl Sys {
         let mut ask: Option<Vec<String>> = None;
         match page {
             TimePage::Summary { sel } => match b {
-                Button::Up => *sel = (*sel + 2) % 3,
-                Button::Down => *sel = (*sel + 1) % 3,
+                Button::Up => *sel = (*sel + time_rows() - 1) % time_rows(),
+                Button::Down => *sel = (*sel + 1) % time_rows(),
                 b if b == CANCEL => self.close(),
                 b if b == CONFIRM && *sel == BY_HAND_ROW => {
                     if self.view.ntp == Some(NtpState::Synced) {
@@ -4481,7 +4496,7 @@ mod tests {
         assert_eq!(*spy.on_ui.lock().unwrap(), Vec::<&str>::new(), "looked at the system on the UI thread");
     }
 
-    /// Settings > System > Time listed the zoneinfo tree when it opened, read the zone from
+    /// Settings > System > Advanced > Time listed the zoneinfo tree when it opened, read the zone from
     /// /etc/localtime in every painted frame and in every key press, and read a zone file per listed city on the first
     /// frame of a list. Now the page opens with "…", and the worker reads; this walks every page of it with a spy that
     /// records each look made on the test's thread, before and after the answers are in.
@@ -4841,6 +4856,48 @@ mod tests {
         let mut px = vec![0u32; 1240 * 1080];
         let mut c = crate::gfx::Canvas::new(&mut px, 1240, 1080);
         s.paint(&mut c, &mut text, false);
+    }
+
+    /// PaperPlaneOS sets its clock from a time server alone: no Date and time row there, and neither the page's line nor
+    /// the shelf's notice sends the player to one.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn the_time_page_offers_only_what_the_system_can_do() {
+        crate::paperplane::check_hosts(|host| {
+            let by_hand = host != "paperplane";
+            let (mut s, _) = offline(DEAD_RTC, Ok(ClockSet::Saved));
+            let now = Instant::now();
+            for _ in 0..2 {
+                tap(&mut s, Button::Down, &SHELF, now);
+            }
+            assert!(matches!(s.screen, Screen::Time(TimePage::Summary { sel }) if sel == if by_hand { BY_HAND_ROW } else { 0 }), "{host}");
+            for at in [DEAD_RTC, a_sane_time()] {
+                let (line, _) = s.time_note(TIME_ZONE_ROW, at);
+                assert_eq!(line.contains("Date and time"), by_hand, "{host}: {line}");
+                assert!(line.contains("Wi-Fi"), "{host}: a way forward: {line}");
+            }
+            let notice = crate::clock_check::shelf_notice();
+            assert_eq!(notice == Some(crate::clock_check::SHELF_NOTICE_NETWORK), !by_hand, "{host}: {notice:?}");
+            paint_page(&mut s);
+        });
+    }
+
+    /// A PaperPlane handheld without Wi-Fi can't ask a time server either: the zone is the page's one row.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn without_wifi_the_time_page_is_the_zone_alone() {
+        crate::paperplane::check_hosts_with(|cmd, _| { cmd.env("POCKETUI_DEVICE", "rg28xx"); }, |host| {
+            let (mut s, _) = offline(DEAD_RTC, Ok(ClockSet::Saved));
+            tap(&mut s, Button::Down, &SHELF, Instant::now());
+            let alone = host == "paperplane";
+            assert!(matches!(s.screen, Screen::Time(TimePage::Summary { sel }) if sel == usize::from(!alone)), "{host}");
+            if alone {
+                let (line, _) = s.time_note(TIME_ZONE_ROW, DEAD_RTC);
+                assert!(line.contains("looks wrong") && !line.contains("Wi-Fi") && !line.contains("Date and time"), "{line}");
+                assert_eq!(crate::clock_check::shelf_notice(), None, "nothing the player could do");
+                paint_page(&mut s);
+            }
+        });
     }
 
     /// The real-user run of 2026-10-26: no Wi-Fi, a dead clock, and the page only said "turn Wi-Fi on". Now the line

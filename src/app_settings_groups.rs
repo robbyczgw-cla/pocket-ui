@@ -134,6 +134,13 @@ fn shown_on(opens: Opens, sticks: bool, nextui_owned: bool) -> bool {
     if matches!(opens, Opens::SecondScreen) && !pocket_ui::second_screen::offered() {
         return false;
     }
+    if matches!(opens, Opens::PocketMedia) && !super::app_media::built_in() {
+        return false;
+    }
+    // Add-ons: only on a system one is released for.
+    if matches!(opens, Opens::Addons) && !super::app_media::add_on() {
+        return false;
+    }
     // Last restart: only while there is a code of the last 30 days (`restart_code::shown`, memory only).
     if matches!(opens, Opens::LastRestart) && pocket_ui::restart_code::shown(pocket_ui::recents::now_secs()).is_none() {
         return false;
@@ -259,6 +266,10 @@ fn device_key(opens: Opens) -> Option<&'static str> {
         Opens::AndroidExtras => "android_extras",
         Opens::SaveBackup => "android_saves",
         Opens::MediaPlace => "android_media",
+        // Also only where the system has a player for it (`shown_on`).
+        Opens::PocketMedia => "android_pocket_media",
+        // Also only where an add-on is released (`shown_on`). On Android Pocket Media is built in.
+        Opens::Addons => "addons",
         Opens::Licences => "android_licences",
         _ => return None,
     })
@@ -641,6 +652,7 @@ impl App {
             Opens::SecondScreen => second_screen_value(self.second_screen_mode()).to_string(),
             Opens::LowerPlay => self.lower_play.label().to_string(),
             Opens::MonoAudio => values::on_off(self.mono_audio).to_string(),
+            Opens::PocketMedia => page(values::on_off(self.media.settings.on)),
             Opens::Clock => pocket_ui::status_corner::clock_format().label().to_string(),
             Opens::HeadphonePause => values::on_off(self.headphone_pause).to_string(),
             Opens::RemindWhere => values::on_off(self.remind_where).to_string(),
@@ -735,7 +747,7 @@ impl App {
                 }
             }
             Opens::Setup(Only::Wifi) => page(&facts.wifi.map(|w| w.label()).unwrap_or_default()),
-            Opens::Setup(Only::Remote) => page(facts.ssh.map(values::on_off).unwrap_or_default()),
+            Opens::Setup(Only::Remote) => page(facts.remote()),
             Opens::Time => page(&facts.zone.as_deref().map(values::zone).unwrap_or_default()),
             Opens::PcStreaming => page(&facts.pcs.map(values::pcs).unwrap_or_default()),
             // The figure alone: "charging" is in the pill above.
@@ -1297,8 +1309,8 @@ mod tests {
         // Short lists: the point of the categories. Eight categories, ten rows at most per platform.
         assert!(SHOWN <= 8, "at most eight categories (Settings v2)");
         for (platform, android, darkos) in [("Linux", false, false), ("dArkOS", false, true), ("Android", true, false)] {
-            // The port leaves out Cartridge mode and Time (`darkos::LEAVES_OUT`, applied by `hides_in` only in the port's Brick-feature build).
-            let shown = |k: &str| (!pocket_ui::device::hides_in(k, true, false, android) || (darkos && k == "darkos_es")) && !(darkos && matches!(k, "cartridge" | "time"));
+            // The port leaves out Cartridge mode, Time and Add-ons (`darkos::LEAVES_OUT`, applied by `hides_in` only in the port's Brick-feature build).
+            let shown = |k: &str| (!pocket_ui::device::hides_in(k, true, false, android) || (darkos && k == "darkos_es")) && !(darkos && matches!(k, "cartridge" | "time" | "addons"));
             // Last restart is there only for 30 days after an unexpected restart (`shown_on`): ten rows that are always
             // there, and that one on top while it lasts.
             let seen = |c: &(&str, &[SettingsRow])| c.1.iter().filter(|r| device_key(r.1).is_none_or(shown) && !matches!(r.1, Opens::LastRestart)).count();
@@ -1334,7 +1346,7 @@ mod tests {
             assert_eq!(group_of(at), connections, "{name} belongs to Connections");
             assert_eq!(settings_back(name), SettingsPage::List(at), "{name}: B returns to Connections");
         }
-        for name in ["Tools", "Over the game", "Console boot screen"] {
+        for name in ["Time", "Tools", "Over the game", "Console boot screen"] {
             let at = settings_row(name);
             assert_eq!(SETTINGS[at].0, name, "{name} is a row of Settings");
             assert!(is_advanced(at), "{name} lives in System › Advanced");
@@ -1368,6 +1380,33 @@ mod tests {
         assert_eq!(advanced_input(adv[0], Button::Up), Some(SettingsPage::Advanced(*adv.last().unwrap())));
         assert_eq!(advanced_input(*adv.last().unwrap(), Button::Down), Some(SettingsPage::Advanced(adv[0])));
         assert_eq!(advanced_input(adv[0], Button::Down), Some(SettingsPage::Advanced(adv[1])));
+    }
+
+    #[cfg(feature = "brick")]
+    const REMOTE: &str = "Remote access (SSH)";
+
+    #[cfg(feature = "brick")]
+    fn connections() -> Vec<&'static str> {
+        rows(category("Connections")).iter().map(|r| SETTINGS[*r].0).collect()
+    }
+
+    /// PaperPlaneOS without the server that checks the session: no row, and no empty line in its place.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn paperplane_has_no_remote_access_row_without_its_server() {
+        crate::hosts::check_hosts(|h| if h == "paperplane" { assert!(!connections().contains(&REMOTE), "{:?}", connections()) });
+    }
+
+    /// With it the row is at its place in Connections, once, and B leads from the page back to it.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn paperplane_has_the_remote_access_row_with_its_server() {
+        crate::hosts::check_hosts_with(|cmd, _| { cmd.env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_REMOTE", "on"); }, |h| if h == "paperplane" {
+            let names = connections();
+            let at = names.iter().position(|n| *n == REMOTE).unwrap_or_else(|| panic!("{names:?}"));
+            assert_eq!((names[at - 1], names.iter().filter(|n| **n == REMOTE).count()), (app_web::SETTINGS_NAME, 1));
+            assert_eq!(settings_back(REMOTE), SettingsPage::List(settings_row(REMOTE)));
+        });
     }
 
     /// 0.10: Linux Connections holds all seven wireless & network service rows (and none remain in `ADVANCED_ROWS`);
@@ -1446,14 +1485,14 @@ mod tests {
             ("Controls", &["Buttons", "Controller setup", "Test buttons", "Haptics", "Game rumble", "LEDs"]),
             ("Playing", &["Emulators", "On start", "Continue where I quit", "Remind me where I was", "Screen frames", "Photos of big moments", "RetroAchievements"]),
             ("Games", &["Shelf space", "RomM", "Add games", "Box art & downloads", "Game check", "Move from another card", "Import saves", "Systems on the shelf", "Hidden games", "Curator", "Screenshots", "Ports & apps"]),
-            ("System", &["Back to EmulationStation", "Updates", "Language", "Home app", "Android extras", "Sleep & power", "Battery", "Time", "Storage", "Save backup", "Artwork storage", "Pocket Sync", "Backup & reset", "Kids mode", "Advanced"]),
+            ("System", &["Back to EmulationStation", "Updates", "Language", "Home app", "Android extras", "Sleep & power", "Battery", "Storage", "Save backup", "Artwork storage", "Pocket Media", "Add-ons", "Pocket Sync", "Backup & reset", "Kids mode", "Advanced"]),
             ("Help & tools", &["Shortcuts", "Manual", "Tour", "How you like to play", "First-start setup", "Organize multi-disc games", "Discord & feedback", "Report a problem", "Last restart", "Licences", "About"]),
         ];
         let want: Vec<(&str, Vec<&str>)> = want.iter().map(|(c, r)| (*c, r.to_vec())).collect();
         assert_eq!(tree, want);
         let adv: Vec<&str> = ADVANCED_ROWS.iter().map(|r| r.0).collect();
         assert_eq!(adv, [
-            "Screen colour", "Console boot screen",
+            "Time", "Screen colour", "Console boot screen",
             "Over the game", "Zoom in the pause menu", "Performance & fan",
             "Existing game lists", "Import existing library", "Cartridge mode", "Tools",
             "Run in background",
@@ -1571,6 +1610,7 @@ mod tests {
         ("Web companion", "the companion's server in the shared library, on the Wi-Fi at port 8080 (`web::PORT`, `app_web`)"),
         ("Hidden games", "Android direct entry to Hidden games (`storage_page::ANDROID_ROWS`): what Hide from the shelf put away comes back here"),
         ("Artwork storage", "where every cover, game picture and manual is looked up and downloaded to: internal storage or a microSD card's pocket-ui-media folder (`app_media_place`, `media_place`)"),
+        ("Pocket Media", "its switch and folders, for the system's own player (`app_media`, `pocket_media::backend`)"),
         ("Save backup", "visible pocket-ui/ save mirror (saves, states, central settings and standalone emulator snapshots) plus ZIP export/import (`app_save_backup`, `android_save_mirror`, SaveBackup.java)"),
         ("Import existing library", "unified zero-risk migration on Android (All-Files & SAF battery saves into app-private + pocket-ui/ mirror, favourites, ratings and read-only legacy state count; `app_migration`, `android_save_import`)"),
         ("Advanced", "System › Advanced: Console boot screen, Import existing library and Run in background"),
@@ -1649,7 +1689,6 @@ mod tests {
             ("RetroAchievements", true, own(pocket_ui::achievements_page::about_in(true).into_iter().chain([pocket_ui::achievements_page::password_note_in(true)]).collect())),
             ("Shortcuts", true, own(crate::app_shortcuts::android_lines())),
             ("Discord & feedback", true, own(crate::app_community::lines())),
-            ("Your 4 buttons", true, own(pocket_ui::setup::buttons_android_lines())),
             ("Manual", false, own(pocket_ui::manual::ANDROID_PAGES.iter().map(|(_, md)| *md).collect())),
             ("First start: the welcome", true, vec![pocket_ui::setup::welcome_title(true).to_string()]),
             ("Android extras", true, own(pocket_ui::android_extras::every_line())),
@@ -1677,6 +1716,10 @@ mod tests {
                     MIRROR_ABOUT, STANDALONE_ABOUT, MIRROR_NOW_ABOUT, RESTORE_ABOUT, MIRROR_BUSY, RESTORE_BUSY,
                     MIRROR_OFF_NOTE, MIRROR_NO_ACCESS, MIRROR_UNAVAILABLE, MIRROR_NOT_FOUND, STARTUP_RESTORED,
                     pocket_ui::android_save_mirror::EARLIER_KEPT,
+                    ABOUT, CHOOSE_FILE, PLACING, ASK_WHICH, KEEP_HERE, USE_BACKUP, STOPPED, FAILED_READ, NO_ROOM, FINISH_IMPORT,
+                    CHOOSE_AGAIN, GO_ON, CONTINUE_IMPORT, FILE_GONE, WAITS, FINISHED,
+                    pocket_ui::save_transfer::NOT_IMPORTED, pocket_ui::save_import::PENDING, pocket_ui::save_import::MISSING,
+                    pocket_ui::save_copy::SAVES_IN_USE,
                 ])
             }),
         ]
@@ -1693,8 +1736,8 @@ mod tests {
             for text in &texts {
                 for lang in &langs {
                     let shown = if translated { pocket_ui::i18n::tr_in(*lang, text) } else { text.clone() };
-                    // A console's or handheld's own brand name or cross-platform Pocket Sync / Pocket TV feature names are not Linux-only words.
-                    let shown = shown.replace("Neo Geo Pocket", "Neo Geo").replace("Retroid Pocket", "Retroid").replace("Pocket Sync", "").replace("Pocket TV", "");
+                    // A console's or handheld's own brand name or cross-platform Pocket Sync / Pocket TV / Pocket Media feature names are not Linux-only words.
+                    let shown = shown.replace("Neo Geo Pocket", "Neo Geo").replace("Retroid Pocket", "Retroid").replace("Pocket Sync", "").replace("Pocket TV", "").replace("Pocket Media", "");
                     for word in LINUX_ONLY_WORDS.iter().filter(|w| names_word(&shown, w)) {
                         found.push(format!("{page} ({lang:?}) says {word:?}: {shown:?}"));
                     }
@@ -1964,7 +2007,7 @@ mod tests {
         let android_system: Vec<&str> = rows_in(system, true, false, true).iter().map(|i| SETTINGS[*i].0).collect();
         assert_eq!(
             android_system,
-            ["Updates", "Language", "Home app", app_android_extras::SETTINGS_NAME, "Save backup", "Artwork storage", app_pocket_sync::SETTINGS_NAME, "Advanced"],
+            ["Updates", "Language", "Home app", app_android_extras::SETTINGS_NAME, "Save backup", "Artwork storage", crate::app_media::NAME, app_pocket_sync::SETTINGS_NAME, "Advanced"],
             "Android System holds Android extras beside Home app, Save backup and Artwork storage together, without Storage"
         );
         let android_adv: Vec<&str> = advanced_rows_in(true, false, true).iter().map(|i| SETTINGS[*i].0).collect();

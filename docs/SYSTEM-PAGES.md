@@ -172,7 +172,8 @@ Settings → System → **Backup & reset** (`src/backup.rs`, `backup_page.rs`, `
 `src/backup_saves.rs`. Flashing a card again is the only way back from a bad system update, and it erases STORAGE.
 
 - **What:** `backup_saves::wanted`, for backup and restore alike, on paths relative to `/storage`: all of `roms/savestates`, the
-  saves folder's endings (`sync::save_extensions`) and `.pstate*` beside the games, and what the `.stignore` of `sync::Share`'s
+  saves folder's endings (`sync::save_extensions`), the copies beside them (`<save>.conflict`, `.conflict-2`, and so on:
+  `fsutil::conflict_of`) and `.pstate*` beside the games, and what the `.stignore` of `sync::Share`'s
   PS2, Dolphin and Azahar folders shares (the Wii's lie outside `roms`). The emulators' own save places too: every file of a save
   in the PSP memory stick's `PSP/SAVEDATA/<game>/` (`roms/psp`, or below any folder of games there: dArkOS's `ppsspp`, games with their own stick), Flycast's Dreamcast cards
   `bios/dc/<id>_vmu_save_A1.bin`, and dArkOS's `saves/<system>/` (`POCKET_CORE_SAVE_DIR`, its `psp` the memory stick). Never
@@ -194,8 +195,13 @@ Settings → System → **Backup & reset** (`src/backup.rs`, `backup_page.rs`, `
 - **Restore:** A compares on a thread, then says what would change. Missing: comes back. Older on the card: copied to a `Before restore`
   folder, then replaced. Newer on the card, or the same time and different bytes: stays, and the backup keeps its copy. Same size and time
   (a PSP save slot's files: always by their bytes), or same size and the list's digest (a list without one: the same
-  bytes): nothing. A file goes in under a temporary name, synced, and
-  is renamed (its folder synced after). One whose copy has another size or digest than the list gives (changed since the comparison,
+  bytes): nothing. A missing file goes in under a temporary
+  name, synced, and is renamed onto the empty name (its folder synced after). A replacement goes through `fsutil::swap_save`: the
+  file there is moved aside, its SHA-256 compared with the one that was copied to `Before restore`, and only then does the new one
+  take the empty place, so a save that arrives at any moment stays. `saves-on-the-way.json` in pocket-ui's own folder lists the
+  replacements before the first one, and the next start finishes or takes back what a power cut left (`finish_swaps`). Battery
+  saves go before states, and a state's `.battery-unsaved` note only comes along while the card holds the battery save it was
+  written over: otherwise the Continue would win over a newer save at the next start. One whose copy has another size or digest than the list gives (changed since the comparison,
   also to the same size), or that fails, or whose folder sync fails (EIO), is named, the rest go on. A PSP save's slot folder goes back as one: when one of its files stays (newer on the card, at the
   comparison or at the restore) the whole slot stays; else all its files are copied and checked before the first is renamed, and B
   stops between slots, never inside one. A rename that fails inside a slot can still leave it half (named as failed). No restart: nothing

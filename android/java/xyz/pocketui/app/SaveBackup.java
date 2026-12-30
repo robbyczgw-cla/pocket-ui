@@ -107,20 +107,23 @@ final class SaveBackup {
 
     /**
      * "unpacked", "no-room" or "import-failed". Every file the plan takes is unpacked beside the saves (import.part) and
-     * nothing of the phone's is touched: on "unpacked" Rust puts the folders in place (save_transfer::commit_import),
+     * nothing of the phone's is touched: on "unpacked" Rust puts the folders in place (save_import::commit_import),
      * keeping the phone's own until all of the backup's are in, and finishes an interrupted one at the next start.
      */
     static String apply(ContentResolver resolver, Uri source, File root, String planJson, BooleanSupplier cancelled) {
         File part = new File(root, "import.part");
-        // An import a kill interrupted is finished at the start (save_transfer::recover_import): its unpacked files are
-        // still needed, so nothing here touches them.
+        // An import a kill interrupted is finished at the start (save_import::recover_import): its unpacked files are
+        // still needed, so nothing here touches them. One that is done is cleared away in Rust before this is called.
         if (new File(root, "import.commit").exists()) {
             android.util.Log.w(TAG, "saves import: an earlier import is not finished");
             return "import-failed";
         }
         boolean unpacked = false;
         try {
-            deleteTree(part);
+            // What a kill left of an earlier import must not come along: only a folder made here and now is filled.
+            if (!deleteTree(part) || !part.mkdir()) throw new IOException("An earlier import's files are still there");
+            String[] there = part.list();
+            if (there == null || there.length != 0) throw new IOException("The folder for the import is not empty");
             JSONObject plan = new JSONObject(planJson);
             Map<String, JSONObject> take = new HashMap<>();
             JSONArray wanted = plan.getJSONArray("take");
@@ -169,9 +172,15 @@ final class SaveBackup {
         if (!name.matches("(saves|states)/[0-9a-f]{16}")) throw new IOException("Not a game's save folder: " + name);
         return new File(base, name);
     }
-    private static void deleteTree(File file) {
+    /** Whether nothing of it is left. A folder that can't be listed is not an empty one. */
+    private static boolean deleteTree(File file) {
         File[] inside = file.listFiles();
-        if (inside != null) for (File child : inside) deleteTree(child);
-        if (file.exists() && !file.delete()) android.util.Log.w(TAG, "saves: could not remove " + file.getName());
+        boolean gone = inside != null || !file.isDirectory();
+        if (inside != null) for (File child : inside) gone &= deleteTree(child);
+        if (file.exists() && !file.delete()) {
+            android.util.Log.w(TAG, "saves: could not remove " + file.getName());
+            gone = false;
+        }
+        return gone;
     }
 }

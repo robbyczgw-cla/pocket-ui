@@ -9,7 +9,7 @@
 //! 2. **ZIP backup (`pocket_ui::save_transfer`)**: packs every game's saves and save states into
 //!    one ZIP file via Android's file picker (`PocketBase.exportSaves`, `importSaves`,
 //!    `importApply`, `savesStatus`, `savesCancel` -> `SaveBackup.java`), with journalled atomic
-//!    folder swap (`save_transfer::commit_import`, `recover_import`).
+//!    folder swap (`save_import::commit_import`, `recover_import`).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,6 +19,7 @@ use std::time::Duration;
 use pocket_ui::android_save_mirror as mirror;
 use pocket_ui::gfx::Canvas;
 use pocket_ui::palette::*;
+use pocket_ui::save_import::{self, Imported};
 use pocket_ui::save_transfer;
 use pocket_ui::text::Face;
 use pocket_ui::touch::Area;
@@ -60,6 +61,16 @@ pub(crate) const FAILED_WRITE: &str = "The backup could not be written. Your sav
 pub(crate) const FAILED_READ: &str = "The backup could not be read. Your saves are as they were.";
 pub(crate) const NO_ROOM: &str = "Not enough room on this device for the backup's saves. Nothing was changed.";
 pub(crate) const KEEP_HERE: &str = "Keep the saves here";
+pub(crate) const USE_BACKUP: &str = "Use the backup's saves";
+/// The saves here changed between the answer and the import: asked again, also when none are left.
+pub(crate) const CHOOSE_AGAIN: &str = "Your saves changed while unpacking. Choose again.";
+pub(crate) const GO_ON: &str = "Your saves changed while unpacking. Continue the import?";
+pub(crate) const CONTINUE_IMPORT: &str = "Continue import";
+/// The picked file was read once and can't be read again (Android took the access back, or the file is gone).
+pub(crate) const FILE_GONE: &str = "The backup file can't be read anymore. Nothing was changed.";
+/// An import that can't go on right now: its games wait for it.
+pub(crate) const WAITS: &str = "The import isn't finished yet. It goes on the next time pocket-ui starts.";
+pub(crate) const FINISHED: &str = "The save import is finished.";
 pub(crate) const CHOOSE_FILE: &str = "Choose the backup file when Android asks.";
 pub(crate) const PLACING: &str = "Putting the backup's saves in place.";
 /// A start refused while an import or folder restore is on its way (`queue_launch`).
@@ -84,8 +95,24 @@ fn import_sentence(plan: &save_transfer::ImportPlan) -> String {
         1 => "1 game kept its existing saves.".to_string(),
         n => format!("{n} games kept their existing saves."),
     };
-    let back = save_transfer::ImportPlan { restored: plan.restored, ..Default::default() }.sentence();
+    let back = save_transfer::ImportPlan::counted(plan.restored, 0).sentence();
     [back, kept].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+/// Where the files are that an import moved out of the way without replacing them (`save_import::Imported::Done`).
+fn kept_sentence(kept: &std::path::Path) -> String {
+    let name = kept.file_name().unwrap_or_default().to_string_lossy();
+    format!("Files the backup didn't replace are kept in {}/{name}", save_import::IMPORT_KEPT)
+}
+
+/// How an import ended that an earlier start left unfinished.
+#[cfg_attr(not(all(target_os = "android", feature = "handheld")), allow(dead_code))]
+pub(crate) fn ended_sentence(ended: &Imported) -> &'static str {
+    match ended {
+        Imported::Done(_) => FINISHED,
+        Imported::Undone | Imported::Changed | Imported::Refused(_) => save_transfer::NOT_IMPORTED,
+        Imported::Waiting(_) => WAITS,
+    }
 }
 
 /// How long the thread asks Android for an answer while its picker is open (unpacking is waited for).
@@ -101,8 +128,9 @@ pub(crate) enum Step {
     MirrorBusy,
     /// Restoring from visible pocket-ui/ on a worker thread.
     RestoreBusy,
-    /// The picked ZIP backup has games that already have saves here.
-    Ask { games: usize, here: usize },
+    /// The picked ZIP backup has games that already have saves here. `again`: the saves here changed after the answer, so
+    /// it is asked once more, and also when there are none here any more.
+    Ask { games: usize, here: usize, again: bool },
     /// What happened last; it stays until the page is opened again.
     Said(String),
 }
@@ -134,8 +162,12 @@ pub(crate) struct SaveBackupUi {
     exporting: usize,
     /// The ZIP backup that was read, while the page asks which saves count.
     backup: Option<save_transfer::Backup>,
+    /// What the picked ZIP holds (its list and its names), as long as it may have to be asked about again.
+    listing: Option<(Option<String>, Vec<String>)>,
     /// What the ZIP import on its way does: its end says it.
     plan: Option<save_transfer::ImportPlan>,
+    /// The saves here changed after the answer, and it was asked again.
+    again: bool,
     /// The asking thread's turn: a new one (or a cancel) ends the one before.
     turn: Arc<AtomicU64>,
     /// The page is in front.
@@ -164,7 +196,8 @@ impl SaveBackupUi {
     /// The rows, English (painted translated).
     pub(crate) fn rows(&self) -> &'static [&'static str] {
         match self.step {
-            Step::Ask { .. } => &[KEEP_HERE, "Use the backup's saves", "Cancel"],
+            Step::Ask { here: 0, .. } => &[CONTINUE_IMPORT, "Cancel"],
+            Step::Ask { .. } => &[KEEP_HERE, USE_BACKUP, "Cancel"],
             _ => &[ROW_MIRROR, ROW_STANDALONE, ROW_MIRROR_NOW, ROW_RESTORE_FOLDER, ROW_EXPORT, ROW_IMPORT],
         }
     }
@@ -235,10 +268,12 @@ impl SaveBackupUi {
             Step::Busy(false) => vec![tr(CHOOSE_FILE)],
             Step::MirrorBusy => vec![tr(MIRROR_BUSY)],
             Step::RestoreBusy => vec![tr(RESTORE_BUSY)],
-            Step::Ask { games, here } => vec![
-                tr(&format!("{here} of the {games} games in this backup already have saves here.")),
-                tr(ASK_WHICH),
-            ],
+            Step::Ask { here: 0, .. } => vec![tr(GO_ON)],
+            Step::Ask { games, here, again } => again
+                .then(|| tr(CHOOSE_AGAIN))
+                .into_iter()
+                .chain([tr(&format!("{here} of the {games} games in this backup already have saves here.")), tr(ASK_WHICH)])
+                .collect(),
             Step::Said(sentence) => sentence.lines().map(tr).collect(),
         }
     }
@@ -292,6 +327,8 @@ impl SaveBackupUi {
             b if b == cancel => return Press::Close,
             b if b == confirm => {
                 return match (&self.step, self.sel) {
+                    (Step::Ask { here: 0, .. }, 0) => Press::Answer(true),
+                    (Step::Ask { here: 0, .. }, _) => Press::Cancel,
                     (Step::Ask { .. }, 0) => Press::Answer(false),
                     (Step::Ask { .. }, 1) => Press::Answer(true),
                     (Step::Ask { .. }, _) => Press::Cancel,
@@ -307,6 +344,40 @@ impl SaveBackupUi {
             _ => {}
         }
         Press::Nothing
+    }
+
+    /// Reads the picked ZIP's list against the saves that are here now, and asks when that takes an answer. `again`: it was
+    /// answered before, for saves that are others by now, so it asks in any case. A plan: go ahead with it. Err: a sentence.
+    fn read(&mut self, data: &std::path::Path, known: &[save_transfer::Known], again: bool) -> Result<Option<save_transfer::ImportPlan>, String> {
+        let (manifest, names) = self.listing.as_ref().ok_or(FAILED_READ)?;
+        let backup = save_transfer::read_backup(data, manifest.as_deref(), names, known)?;
+        if backup.here() == 0 && !again {
+            return Ok(Some(backup.plan(false)));
+        }
+        self.step = Step::Ask { games: backup.games(), here: backup.here(), again };
+        self.backup = Some(backup);
+        self.unpacking = false;
+        self.sel = 0;
+        Ok(None)
+    }
+
+    /// Everything is unpacked: the backup's saves go in. None: the saves here aren't those any more that the player decided
+    /// about, nothing was changed, and the page asks again.
+    fn put_in(&mut self, data: &std::path::Path, known: &[save_transfer::Known]) -> Option<String> {
+        let Some(plan) = self.plan.take() else { return Some(FAILED_READ.into()) };
+        let done = import_sentence(&plan);
+        let ended = save_import::commit_import(data, plan);
+        println!("saves import: {ended:?}");
+        match ended {
+            Imported::Done(None) => Some(done),
+            Imported::Done(Some(kept)) => Some(format!("{done}\n{}", kept_sentence(&kept))),
+            Imported::Changed => {
+                // What was unpacked is only a copy of the ZIP's. The next answer unpacks it anew.
+                save_import::recover_import(data);
+                self.read(data, known, true).err()
+            }
+            other => Some(ended_sentence(&other).into()),
+        }
     }
 }
 
@@ -428,6 +499,7 @@ impl App {
             Press::MirrorNow => self.save_mirror_start_manual(),
             Press::RestoreFolder => self.save_mirror_start_restore(),
             Press::Export => self.save_backup_export(),
+            Press::Import if self.unfinished_import() => {}
             Press::Import => {
                 self.save_backup.step = Step::Busy(false);
                 self.save_backup.sel = 5;
@@ -683,6 +755,57 @@ impl App {
         self.save_backup_wait();
     }
 
+    /// An earlier import isn't finished: it goes on now, and a new one only begins after it. True: it still isn't, and why
+    /// is said.
+    fn unfinished_import(&mut self) -> bool {
+        let data = app_data();
+        if !save_import::unfinished(&data) {
+            return false;
+        }
+        save_import::recover_import(&data);
+        self.case_saves_came();
+        let Some(why) = save_import::unfinished_words(&data) else { return false };
+        self.save_backup_said(if why == save_import::PENDING { WAITS } else { why }.into());
+        true
+    }
+
+    /// Before a game starts: an import isn't finished with it. It goes on now, and when it can't be finished the player is
+    /// told, or asked when a kept moment is gone. True: the game doesn't start now.
+    pub(crate) fn import_first(&mut self, system: &str, name: &str, path: &std::path::Path, core: &str) -> bool {
+        if !pocket_ui::device::android_profile() {
+            return false;
+        }
+        let data = app_data();
+        if data.as_os_str().is_empty() || !save_import::unfinished(&data) {
+            return false;
+        }
+        #[cfg(all(target_os = "android", feature = "handheld"))]
+        let key = super::app_android::player_key(path, system, core);
+        #[cfg(not(all(target_os = "android", feature = "handheld")))]
+        let key = pocket_ui::android_handheld::game_key(path, system, core == "gambatte");
+        let Some(key) = key.filter(|k| save_import::waiting(&data, k).is_some()) else { return false };
+        save_import::recover_import(&data);
+        self.case_saves_came();
+        let Some(pending) = save_import::waiting(&data, &key) else { return false };
+        println!("launch: {} not started, {pending}", path.display());
+        let missing = pending == save_import::ImportPending::Missing;
+        let go = pocket_ui::notice::Go::Import { system: system.into(), name: name.into(), path: path.into(), missing };
+        self.notice = Some(pocket_ui::notice::Notice::new(pending.words()).go(go));
+        self.import_waits_for = Some(key);
+        self.request_redraw();
+        true
+    }
+
+    /// The player's word: the game is played without the moment that was found nowhere.
+    pub(crate) fn play_without_moment(&mut self, system: String, name: String, path: PathBuf) {
+        if let Some(key) = self.import_waits_for.take() {
+            if let Err(e) = save_import::play_without(&app_data(), &key) {
+                eprintln!("saves import: {key} stays locked: {e}");
+            }
+        }
+        self.queue_launch(system, name, path);
+    }
+
     fn save_backup_apply(&mut self, plan: save_transfer::ImportPlan) {
         if plan.take.is_empty() {
             bridge("savesCancel", &[]);
@@ -733,42 +856,31 @@ impl App {
         let said = match state {
             "exported" => Some(save_transfer::exported_sentence(self.save_backup.exporting)),
             "export-failed" => Some(FAILED_WRITE.to_string()),
+            "import-failed" if self.save_backup.again => Some(FILE_GONE.to_string()),
             "import-failed" => Some(FAILED_READ.to_string()),
             "no-room" => Some(NO_ROOM.to_string()),
             "cancelled" => Some(STOPPED.to_string()),
-            "unpacked" => Some(match self.save_backup.plan.take() {
-                Some(plan) => match save_transfer::commit_import(&app_data(), &plan) {
-                    Ok(()) => import_sentence(&plan),
-                    Err(e) => {
-                        eprintln!("saves import: not put in place: {e}");
-                        FAILED_READ.to_string()
-                    }
-                },
-                None => FAILED_READ.to_string(),
-            }),
-            "listed" if !self.save_backup.open => {
-                bridge("savesCancel", &[]);
-                Some(STOPPED.to_string())
+            "unpacked" => {
+                let known = self.save_backup_known();
+                let said = self.save_backup.put_in(&app_data(), &known);
+                self.save_backup.again |= said.is_none();
+                // The question belongs to the page: left meanwhile, it isn't answered.
+                if said.is_none() && !self.save_backup.open { Some(save_transfer::NOT_IMPORTED.to_string()) } else { said }
             }
+            "listed" if !self.save_backup.open => Some(STOPPED.to_string()),
             "listed" => {
                 let listing: serde_json::Value = serde_json::from_str(rest).unwrap_or_default();
                 let names: Vec<String> = listing["names"]
                     .as_array()
                     .map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_string)).collect())
                     .unwrap_or_default();
-                match save_transfer::read_backup(&app_data(), listing["manifest"].as_str(), &names, &self.save_backup_known()) {
-                    Err(sentence) => {
-                        bridge("savesCancel", &[]);
-                        Some(sentence.to_string())
-                    }
-                    Ok(backup) if backup.here() > 0 => {
-                        self.save_backup.step = Step::Ask { games: backup.games(), here: backup.here() };
-                        self.save_backup.backup = Some(backup);
-                        self.save_backup.sel = 0;
-                        None
-                    }
-                    Ok(backup) => {
-                        self.save_backup_apply(backup.plan(false));
+                let known = self.save_backup_known();
+                self.save_backup.listing = Some((listing["manifest"].as_str().map(str::to_string), names));
+                match self.save_backup.read(&app_data(), &known, false) {
+                    Err(sentence) => Some(sentence),
+                    Ok(None) => None,
+                    Ok(Some(plan)) => {
+                        self.save_backup_apply(plan);
                         None
                     }
                 }
@@ -780,6 +892,10 @@ impl App {
         };
         if let Some(sentence) = said {
             println!("saves: {state}: {}", sentence.replace('\n', " "));
+            // It ended, one way or the other: only now Android lets go of the picked file.
+            if !matches!(state, "exported" | "export-failed") {
+                bridge("savesCancel", &[]);
+            }
             if state == "unpacked" {
                 self.curator.touch();
                 self.case_saves_came();
@@ -802,6 +918,8 @@ impl App {
         ui.step = Step::Said(sentence);
         ui.plan = None;
         ui.backup = None;
+        ui.listing = None;
+        ui.again = false;
         ui.unpacking = false;
     }
 
@@ -896,7 +1014,7 @@ impl App {
         self.nu_hints(c, &hints);
     }
 
-    /// `--snapshot save-backup[:<step>]`: the page at rest, `busy`, `ask`, `done`, `nothing` or `mirror`.
+    /// `--snapshot save-backup[:<step>]`: the page at rest, `busy`, `ask`, `ask-again`, `ask-none`, `kept`, `done`, `nothing` or `mirror`.
     pub(crate) fn save_backup_snapshot(&mut self, state: &str) -> bool {
         let Some(rest) = state.strip_prefix("save-backup") else { return false };
         let ui = &mut self.save_backup;
@@ -911,8 +1029,11 @@ impl App {
         ui.mirror_found = true;
         ui.step = match rest.trim_start_matches(':') {
             "busy" => Step::Busy(false),
-            "ask" => Step::Ask { games: 3, here: 2 },
-            "done" => Step::Said(import_sentence(&save_transfer::ImportPlan { restored: 2, kept: 1, ..Default::default() })),
+            "ask" => Step::Ask { games: 3, here: 2, again: false },
+            "ask-again" => Step::Ask { games: 3, here: 2, again: true },
+            "ask-none" => Step::Ask { games: 3, here: 0, again: true },
+            "kept" => Step::Said(format!("{}\n{}", import_sentence(&save_transfer::ImportPlan::counted(2, 1)), kept_sentence("1766822400000.old".as_ref()))),
+            "done" => Step::Said(import_sentence(&save_transfer::ImportPlan::counted(2, 1))),
             "nothing" => {
                 ui.games = 0;
                 Step::Said(NOTHING_HERE.into())
@@ -1008,9 +1129,9 @@ mod tests {
         ui.step = Step::RestoreBusy;
         assert_eq!(ui.press(B, A, B), Press::Refuse);
         // The ZIP overwrite question: keep, use the backup's, cancel; B cancels.
-        ui.step = Step::Ask { games: 3, here: 2 };
+        ui.step = Step::Ask { games: 3, here: 2, again: false };
         ui.sel = 0;
-        assert_eq!(ui.rows(), [KEEP_HERE, "Use the backup's saves", "Cancel"]);
+        assert_eq!(ui.rows(), [KEEP_HERE, USE_BACKUP, "Cancel"]);
         assert_eq!(ui.press(A, A, B), Press::Answer(false));
         ui.sel = 1;
         assert_eq!(ui.press(A, A, B), Press::Answer(true));
@@ -1022,7 +1143,7 @@ mod tests {
     /// Never an empty page: every row, state, and mirror sentence is translated in every language.
     #[test]
     fn every_step_says_where_it_stands_in_every_language() {
-        let done = |restored, kept| Step::Said(import_sentence(&save_transfer::ImportPlan { restored, kept, ..Default::default() }));
+        let done = |restored, kept| Step::Said(import_sentence(&save_transfer::ImportPlan::counted(restored, kept)));
         let mirror_done = Step::Said(
             mirror::Report {
                 copied_files: 4,
@@ -1049,8 +1170,11 @@ mod tests {
             Step::Busy(false),
             Step::MirrorBusy,
             Step::RestoreBusy,
-            Step::Ask { games: 3, here: 2 },
+            Step::Ask { games: 3, here: 2, again: false },
+            Step::Ask { games: 3, here: 2, again: true },
+            Step::Ask { games: 3, here: 0, again: true },
             Step::Said(NO_ROOM.into()),
+            Step::Said(kept_sentence("1766822400000.old".as_ref())),
             done(2, 1),
             done(0, 3),
             mirror_done,
@@ -1084,7 +1208,9 @@ mod tests {
                     MIRROR_OFF_NOTE, MIRROR_NO_ACCESS, MIRROR_UNAVAILABLE, MIRROR_NOT_FOUND, STARTUP_RESTORED,
                     MIRRORING_VAL, RESTORING_VAL, FOUND_VAL, "Internal storage", "Storage card (1234-ABCD)",
                     ABOUT, WRITING, CHOOSE_FILE, PLACING, FINISH_IMPORT, NOTHING_HERE, ASK_WHICH,
-                    STOPPED, FAILED_WRITE, FAILED_READ, NO_ROOM, KEEP_HERE,
+                    STOPPED, FAILED_WRITE, FAILED_READ, NO_ROOM, KEEP_HERE, USE_BACKUP, CHOOSE_AGAIN, GO_ON, CONTINUE_IMPORT,
+                    FILE_GONE, WAITS, FINISHED, save_transfer::NOT_IMPORTED, save_import::PENDING, save_import::MISSING,
+                    pocket_ui::save_copy::SAVES_IN_USE,
                     "2 of the 3 games in this backup already have saves here.",
                     "Mirrored saves for 1 game to pocket-ui/.",
                     "Updated pocket-ui/ mirror folder.",
@@ -1110,21 +1236,104 @@ mod tests {
         }
     }
 
+    /// A page that got the picked ZIP's list, as Android's answer brings it (`save_backup_event`).
+    fn listed(files: &[(&str, &[u8])]) -> SaveBackupUi {
+        let dated: std::collections::BTreeMap<&str, u64> = files.iter().map(|(n, _)| (*n, 1_700_000_000_000)).collect();
+        let manifest = serde_json::json!({ "format": 1, "app": "pocket-ui", "files": dated }).to_string();
+        let names = files.iter().map(|(n, _)| n.to_string()).chain([save_transfer::MANIFEST.to_string()]).collect();
+        SaveBackupUi { listing: Some((Some(manifest), names)), step: Step::Busy(false), open: true, sel: 5, ..Default::default() }
+    }
+
+    /// What the Java side does with a plan: every file it takes lies unpacked beside the saves.
+    fn unpacks(ui: &mut SaveBackupUi, plan: save_transfer::ImportPlan, files: &[(&str, &[u8])], data: &std::path::Path) {
+        for take in &plan.take {
+            put(&data.join(save_import::IMPORT_PART), &take.to, files.iter().find(|(n, _)| *n == take.entry).unwrap().1);
+        }
+        ui.unpacking = true;
+        ui.plan = Some(plan);
+    }
+
+    fn put(data: &std::path::Path, name: &str, bytes: &[u8]) {
+        let path = data.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// The saves here change while the ZIP is unpacked: nothing goes in on an answer that was given for others, and the page
+    /// asks once more, also when no question was needed before and when the saves are gone by now.
+    #[test]
+    fn saves_that_changed_meanwhile_bring_the_question_back() {
+        let srm = "saves/00000000000000aa/Zelda.srm";
+        let zip: &[(&str, &[u8])] = &[(srm, b"the backup's")];
+        let known = [save_transfer::Known { key: "00000000000000aa".into(), system: "gba".into(), file: "Zelda.gba".into(), title: "Zelda".into(), core: String::new() }];
+        // Before: what lies here when the ZIP is listed. After: what lies here once it is unpacked.
+        let cases: [(&str, Option<&[u8]>, Option<&[u8]>); 3] = [
+            ("played for the first time meanwhile", None, Some(b"played")),
+            ("played on meanwhile", Some(b"before"), Some(b"played")),
+            ("deleted meanwhile", Some(b"before"), None),
+        ];
+        for (what, before, after) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let data = dir.path();
+            let now = |bytes: Option<&[u8]>| match bytes {
+                Some(b) => put(data, srm, b),
+                None => {
+                    let _ = std::fs::remove_file(data.join(srm));
+                }
+            };
+            now(before);
+            let mut ui = listed(zip);
+            let plan = match ui.read(data, &known, false).unwrap() {
+                Some(plan) => plan,
+                None => {
+                    assert_eq!(ui.step, Step::Ask { games: 1, here: 1, again: false }, "{what}");
+                    ui.backup.take().unwrap().plan(true)
+                }
+            };
+            unpacks(&mut ui, plan, zip, data);
+            now(after);
+
+            assert_eq!(ui.put_in(data, &known), None, "{what}: an end is said before the player was asked again");
+            let here = usize::from(after.is_some());
+            assert_eq!(ui.step, Step::Ask { games: 1, here, again: true }, "{what}");
+            assert!(ui.importing() && !ui.unpacking && ui.sel == 0, "{what}: no game starts, and the page can be left");
+            assert_eq!(std::fs::read(data.join(srm)).ok().as_deref(), after, "{what}: the save here isn't the player's any more");
+            assert!(!data.join(save_import::IMPORT_PART).exists(), "{what}: the unpacked copy stays behind");
+            let first = ui.words()[0].clone();
+            assert_eq!(first, if here == 0 { GO_ON } else { CHOOSE_AGAIN }, "{what}");
+            // Keep is an answer only where there is something to keep.
+            assert_eq!(ui.rows().contains(&KEEP_HERE), here == 1, "{what}");
+
+            // The new answer counts for what lies here now.
+            assert_eq!(ui.press(Button::Down, A, B), Press::Nothing);
+            if here == 0 {
+                assert_eq!(ui.press(A, A, B), Press::Cancel, "{what}");
+                ui.sel = 0;
+            }
+            assert_eq!(ui.press(A, A, B), Press::Answer(true), "{what}");
+            let plan = ui.backup.take().unwrap().plan(true);
+            unpacks(&mut ui, plan, zip, data);
+            let said = ui.put_in(data, &known).expect(what);
+            assert!(said.starts_with(&import_sentence(&save_transfer::ImportPlan::counted(1, 0))), "{what}: {said}");
+            assert_eq!(std::fs::read(data.join(srm)).unwrap(), b"the backup's", "{what}");
+            assert!(!save_import::unfinished(data), "{what}");
+        }
+    }
+
     #[test]
     fn no_game_starts_while_a_backup_or_mirror_restore_is_put_in_place() {
         let launch = include_str!("app_launch.rs");
         let queue = &launch[launch.find("fn queue_launch(").unwrap()..];
         let guard = queue.find("if self.save_backup.importing() {").expect("queue_launch refuses during an import");
         assert!(guard < queue.find("if let Some(run) = &self.running").unwrap(), "before anything is prepared");
-        let src = include_str!("app_save_backup.rs");
-        assert!(src.contains("\"listed\" if !self.save_backup.open => {"), "a backup read after the page was left is not applied");
         let mut ui = SaveBackupUi { step: Step::Busy(false), unpacking: true, ..Default::default() };
         assert_eq!(ui.press(B, A, B), Press::Refuse);
         let mut restoring = SaveBackupUi { step: Step::RestoreBusy, ..Default::default() };
         assert_eq!(restoring.press(B, A, B), Press::Refuse);
         for (step, unpacking, importing) in [
             (Step::Busy(false), false, true),
-            (Step::Ask { games: 2, here: 1 }, false, true),
+            (Step::Ask { games: 2, here: 1, again: false }, false, true),
+            (Step::Ask { games: 2, here: 0, again: true }, false, true),
             (Step::Busy(false), true, true),
             (Step::RestoreBusy, false, true),
             (Step::MirrorBusy, false, false),

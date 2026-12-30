@@ -125,3 +125,16 @@ Leaves the switch inactive.	不启用此开关。
 Warm slow candlelight glow while Desk charge mode is on; turns off at once with the FN switch.	桌面充电模式开启时呈现温暖缓慢的烛光灯效，拨动 FN 开关可立即关闭。
 Keeps your chosen light while Desk charge mode is on; turns off at once with the FN switch.	桌面充电模式开启时保持所选灯光，拨动 FN 开关可立即关闭。
 Turns the lights off while Desk charge mode is on, and restores them when you wake the shelf.	桌面充电模式开启时关闭灯光，唤醒书架后自动恢复。
+Whoever has the password can read, change and delete everything on this Pocket. Turn it on only on a Wi-Fi you trust.	知道密码的人可以读取、更改和删除这台 Pocket 上的所有内容。请只在你信任的 Wi-Fi 下开启。
+Show password	显示密码
+Hide password	隐藏密码
+Port	端口
+26 characters, no spaces. It hides itself after 60 seconds.	共 26 个字符，没有空格。60 秒后自动隐藏。
+The system is still starting. Try again in a moment.	系统仍在启动。请稍后再试。
+Screenshots can't be blocked right now. Try again in a moment.	目前无法阻止截图。请稍后再试。
+Remote access is busy. Try again in a moment.	远程访问正忙。请稍后再试。
+Remote access didn't start. It is off again.	远程访问未能启动，已重新关闭。
+The server has stopped, but the setting wasn't saved. Check the card, then turn it off again.	服务器已停止，但设置未保存。请检查存储卡，然后再关闭一次。
+Turning it off isn't confirmed. Restart the Pocket to be sure.	无法确认已关闭。为保险起见，请重启 Pocket。
+Couldn't read the state of remote access.	无法读取远程访问的状态。
+Remote access isn't available on this system.	此系统不支持远程访问。

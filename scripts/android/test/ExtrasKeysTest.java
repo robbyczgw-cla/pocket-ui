@@ -186,11 +186,11 @@ public final class ExtrasKeysTest {
             "after a restart the first start is known again");
         try {
             String a = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("android/java/xyz/pocketui/app/PocketBase.java")), "UTF-8");
-            int fn = a.indexOf("public String launchApp(String path,");
+            int fn = a.indexOf("public String launchApp(String attempt,String path,");
             String body = fn < 0 ? "" : a.substring(fn, a.indexOf("\n    }\n", fn));
             check(body.contains("RunningGame.flags(intent.getFlags(),before,app,path0,boot)") && body.contains("game=RunningGame.after(before,app,path0,boot)")
-                && body.contains("Settings.Global.BOOT_COUNT") && body.contains("startGame(intent);writeSmall(last,game);"),
-                "launchApp: flags and the kept note come from RunningGame with the boot, the note after the start");
+                && body.contains("Settings.Global.BOOT_COUNT"),
+                "launchApp: flags and the kept note come from RunningGame with the boot (LaunchAttemptsTest: kept after the start)");
         } catch (java.io.IOException e) { check(false, "PocketBase.java readable: " + e); }
 
         // Root removed after "Check root" said yes: a su that can't start forgets the yes; a refusal or a failing command keeps it.

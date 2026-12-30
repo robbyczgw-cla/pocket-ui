@@ -20,7 +20,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::android_handheld::picked;
@@ -116,6 +116,8 @@ pub struct AndroidImportReport {
     pub mirror_priority_kept: usize,
     pub failed: usize,
     pub mirrored: bool,
+    /// The player stopped it: what is counted here is whole, the rest was left out.
+    pub stopped: bool,
 }
 
 impl AndroidImportReport {
@@ -983,7 +985,7 @@ fn finalize_buckets(
 /// (`O_NOFOLLOW`, `fsync`, read-back verification, `RENAME_NOREPLACE`) and atomically syncs
 /// newly imported saves into `pocket-ui/` mirror when configured.
 pub fn apply(plan: &AndroidScanResult, target: &AndroidSaveTarget, games: &[AndroidGame]) -> AndroidImportReport {
-    apply_inner(plan, target, games, true)
+    apply_inner(plan, target, games, true, &AtomicBool::new(false))
 }
 
 fn apply_inner(
@@ -991,6 +993,7 @@ fn apply_inner(
     target: &AndroidSaveTarget,
     games: &[AndroidGame],
     sync_mirror: bool,
+    stop: &AtomicBool,
 ) -> AndroidImportReport {
     let mut report = AndroidImportReport {
         already_present: plan.already_present,
@@ -1010,6 +1013,10 @@ fn apply_inner(
     let mirror_keys = mirror_protected_keys(target.mirror_dir.as_deref());
 
     for unit in &plan.units {
+        if stop.load(Ordering::Relaxed) {
+            report.stopped = true;
+            break;
+        }
         match unit {
             AndroidSaveUnit::Single { save, siblings } => {
                 if mirror_keys.contains(&save.game_key) {
@@ -1096,7 +1103,7 @@ pub fn apply_saf(
     games: &[AndroidGame],
     reader: &dyn SafSaveReader,
 ) -> AndroidImportReport {
-    apply_saf_inner(plan, target, games, reader, true)
+    apply_saf_inner(plan, target, games, reader, true, &AtomicBool::new(false))
 }
 
 fn apply_saf_inner(
@@ -1105,6 +1112,7 @@ fn apply_saf_inner(
     games: &[AndroidGame],
     reader: &dyn SafSaveReader,
     sync_mirror: bool,
+    stop: &AtomicBool,
 ) -> AndroidImportReport {
     let mut report = AndroidImportReport {
         already_present: plan.already_present,
@@ -1121,8 +1129,15 @@ fn apply_saf_inner(
         return report;
     };
     let mirror_keys = mirror_protected_keys(target.mirror_dir.as_deref());
+    // Reading through Android may take seconds a file: stopped after a read, what was read is dropped and nothing of that
+    // game is written.
+    let stopped = || stop.load(Ordering::Relaxed);
 
     for unit in &plan.units {
+        if stopped() {
+            report.stopped = true;
+            break;
+        }
         match unit {
             AndroidSaveUnit::Single { save, siblings } => {
                 if mirror_keys.contains(&save.game_key) {
@@ -1134,7 +1149,12 @@ fn apply_saf_inner(
                     continue;
                 };
                 let rel_str = save.src_rel.to_string_lossy();
-                match reader.read_bytes(tree, &rel_str, MAX_SAVE_BYTES) {
+                let read = reader.read_bytes(tree, &rel_str, MAX_SAVE_BYTES);
+                if stopped() {
+                    report.stopped = true;
+                    break;
+                }
+                match read {
                     Ok(bytes) if !bytes.is_empty() => {
                         match publish_bytes_no_replace(
                             &app_fd,
@@ -1167,7 +1187,15 @@ fn apply_saf_inner(
                 };
                 // Read BOTH files before publishing either so a failing read never leaves half a pair.
                 let sram_bytes = reader.read_bytes(sram_tree, &sram.src_rel.to_string_lossy(), MAX_SAVE_BYTES);
+                if stopped() {
+                    report.stopped = true;
+                    break;
+                }
                 let rtc_bytes = reader.read_bytes(rtc_tree, &rtc.src_rel.to_string_lossy(), MAX_SAVE_BYTES);
+                if stopped() {
+                    report.stopped = true;
+                    break;
+                }
                 match (sram_bytes, rtc_bytes) {
                     (Ok(sb), Ok(rb)) if !sb.is_empty() && !rb.is_empty() => {
                         match publish_pair_bytes_no_replace(
@@ -1207,6 +1235,18 @@ pub fn apply_all(
     games: &[AndroidGame],
     saf_reader: Option<&dyn SafSaveReader>,
 ) -> AndroidImportReport {
+    apply_all_until(plan, target, games, saf_reader, &AtomicBool::new(false))
+}
+
+/// [`apply_all`], which ends early once `stop` is set: a save (an SRAM and RTC pair as one) is imported whole or not at all,
+/// so nothing half is left behind. The mirror is then left to its next pass, after the next game.
+pub fn apply_all_until(
+    plan: &AndroidScanResult,
+    target: &AndroidSaveTarget,
+    games: &[AndroidGame],
+    saf_reader: Option<&dyn SafSaveReader>,
+    stop: &AtomicBool,
+) -> AndroidImportReport {
     let mut report = AndroidImportReport {
         already_present: plan.already_present,
         mirror_priority_kept: plan.mirror_priority_kept,
@@ -1235,24 +1275,26 @@ pub fn apply_all(
     }
 
     if !fs_plan.units.is_empty() {
-        let rep = apply_inner(&fs_plan, target, games, false);
+        let rep = apply_inner(&fs_plan, target, games, false, stop);
         report.copied += rep.copied;
         report.already_present += rep.already_present;
         report.mirror_priority_kept += rep.mirror_priority_kept;
         report.failed += rep.failed;
+        report.stopped |= rep.stopped;
     }
 
     if !saf_plan.units.is_empty() {
         let jni_reader = JniSafSaveReader::new(&target.app_files);
         let reader: &dyn SafSaveReader = saf_reader.unwrap_or(&jni_reader);
-        let rep = apply_saf_inner(&saf_plan, target, games, reader, false);
+        let rep = apply_saf_inner(&saf_plan, target, games, reader, false, stop);
         report.copied += rep.copied;
         report.already_present += rep.already_present;
         report.mirror_priority_kept += rep.mirror_priority_kept;
         report.failed += rep.failed;
+        report.stopped |= rep.stopped;
     }
 
-    if report.copied > 0 {
+    if report.copied > 0 && !stop.load(Ordering::Relaxed) {
         report.mirrored = sync_mirror_after_import(target, games);
     }
 
@@ -1267,6 +1309,23 @@ pub fn apply_with_default_reader(
     games: &[AndroidGame],
 ) -> AndroidImportReport {
     apply_all(plan, target, games, None)
+}
+
+/// The Android saves' turn in a library's import (the first start's and Settings'): `plan` imported ([`apply_all_until`]) and
+/// counted in `report`. Stopped before or during it, the report says so.
+pub fn import_into_report(
+    report: &mut crate::migration::MigrationReport,
+    plan: &AndroidScanResult,
+    target: &AndroidSaveTarget,
+    games: &[AndroidGame],
+    saf_reader: Option<&dyn SafSaveReader>,
+    stop: &AtomicBool,
+) {
+    let rep = apply_all_until(plan, target, games, saf_reader, stop);
+    report.saves_copied += rep.copied;
+    report.saves_kept += rep.already_present + rep.mirror_priority_kept;
+    report.saves_failed += rep.failed;
+    report.stopped |= rep.stopped;
 }
 
 fn publish_bytes_no_replace(
@@ -1406,4 +1465,100 @@ fn sync_mirror_after_import(target: &AndroidSaveTarget, games: &[AndroidGame]) -
         now,
     );
     rep.failed == 0
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    const TREE: &str = "content://com.android.externalstorage.documents/tree/primary%3AROMs";
+
+    /// A phone's folder of three games, "B" with a clock beside its save, whose reader stops the import during read `at`
+    /// (from 1; 0: never).
+    struct Phone<'a> {
+        stop: &'a AtomicBool,
+        at: usize,
+        read: Mutex<Vec<String>>,
+    }
+
+    impl SafSaveReader for Phone<'_> {
+        fn read_bytes(&self, _: &str, rel: &str, _: u64) -> io::Result<Vec<u8>> {
+            let mut read = self.read.lock().unwrap();
+            read.push(rel.to_string());
+            if read.len() == self.at {
+                self.stop.store(true, Ordering::SeqCst);
+            }
+            Ok(format!("save of {rel}").into_bytes())
+        }
+    }
+
+    fn files(dir: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            if e.path().is_dir() {
+                out.extend(files(&e.path()));
+            } else {
+                out.push(e.file_name().to_string_lossy().into_owned());
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// B while the saves come over: the import ends with the save it is on, each save here is whole, a clock never comes
+    /// without its save, no temporary file stays, and a second import brings the rest.
+    #[test]
+    fn a_stopped_import_leaves_whole_saves_and_nothing_half() {
+        let all = ["A.srm", "B.rtc", "B.srm", "C.srm"];
+        for from_folder in [false, true] {
+            for at in 0..=5 {
+                let dir = tempfile::Builder::new().prefix("android-import-stop-").tempdir().unwrap();
+                let (app_files, roms, mirror) = (dir.path().join("files"), dir.path().join("ROMs"), dir.path().join("pocket-ui"));
+                fs::create_dir_all(&app_files).unwrap();
+                fs::create_dir_all(roms.join("gba")).unwrap();
+                fs::create_dir_all(&mirror).unwrap();
+                let games: Vec<AndroidGame> = ["A", "B", "C"].iter().map(|n| AndroidGame {
+                    system: "gba".into(),
+                    path: roms.join(format!("gba/{n}.gba")),
+                    game_key: format!("key-{n}"),
+                    saf_tree: (!from_folder).then(|| TREE.to_string()),
+                    saf_relative: (!from_folder).then(|| format!("gba/{n}.gba")),
+                }).collect();
+                let target = AndroidSaveTarget { app_files: app_files.clone(), view_data: app_files.join("handheld"), mirror_dir: Some(mirror.clone()), scan_roots: vec![roms.clone()] };
+                let plan = if from_folder {
+                    for n in all {
+                        fs::write(roms.join("gba").join(n), format!("save of gba/{n}")).unwrap();
+                    }
+                    scan(&target, &games)
+                } else {
+                    plan_saf_saves(&target, &games, &all.map(|n| SafSaveEntry { tree_uri: TREE.into(), relative_path: format!("gba/{n}"), bytes: 32 }))
+                };
+                assert_eq!(plan.to_copy.len(), 4, "{plan:?}");
+                // A folder read by path is copied without the reader: there B came before the saves' turn.
+                let stop = AtomicBool::new(from_folder && at > 0);
+                let phone = Phone { stop: &stop, at: if from_folder { 0 } else { at }, read: Mutex::default() };
+                let rep = apply_all_until(&plan, &target, &games, Some(&phone), &stop);
+                let here = files(&app_files.join("saves"));
+                let stopped = at > 0 && (from_folder || at <= 4);
+                assert_eq!(rep.stopped, stopped, "at {at}: {rep:?}");
+                assert_eq!(rep.failed, 0, "stopping is no failure: {rep:?}");
+                assert_eq!(here.len(), rep.copied, "at {at}: counted what is here, no temporary file: {here:?}");
+                if stopped {
+                    assert!(here.len() < 4 && phone.read.lock().unwrap().len() == phone.at, "at {at}: nothing more is read or written: {here:?}");
+                    assert!(files(&mirror).is_empty(), "at {at}: the copy outside the app is left to its next pass");
+                }
+                assert_eq!(here.contains(&"B.srm".to_string()), here.contains(&"B.rtc".to_string()), "at {at}: a pair comes as one: {here:?}");
+                // Again, without B: the rest comes, whole.
+                stop.store(false, Ordering::SeqCst);
+                let again = Phone { stop: &stop, at: 0, read: Mutex::default() };
+                let rest = if from_folder { scan(&target, &games) } else { plan_saf_saves(&target, &games, &all.map(|n| SafSaveEntry { tree_uri: TREE.into(), relative_path: format!("gba/{n}"), bytes: 32 })) };
+                assert!(!apply_all_until(&rest, &target, &games, Some(&again), &stop).stopped);
+                assert_eq!(files(&app_files.join("saves")), all, "at {at}");
+                for n in all {
+                    assert_eq!(fs::read_to_string(app_files.join(format!("saves/key-{}/{n}", &n[..1]))).unwrap(), format!("save of gba/{n}"), "at {at}");
+                }
+            }
+        }
+    }
 }

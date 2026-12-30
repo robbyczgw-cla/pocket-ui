@@ -336,7 +336,7 @@ fn quit(m: &pocket_ui::romm_states::Moments, core: &str, raw: &[u8], ago: u64) {
     let auto = m.auto();
     std::fs::create_dir_all(auto.parent().unwrap()).unwrap();
     pocket_ui::frozen_phone::write_mark(&m.base, &pocket_ui::frozen::Mark::new("pocket-core", core, &m.rom, None).unwrap());
-    pocket_ui::state_file::write(&auto, raw).unwrap();
+    pocket_ui::state_file::lay_out(&auto, raw).unwrap();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     std::fs::File::options().write(true).open(&auto).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(now - ago)).unwrap();
 }

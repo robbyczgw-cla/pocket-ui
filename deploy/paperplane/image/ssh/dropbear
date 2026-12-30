@@ -1,0 +1,9 @@
+#!/bin/sh
+# /usr/sbin/dropbear in the image: ppssh starts this. Without an open session it ends here, before the real server is
+# read from the card. The server checks for itself, under its lock (session.c); this is only the short way out.
+session=/run/pocket-ui/gate/ssh
+if [ ! -s "$session/open" ] || [ ! -s "$session/password" ]; then
+    echo "SSH is switched off" >&2
+    exit 1
+fi
+exec /usr/lib/pocket-ui/gate/dropbear "$@"

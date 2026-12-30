@@ -10,7 +10,7 @@
 //! Values are short; one that is too long for the row is cut with "…" (`MAX_W`).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -60,6 +60,9 @@ pub struct Facts {
     pub wifi: Option<Wifi>,
     /// Remote access (SSH) is on, for whatever reason (our switch, ROCKNIX's, a developer device).
     pub ssh: Option<bool>,
+    /// Remote access on PaperPlaneOS, which can be on and still wait for the Wi-Fi. None on every other system.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    pub session_ssh: Option<crate::remote::paperplane::State>,
     /// The time zone, "Europe/Vienna".
     pub zone: Option<String>,
     /// How many PCs are paired for streaming.
@@ -81,6 +84,17 @@ pub fn on_off(on: bool) -> &'static str {
         "On"
     } else {
         "Off"
+    }
+}
+
+impl Facts {
+    /// Remote access's value, empty until it is known.
+    pub fn remote(&self) -> &'static str {
+        #[cfg(all(target_os = "linux", feature = "brick"))]
+        if let Some(state) = self.session_ssh {
+            return state.label();
+        }
+        self.ssh.map(on_off).unwrap_or_default()
     }
 }
 
@@ -174,12 +188,23 @@ pub fn read(hw: &dyn Hw, net: &Arc<NetState>, data_dir: &Path, connected: bool) 
     } else {
         Wifi::NotConnected
     };
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    let session_ssh = (crate::paperplane::host() && crate::remote::paperplane::available()).then(|| crate::remote::paperplane::look().state);
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    let mock = mock || crate::paperplane::host();
     let ssh = if mock { false } else { crate::remote::current().running() };
     let mut paired = crate::moonlight::load_pcs(data_dir);
     if let Some(h) = crate::moonlight::host().filter(|h| !paired.contains(h)) {
         paired.push(h);
     }
-    Facts { wifi: Some(wifi), ssh: Some(ssh), zone: hw.timezone(), pcs: Some(paired.len()) }
+    Facts {
+        wifi: Some(wifi),
+        ssh: Some(ssh),
+        #[cfg(all(target_os = "linux", feature = "brick"))]
+        session_ssh,
+        zone: hw.timezone(),
+        pcs: Some(paired.len()),
+    }
 }
 
 static FACTS: Mutex<Option<Facts>> = Mutex::new(None);
@@ -211,6 +236,40 @@ pub fn due(asked: Option<Instant>, reading: bool, now: Instant) -> bool {
 /// a connect, until the clock's minute painted it again (Wi-Fi bench, 2026-10-27).
 pub fn stale() {
     *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Counts the changes of remote access: a read that began before one doesn't bring the old value back.
+static REMOTE: AtomicU64 = AtomicU64::new(0);
+
+/// Remote access was switched: its value is unknown until the next read.
+#[cfg(all(target_os = "linux", feature = "brick"))]
+pub fn remote_changed() {
+    let mut kept = FACTS.lock().unwrap_or_else(|e| e.into_inner());
+    REMOTE.fetch_add(1, Ordering::SeqCst);
+    if let Some(facts) = kept.as_mut() {
+        forget_remote(facts);
+    }
+    stale();
+}
+
+fn forget_remote(facts: &mut Facts) {
+    facts.ssh = None;
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    {
+        facts.session_ssh = None;
+    }
+}
+
+/// Keeps what a read found that began at change `began` of remote access. True when the list has to be painted again.
+fn keep(mut facts: Facts, began: u64) -> bool {
+    let mut kept = FACTS.lock().unwrap_or_else(|e| e.into_inner());
+    if REMOTE.load(Ordering::SeqCst) != began {
+        forget_remote(&mut facts);
+        stale();
+    }
+    let changed = kept.as_ref() != Some(&facts);
+    *kept = Some(facts);
+    changed
 }
 
 /// Whether the network in use or the address differ from the last look (`seen`, which becomes `now`); the first look
@@ -260,13 +319,8 @@ pub fn refresh(hw: SharedHw, net: Arc<NetState>, data_dir: PathBuf, notify: impl
         READING.store(true, Ordering::SeqCst);
     }
     let spawned = std::thread::Builder::new().name("settings-values".into()).spawn(move || {
-        let facts = read(&*hw, &net, &data_dir, crate::status_corner::wifi_now());
-        let changed = {
-            let mut kept = FACTS.lock().unwrap_or_else(|e| e.into_inner());
-            let changed = kept.as_ref() != Some(&facts);
-            *kept = Some(facts);
-            changed
-        };
+        let began = REMOTE.load(Ordering::SeqCst);
+        let changed = keep(read(&*hw, &net, &data_dir, crate::status_corner::wifi_now()), began);
         READING.store(false, Ordering::SeqCst);
         if changed {
             notify();
@@ -454,6 +508,30 @@ mod tests {
         assert!(!due(*ASKED.lock().unwrap(), false, Instant::now()));
         stale();
         assert!(due(*ASKED.lock().unwrap(), false, Instant::now()), "Connections reads again at its next paint");
+    }
+
+    /// Remote access was switched while the list was read: what that read found is from before, and the list asks again.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn a_read_from_before_a_switch_does_not_bring_the_old_value_back() {
+        use crate::remote::paperplane::State;
+        let facts = |state| Facts { ssh: Some(false), session_ssh: Some(state), ..Facts::default() };
+        assert_eq!([State::Off, State::Waiting, State::On, State::Failed].map(|s| facts(s).remote()), ["Off", "Waiting", "On", "Unknown"]);
+        assert_eq!(Facts { ssh: Some(true), ..Facts::default() }.remote(), "On", "every other system");
+        assert_eq!(Facts::default().remote(), "", "not known yet");
+
+        let began = REMOTE.load(Ordering::SeqCst);
+        assert!(keep(facts(State::On), began));
+        assert_eq!(get().remote(), "On");
+        remote_changed();
+        assert_eq!(get().remote(), "", "gone at once");
+        *ASKED.lock().unwrap() = Some(Instant::now());
+        keep(facts(State::On), began);
+        assert_eq!(get().remote(), "");
+        assert!(due(*ASKED.lock().unwrap(), false, Instant::now()), "read again at the next paint");
+        keep(facts(State::Off), REMOTE.load(Ordering::SeqCst));
+        assert_eq!(get().remote(), "Off");
+        *FACTS.lock().unwrap() = None;
     }
 
     #[test]
