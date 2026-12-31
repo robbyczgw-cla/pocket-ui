@@ -148,7 +148,8 @@ are read before the first frame, as on a first boot. A game the cache lists but 
 share since the last start) is corrected by the scan after the first frame; starting it before that, or any game
 whose file vanished, gives a notice ("… can't start: its file … is no longer there. The list of games is being read
 again.") instead of an emulator failing on nothing, and the folders are read again. The scan after the first frame skips
-folders whose stamps haven't changed (`library-dir-cache.json`); Restart pocket-ui removes that file
+folders whose stamps haven't changed (`library-dir-cache.json`), except one it last found without games: Android
+lists a folder it doesn't allow reading as empty, and allowing it leaves the folder's time as it was. Restart pocket-ui removes that file
 (`library_cache::forget_dir_scans`), so the next start looks into every folder. `POCKETUI_LIBRARY_CACHE=0`
 switches the cache off.
 

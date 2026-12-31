@@ -510,7 +510,9 @@ pub(crate) fn lookup_dir_scan(data_dir: Option<&Path>, system: &str, dir: &Path,
         store.entries.get(&key).cloned()
     }?;
     let now = DirTreeStamp::now_unix();
-    if candidate.stamp.is_fresh(dir, now) {
+    // An empty listing is never taken on trust: a folder listed before Android allowed reading it comes up empty, and
+    // the permission leaves the folder's time as it was.
+    if !candidate.games.is_empty() && candidate.stamp.is_fresh(dir, now) {
         Some(candidate.games)
     } else {
         None
@@ -695,6 +697,24 @@ mod tests {
         }
     }
 
+
+    /// Android lists a folder it doesn't allow reading as empty, and allowing it leaves the folder's time as it was.
+    #[test]
+    fn a_folder_listed_empty_is_read_again_though_its_time_did_not_move() {
+        let dir = TestDir::new("libcache-listed-empty");
+        let (gba, cfg, data) = (dir.join("gba"), dir.join("es_systems.cfg"), dir.join("data"));
+        std::fs::create_dir_all(&gba).unwrap();
+        std::fs::write(&cfg, format!("<systemList><system><name>gba</name><path>{}</path><extension>.gba</extension></system></systemList>", gba.display())).unwrap();
+        assert!(crate::library::load_shown(&cfg, &data).unwrap().is_empty());
+        std::fs::write(gba.join("Found.gba"), b"x").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2150)); // The folder settles.
+        // The empty listing with the folder's stamp of now: to the cache, nothing has changed since.
+        for (_, entry) in dir_store().lock().unwrap_or_else(|e| e.into_inner()).entries.iter_mut().filter(|(k, _)| k.dir == gba) {
+            entry.stamp.root = EntryStamp::of(&gba).unwrap();
+            (entry.stamp.scanned_at_secs, entry.stamp.scanned_at_ns) = DirTreeStamp::now_unix();
+        }
+        assert_eq!(crate::library::load_shown(&cfg, &data).unwrap().len(), 1);
+    }
 
     #[test]
     fn a_scanned_list_comes_back_from_the_cache_unchanged() {

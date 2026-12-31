@@ -1,0 +1,1 @@
+Behoben: Trotz Zugriff auf alle Dateien konnten bereits vorhandene Spiele nach der Einrichtung im Regal fehlen.
