@@ -12,8 +12,9 @@
 //! So a save from another device or another name of the game lands where this Pocket looks. It arrives in a hidden file
 //! beside its place; then the save it replaces is copied into a saves backup of its own (`backup_saves::create`,
 //! "Before restore", listed in Settings › System › Backup & reset), and only then is it renamed into place. A backup that
-//! fails changes nothing. Never while a game runs: the request is answered "playing" (`api::respond`), and a game that
-//! starts during the upload ends it, with nothing changed.
+//! fails changes nothing. The comparison with what lay there when the upload began, the copy and the rename happen under the
+//! game's lock (`moments::outside`): a save that changed meanwhile stays. Never while a game runs: the request is answered
+//! "playing" (`api::respond`), and a game that starts during the upload ends it, with nothing changed.
 
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ use super::files::{self, Refused, Roots};
 use super::http::{Request, Response};
 use super::zip;
 use crate::game_files;
+use crate::moments::outside;
 
 /// A save sent from the browser is at most this large (PS1 memory cards are 128 KB, N64's largest saves 128 KB).
 pub const SAVE_MAX: u64 = 64 << 20;
@@ -446,7 +448,12 @@ pub fn target(roots: &Roots, system: &str, game: &Path, raw: &str) -> Result<(Ki
         if ending.to_ascii_lowercase().ends_with(".png") {
             return Err(Refused::NotAllowed("That is a state's picture. The Pocket makes it when you save.".into()));
         }
+        if ending.contains(".taken") {
+            return Err(Refused::NotAllowed("That is a moment a start is using. Send it as the game's Continue (.pstate.auto.z).".into()));
+        }
+        // Continue has one name, also for a file that an older version kept without the card's format.
         let sent_base = &name[..name.len() - ending.len()];
+        let ending = if ending == ".pstate.auto" { ".pstate.auto.z" } else { ending };
         // Named after the file name with its type (Dolphin, Azahar) when the one sent was, else after the name alone.
         let game_ext = game.extension().and_then(|e| e.to_str()).unwrap_or("");
         let with_type = !game_ext.is_empty() && sent_base.rsplit_once('.').is_some_and(|(_, e)| e.eq_ignore_ascii_case(game_ext));
@@ -527,6 +534,10 @@ pub fn upload(ctx: &Ctx, req: &Request, body: &mut impl BufRead) -> Response {
         Ok(_) if !replace => return refused(Refused::Exists(format!("{} is there already.", t.file_name().unwrap_or_default().to_string_lossy()))),
         _ => {}
     }
+    let before = match look_before(&ctx.roots, &system, &game, &t, replace) {
+        Ok(before) => before,
+        Err(e) => return refused(e),
+    };
     let _room = match files::reserve(&t, len, max_of(kind)) {
         Ok(r) => r,
         Err(e) => return refused(e),
@@ -546,7 +557,7 @@ pub fn upload(ctx: &Ctx, req: &Request, body: &mut impl BufRead) -> Response {
         let _ = std::fs::remove_file(&staged);
         return if stop() { game_started() } else { refused(e) };
     }
-    let done = put_in_place(ctx, &staged, &t, replace, &stop);
+    let done = put_in_place(ctx, &staged, &t, replace, &before, &stop);
     if done.is_ok() {
         progress.saved();
     } else {
@@ -611,6 +622,8 @@ pub struct PieceSave {
     name: String,
     /// `Shared::games_started` at the start: a game that started since, even one already over, ends it.
     games: u64,
+    /// What lay there when the first piece was asked for.
+    before: Before,
 }
 
 impl Drop for PieceSave {
@@ -642,11 +655,12 @@ pub fn begin_pieces(ctx: &Ctx, req: &Request, stale: impl FnOnce(&Path)) -> Resu
         _ => {}
     }
     stale(&t);
+    let before = look_before(&ctx.roots, &system, &game, &t, replace).map_err(refused)?;
     let room = files::reserve(&t, size, max_of(kind)).map_err(refused)?;
     let name = t.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (tmp_dir, staged) = staging(ctx, kind, &name)?;
     let part = files::Partial::begin(&staged, &tmp_dir, size, false, false, room).map_err(refused)?;
-    Ok((PieceSave { target: t, staged, kind, replace, system, title, name, games }, part))
+    Ok((PieceSave { target: t, staged, kind, replace, system, title, name, games, before }, part))
 }
 
 /// The last piece arrived: the file takes its place as a whole upload's does, or nothing changes.
@@ -658,7 +672,7 @@ pub fn end_pieces(ctx: &Ctx, part: &mut files::Partial, save: &PieceSave) -> Res
         return refused(e);
     }
     let stop = || save.stopped(ctx);
-    let done = put_in_place(ctx, &save.staged, &save.target, save.replace, &stop);
+    let done = put_in_place(ctx, &save.staged, &save.target, save.replace, &save.before, &stop);
     put_back_answer(ctx, done, save.kind, &save.system, &save.title, &save.name, part.total())
 }
 
@@ -671,9 +685,67 @@ pub fn stopped_piece(ctx: &Ctx, save: &PieceSave, e: Refused) -> Response {
     }
 }
 
-/// The last step: the file in `target`'s place now is copied into a saves backup, then `staged` takes its place.
+/// What lay in a target's place when the upload was asked for, and the game whose lock covers it (`moments::outside`).
+struct Before {
+    base: PathBuf,
+    lay: outside::Lay,
+}
+
+/// Looks before the upload begins, under the game's lock. A game that plays, and a file that is there without `replace`, end
+/// the upload here.
+fn look_before(roots: &Roots, system: &str, game: &Path, target: &Path, replace: bool) -> Result<Before, Refused> {
+    let own = || roots.states.join(crate::region_pairs::own_system(system, game)).join(game.file_stem().unwrap_or_default());
+    let base = outside::game_of(target).unwrap_or_else(own);
+    let lock = lock_game(&base)?;
+    let unread = |e: io::Error| Refused::Io(format!("The save that is there could not be read, so nothing was changed. {e}"));
+    let lay = outside::lay(target, Some(&outside::Exclusion::of(&lock))).map_err(unread)?;
+    if !replace && !lay.is_empty() {
+        return Err(Refused::Exists(format!("{} is there already.", target.file_name().unwrap_or_default().to_string_lossy())));
+    }
+    Ok(Before { base, lay })
+}
+
+fn lock_game(base: &Path) -> Result<crate::save_copy::GameLock, Refused> {
+    match outside::lock_soon(&outside::data_dir(), base) {
+        Ok(Some(lock)) => Ok(lock),
+        Ok(None) => Err(Refused::Io(crate::save_copy::SAVES_IN_USE.into())),
+        Err(e) => Err(Refused::Io(format!("The save that is there could not be read, so nothing was changed. {e}"))),
+    }
+}
+
+fn changed_meanwhile() -> Refused {
+    Refused::Io("The state there changed during the upload. Nothing was changed.".into())
+}
+
+/// The uploaded Continue goes in, whole or not at all. The one that lies there gets a kept name.
+fn put_moment(staged: &Path, target: &Path, lay: &outside::Lay, exclusion: &outside::Exclusion) -> Result<(), Refused> {
+    let failed = |e: io::Error| Refused::Io(format!("Can't put the file in place: {e}"));
+    let ticket = match outside::decide_holding(exclusion, target, |_| true).map_err(failed)? {
+        outside::Decided::Go(ticket) => ticket,
+        outside::Decided::No | outside::Decided::Busy => return Err(changed_meanwhile()),
+    };
+    if let outside::Lay::Moment(shown) = lay {
+        if !ticket.is_as(shown) {
+            return Err(changed_meanwhile());
+        }
+    }
+    let (file, at) = outside::read_whole(staged).map_err(failed)?;
+    // One as an older version kept it, without the card's format: it is packed like any new one.
+    let file = if crate::state_file::says_packed(&file) { file } else { crate::state_file::pack(&file).map_err(failed)? };
+    let done = outside::bring_holding(exclusion, ticket, file, at);
+    let _ = std::fs::remove_file(staged);
+    match done {
+        outside::Installed::Done => Ok(()),
+        outside::Installed::Late => Err(changed_meanwhile()),
+        outside::Installed::Nothing(why) => Err(Refused::Io(format!("Can't put the file in place: {why}"))),
+        outside::Installed::Unconfirmed(why) => Err(Refused::Io(format!("The card didn't confirm the file: {why}"))),
+    }
+}
+
+/// The last step: the file in `target`'s place now is copied into a saves backup, then `staged` takes its place. All of it
+/// under the game's lock, and only while there lies what lay there at the start: the copy is of the very file that goes.
 /// `Err(None)`: a game started or the companion stopped. Returns the backup's folder name.
-fn put_in_place(ctx: &Ctx, staged: &Path, target: &Path, replace: bool, stop: &dyn Fn() -> bool) -> Result<Option<String>, Option<Refused>> {
+fn put_in_place(ctx: &Ctx, staged: &Path, target: &Path, replace: bool, before: &Before, stop: &dyn Fn() -> bool) -> Result<Option<String>, Option<Refused>> {
     if stop() {
         return Err(None);
     }
@@ -681,6 +753,8 @@ fn put_in_place(ctx: &Ctx, staged: &Path, target: &Path, replace: bool, stop: &d
         &save_history_root(&ctx.roots),
         |why| Some(Refused::Io(why)),
         |_| {
+            let lock = lock_game(&before.base).map_err(|e| if stop() { None } else { Some(e) })?;
+            let exclusion = outside::Exclusion::of(&lock);
             let backup = match std::fs::symlink_metadata(target) {
                 Err(_) => None,
                 Ok(m) if !m.is_file() => return Err(Some(Refused::NotAllowed("Something that is not a file has that name.".into()))),
@@ -709,17 +783,33 @@ fn put_in_place(ctx: &Ctx, staged: &Path, target: &Path, replace: bool, stop: &d
                     Some(made.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
                 }
             };
-            if stop() {
-                return Err(None);
-            }
-            let placed = if backup.is_some() { std::fs::rename(staged, target) } else { crate::fsutil::rename_no_replace(staged, target) };
-            placed.map_err(|e| {
-                Some(if e.kind() == io::ErrorKind::AlreadyExists {
-                    Refused::Exists(format!("{} is there already.", target.file_name().unwrap_or_default().to_string_lossy()))
-                } else {
-                    Refused::Io(format!("Can't put the file in place: {e}"))
+            let placed = (|| {
+                if stop() {
+                    return Err(None);
+                }
+                // After the copy, as late as it can be: other programs know nothing of the lock.
+                if !outside::lay(target, Some(&exclusion)).is_ok_and(|now| now == before.lay) {
+                    return Err(Some(changed_meanwhile()));
+                }
+                if outside::base_of(target).is_some() {
+                    return put_moment(staged, target, &before.lay, &exclusion).map_err(Some);
+                }
+                let placed = if backup.is_some() { std::fs::rename(staged, target) } else { crate::exfat_rename::rename_no_replace_fallback(staged, target) };
+                placed.map_err(|e| {
+                    Some(if e.kind() == io::ErrorKind::AlreadyExists {
+                        Refused::Exists(format!("{} is there already.", target.file_name().unwrap_or_default().to_string_lossy()))
+                    } else {
+                        Refused::Io(format!("Can't put the file in place: {e}"))
+                    })
                 })
-            })?;
+            })();
+            if let Err(e) = placed {
+                // Nothing was replaced, so there is nothing to go back to.
+                if let Some(name) = &backup {
+                    let _ = std::fs::remove_dir_all(backup_root(&ctx.roots).join(name));
+                }
+                return Err(if stop() { None } else { e });
+            }
             if let Some(dir) = target.parent().and_then(|d| std::fs::File::open(d).ok()) {
                 let _ = dir.sync_all();
             }

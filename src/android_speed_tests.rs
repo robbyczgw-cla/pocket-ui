@@ -847,3 +847,16 @@ fn held_analog_trigger_stays_suppressed_after_pause_and_focus_loss_until_release
     p.controller_disconnect();
     assert_eq!(p.analog_triggers([0.9, 0.0]), 1 << 12, "new controller after disconnect starts fresh");
 }
+
+/// L2 alone for fast-forward and Select + L2 for rewind: the chord rewinds and leaves fast-forward alone, as on Linux.
+#[test]
+fn a_select_chord_wins_over_the_single_button_inside_it() {
+    use crate::android_hotkeys::{FfMode, FfTrigger, HotkeyConfig, RwTrigger};
+    for mode in [FfMode::Toggle, FfMode::Hold] {
+        let mut s = Speed::default();
+        s.set_config(HotkeyConfig { ff_trigger: FfTrigger::L2, ff_mode: mode, rw_trigger: RwTrigger::SelectL2 });
+        s.in_game_key(5, 109, true, 100);
+        s.in_game_key(5, 104, true, 110);
+        assert!(s.rewind_held() && !s.ff_on, "{mode:?}");
+    }
+}

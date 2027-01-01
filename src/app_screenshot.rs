@@ -13,6 +13,8 @@ use std::sync::OnceLock;
 
 use pocket_ui::screenshot::{self, Outcome, Request, Saver, Source, Stamp};
 use pocket_ui::ui_sound::{self, Sound};
+#[cfg(feature = "brick")]
+use pocket_ui::pad::{Button, PadEvent};
 
 use super::App;
 
@@ -35,11 +37,6 @@ pub(crate) fn switched_on(emulator: &str, shot: &str, kids: bool) -> bool {
 impl App {
     /// HOME + A went down in a game (the pause menu is not open).
     pub(crate) fn screenshot_key(&mut self) {
-        #[cfg(feature = "brick")]
-        if self.running.is_none() {
-            self.ui_screenshot();
-            return;
-        }
         let Some(run) = self.running.as_ref().filter(|r| applies(&r.emulator)) else { return };
         let shot = if run.emulator == "retroarch" { run.options.open(&self.data_dir, &run.system, &run.path).value_of("hk_shot") } else { "on" };
         if !switched_on(&run.emulator, shot, self.kids_live()) {
@@ -80,18 +77,42 @@ const UI_NAME: &str = "Pocket UI";
 static UI_SAVER: OnceLock<Option<Saver>> = OnceLock::new();
 
 #[cfg(feature = "brick")]
-fn ui_screenshot_allowed(kids_on: bool, brick: bool, baseos: bool) -> bool {
-    !kids_on && (brick || baseos)
+fn ui_screenshot_allowed(kids_on: bool, brick: bool, card_host: bool) -> bool {
+    !kids_on && (brick || card_host)
+}
+
+/// [`ui_screenshot_allowed`] on this device.
+#[cfg(feature = "brick")]
+fn ui_screenshot_here(kids_on: bool) -> bool {
+    ui_screenshot_allowed(kids_on, pocket_ui::device::brick(), pocket_ui::card_host::here())
 }
 
 #[cfg(feature = "brick")]
 impl App {
-    /// HOME + A in pocket-ui itself (Brick and BaseOS cards: nothing else takes the screen): the screen as `grim` hands it over (the card's
-    /// stand-in asks pocket-fb for the window on show), a toast and the shutter when it is in place, or why not. Kids Mode has no key for it.
-    fn ui_screenshot(&mut self) {
-        if !ui_screenshot_allowed(self.kids.cfg.on, pocket_ui::device::brick(), pocket_ui::baseos::host()) {
-            return;
+    /// A press while no game runs: true when it was HOME + A and is used up by the screenshot. It comes before the page on
+    /// show, where A would start a game or change something. A start on its way keeps its skip, Test buttons shows every
+    /// button, and Kids Mode has no key for it: there A does what it does without HOME.
+    pub(crate) fn ui_screenshot_press(&mut self, ev: &super::UserEvent) -> bool {
+        let super::UserEvent::Pad(PadEvent::Button { button, pressed: true, .. }) = ev else { return false };
+        if self.running.is_some() || self.pending_launch.is_some()
+            || !self.pad.is_pressed(Button::Mode) || !pocket_ui::button_layout::get().is_printed_a(*button)
+            || self.settings_page == Some(super::SettingsPage::TestButtons)
+            || self.kids_flow_open() || !ui_screenshot_here(self.kids.cfg.on)
+        {
+            return false;
         }
+        // HOME was half of the combination: letting it go opens nothing.
+        self.sys.cancel_home_tap();
+        self.start_tap.disarm();
+        // A key held before keeps no repeat going under it.
+        self.held = None;
+        self.ui_screenshot();
+        true
+    }
+
+    /// The screen as pocket-ui shows it (Brick, BaseOS and PaperPlaneOS cards: nothing else takes it), as `grim` hands it over (the card's
+    /// stand-in asks pocket-fb for the window on show), a toast and the shutter when it is in place, or why not.
+    fn ui_screenshot(&mut self) {
         let saver = UI_SAVER.get_or_init(|| {
             let (data, proxy) = (self.data_dir.clone(), self.proxy.clone());
             Saver::start(screenshot::dir(), move |outcome| {
@@ -147,6 +168,15 @@ mod tests {
         assert!(!ui_screenshot_allowed(false, false, false));
         assert!(!ui_screenshot_allowed(true, true, false));
         assert!(!ui_screenshot_allowed(true, false, true));
+    }
+
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn ui_screenshot_per_host() {
+        crate::hosts::check_hosts(|h| {
+            assert_eq!(ui_screenshot_here(false), matches!(h, "paperplane" | "baseos" | "brick-card"));
+            assert!(!ui_screenshot_here(true), "Kids Mode has no key for it");
+        });
     }
 
     /// Options → Shortcuts → Screenshot off is off in RetroArch games as in pocket-core's; Kids Mode has no shortcuts.

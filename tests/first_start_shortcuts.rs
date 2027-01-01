@@ -433,10 +433,10 @@ fn an_empty_home_with_unreadable_files_says_game_files_and_how_to_open_game_chec
     assert!(!plain.contains("couldn't be read"), "{plain}");
 }
 
-/// First start welcome language preview (Right previews live with B Restore, B restores English) and the final
-/// "Your 4 buttons" card across EN/DE/ES at 640x480 with zero text-box faults.
+/// First start welcome language preview (Right previews live with B Restore, B restores English) and the last page, "How
+/// cozy should it be?", which says Finish, across EN/DE/ES at 640x480 with zero text-box faults.
 #[test]
-fn first_start_language_preview_and_your_4_buttons_fit_640x480() {
+fn first_start_language_preview_and_the_last_page_fit_640x480() {
     let card = Card::new();
     // Run without POCKETUI_LANG (which pins `i18n::set` for snapshot suites) so Right genuinely previews German live.
     let unlocked = |state: &str| {
@@ -469,21 +469,14 @@ fn first_start_language_preview_and_your_4_buttons_fit_640x480() {
     let restored = unlocked("setup:first:rb");
     assert!(sees(&restored, "Welcome to your Pocket") && !sees(&restored, "Restore") && !sees(&restored, "Wiederherstellen"), "restored to English: {restored}");
 
-    // "Your 4 buttons" fits cleanly in EN, DE, and ES at 640x480 with all 4 keys present; the RG28XX names its MENU key.
-    for (lang, title, start_hint) in [
-        ("en", "Your 4 buttons", "Open Settings from the shelf."),
-        ("de", "Deine 4 Tasten", "Einstellungen vom Regal aus öffnen."),
-        ("es", "Tus 4 botones", "Abrir Ajustes desde el estante."),
-    ] {
-        let page = card.screen("setup:first-buttons:device=rg28xx", lang, "640x480");
+    // The last page finishes: its A says so in EN, DE and ES, and no page with the four buttons follows it.
+    for (lang, title, finish) in [("en", "How cozy should it be?", "Finish"), ("de", "Wie gemütlich darf's sein?", "Fertig"), ("es", "¿Qué tan acogedor lo quieres?", "Terminar")] {
+        let page = card.screen("setup:first-cozy:device=rg28xx", lang, "640x480");
         assert!(sees(&page, title), "{lang} title missing: {page}");
-        assert!(sees(&page, start_hint), "{lang} START line missing: {page}");
-        for key in ["A", "B", "START", "MENU"] {
-            assert!(page.lines().any(|l| l.trim() == key), "{lang} missing key {key}: {page}");
-        }
+        assert!(page.lines().any(|l| l.trim() == finish), "{lang}: A doesn't say {finish}: {page}");
     }
-    // PlayStation button symbols + Large German text on Your 4 buttons: zero text-box faults and no A/B mismatch on preview.
-    for (state, lang, size) in [("setup:first-buttons:device=rg28xx", "de", "large"), ("setup:first:r", "en", "normal")] {
+    // PlayStation button symbols + Large German text on the last page: zero text-box faults and no A/B mismatch on preview.
+    for (state, lang, size) in [("setup:first-cozy:device=rg28xx", "de", "large"), ("setup:first:r", "en", "normal")] {
         let tmp = card.dir.path();
         let (png, words, boxes) = (tmp.join("ps.png"), tmp.join("ps.tsv"), tmp.join("ps.boxes"));
         let _ = std::fs::remove_file(&words);
@@ -564,7 +557,7 @@ fn the_shortcuts_rows_keep_one_rhythm() {
 }
 
 /// The first minute on a new handheld, in every language: the welcome, Your games on a card with no games (a handheld with
-/// Wi-Fi, one with a second slot, one without Wi-Fi, and Android's handheld view), Your 4 buttons and Home's empty shelf.
+/// Wi-Fi, one with a second slot, one without Wi-Fi, and Android's handheld view), the last page and Home's empty shelf.
 /// Each page speaks the player's language (no line the English page shows appears word for word in another language,
 /// besides the language names themselves), reads without a dash or a placeholder path ("<system>"), and nothing is cut
 /// or overlapping, at 640x480 and on the 720x720 square, in Normal and Large text.
@@ -581,8 +574,8 @@ fn the_first_minute_speaks_the_players_language_plainly() {
         (&empty, "setup:first-games:device=rg35xx-sp", false),
         (&empty, "setup:first-games:device=rg28xx", false),
         (&empty, "setup:first-games", true),
-        (&card, "setup:first-buttons:device=rg35xx-plus", false),
-        (&card, "setup:first-buttons", true),
+        (&card, "setup:first-cozy:device=rg35xx-plus", false),
+        (&card, "setup:first-cozy", true),
         (&card, "starter-home:device=rg35xx-plus", false),
         (&card, "starter-home", true),
     ];

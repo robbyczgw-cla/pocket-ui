@@ -630,7 +630,7 @@ mod tests {
     /// VDEV-ROUND-2026-10-25: "1 games", "1 alte Sicherungen" read wrong; one of a kind is said in the singular.
     #[test]
     fn one_game_or_one_backup_is_said_in_the_singular() {
-        let sel = |count| Selection { paths: vec![PathBuf::from("/x")], bytes: 2_000_000, count };
+        let sel = |count| Selection { paths: vec![PathBuf::from("/x")], bytes: 2_000_000, count, ..Default::default() };
         assert_eq!(confirm_text(Cleanup::OldBackups, &sel(1)).0, "Delete 1 old backup?");
         assert_eq!(confirm_text(Cleanup::OldBackups, &sel(3)).0, "Delete 3 old backups?");
         assert!(confirm_text(Cleanup::OldStates(6), &sel(1)).1[0].contains("states of 1 game not played"));

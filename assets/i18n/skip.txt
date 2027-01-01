@@ -175,6 +175,8 @@ Failed to pair: org.bluez.Error.AlreadyExists
 
 # src/cheats.rs
 , the
+# the core's own name, matched in core_codes
+bsnes-hd beta
 # the .cht text a start hands Android's player (launch_text), never painted
 cheat{s}_{s} = "{s}"
 cheats = {s}\n{s}
@@ -206,10 +208,10 @@ an object of strings or null
 # src/control.rs
 sway did not answer in time
 not an answer to our message
-{s} fullscreen disable; {s} fullscreen disable; [app_id="{s}"] focus; [app_id="{s}"] fullscreen enable
-[app_id="{s}"] fullscreen disable; {s} focus; {s} fullscreen enable; {s} focus; {s} fullscreen enable
+{s} fullscreen disable; {s} fullscreen disable; {s} focus; {s} fullscreen enable
+{s} fullscreen disable; {s} focus; {s} fullscreen enable; {s} focus; {s} fullscreen enable
 quit nosave
-[con_id={s}] fullscreen disable; [app_id="{s}"] focus; [app_id="{s}"] fullscreen enable
+[con_id={s}] fullscreen disable; {s} focus; {s} fullscreen enable
 exit 0
 no SWAYSOCK
 
@@ -665,9 +667,9 @@ Thumb R
 save: state compressed
 save state size is unsupported
 compressed save state header is damaged or unsupported
-compressed save state size is damaged
-compressed save state is damaged or truncated
 save state is too large
+compressed save state is cut short
+compressed save state is damaged
 
 # src/store.rs
 bad public key: {s}
@@ -852,7 +854,10 @@ That place is outside the saves.
 Can't make the uploads folder.
 The save's place can't be named.
 The save that is there could not be backed up, so nothing was changed. {s}
+That is a moment a start is using. Send it as the game's Continue (.pstate.auto.z).
+The save that is there could not be read, so nothing was changed. {s}
 The save that is there could not be read, so nothing was changed.
+The card didn't confirm the file: {s}
 
 # src/web/assets.rs
 # The browser translates the tab label through frameTexts in app.js.
@@ -1383,6 +1388,7 @@ libraries loaded
 EGL error 0x{s}
 FB-0
 No matching node.
+Not now.
 attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }
 create surface
 eglBindAPI
@@ -1503,6 +1509,7 @@ Rendimiento
 Update notice: pocket-ui tells you once when a new version is out. Switch it off in Updates. Fixes long game names on the shelf.
 invalid engine-data release
 bluetooth (bluealsa)
+bluetooth (loopback)
 how you like to play
 feature cards
 wifi: sign-in
@@ -1915,6 +1922,27 @@ re:^Mother 3 .*\]$
 re:^Banjo-Kazooie \(.*\)$
 re:^Metroid Fusion \(.*\)$
 re:^GoldenEye 007 \(.*\)$
+re:^Sonic Rush \(.*\)$
+re:^Sonic Advance .*\)$
+re:^Wario Land 4 \(.*\)$
+re:^Kingdom Hearts - Chain of Memories \(.*\)$
+re:^Castlevania .*\)$
+re:^Pokemon Pinball .*\)$
+re:^Banjo-Tooie \(.*\)$
+re:^Donkey Kong 64 \(.*\)$
+re:^F-Zero X \(.*\)$
+re:^Super Smash Bros\. \(.*\)$
+re:^Mario Party \(.*\)$
+re:^Super Mario Kart \(.*\)$
+re:^Super Punch-Out!! \(.*\)$
+re:^ActRaiser \(.*\)$
+re:^Final Fantasy \(.*\)$
+re:^Kirby's Adventure \(.*\)$
+re:^Wario Land - Super Mario Land 3 \(.*\)$
+re:^Wario Land II \(.*\)$
+re:^Wario Land 3 \(.*\)$
+re:^Pokemon Trading Card Game \(.*\)$
+re:^Shining Force \(.*\)$
 
 # src/case_knows_more_tests.rs: a line the tests expect
 Mission 2.i: Surface · Secret Agent
@@ -1938,6 +1966,8 @@ Flint
 Wedge
 Biggs
 Tina
+Evan
+Poképals
 
 # src/case_knows_read.rs: the picture cache's key, never painted
 zelda {s} {s}
@@ -2235,7 +2265,6 @@ Velocità e vibrazione
 
 # src/cozy_level.rs and setup's step name (19.11.2026): log line, test name
 how cozy
-your 4 buttons
 first start: {} ({:?}, lived-in {})
 the sync record could not be read from the card
 
@@ -2296,6 +2325,59 @@ audio: new stream
 audio: no new stream;
 audio: output stalled;
 sleep: woke after
+library: status not saved:
+library: label not saved:
+library: hidden flags not saved:
+launch: no process:
+pocket-core couldn't start
+stall guard: game stopped responding;
+sleep: not suspended,
+sleep: couldn't run suspend:
+sleep: suspend blocked
+sleep: couldn't switch off after sleeping;
+fsutil: the SD card refused a save
+fsutil: the card writer still has
+fsutil: no usable backup of
+settings: can't save
+settings: not saved,
+favorites: not saved:
+play log: not written yet
+play log: can't compact:
+play log: not everything is on the card at exit
+play log: still writing at exit;
+battery save: not on the card as written
+exit save not confirmed
+game exit: no confirmed exit save;
+not loaded
+couldn't load
+save_history: startup recovery failed:
+web: upload in pieces refused at the end
+web: upload in pieces stopped at
+web: upload in pieces cancelled
+phone upload: refused
+phone upload: stopped in pieces at
+phone upload: cancelled in pieces
+web: can't listen on
+web: can't save
+web: the paired browser couldn't be saved
+web: migration bundle live reload failed:
+update: source
+update: no frame within
+update: this version's player doesn't start
+update hint:
+sync: can't save
+sync: could not resume folders after restore:
+sync: resuming the folders held while playing:
+sync: resuming folders left paused:
+sync: pausing the folders of the running game:
+library sync: not saved:
+library sync: no thread;
+pocket-sync: record not written:
+wifi: connection failed:
+Ubuntu
+Debian
+Fedora
+Arch
 hasLog
 
 # src/web/media.rs, src/web/updates.rs, src/app_web.rs: JSON keys, headers, and English API error replies
@@ -2457,10 +2539,17 @@ context without a surface
 # src/brick_gbm.rs (log lines and the symbol names of libdrm and libgbm)
 no connected connector with a mode among {s}
 no CRTC for connector {s}
+no mode for {s}
+LVDS
+HDMI-A
+HDMI-B
+eDP
 the panel's mode is {s}x{s}, portrait for a {s}x{s} screen: the panel is not turned
 the panel's mode is {s}x{s}, the screen {s}x{s}: the surface takes the mode's size
 gbm_surface_lock_front_buffer: no buffer
 drmModeSetCrtc: errno {s}
+page flip unconfirmed: {s}
+drmModePageFlip: errno {s} after drmModeSetCrtc recovery
 drmModePageFlip: errno {s}, then drmModeSetCrtc: errno {s}
 drmModePageFlip: errno {s}
 drmModeGetResources
@@ -2486,11 +2575,15 @@ drmModeAddFB {s}x{s} {s}: errno {s}
 {s}; using {s} without the display
 GBM render device from {s}
 
-# src/brick_gles.rs (the direct way's log lines and pocket-fb's IPC commands)
+# src/brick_gles.rs (log lines of the direct way and the read-back's switches, and pocket-fb's IPC commands)
 pocket_port end {s}
 pocket_port begin {s}
 GLES 3 {s}, screen {s}x{s}
 [app_id="pocket-native-port"] focus
+the direct way reads no frames
+no fences on GLES 2
+[brick-gles] timing: frames={s} window={s}
+{s} wait={s} copy={s} convert={s} total={s}
 
 # src/brick_picture.rs (a log line of the direct way)
 no picture yet
@@ -2789,7 +2882,7 @@ taken back too often just now: left where Android put it
 # src/second_screen.rs (sway commands, panel and device names, the panel table's log line: never shown)
 CHECK: {s} (set {s})
 for_window [app_id="{s}"] move container to output {s}; for_window [app_id="{s}"] fullscreen enable; no_focus [app_id="{s}"]
-[app_id="{s}"] move container to output {s}; focus output {s}
+{s} move container to output {s}; focus output {s}
 output {s} power {s}
 {s} move scratchpad
 focus output {s}
@@ -2804,9 +2897,10 @@ no mode
 output {s} power on
 # src/control.rs (DraStic over both screens: sway commands)
 [app_id="pocket-ui"] fullscreen disable
-[app_id="{s}"] fullscreen disable; {s} focus
-[app_id="{s}"] fullscreen disable; [con_id={s}] focus
-[app_id="{s}"] fullscreen disable; [con_id={s}] focus; [con_id={s}] fullscreen enable
+[app_id="^pocket-ui$"] fullscreen disable
+{s} fullscreen disable; {s} focus
+{s} fullscreen disable; [con_id={s}] focus
+{s} fullscreen disable; [con_id={s}] focus; [con_id={s}] fullscreen enable
 # src/app_cabinet.rs (a timing mark, `cabinet.made`)
 deck game
 onboarding-09: the 0.9 update tour
@@ -3083,6 +3177,7 @@ HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {s}\r\nConte
 
 # src/video_program.rs (a shader variant that cannot be built, logged and replaced by the plain one, never painted)
 SimpleTex without its grain tile
+framebuffer status {s}
 # While playing's launch extras (`lower_reading::EXTRAS`, `COLOUR_EXTRAS`): Intent keys, never painted.
 lowerManual
 lowerBoxBack
@@ -3228,6 +3323,7 @@ no free backup name
 no free conflict copy name
 pocket-sync could not find restored save {s}
 lanLinks
+wifiRadioState
 audio route
 Failed to connect: org.bluez.Error.Failed br-connection-page-timeout
 outside the target
@@ -3252,7 +3348,7 @@ audio: ALSA could not {s} "{s}": error {s}{s}
 the screen is {s}x{s}
 {s} bits per pixel, the copy writes {s}
 {s} rows of {s} bytes at offset {s}x{s} do not fit {s} bytes
-usage: pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-trust] [--gl-window null|gbm] [--take] [--turn cw|ccw] [--panel WxH] [--no-save-fb] [--sockets-first]
+usage: pocket-fb --wayland <socket> --ipc <socket> [--fb /dev/fb0] [--mode 1024x768x32] [--no-vsync] [--bgr] [--gl] [--gl-trust] [--gl-window null|gbm] [--dmabuf] [--output panel|tv] [--take] [--turn cw|ccw] [--panel WxH] [--no-save-fb] [--sockets-first] [--first-picture FILE]
 # The report's README.txt lines for the card's own logs (English file in the zip, never shown)
 the card's start log: the start, sound, Wi-Fi and TV output before and around pocket-ui
 every step of Bluetooth's start and stop, with the reason when it did not start
@@ -3313,6 +3409,7 @@ not runnable
 hwroot/usr/bin/volume can't run
 missing hwroot/usr/bin/
 usb (alsa)
+hdmi (alsa)
 hasWood
 hasWallpaper
 activeCustom
@@ -3381,6 +3478,8 @@ A game started during restore.
 Could not prepare save folder: {s}
 Could not restore save pair for {s}.
 Could not restore save {s}.
+Could not restore {s}: {s}
+{s} changed during the restore, so it stays as it is.
 Could not open data folder: {s}
 Could not prepare data folder: {s}
 That file is not a valid ZIP archive.
@@ -3668,6 +3767,132 @@ a key is there twice
 the card hangs and enough lines wait for it
 the log's writer ended
 
+
+# src/bin/pocket_fb.rs, src/bin/brick_egl.rs, src/brick_gbm.rs, src/brick_gl.rs: log lines of the GPU picture buffers
+GBM buffer
+modifier 0x{s} (linear)
+modifier not told by this GBM (linear asked for)
+dma-buf import
+import as {s}
+framebuffer on {s}
+status 0x{s}
+glReadPixels
+more than one plane
+format 0x{s}, modifier 0x{s}, flags {s}
+{s} bytes per row for {s} pixels
+{s} rows of {s} bytes at {s} in {s} bytes
+more than {s} at once
+no GPU path
+gbm_bo_create {s}x{s}: {s}
+GBM gave a buffer that is not linear (modifier 0x{s})
+gbm_bo_get_fd: {s}
+no GBM render device on this window
+no GL_OES_EGL_image
+a picture of {s}x{s}, {s} bytes per row at {s}
+eglCreateImageKHR: EGL error 0x{s}
+glEGLImageTargetTexture2DOES: GL error 0x{s}
+
+# src/brick_dmabuf.rs, src/brick_gles.rs: log lines, why a 3D core's pictures are read back
+no buffer of this picture's size
+the window: {s}
+not a Wayland window
+the window's surface: {s}
+pocket-fb offers no GPU buffers
+pocket-fb offers version {s} of the GPU buffers, 3 is needed
+pocket-fb takes no linear RGBA picture
+no descriptors left: {s}
+pocket-fb didn't answer within {s} ms
+pocket-fb can't draw from this memory
+pocket-fb took the GPU buffers back
+the connection to pocket-fb ended: {s}
+pocket-fb didn't answer
+the direct way has the screen
+readback=off measures without it
+the context has no GBM device
+pocket-fb took no picture settings
+the GPU can't render into linear memory (framebuffer {s})
+pocket-fb has no GPU for the picture
+pocket-fb didn't take the colour look
+# Boot timing lines of pocket-fb, brick-gbm and pocket-ui: only in their logs.
+pocket-fb: first client picture on the screen ({s}, {s})
+pocket-fb: first bright client picture ({s}, {s})
+offset {s}
+failed after
+CRTC {s}, buffer {s}
+the window's own page
+at uptime {s} s,
+, card {s} reads {s} sectors {s} ms
+pocket-ui began{s}
+first picture handed over{s}
+
+# src/list_guard.rs, src/library_sync.rs, src/report.rs: log lines and lines of system.txt
+{s}: damaged on this device; nothing it lacks is removed anywhere
+{s}: too many damaged copies beside it
+{s}: not a file; nothing was changed
+{s}: it changed while its last good copy was renewed
+{s}: damaged or gone, and its last good copy is an older one
+pocket_core = pocket-core {s}
+baseos = {s}
+# src/fsutil/owned.rs: why a step of putting a moment away didn't happen (io::Error and `Why` reasons, never painted)
+rename without replacing
+a rename replaces what is there
+a refused rename changes the files
+rename to a free name
+sync of a folder
+another program moved the probe file
+a rename changes the file
+larger than it may be
+the file changed while it was read
+another file has the name now
+nothing more is written to this file
+another program wrote to the new file
+this file was not written to its end
+the new file doesn't read back as it was written
+not finished
+; its file is at {s}
+another program moved the probe file{s}
+nothing more is changed about this file
+this file can't be finished, or was already
+Pokemon Crystal.pstate.auto.z.held
+another program keeps changing the saved moment
+the permit is void
+no free name for the moment
+another program's file has the name
+another program's file is at {s}: {s}
+not a file, or the card doesn't say
+this player keeps no previous quit
+not read in time
+{s} is moments' alone
+
+# Saved moments from elsewhere and the save import: reasons for the log (io::Error, `Blocked`), never painted
+the backup's copy is not the one its list names
+said by the player
+carried off
+the folder changes
+another game's lock
+no attempt
+not a moment's name
+no lock
+the card didn't confirm the Continue: {s}
+no lock for the auto-state
+no lock for a moment
+{s} isn't part of the backup
+not every file of the backup was unpacked
+no free name for an import
+a game's name isn't text
+another file took the picture's name
+{s} isn't a folder
+a kept moment changed
+the journal can't be read
+the import isn't finished
+the journal isn't the one that was written
+a moment's name isn't text
+no free name for a kept moment
+another file took the moment's name
+{s} is missing
+no name for a kept moment
+three tries
+
 # src/update/system.rs
 WILL APPLY on the next boot
 
@@ -3676,3 +3901,80 @@ no list for this pairing any more
 RomM's list was read with a damaged system list
 RomM has games for {s}, which is not in the system list
 system list: {s}, line {s}: {s}
+
+# src/pocket_media/pictures.rs
+no room for another picture
+# src/case_knows.rs: disc serials and names of the PlayStation releases read (never painted)
+SCUS94900
+SCES00344
+SCUS94426
+SCES02105
+SLUS00707
+SLES01514
+SLUS01041
+SLUS01080
+SLUS00437
+SLES00718
+Crash Bandicoot (USA)
+Crash Bandicoot (Europe)
+CTR - Crash Team Racing (USA)
+CTR - Crash Team Racing (Europe)
+Silent Hill (USA)
+Silent Hill (Europe)
+Chrono Cross (USA)
+Tomb Raider II (USA)
+Tomb Raider II (Europe)
+
+# src/pocket_media_host/: log lines, and the names of the variables its process gets
+no app: {s}
+no start
+no engine
+this engine isn't the one that may start
+PATH
+LANG
+SWAYSOCK
+no display: {s}
+the window didn't open
+
+# src/pad.rs, src/sleep.rs: why a film or music is silent, and a timing mark
+the lid closed
+sleep: screen off, the music on
+the device sleeps
+the power goes off
+
+# src/app_media.rs: what plays in the snapshots of the player, and src/pocket_media_host/session.rs: why a title was given up
+Rain on the Window
+Harbour Lights
+no picture and no sound for {s} s
+{s}: not as it was
+it can't be read
+{s}: the smart shelves are being saved; left alone this time
+{s}: {s}; nothing of the other devices is taken in this time
+Could not keep the damaged {s}: too many are kept already.
+shelf {s} bookend between its groups
+over it
+left case
+right case
+the bookend between two groups
+from the shelf
+Start cancelled
+
+# src/romm_saves.rs, src/romm_saves/op.rs, src/app_romm.rs: internal RomM save sync and operation error reasons
+RomM and this Pocket have different saves of this game, and one has to be chosen
+the file isn't RomM's any more
+the save has no place here
+the save book can't be read
+{s} is not a plain folder
+the backup folder can't be read
+the backup can't be read back: {s}
+no free name for the Continue here
+the card didn't confirm the save: {s}
+a save restore is waiting to finish
+{s} is not a plain file
+{s} isn't back in its place: {s}
+
+# src/backup_saves.rs, src/save_copy.rs: PSP directory name and restore log lines
+NAND
+save copy: {s} doesn't have all of its saves back yet
+save copy: {s} doesn't have all of its saves back yet; not copied
+save copy: the restore of {s} isn't finished: {s}

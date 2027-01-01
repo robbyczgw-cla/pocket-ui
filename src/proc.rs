@@ -421,6 +421,7 @@ fn changes_system(program: &str, args: &[String]) -> bool {
         "iw" => has("set"),
         "wpctl" => args.first().is_some_and(|a| a.starts_with("set-")),
         "tailscale" => args.first().is_some_and(|a| matches!(a.as_str(), "up" | "down" | "set" | "logout" | "login")),
+        "ppsync" | "ppts" | "ppnet" => !has("status"),
         "pkill" | "killall" => true,
         _ => false,
     }

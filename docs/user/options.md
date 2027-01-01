@@ -13,12 +13,13 @@ launching it? Press START on its card for [Game options](#game-options).
 | **Controls** | Per-button mapping, stick/D-pad swaps, DS stylus/layout actions and Hold to toggle. |
 | **Cheats** | Libretro cheat database plus your own `.cht` files (one-time Wi-Fi download on TrimUI). See [Cheats](options-cheats.md). |
 | **Shortcuts** | Toggle individual HOME + button in-game shortcuts. |
-| **Speed, rumble, fan** | Fast-forward speed, rewind, Earlier states, on-screen overlay, rumble, performance, fan and run-ahead. |
+| **Speed, rumble, fan** | Fast-forward speed and button, rewind and its button, Earlier states, on-screen overlay, rumble, performance, fan and run-ahead. |
 | **Bluetooth** | Connect or disconnect headphones and controllers you already paired, without quitting the game ([Bluetooth in a game](bluetooth.md#in-a-game)). Only on handhelds with Bluetooth. |
 | **Zoom** | Magnify the paused frame 2x/3x for tiny text ([Zoom](big-text.md#zoom)). |
 | **Manual & notes** | Read the game manual, local guides or write a personal game note ([The pause menu](pause-menu.md)). |
 | **Runs on** | Pick which emulator/core runs this game or console (uses its own Save changes; see [Runs on](#runs-on)). |
 | **Keep for** | Save tweaks to **This game** or **This console** (**Restore defaults** underneath resets them). |
+| **Restart game** | The last row: starts the game from the beginning, as **Load → From the start** ([below](#restart-game)). |
 
 Move with Up/Down (wraps at ends), change inline values (**‹ value ›**) with Left/Right or A, open subpages (**›**)
 with A, and go back with B. **Every change applies live and saves immediately** to whichever scope **Keep for** shows
@@ -241,8 +242,8 @@ Pause menu → Options → **Shortcuts** toggles each HOME + button combo in poc
 | **Save state** | HOME + R1 | Quick-save to the active slot. |
 | **Load state** | HOME + L1 | Quick-load from the active slot. |
 | **Change slot** | HOME + Left / Right | Cycle active save slot (1 to 8). |
-| **Fast-forward** | HOME + R2 | Toggle fast-forward on/off (speed set under [Speed, rumble, fan](#speed-rumble-fan)). |
-| **Rewind** | Hold HOME + L2 | Rewind while held (requires Rewind On under [Speed, rumble, fan](#speed-rumble-fan)). |
+| **Fast-forward** | HOME + R2 | Toggle fast-forward on/off (speed, [button and mode](#fast-forward-and-rewind-buttons) set under [Speed, rumble, fan](#speed-rumble-fan)). |
+| **Rewind** | Hold HOME + L2 | Rewind while held (requires Rewind On under [Speed, rumble, fan](#speed-rumble-fan); [another button](#fast-forward-and-rewind-buttons) can be chosen there). |
 | **Screenshot** | HOME + A | Save a [screenshot](playing.md#screenshots) silently without pausing. |
 | **Over the game** | HOME + Y | Cycle [Over the game](pause-menu.md#over-the-game) (Off → FPS → FPS + sensors → Pixel Path) until you quit. |
 | **Zoom** | HOME + X | Magnify the paused frame ([Zoom](big-text.md#zoom); B returns; Off by default). |
@@ -281,14 +282,30 @@ RG Rotate (pre-alpha, at your own risk), TrimUI Brick and pocket-ui for Android;
 
 | Setting | Choices | What it does |
 |---|---|---|
-| **Fast-forward speed** | 2x, 3x, **4x**, 8x, As fast as possible | Fast-forward multiplier for HOME + R2 (mutes audio, displays "FF 4x"). |
-| **Rewind** | **Off**, On | Buffers the last minute so holding HOME + L2 rewinds smoothly ("REWIND", muted; costs extra CPU/battery). |
+| **Fast-forward speed** | 2x, 3x, **4x**, 8x, As fast as possible | Fast-forward multiplier (mutes audio, displays "FF 4x"). |
+| **Fast-forward button** | **HOME + R2**, R2, L2, L3, R3, Select + R2, Off | What starts fast-forward. See [Fast-forward and rewind buttons](#fast-forward-and-rewind-buttons). |
+| **Fast-forward mode** | **Toggle**, Hold | **Toggle**: press once for on, again for off. **Hold**: fast only while you hold the button. |
+| **Rewind** | **Off**, On | Buffers the last minute so holding the Rewind button rewinds smoothly ("REWIND", muted; costs extra CPU/battery). |
+| **Rewind button** | **HOME + L2**, L2, L3, R3, Select + L2, Off | What you hold to rewind. |
 | **Earlier states** | Off, **On** | Auto-snapshots every 5 minutes (last 30 min) plus session start for pause menu **Earlier** ([Earlier](pause-menu-saves.md#earlier)). **Defaults Off on N64, PSP, DS, Dreamcast and Saturn** (8 to 40 MB states). Capped at 100 MB/game and 1 GB total. |
 | **Over the game** | **Off**, FPS, FPS + sensors, Pixel Path (with Pixel Path in the pause menu) | Live overlay: **FPS** ("60 FPS   CPU 23%"), **FPS + sensors** (adds temp, fan, battery; [details](pause-menu.md#the-fps-line-and-sensors)), or **Pixel Path** ([details](pause-menu.md#pixel-path-over-the-game)). Defaults to Settings → System → Advanced → [Over the game](settings-playing.md#over-the-game). |
 | **Rumble** | Off, Low, **Medium**, High | Vibration intensity for rumble-capable games. With [Game rumble](settings-sound.md#game-rumble) Off, no game rumbles and the row's line says so. |
 | **Performance** | Battery, **Auto**, Max | **Auto** *(formerly Balanced)* scales dynamically; **Battery** caps CPU around half speed for light 2D; **Max** locks top clocks. |
 | **Fan** | Very quiet, **Quiet**, Auto, Cool | Game cooling curve (smooth with [Smooth fan](performance.md#smooth-fan) On; hidden on fanless H700 and TrimUI Brick). |
 | **Run-ahead** | **Off**, 1 frame, 2 frames | Cuts 1 to 2 frames of internal game latency on supported 8/16-bit and handheld cores (NES, FDS, SNES, GB/GBC/GBA, Mega Drive, Master System, Game Gear, SG-1000, PC Engine, SuperGrafx, Atari 2600, WonderSwan, Virtual Boy). See [Run-ahead](#run-ahead). |
+
+### Fast-forward and rewind buttons
+
+In pocket-core games you can put fast-forward and rewind on a single button instead of a HOME combo, per console or per
+game ([Keep for](#keep-for)). That helps with a controller that switches off when HOME is held for long, as PlayStation
+pads do after about 10 seconds.
+
+- A single button (R2, L2, L3, R3) no longer reaches the game, even if the game uses it. With **Select + R2** or
+  **Select + L2**, Select still reaches the game and only the second button is kept from it.
+- A Select combination wins over the single button in it: with L2 for fast-forward and Select + L2 for rewind,
+  Select + L2 only rewinds.
+- **Off** here and **Off** under [Shortcuts](#shortcuts) are the same switch.
+- RetroArch games keep HOME + R2 and HOME + L2; only **Off** applies to them.
 
 - Rewind starts Off because it uses extra battery. Loading a state resets the rewind buffer. PlayStation keeps fewer
   moments than lighter consoles, so rewinding looks a little choppier there but runs at the same speed.
@@ -326,6 +343,19 @@ or A; starts on **This console** if the console already has custom settings, els
 (press A twice) wipes both game and console overrides. Games with their own overrides stay independent until you switch
 **Keep for** back to **This console** or restore defaults.
 
+## Restart game
+
+Pause menu → Options → **Restart game** starts the game from the beginning. Press A, then A again to confirm (the second
+press counts once the question has stood for a moment, so a quick double press only asks); any other button takes the
+question back. It does exactly what **Load → From the start** does
+([Save slots](pause-menu-saves.md#save-slots-where-i-quit-and-before-load)): in-game saves and the cartridge clock stay,
+and so does the moment saved by your last quit until the next **Save & quit** replaces it. One exception: after you
+changed an emulator option that needs a restart, the game starts again as a new process. The moment you were on is saved
+as **Where I quit** first, and the one from your last quit moves to **Previous quit**.
+
+Up from the first row of Options jumps straight to Restart game. It is there for games played by pocket-ui's own player,
+not in Kids Mode.
+
 ## Runs on
 
 On ROCKNIX, if an emulator or its core is missing, the game stays on the shelf and tells you what to install.
@@ -361,10 +391,10 @@ Nothing is kept until **Save changes**. Press B with a change still on screen an
 means Leave unchanged.
 
 Save states never cross emulators; switching emulators boots from your in-game save. For Game Boy, Game Boy Color and
-Game Boy Advance you can also pick **pocket-core · armGBA** where it is on your handheld: it keeps its own saved
+Game Boy Advance you can also pick **pocket-core · arqGBA** where it is on your handheld: it keeps its own saved
 moments beside the other cores' (nothing is replaced), and the game's start tells you when the other core has moments
-for it. On the TrimUI Brick and Smart Pro armGBA is the Game Boy Advance default, and a game whose newest Continue (or,
-without one, newest save slot) came from gpSP or mGBA keeps that core ([armGBA](systems.md#armgba)).
+for it. On the TrimUI Brick and Smart Pro arqGBA is the Game Boy Advance default, and a game whose newest Continue (or,
+without one, newest save slot) came from gpSP or mGBA keeps that core ([arqGBA](systems.md#armgba)).
 
 The choice is stored as ROCKNIX's `<console>.emulator` and `<console>.core` lines in `system.cfg`, so ROCKNIX's own menu
 sees it too. If you edit those lines by hand (over Samba or SSH) while pocket-ui runs, it uses them after **Restart

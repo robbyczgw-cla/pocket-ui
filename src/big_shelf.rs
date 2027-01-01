@@ -116,6 +116,10 @@ pub fn failure(name: &str, system: &str, notice: &str) -> Failure {
     if crate::start_failed::why(name, notice) == crate::start_failed::Why::NoGpu {
         return Failure { says: crate::start_failed::sentence(name, notice), detail: None, fix: Fix::Dismiss };
     }
+    // The game is fine, and where its emulator goes is all there is to say (`start_failed::lead_on` has said it already).
+    if crate::card_host::cores_by_hand().is_some_and(|folder| notice.contains(folder)) {
+        return Failure { says: notice.to_string(), detail: None, fix: Fix::Dismiss };
+    }
     if notice.starts_with(&format!("{name} didn't start")) {
         return Failure { says: plain, detail: None, fix: Fix::GameCheck };
     }

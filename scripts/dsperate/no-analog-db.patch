@@ -1,0 +1,47 @@
+diff --git a/DSperate/src/core/CMakeLists.txt b/DSperate/src/core/CMakeLists.txt
+index a1e4484..6cacbd8 100644
+--- a/DSperate/src/core/CMakeLists.txt
++++ b/DSperate/src/core/CMakeLists.txt
+@@ -155,11 +155,6 @@ set_property(SOURCE io/dsi_font.cpp APPEND PROPERTY OBJECT_DEPENDS
+              "${CMAKE_CURRENT_SOURCE_DIR}/io/dsi_font/TWLFontTable.dat"
+              "${CMAKE_CURRENT_SOURCE_DIR}/io/dsi_font/TWLFontTable-cn.dat"
+              "${CMAKE_CURRENT_SOURCE_DIR}/io/dsi_font/TWLFontTable-kr.dat")
+-# The analog controls database is linked in the same way (cheat/analog_db.cpp).
+-set_property(SOURCE cheat/analog_db.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+-             DSPERATE_ANALOG_DB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/cheat/analog_db")
+-set_property(SOURCE cheat/analog_db.cpp APPEND PROPERTY OBJECT_DEPENDS
+-             "${CMAKE_CURRENT_SOURCE_DIR}/cheat/analog_db/usrcheat-analog.dat")
+ # The Vulkan device layer behind the frontend's dma-buf import presenter
+ # (frontend/sdl/gpu_present.cpp). Opt-in at build time and at run time both:
+ # libvulkan is loaded with dlopen, so a build with this on still starts on a
+diff --git a/DSperate/src/core/cheat/analog_db.cpp b/DSperate/src/core/cheat/analog_db.cpp
+index a3681b9..74773da 100644
+--- a/DSperate/src/core/cheat/analog_db.cpp
++++ b/DSperate/src/core/cheat/analog_db.cpp
+@@ -1,24 +1,13 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // DSperate - Nintendo DS emulator. Copyright (C) 2026 DSperate contributors.
+ //
+-// The analog controls database, linked in whole. The data is shocoman's CPAD
+-// codes, not under this file's licence: see analog_db/README.md.
++// Built without the analog controls database: its data has no licence.
+ #include "core/cheat/database.h"
+ 
+-// The directory comes from CMake (DSPERATE_ANALOG_DB_DIR), absolute.
+-__asm__(
+-  "\t.section .rodata.dsperate_analog_db,\"a\",%progbits\n"
+-  "\t.balign 4\n"
+-  "\t.globl dsperate_analog_db_begin\ndsperate_analog_db_begin:\n"
+-  "\t.incbin \"" DSPERATE_ANALOG_DB_DIR "/usrcheat-analog.dat\"\n"
+-  "\t.globl dsperate_analog_db_end\ndsperate_analog_db_end:\n"
+-  "\t.previous\n");
+-extern "C" const ds::u8 dsperate_analog_db_begin[], dsperate_analog_db_end[];
+-
+ namespace ds::cheat {
+ 
+ std::vector<u8> builtin_analog_database() {
+-  return std::vector<u8>(dsperate_analog_db_begin, dsperate_analog_db_end);
++  return {};
+ }
+ 
+ } // namespace ds::cheat

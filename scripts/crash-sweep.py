@@ -8,7 +8,7 @@ look and Cozy setting, looking for anything that stops a program (no device need
 What it does, per run (one card, one game, one combination of settings):
   start fresh → play → pause menu and back → screen dark and on again → Quit (the moment is kept) → wait on the shelf
   (the Cabinet's TV plays the game there) → A: Continue from the kept moment (the TV's hand-over when it played) →
-  play → Save from the pause menu → Quit.
+  play → Save and Load slot 1 from the pause menu (Quick, where slots exist) → Quit.
 After every step: did pocket-ui or pocket-core panic or die (`panicked at`, a signal, an exit nobody asked for), does the
 screen say "stopped unexpectedly", did the game come up at all.
 
@@ -21,7 +21,7 @@ The matrix: every look (Shelf, Cabinet, Easy, Split) × Retro/Barlow × Cozy/Qui
 TV on/off × sealed new games on/off × "the case knows" on/off, as a pairwise covering set; every look with the TV on and
 off on the Cabinet's game; every system family once in the Cabinet and once on the Shelf. One game is a Pokémon Red with
 a ROM made to have the release's CRC-32 (zeros and four bytes, not the game) and a save the reader believes, so the
-"case knows" line is drawn; the rest have no art (the tape label). `--quick` is the release-recipe cut (about a third).
+"case knows" line is drawn; the rest have no art (the tape label). `--quick` is the release-recipe cut (about half).
 
 Needs: cc, weston (headless backend), bwrap on a host (each run gets its own /tmp: pocket-ui talks to pocket-core
 through /tmp/pocket-core.cmd, and other programs on the machine may use theirs), python3. In a container without bwrap
@@ -36,9 +36,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PANIC = re.compile(r"panicked at|attempt to (?:divide|calculate the remainder) (?:by|with a divisor of) zero|attempt to (?:add|subtract|multiply|negate|shift) with overflow|RUST_BACKTRACE|SIGSEGV|SIGABRT|core dumped")
 STOPPED = re.compile(r"(?i)stopped unexpectedly|start failed")
 # What fails the sweep: a program that panicked or died (pocket-core also without a panic line: EXIT, ENDED), a
-# "stopped unexpectedly", a paused game without its menu.
-# Everything else (a row not reached, a slot not written) is a note on the runner's reach, not a product bug.
-REAL = ("PANIC", "DIED", "STOPPED", "MENU", "ENDED", "EXIT")
+# "stopped unexpectedly", a paused game without its menu, or a failed manual save or load.
+REAL = ("PANIC", "DIED", "STOPPED", "MENU", "ENDED", "EXIT", "SLOT")
 # pocket-ui couldn't reach its compositor (the run's wayland-stub): the sweep's own trouble, a note (15.11.2026: a
 # socket path over the 107 bytes a Unix socket may have made all 25 nightly runs "panic" at the UI's start).
 NO_DISPLAY = re.compile(r"event loop: .*WaylandError\(Connect")
@@ -80,6 +79,13 @@ FAMILIES = {
 RED_CRC = 0x9F7FDD53
 LOOKS = ["shelf", "cabinet", "big", "split"]
 LOOK_NAMES = {"shelf": "Shelf", "cabinet": "Cabinet", "big": "Easy", "split": "Split"}
+# These games keep their own saves (HostSystem::no_states). Easy has only Continue and Quit.
+NO_SLOTS = {"pico-8", "tic-80"}
+
+
+def checks_slots(s, sysid):
+    # The Cozy/Full animation simulates a save under POCKETUI_MOCK. Quick sends the command to pocket-core.
+    return s["anim"] == "quick" and s["look"] != "big" and sysid not in NO_SLOTS
 
 
 def crc_forge(data, target):
@@ -189,10 +195,15 @@ def plan(quick):
         # in a way of their own (3D, discs, PSP's exit guard, the fantasy consoles).
         fams = ["gb", "gba", "nes", "snes", "megadrive", "psx", "n64", "nds", "psp", "pico-8"]
         runs = [r for r in runs if r[1] == "gb" or r[0]["look"] == "cabinet"]
+    shelf = dict(base, look="shelf", anim="quick", motion="reduced", tv=False, sealed=False)
     for sysid in fams:
         runs.append((base, sysid, "plain"))
         if not quick:
-            runs.append((dict(base, look="shelf", anim="quick", motion="reduced", tv=False, sealed=False), sysid, "plain"))
+            runs.append((shelf, sysid, "plain"))
+    if quick:
+        # Cover the TV hand-over systems too, even those outside the short list of families.
+        for sysid in sorted({system for _, system, _ in runs} - NO_SLOTS):
+            runs.append((shelf, sysid, "plain"))
     out, seen = [], set()
     for s, sysid, kind in runs:
         tag = f"{sysid}-{kind}-{s['look']}-{s['style']}-{s['anim']}-{s['motion']}-tv{int(s['tv'])}-seal{int(s['sealed'])}-knows{int(s['knows'])}"
@@ -315,7 +326,7 @@ class Run:
         except OSError:
             return ""
 
-    def wait(self, cond, secs, what):
+    def wait(self, cond, secs, what, failure="WAIT"):
         t0 = time.time()
         while time.time() - t0 < secs:
             if cond():
@@ -323,7 +334,7 @@ class Run:
             if self.ui and self.ui.poll() is not None:
                 return False
             time.sleep(0.05)
-        self.note("WAIT", f"no {what} within {secs} s")
+        self.note(failure, f"no {what} within {secs} s")
         return False
 
     def note(self, kind, detail):
@@ -355,17 +366,21 @@ class Run:
     # The pause menu's rows, top to bottom (src/main.rs `MainItem`); it opens on Continue and its list wraps.
     MENU = ["Continue", "Save", "Load", "Earlier", "Disc", "Options", "Achievements", "Pixel Path", "Players", "Zoom", "Save & quit", "Quit"]
 
-    def choose(self, label):
-        """In the open pause menu: down to the row `label` (counted among the rows the frame shows), then A."""
+    def select_row(self, label):
+        """In the open pause menu, move down to the row `label` among the rows the frame shows."""
         lines = [l.strip() for l in self.frame().splitlines()]
         rows = [m for m in self.MENU if m in lines]
         want = [m for m in rows if m == label or (label == "Quit" and m in ("Save & quit", "Quit"))]
         if not want:
-            # Easy's menu is Continue and Save & quit only, on purpose.
-            if not (self.s["look"] == "big" and label != "Quit"):
-                self.note("NAV", f"no '{label}' row in the menu ({rows})")
+            self.note("MENU" if label in ("Save", "Load") else "NAV", f"no '{label}' row in the menu ({rows})")
             return False
-        self.send(*(["down"] * rows.index(want[0])), "a")
+        self.send(*(["down"] * rows.index(want[0])))
+        return True
+
+    def choose(self, label):
+        if not self.select_row(label):
+            return False
+        self.send("a")
         return True
 
     def game(self):
@@ -457,39 +472,56 @@ class Run:
             time.sleep(0.5)
         self.note("MENU", f"paused, but no pause menu painted ({why}): {self.frame()[:160]!r}")
 
-    def slots(self):
-        d = os.path.join(self.dir, "states", self.sysid)
-        # The manual slots (`slots::state_path`): `<game>.pstate`, `<game>.pstate1` …, with their size and time.
-        if not os.path.isdir(d):
-            return []
-        return sorted((f, os.stat(os.path.join(d, f)).st_mtime_ns) for f in os.listdir(d) if re.search(r"\.pstate\d*$", f))
-
-    def save_slot(self):
+    def save_and_load(self):
+        """A fresh card starts on slot 1. Only a new file and a successful Load of that exact file count."""
         if self.ended("Save"):
             return
-        before = self.slots()
-        self.send("home")
-        if not self.wait(lambda: self.game() == "paused", 10, "the pause menu (save)"):
+        stem = os.path.splitext(os.path.basename(self.rom))[0]
+        slot = os.path.join(self.dir, "states", self.sysid, stem + ".pstate")
+        if os.path.exists(slot):
+            self.note("SLOT", f"slot already present before Save: {slot}")
             return
-        if self.choose("Save"):
-            # Save fills the slot's picture first (`app_save_media`, a few frames); the test driver paints on request only.
-            t0 = time.time()
-            while time.time() - t0 < 12 and self.slots() == before and self.ui.poll() is None:
-                self.frame()
-                time.sleep(0.2)
-            if self.slots() == before:
-                self.note("WAIT", "no slot file after Save within 12 s")
-            time.sleep(1)
-        self.frame()
+        self.send("home")
+        if not self.wait(lambda: self.game() == "paused", 10, "the pause menu (save)", "SLOT"):
+            return
+        if not self.choose("Save"):
+            return
+        if not self.wait(lambda: os.path.isfile(slot) and os.path.getsize(slot) > 0, 12, "slot file after Save", "SLOT"):
+            return
+        if not self.wait(lambda: self.game() == "playing", 10, "play after Save", "SLOT"):
+            return
+        self.send("home")
+        if not self.wait(lambda: self.game() == "paused", 10, "the pause menu (load)", "SLOT"):
+            return
+        if not self.select_row("Load"):
+            return
+        # Where I quit, Previous quit and Before load may precede the manual slots.
+        for _ in range(4):
+            if "Slot 1 · saved" in self.frame():
+                break
+            self.send("right")
+        else:
+            self.note("SLOT", "Load did not show the saved slot 1")
+            return
+        # pocket-core prints this line only after the core accepted the state (load_state_file).
+        with open(os.path.join(self.dir, "run-game.core.log"), errors="replace") as log:
+            start = log.seek(0, os.SEEK_END)
 
-    def step(self, name, fn):
+            def loaded():
+                log.seek(start)
+                return f"loaded {slot}" in log.read().splitlines() and self.game() == "playing"
+
+            self.send("a")
+            self.wait(loaded, 12, f"successful Load of {slot}", "SLOT")
+
+    def step(self, name, fn, failure="RUNNER"):
         if getattr(self, "_dead", False):
             return
         self.steps.append(name)
         try:
             fn()
         except Exception as e:  # the runner's own trouble is a finding of the run, not a stop of the sweep
-            self.note("RUNNER", f"{type(e).__name__}: {e}")
+            self.note(failure, f"{type(e).__name__}: {e}")
         self.check()
 
     def check(self):
@@ -544,8 +576,8 @@ class Run:
         # On the shelf: the Cabinet's TV plays the game after a few seconds; its A hands over (showcase.rs).
         self.step("shelf, TV plays", lambda: (self.frame(), time.sleep(7), self.frame()))
         self.step("continue the kept moment", lambda: self.play_from_home("continue"))
-        # Save: the moment goes into the slot and the game plays on (`SaveAction::Save`).
-        self.step("save", self.save_slot)
+        if checks_slots(self.s, self.sysid):
+            self.step("save and load", self.save_and_load, "SLOT")
         self.step("quit again", lambda: self.quit_game("second"))
         self.step("shelf after", lambda: (time.sleep(2), self.frame()))
 
@@ -693,7 +725,7 @@ def harness_findings(findings):
     harness note, the old kind kept in the text. pocket-ui paints into its own stub, so its death, its panic and a
     pause without its menu stay findings."""
     def core_side(k, d):
-        return k in ("EXIT", "ENDED", "STOPPED") or (k == "PANIC" and d.startswith("core.log:"))
+        return k in ("EXIT", "ENDED", "STOPPED", "SLOT") or (k == "PANIC" and d.startswith("core.log:"))
     return [("HARNESS", f"harness (no compositor): {k}: {d}", st) if k in REAL and core_side(k, d) else (k, d, st) for k, d, st in findings]
 
 
@@ -730,6 +762,11 @@ def self_test():
     assert all(any(r["a"] == x and r["b"] == y for r in rows) for x in [1, 2, 3, 4] for y in [0, 1])
     full, quick = plan(False), plan(True)
     assert len(quick) < len(full) and len({t for t, *_ in full}) == len(full)
+    for runs in (full, quick):
+        systems = {system for _, _, system, _ in runs}
+        tested = {system for _, s, system, _ in runs if checks_slots(s, system)}
+        assert tested == systems - NO_SLOTS, systems - NO_SLOTS - tested
+    assert {system for _, _, system, _ in full} == set(FAMILIES)
     # The runs' sockets fit a Unix socket whatever the tag (15.11.2026: DIR/runs/<tag>-wl was 111 bytes in the nightly).
     assert len(sock_path("/" + "d" * 60, 66)) <= SOCK_MAX
     assert NO_DISPLAY.search('event loop: Os(OsError { line: 89, file: "x", error: WaylandError(Connect(NoCompositor)) })')
@@ -738,9 +775,29 @@ def self_test():
     assert private_tmp("/w/out", False, True)[0] == UNSHARE
     assert private_tmp("/tmp/out", False, True)[0] is None and private_tmp("/w/out", False, False)[0] is None
     assert jobs_for(3, None, False) == 1 and jobs_for(3, [], False) == 1 and jobs_for(3, BWRAP, False) == 3
+    slot_self_test()
     weston_self_test()
     print(f"crash-sweep self-test: ok ({len(full)} runs, --quick {len(quick)})")
     return 0
+
+
+def slot_self_test():
+    """The game has an Auto and accepts the menu keys, but the manual save never lands."""
+    with tempfile.TemporaryDirectory() as d:
+        r = Run.__new__(Run)
+        r.dir, r.ui, r.findings, r.steps = d, None, [], []
+        r.sysid, r.rom = "gb", "Game.gb"
+        os.makedirs(os.path.join(d, "states", "gb"))
+        with open(os.path.join(d, "states", "gb", "Game.pstate.auto.z"), "wb") as auto:
+            auto.write(b"kept")
+        r.game = lambda: "paused"
+        r.frame = lambda: "Continue\nSave\nLoad"
+        keys = []
+        r.send = lambda *buttons: keys.extend(buttons)
+        r.wait = lambda cond, secs, what, failure="WAIT": cond() or Run.wait(r, cond, 0, what, failure)
+        r.save_and_load()
+        assert keys == ["home", "down", "a"], keys
+        assert [k for k, _, _ in r.findings if k in REAL] == ["SLOT"], r.findings
 
 
 def weston_self_test():
@@ -828,7 +885,8 @@ def main():
         cores_dir = os.path.join(a.out, variant)
         os.makedirs(cores_dir, exist_ok=True)
         stub = os.path.join(cores_dir, "stub_libretro.so")
-        subprocess.run(["cc", "-shared", "-fPIC", "-O1", *flags, "-o", stub, os.path.join(ROOT, "scripts/crash-sweep/stub-core.c"), "-lm"], check=True)
+        build = ["cc", "-shared", "-fPIC", "-O1", *flags, os.path.join(ROOT, "scripts/crash-sweep/stub-core.c"), "-lm"]
+        subprocess.run([*build, "-o", stub], check=True)
         for sysid, core in core_names().items():
             path = os.path.join(cores_dir, f"{core}_libretro.so")
             real = os.path.join(a.real_cores, f"{core}_libretro.so") if a.real_cores else ""
@@ -836,6 +894,9 @@ def main():
                 os.remove(path)
             if real and os.path.isfile(real) and variant == "cores":
                 os.symlink(os.path.abspath(real), path)
+            elif core == "ppsspp":
+                # load_paired rejects states smaller than PADDED_STATE_MIN, even from a stand-in core.
+                subprocess.run([*build, "-DSTUB_STATE_MIN=1048576", "-o", path], check=True)
             else:
                 os.symlink("stub_libretro.so", path)
             a.cores_map[sysid] = path

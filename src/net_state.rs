@@ -365,10 +365,15 @@ struct Inner {
     unblock_tried: bool,
     /// When that was tried last: not again within `UNBLOCK_GAP`.
     unblock_at: Option<std::time::Instant>,
+    /// When the radio was last seen to come on, or the Pocket woke.
+    up_at: Option<std::time::Instant>,
 }
 
 /// Something else that blocks the radio again right after it was released is left alone for this long.
 const UNBLOCK_GAP: Duration = Duration::from_secs(30);
+
+/// How long a radio that came on, or a Pocket that woke, is given to find its network before it counts as not connected.
+const COMES_BACK: Duration = Duration::from_secs(15);
 
 pub struct NetState {
     ops: Arc<dyn NetOps>,
@@ -409,6 +414,7 @@ impl NetState {
                 pending_wish: None,
                 unblock_tried: false,
                 unblock_at: None,
+                up_at: None,
             }),
             subs: Mutex::new(Vec::new()),
             frozen: AtomicBool::new(false),
@@ -563,6 +569,23 @@ impl NetState {
         }
     }
 
+    /// The Pocket woke: the radio was off meanwhile, whether a look saw that or not.
+    pub fn woke(&self) {
+        locked(&self.inner).up_at = Some(std::time::Instant::now());
+    }
+
+    /// The radio came on long ago.
+    #[cfg(test)]
+    pub(crate) fn long_up(&self) {
+        locked(&self.inner).up_at = None;
+    }
+
+    /// The radio is on and only just began to look for its network.
+    pub fn connecting(&self) -> bool {
+        let g = locked(&self.inner);
+        g.snap.radio.is_on() && g.up_at.is_some_and(|at| at.elapsed() < COMES_BACK)
+    }
+
     /// The wish of a switch that worked but could not be stored, tried again; the notice goes with it.
     fn store_pending_wish(&self) {
         let Some(on) = locked(&self.inner).pending_wish else { return };
@@ -588,6 +611,10 @@ impl NetState {
         let mut unblock = false;
         let kept = self.commit(Some(epoch), |g| {
             came_up = radio.is_on() && !matches!(g.snap.radio, Radio::On);
+            // The first look finds a radio that may have been on for long, without a network it knows.
+            if came_up && g.snap.radio.is_off() {
+                g.up_at = Some(std::time::Instant::now());
+            }
             if g.snap.radio.is_on() != radio.is_on() && !matches!(g.snap.radio, Radio::Unknown) {
                 g.epoch += 1;
             }

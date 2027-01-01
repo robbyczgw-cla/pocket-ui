@@ -76,8 +76,7 @@ fn a_game_starts_animating_before_slow_preparation_finishes() {
     assert!(line.contains("inserting=true") && line.contains("changed=true"), "the first frame must actually show the animation: {line}");
 }
 
-#[test]
-fn r36s_fix_a_cabinet_warm_does_not_reuse_case_numbers_after_the_card_changes() {
+fn cabinet_check(state: &str, says: &str) {
     let dir = tempfile::tempdir().unwrap();
     let tmp = dir.path();
     let wayland = wayland_for_snapshots(tmp);
@@ -96,7 +95,7 @@ fn r36s_fix_a_cabinet_warm_does_not_reuse_case_numbers_after_the_card_changes() 
     std::fs::create_dir(tmp.join("data")).unwrap();
     std::fs::write(tmp.join("data/settings.json"), r#"{"onboarded":true,"theme":"cabinet"}"#).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
-    cmd.arg("--snapshot").arg("test-cabinet-card-swap").arg(tmp.join("unused.png"))
+    cmd.arg("--snapshot").arg(state).arg(tmp.join("unused.png"))
         .env("POCKETUI_MOCK", "1").env("POCKETUI_NO_HW", "1")
         .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg"))
         .env("POCKETUI_DATA", tmp.join("data"));
@@ -104,5 +103,17 @@ fn r36s_fix_a_cabinet_warm_does_not_reuse_case_numbers_after_the_card_changes() 
     let out = cmd.output().unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success() && stdout.contains("cabinet card swap warmed the new library"), "{stdout}\n{stderr}");
+    assert!(out.status.success() && stdout.contains(says), "{stdout}\n{stderr}");
+}
+
+#[test]
+fn r36s_fix_a_cabinet_warm_does_not_reuse_case_numbers_after_the_card_changes() {
+    cabinet_check("test-cabinet-card-swap", "cabinet card swap warmed the new library");
+}
+
+/// The shelves next to the selected one are made ahead while a card is slow: one it never answers for is left out, the next
+/// one is made all the same, and the interface never asks for it in its place.
+#[test]
+fn a_card_that_never_answers_costs_one_shelf_its_head_start() {
+    cabinet_check("test-cabinet-slow-card", "cabinet slow card left out one shelf and made the next");
 }

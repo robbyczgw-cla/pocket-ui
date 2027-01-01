@@ -84,11 +84,33 @@
 //! * A Link to the Past: snesrev/zelda3, `select_file.c` (`Intro_CheckCksum`, the `0x55AA` mark), `variables.h`.
 //! * PlayStation 1 classics (`case_knows_ps1`): Xeeynamo/sotn-decomp (Symphony of the Night), myst6re/hyne (FF8),
 //!   thekojac304/ffix-save-converter (FF9), adamrt/fft_decomp (FFT), giuse94/PSDX and socram8888/tonyhax (Crash 2),
-//!   TheMobyCollective/spyro-1 (Spyro), FoxdieTeam/mgs_reversing and bakkerme/memcard-manager (MGS), MeganGrass/bio2-ds (RE2).
+//!   TheMobyCollective/spyro-1 (Spyro), FoxdieTeam/mgs_reversing and bakkerme/memcard-manager (MGS), MeganGrass/bio2-ds (RE2),
+//!   and, each beside RyudoSynbios/game-tools-collection: wurlyfox/c1 (Crash Bandicoot, `card.c`), CTR-tools/CTR-ModSDK
+//!   (Crash Team Racing, `namespace_Memcard.h`), Vatuu/silent-hill-decomp (Silent Hill, `memcard.h`),
+//!   TheSaltsmith69/chronocross_decomp (Chrono Cross, `menu.h`, `card.c`), Arsunt/TR2Main (Tomb Raider II, `START_INFO`).
 //! * Mega Drive, GBA, SNES, NES and GB classics: sonicretro/skdisasm (Sonic 3 & Knuckles), LoadsOfBytes/cvaos-decomp
 //!   (Aria of Sorrow), brunovalads/yoshisisland-disassembly (Yoshi's Island), mogue/SNES-SRM-Checksum-Fix (Secret of Mana),
 //!   aldonunez/zelda1-disassembly (The Legend of Zelda), stag019/marioland2 (Super Mario Land 2), and
 //!   RyudoSynbios/game-tools-collection (Advance Wars).
+//! * More GBA and DS classics (`case_knows_portable`), RyudoSynbios/game-tools-collection a second source for most:
+//!   - evandixon/SkyEditor.SaveEditor and pret/pmd-sky (Explorers of Sky, Blue Rescue Team);
+//!   - Wangblows2000/Sonic-Rush-Decomp (`SaveData_SelectLatestSlot`, `SaveData_ReadSlotPair`);
+//!   - SAT-R/sa2 and SAT-R/sa3 (Sonic Advance 1 to 3);
+//!   - game-tools-collection alone (Wario Land 4);
+//!   - Pheenoh/khcom (Chain of Memories: `SaveVerifyBlock`, `SaveChecksum`);
+//!   - nikitaluger/CastlevaniaCotMDecomp (Circle of the Moon: `calcSaveChecksum`, `isSaveSlotValid`);
+//!   - pret/pokepinballrs (Pokémon Pinball: Ruby & Sapphire: `struct SaveData`, `src/save.c`).
+//! * More N64, SNES, NES, Game Boy and Mega Drive classics (`case_knows_retro`), RyudoSynbios/game-tools-collection a
+//!   second source for all:
+//!   - cxd4/tooie-save-edit and Isotarge/ScriptHawk (`games/bt.lua`), bryc/rare-n64-chksm (Banjo-Tooie);
+//!   - the Donkey Kong 64 Randomizer (`base-hack/include/flags.h`: the keys' flags);
+//!   - inspectredc/fzerox (F-Zero X: `fzx_save.h`, `save.c`);
+//!   - VetriTheRetri/ssb-decomp-re (Super Smash Bros.: `LBBackupData`, `lbbackup.c`);
+//!   - mariopartyrd/marioparty (Mario Party: `src/eeprom.c`, `GWCOMMON`);
+//!   - the USA ROM's own routines (Super Mario Kart `C1:DB5C`, Wario Land II bank 0x21, Kirby's Adventure);
+//!   - Entroper/FF1Disassembly (Final Fantasy), Nathan-R-Og/kirbyadventure (Kirby's Adventure);
+//!   - Kak2X/wl (Wario Land), ElectroDeoxys/warioland3 (Wario Land 3), pret/poketcg (`src/sram.asm`);
+//!   - ShiningForceCentral/SF1DISASM (Shining Force: `FORCE_OFFSET_LEVEL`, `allyName`).
 
 /// The games this reads, by the layout of their save.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -209,6 +231,66 @@ pub enum Kind {
     MarioLand2,
     /// Advance Wars (GBA 64 KiB flash).
     AdvanceWars,
+    /// Pokémon Mystery Dungeon: Explorers of Sky (DS).
+    ExplorersOfSky,
+    /// Pokémon Mystery Dungeon: Blue Rescue Team (DS), saved as the Red one.
+    MysteryDungeonBlue,
+    /// Sonic Rush (DS).
+    SonicRush,
+    /// Sonic Advance (GBA 64 KiB flash).
+    SonicAdvance,
+    /// Sonic Advance 2 (GBA 64 KiB flash).
+    SonicAdvance2,
+    /// Sonic Advance 3 (GBA 64 KiB flash).
+    SonicAdvance3,
+    /// Wario Land 4 (GBA SRAM).
+    WarioLand4,
+    /// Kingdom Hearts: Chain of Memories (GBA SRAM).
+    ChainOfMemories,
+    /// Castlevania: Circle of the Moon (GBA SRAM).
+    CircleOfTheMoon,
+    /// Pokémon Pinball: Ruby & Sapphire (GBA SRAM).
+    PinballRubySapphire,
+    /// Crash Bandicoot, the first (PlayStation 1 memory card).
+    CrashBandicoot,
+    /// CTR: Crash Team Racing (PlayStation 1 memory card).
+    CrashTeamRacing,
+    /// Silent Hill (PlayStation 1 memory card).
+    SilentHill,
+    /// Chrono Cross (PlayStation 1 memory card).
+    ChronoCross,
+    /// Tomb Raider II (PlayStation 1 memory card).
+    TombRaider2,
+    /// Banjo-Tooie (N64, its EEPROM).
+    BanjoTooie,
+    /// Donkey Kong 64 (its EEPROM).
+    DonkeyKong64,
+    /// F-Zero X (N64, its SRAM).
+    FZeroX,
+    /// Super Smash Bros. (N64, its SRAM).
+    SmashBros64,
+    /// Mario Party, the first (N64, its EEPROM).
+    MarioParty,
+    /// Super Mario Kart (SNES).
+    SuperMarioKart,
+    /// Super Punch-Out!! (SNES).
+    SuperPunchOut,
+    /// ActRaiser (SNES).
+    ActRaiser,
+    /// Final Fantasy, the first (NES).
+    FinalFantasy1,
+    /// Kirby's Adventure (NES).
+    KirbysAdventure,
+    /// Wario Land: Super Mario Land 3 (GB).
+    WarioLand1,
+    /// Wario Land II (GB).
+    WarioLand2,
+    /// Wario Land 3 (GBC).
+    WarioLand3,
+    /// Pokémon Trading Card Game (GBC).
+    PokemonTradingCardGame,
+    /// Shining Force (Mega Drive).
+    ShiningForce,
 }
 
 /// A release's language, for the letters of a Pokémon's name (the Game Boy games' tables differ a little).
@@ -237,6 +319,11 @@ impl Release {
     /// region's versions and revisions share their save code. The others keep their reading and their tests and come
     /// back here once a save the game made confirms them: a wrong line is worse than none.
     pub fn verified(&self) -> bool {
+        CHECKED_KEYS.contains(&self.crc) || self.checked_by_region()
+    }
+
+    /// The rule of the games checked before releases were unlocked one by one ([`CHECKED_KEYS`]).
+    fn checked_by_region(&self) -> bool {
         // Every kind but the Japanese-only ones is here now (15.11.): checked against saves the games wrote, Paper Mario,
         // Majora's Mask, Diddy Kong Racing and Golden Sun with the games made to save headless, Super Mario World and the
         // DS games with saves real players shared, read as the games' own screens show them. A game added later shows
@@ -324,6 +411,17 @@ impl Release {
     }
 }
 
+/// Releases unlocked one by one, by their key in [`RELEASES`]. A layout added since the region rule above goes here,
+/// once a save that very release wrote reads as its own screen shows it; "USA" in its name unlocks nothing.
+const CHECKED_KEYS: &[u32] = &[
+    0x63F7_0FD8, // Sonic Advance (USA)
+    0x7EFE_E7F7, // Sonic Advance 2 (USA)
+    0xD614_1609, // Wario Land 4 (USA, Europe)
+    0xD031_CE67, // Kingdom Hearts: Chain of Memories (USA)
+    0x1CC0_59A4, // Castlevania: Circle of the Moon (USA)
+    0xB992_A3C0, // Pokémon Pinball: Ruby & Sapphire (USA)
+];
+
 const fn r(crc: u32, kind: Kind, lang: Lang, name: &'static str) -> Release {
     Release { crc, kind, lang, name }
 }
@@ -385,6 +483,15 @@ const PS1_SERIALS: &[(&str, &[u8; 4])] = &[
     ("SLES00974", b"RE2G"), ("SLES10974", b"RE2G"),
     ("SLES00975", b"RE2I"), ("SLES10975", b"RE2I"),
     ("SLES00976", b"RE2S"), ("SLES10976", b"RE2S"),
+    ("SCUS94900", b"CB1U"),
+    ("SCES00344", b"CB1E"),
+    ("SCUS94426", b"CTRU"),
+    ("SCES02105", b"CTRE"),
+    ("SLUS00707", b"SH1U"),
+    ("SLES01514", b"SH1E"),
+    ("SLUS01041", b"CCRU"), ("SLUS01080", b"CCRU"),
+    ("SLUS00437", b"TR2U"),
+    ("SLES00718", b"TR2E"),
 ];
 
 /// A PlayStation 1 game's key in [`RELEASES`], from its normalized disc serial (`disc_serial::serial_for`,
@@ -401,6 +508,10 @@ pub fn ps1_key(serial: &str) -> Option<u32> {
 /// Stored in `case-knows.tsv` so negative `-` cache entries invalidate automatically whenever an update adds or
 /// enables releases.
 pub fn releases_signature() -> u64 {
+    signature_with(Release::verified)
+}
+
+pub(crate) fn signature_with(shown: impl Fn(&Release) -> bool) -> u64 {
     let mut h = 0xCBF2_9CE4_8422_2325u64;
     let feed = |h: &mut u64, bytes: &[u8]| {
         for &b in bytes {
@@ -414,7 +525,7 @@ pub fn releases_signature() -> u64 {
         feed(&mut h, &r.crc.to_le_bytes());
         feed(&mut h, &(r.kind as u32).to_le_bytes());
         feed(&mut h, &(r.lang as u32).to_le_bytes());
-        feed(&mut h, &[r.verified() as u8]);
+        feed(&mut h, &[shown(r) as u8]);
         feed(&mut h, r.name.as_bytes());
         feed(&mut h, &[0]);
     }
@@ -740,7 +851,89 @@ pub const RELEASES: &[Release] = &[
     r(0xDBEF116C, AdvanceWars, En, "Advance Wars (USA)"),
     r(0x26FD0FC9, AdvanceWars, En, "Advance Wars (USA) (Rev 1)"),
     r(0x66FB29E9, AdvanceWars, En, "Advance Wars (Europe) (En,Fr,De,Es)"),
+    // Dark until a save each release wrote has confirmed it, one by one ([`CHECKED_KEYS`]).
+    ds(b"C2SE", ExplorersOfSky, En, "Pokemon Mystery Dungeon - Explorers of Sky (USA)"),
+    ds(b"C2SP", ExplorersOfSky, En, "Pokemon Mystery Dungeon - Explorers of Sky (Europe) (En,Fr,De,Es,It)"),
+    ds(b"APHE", MysteryDungeonBlue, En, "Pokemon Mystery Dungeon - Blue Rescue Team (USA, Australia)"),
+    ds(b"ASCE", SonicRush, En, "Sonic Rush (USA) (En,Ja,Fr,De,Es,It)"),
+    ds(b"ASCP", SonicRush, En, "Sonic Rush (Europe) (En,Ja,Fr,De,Es,It)"),
+    r(0x63F70FD8, SonicAdvance, En, "Sonic Advance (USA) (En,Ja)"),
+    r(0x6232839B, SonicAdvance, En, "Sonic Advance (Europe) (En,Ja,Fr,De,Es)"),
+    r(0x7EFEE7F7, SonicAdvance2, En, "Sonic Advance 2 (USA) (En,Ja,Fr,De,Es,It)"),
+    r(0x89509891, SonicAdvance2, En, "Sonic Advance 2 (Europe) (En,Ja,Fr,De,Es,It)"),
+    r(0x49DDA5E6, SonicAdvance3, En, "Sonic Advance 3 (USA) (En,Ja,Fr,De,Es,It)"),
+    r(0x5BF83456, SonicAdvance3, En, "Sonic Advance 3 (Europe) (En,Ja,Fr,De,Es,It)"),
+    r(0xD6141609, WarioLand4, En, "Wario Land 4 (USA, Europe)"),
+    r(0xD031CE67, ChainOfMemories, En, "Kingdom Hearts - Chain of Memories (USA)"),
+    r(KINGDOM_HEARTS_EUROPE, ChainOfMemories, En, "Kingdom Hearts - Chain of Memories (Europe) (En,Fr,De,Es,It)"),
+    r(0x1CC059A4, CircleOfTheMoon, En, "Castlevania - Circle of the Moon (USA)"),
+    r(0x611535DC, CircleOfTheMoon, En, "Castlevania (Europe)"),
+    r(0xB992A3C0, PinballRubySapphire, En, "Pokemon Pinball - Ruby & Sapphire (USA)"),
+    // More PlayStation 1 classics, all of them dark so far. Europe's Crash Bandicoot reads as nothing even so: how its
+    // save's title is written is not confirmed (`case_knows_ps1::read_crash1`).
+    ds(b"CB1U", CrashBandicoot, En, "Crash Bandicoot (USA)"),
+    ds(b"CB1E", CrashBandicoot, En, "Crash Bandicoot (Europe)"),
+    ds(b"CTRU", CrashTeamRacing, En, "CTR - Crash Team Racing (USA)"),
+    ds(b"CTRE", CrashTeamRacing, En, "CTR - Crash Team Racing (Europe)"),
+    ds(b"SH1U", SilentHill, En, "Silent Hill (USA)"),
+    ds(b"SH1E", SilentHill, En, "Silent Hill (Europe)"),
+    ds(b"CCRU", ChronoCross, En, "Chrono Cross (USA)"),
+    ds(b"TR2U", TombRaider2, En, "Tomb Raider II (USA)"),
+    ds(b"TR2E", TombRaider2, En, "Tomb Raider II (Europe)"),
+    // More N64, SNES, NES, Game Boy and Mega Drive classics, all of them dark so far. The N64's as a .z64 and, as an archive
+    // states it, a .v64; the NES's without and with the iNES header. Super Smash Bros. of Europe and Australia reads as
+    // nothing even so (`case_knows_retro::smash_bros_64`).
+    r(0xBAB803EF, BanjoTooie, En, "Banjo-Tooie (USA)"),
+    r(0x0E0DC5A5, BanjoTooie, En, "Banjo-Tooie (USA) (byte-swapped)"),
+    r(0x1EC12F5A, BanjoTooie, En, "Banjo-Tooie (Europe) (En,Fr,De,Es)"),
+    r(0x5EE620FB, BanjoTooie, En, "Banjo-Tooie (Europe) (En,Fr,De,Es) (byte-swapped)"),
+    r(0x2736266A, BanjoTooie, En, "Banjo-Tooie (Australia)"),
+    r(0x38EC4A6E, BanjoTooie, En, "Banjo-Tooie (Australia) (byte-swapped)"),
+    r(0xD44B4FC6, DonkeyKong64, En, "Donkey Kong 64 (USA)"),
+    r(0x96972D67, DonkeyKong64, En, "Donkey Kong 64 (USA) (byte-swapped)"),
+    r(0xA28C71C6, DonkeyKong64, En, "Donkey Kong 64 (Europe) (En,Fr,De,Es)"),
+    r(0xFC37B06A, DonkeyKong64, En, "Donkey Kong 64 (Europe) (En,Fr,De,Es) (byte-swapped)"),
+    r(0x0B561FBA, FZeroX, En, "F-Zero X (USA)"),
+    r(0x9408C2C1, FZeroX, En, "F-Zero X (USA) (byte-swapped)"),
+    r(0x2D6F7E8B, FZeroX, En, "F-Zero X (Europe)"),
+    r(0x3D95DF80, FZeroX, En, "F-Zero X (Europe) (byte-swapped)"),
+    r(0xEB97929E, SmashBros64, En, "Super Smash Bros. (USA)"),
+    r(0xDD2DF6D9, SmashBros64, En, "Super Smash Bros. (USA) (byte-swapped)"),
+    r(0x45A91CB1, SmashBros64, En, "Super Smash Bros. (Europe) (En,Fr,De)"),
+    r(0x7976248C, SmashBros64, En, "Super Smash Bros. (Europe) (En,Fr,De) (byte-swapped)"),
+    r(0xE96779FA, SmashBros64, En, "Super Smash Bros. (Australia)"),
+    r(0xB2F04090, SmashBros64, En, "Super Smash Bros. (Australia) (byte-swapped)"),
+    r(0x4D60ABE5, MarioParty, En, "Mario Party (USA)"),
+    r(0x4717CD1B, MarioParty, En, "Mario Party (USA) (byte-swapped)"),
+    r(0xDA98A5D3, MarioParty, En, "Mario Party (Europe) (En,Fr,De)"),
+    r(0x6973373F, MarioParty, En, "Mario Party (Europe) (En,Fr,De) (byte-swapped)"),
+    r(0xCD80DB86, SuperMarioKart, En, "Super Mario Kart (USA)"),
+    r(0x56410E5E, SuperMarioKart, En, "Super Mario Kart (Europe)"),
+    r(0xE2F92F84, SuperPunchOut, En, "Super Punch-Out!! (USA)"),
+    r(0xC6906F5F, SuperPunchOut, En, "Super Punch-Out!! (Europe)"),
+    r(0xEAC3358D, ActRaiser, En, "ActRaiser (USA)"),
+    r(0x09097B2B, ActRaiser, En, "ActRaiser (Europe)"),
+    r(0xA27E2664, ActRaiser, Fr, "ActRaiser (France)"),
+    r(0x29A78AF9, ActRaiser, De, "ActRaiser (Germany)"),
+    r(0xCEBD2A31, FinalFantasy1, En, "Final Fantasy (USA)"),
+    r(0x8125B019, FinalFantasy1, En, "Final Fantasy (USA) (iNES)"),
+    r(0xD7794AFC, KirbysAdventure, En, "Kirby's Adventure (USA)"),
+    r(0x4F20B058, KirbysAdventure, En, "Kirby's Adventure (USA) (iNES)"),
+    r(0x5ED6F221, KirbysAdventure, En, "Kirby's Adventure (USA) (Rev 1)"),
+    r(0xC68F0885, KirbysAdventure, En, "Kirby's Adventure (USA) (Rev 1) (iNES)"),
+    r(0x2C088DC5, KirbysAdventure, En, "Kirby's Adventure (Europe)"),
+    r(0xE0B3A241, KirbysAdventure, En, "Kirby's Adventure (Europe) (iNES)"),
+    r(0x40BE3889, WarioLand1, En, "Wario Land - Super Mario Land 3 (World)"),
+    r(0x9C54358D, WarioLand2, En, "Wario Land II (USA, Europe) (SGB Enhanced)"),
+    r(0x480D0259, WarioLand3, En, "Wario Land 3 (World) (En,Ja)"),
+    r(0x81069D53, PokemonTradingCardGame, En, "Pokemon Trading Card Game (USA, Australia) (SGB Enhanced) (GB Compatible)"),
+    r(0x4523376E, PokemonTradingCardGame, En, "Pokemon Trading Card Game (Europe) (En,Fr,De) (SGB Enhanced) (GB Compatible)"),
+    r(0xE82ACDFC, ShiningForce, En, "Shining Force (USA)"),
+    r(0xB7278199, ShiningForce, En, "Shining Force (Europe)"),
 ];
+
+/// Europe's Chain of Memories, whose saves carry another version than the USA's.
+const KINGDOM_HEARTS_EUROPE: u32 = 0x772D_97FB;
 
 /// The release a ROM's CRC-32 is (either of a file's two sums: as it is, or without its copier header), or None.
 pub fn release(crc: u32, alt: Option<u32>) -> Option<&'static Release> {
@@ -764,7 +957,7 @@ pub fn worth_checking(system: &str, len: u64, zip: bool) -> bool {
         "gba" | "gbah" => zip || stripped == 4 * MB || stripped == 8 * MB || stripped == 16 * MB || stripped == 32 * MB,
         "snes" | "sfc" | "snesh" => zip || stripped == MB / 2 || stripped == MB || stripped == 2 * MB || stripped == 5 * MB / 2 || stripped == 3 * MB || stripped == 4 * MB,
         "n64" => zip || stripped == 8 * MB || stripped == 12 * MB || stripped == 16 * MB || stripped == 32 * MB || stripped == 40 * MB || stripped == 48 * MB,
-        "nes" | "famicom" | "nesh" => zip || stripped == 128 * KB,
+        "nes" | "famicom" | "nesh" => zip || stripped == 128 * KB || stripped == 256 * KB || stripped == 768 * KB,
         "megadrive" | "genesis" | "md" | "megadrive-japan" | "genh" | "megadriveh" => zip || stripped == 2 * MB || stripped == 4 * MB,
         _ => false,
     }
@@ -850,10 +1043,145 @@ pub enum Progress {
     GoldenCoins { coins: u8, stages: u8 },
     /// Advance Wars: rank, progression tier, cleared missions/training, War Room maps, unlocked COs, and coins.
     WarRoom { rank_num: u8, rank_name: String, progression: u8, missions: u8, war_room: u8, cos: u8, coins: u16 },
+    /// Up to three facts, the most telling first, a measure only where the game itself counts to an end, and the
+    /// game's clock where the save keeps one: for games whose progress is a plain count.
+    Tally { parts: [Option<Part>; 3], meter: Option<(u16, u16)>, clock: Option<(u16, u8)> },
+}
+
+/// One fact of a [`Progress::Tally`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// So many of so many.
+    Of(Goal, u16, u16),
+    /// A count without a known end.
+    Count(Counted, u32),
+    /// The hero and the level.
+    Lead(String, u8),
+    /// The hero alone, where the save keeps one progress per hero.
+    Hero(&'static str),
+    Stage(Stage),
+    /// The team's name as the player wrote it.
+    Team(String),
+    /// The share of the map in tenths of a percent, as the game counts it (it can pass 100).
+    MapTenths(u16),
+    /// The share of the whole game, as the game counts it.
+    Percent(u8),
+    /// The furthest level reached, from 1.
+    Level(u8),
+    /// The difficulty, in the words the table has ("Normal mode").
+    Mode(&'static str),
+    /// The hardest class a cup was won in.
+    Class(CupClass),
+    /// The chapter of the story, from 1.
+    Chapter(u8),
+}
+
+/// What a [`Part::Of`] counts towards the game's own total.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goal {
+    Emeralds,
+    Bosses,
+    Cds,
+    Gems,
+    Trophies,
+    BossKeys,
+    Secrets,
+    GoldenBananas,
+    Cups,
+    Fighters,
+    Circuits,
+    Orbs,
+    Treasures,
+}
+
+/// What a [`Part::Count`] counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counted {
+    Caught,
+    Seen,
+    Friends,
+    Saves,
+    Stars,
+    Coins,
+    Medals,
+}
+
+/// The classes of F-Zero X's Grand Prix, easiest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CupClass {
+    Novice,
+    Standard,
+    Expert,
+    Master,
+}
+
+/// How far a Sonic game is, in the order it is played.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stage {
+    /// From 1, as the game numbers them.
+    Zone(u8),
+    FinalZone,
+    MoonZone,
+    Cleared,
+}
+
+impl Part {
+    /// The fact in English, as `Progress::parts` says it.
+    pub fn text(&self) -> String {
+        match self {
+            Part::Of(Goal::Emeralds, n, of) => format!("{n} of {of} emeralds"),
+            Part::Of(Goal::Bosses, n, of) => format!("{n} of {of} bosses"),
+            Part::Of(Goal::Cds, n, of) => format!("{n} of {of} CDs"),
+            Part::Of(Goal::Gems, n, of) => format!("{n} of {of} gems"),
+            Part::Of(Goal::Trophies, n, of) => format!("{n} of {of} trophies"),
+            Part::Of(Goal::BossKeys, n, of) => format!("{n} of {of} boss keys"),
+            Part::Of(Goal::Secrets, n, of) => format!("{n} of {of} secrets"),
+            Part::Of(Goal::GoldenBananas, n, of) => format!("{n} of {of} golden bananas"),
+            Part::Of(Goal::Cups, n, of) => format!("{n} of {of} cups"),
+            Part::Of(Goal::Fighters, n, of) => format!("{n} of {of} fighters"),
+            Part::Of(Goal::Circuits, n, of) => format!("{n} of {of} circuits"),
+            Part::Of(Goal::Orbs, n, of) => format!("{n} of {of} orbs"),
+            Part::Of(Goal::Treasures, n, of) => format!("{n} of {of} treasures"),
+            Part::Count(Counted::Caught, n) => format!("{n} caught"),
+            Part::Count(Counted::Seen, n) => format!("{n} seen"),
+            Part::Count(Counted::Friends, 1) => "1 friend".to_string(),
+            Part::Count(Counted::Friends, n) => format!("{n} friends"),
+            Part::Count(Counted::Saves, 1) => "1 save".to_string(),
+            Part::Count(Counted::Saves, n) => format!("{n} saves"),
+            Part::Count(Counted::Stars, 1) => "1 star".to_string(),
+            Part::Count(Counted::Stars, n) => format!("{n} stars"),
+            Part::Count(Counted::Coins, 1) => "1 coin".to_string(),
+            Part::Count(Counted::Coins, n) => format!("{n} coins"),
+            Part::Count(Counted::Medals, 1) => "1 medal".to_string(),
+            Part::Count(Counted::Medals, n) => format!("{n} medals"),
+            Part::Lead(name, level) => format!("{name} Lv. {level}"),
+            Part::Hero(name) => (*name).to_string(),
+            Part::Stage(Stage::Zone(n)) => format!("Zone {n}"),
+            Part::Stage(Stage::FinalZone) => "Final Zone".to_string(),
+            Part::Stage(Stage::MoonZone) => "Moon Zone".to_string(),
+            Part::Stage(Stage::Cleared) => "Cleared".to_string(),
+            Part::Team(name) => format!("Team: {name}"),
+            Part::MapTenths(t) => map_share(*t),
+            Part::Percent(n) => format!("{n}% complete"),
+            Part::Level(n) => format!("Level {n}"),
+            Part::Mode(mode) => (*mode).to_string(),
+            Part::Class(CupClass::Novice) => "Novice class".to_string(),
+            Part::Class(CupClass::Standard) => "Standard class".to_string(),
+            Part::Class(CupClass::Expert) => "Expert class".to_string(),
+            Part::Class(CupClass::Master) => "Master class".to_string(),
+            Part::Chapter(n) => format!("Chapter {n}"),
+        }
+    }
 }
 
 fn clock_part(h: u16, m: u8) -> String {
     format!("game clock {h}:{m:02}")
+}
+
+/// A share of the map as the games say it ("50.9% map"), from tenths of a percent.
+pub(crate) fn map_share(tenths: u16) -> String {
+    let share = format!("{}.{}", tenths / 10, tenths % 10);
+    format!("{share}% map")
 }
 
 impl Progress {
@@ -936,8 +1264,7 @@ impl Progress {
                     Some(lv) => format!("{hero} Lv. {lv}"),
                     None => (*hero).to_string(),
                 }];
-                let pct = format!("{}.{}", map_tenths / 10, map_tenths % 10);
-                out.push(format!("{pct}% map"));
+                out.push(map_share(*map_tenths));
                 if let Some((done, of)) = souls {
                     out.push(format!("{done} of {of} souls"));
                 }
@@ -1057,6 +1384,31 @@ impl Progress {
                 }
                 out
             }
+            Progress::Tally { parts, clock, .. } => {
+                let mut out: Vec<String> = parts.iter().flatten().map(Part::text).collect();
+                out.extend(clock.map(|(h, m)| clock_part(h, m)));
+                out
+            }
+        }
+    }
+
+    /// The game's own clock (hours, minutes), where the save keeps one: for the line's card and the album's notes.
+    pub fn clock(&self) -> Option<(u16, u8)> {
+        match *self {
+            Progress::Pokemon { hours, minutes, .. }
+            | Progress::Items { hours, minutes, .. }
+            | Progress::StarSpirits { hours, minutes, .. }
+            | Progress::Hero { hours, minutes, .. }
+            | Progress::Chapter { hours, minutes, .. }
+            | Progress::Jiggies { hours, minutes, .. }
+            | Progress::Castle { hours, minutes, .. }
+            | Progress::DiscRpg { hours, minutes, .. }
+            | Progress::Squad { hours, minutes, .. }
+            | Progress::Stealth { hours, minutes, .. } => Some((hours, minutes)),
+            // Its clock is not always kept: 0:00 is none.
+            Progress::Survival { hours, minutes, .. } => (hours > 0 || minutes > 0).then_some((hours, minutes)),
+            Progress::Complete { clock, .. } | Progress::Tally { clock, .. } => clock,
+            _ => None,
         }
     }
 }
@@ -1110,6 +1462,11 @@ impl Progress {
                 2 => Meter::Share { done: (*missions as u16).min(19), of: 19 },
                 _ => Meter::Share { done: (*missions as u16).min(14), of: 14 },
             }),
+            // Few enough to tell apart: a mark each, as the other games' stones and crystals.
+            Progress::Tally { meter, .. } => meter.map(|(done, of)| match (u8::try_from(done), u8::try_from(of)) {
+                (Ok(done), Ok(of @ 0..=8)) => Meter::Marks { done, of },
+                _ => Meter::Share { done, of },
+            }),
         }
     }
 }
@@ -1153,6 +1510,8 @@ pub fn read_with_card(
         (p, card, m)
     };
     let single = |(p, c): (Option<Progress>, Option<crate::case_knows_card::ProgressCard>)| (p, c, Memory::default());
+    use crate::case_knows_portable::*;
+    use crate::case_knows_retro::*;
     match release.kind {
         Gen1 => single(gen1_with_card(save, release.lang)),
         GoldSilver | Crystal => single(gen2_with_card(save, release.lang, release.kind == Crystal)),
@@ -1211,15 +1570,71 @@ pub fn read_with_card(
         Zelda1 => zelda_1_with_card(save, before),
         MarioLand2 => mario_land_2_with_card(save, before),
         AdvanceWars => single(advance_wars_with_card(save)),
+        ExplorersOfSky => generic((explorers_of_sky(save), Memory::default())),
+        MysteryDungeonBlue => generic((mystery_dungeon_blue(save), Memory::default())),
+        SonicRush => generic((sonic_rush(save), Memory::default())),
+        SonicAdvance => generic((sonic_advance(save), Memory::default())),
+        SonicAdvance2 => generic((sonic_advance_2(save), Memory::default())),
+        SonicAdvance3 => generic((sonic_advance_3(save), Memory::default())),
+        WarioLand4 => generic(wario_land_4(save, before)),
+        ChainOfMemories => generic(chain_of_memories(save, release.crc == KINGDOM_HEARTS_EUROPE, before)),
+        CircleOfTheMoon => generic(circle_of_the_moon(save, before)),
+        PinballRubySapphire => generic((pinball_ruby_sapphire(save), Memory::default())),
+        CrashBandicoot => generic(crate::case_knows_ps1::read_crash1(release.crc, save, before)),
+        CrashTeamRacing => generic(crate::case_knows_ps1::read_ctr(release.crc, save, before)),
+        SilentHill => generic((crate::case_knows_ps1::read_silent_hill(release.crc, save), Memory::default())),
+        ChronoCross => generic(crate::case_knows_ps1::read_chrono_cross(release.crc, save, before)),
+        TombRaider2 => generic(crate::case_knows_ps1::read_tomb_raider_2(release.crc, save, before)),
+        BanjoTooie => generic(banjo_tooie(save, release.crc, before)),
+        DonkeyKong64 => generic(donkey_kong_64(save, before)),
+        FZeroX => generic((f_zero_x(save), Memory::default())),
+        SmashBros64 => generic((smash_bros_64(save, release.crc), Memory::default())),
+        MarioParty => generic((mario_party(save), Memory::default())),
+        SuperMarioKart => generic((super_mario_kart(save), Memory::default())),
+        SuperPunchOut => generic(super_punch_out(save, before)),
+        ActRaiser => generic((actraiser(save, release.crc), Memory::default())),
+        FinalFantasy1 => generic((final_fantasy_1(save), Memory::default())),
+        KirbysAdventure => generic(kirbys_adventure(save, release.crc, before)),
+        WarioLand1 => generic(wario_land_1(save, before)),
+        WarioLand2 => generic((wario_land_2(save), Memory::default())),
+        WarioLand3 => generic((wario_land_3(save), Memory::default())),
+        PokemonTradingCardGame => generic((pokemon_trading_card_game(save), Memory::default())),
+        ShiningForce => generic(shining_force(save, before)),
     }
 }
 
-fn u16le(b: &[u8], at: usize) -> u16 {
+pub(crate) fn u16le(b: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([b[at], b[at + 1]])
 }
 
-fn u32le(b: &[u8], at: usize) -> u32 {
+pub(crate) fn u32le(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+/// The sum of `b`'s little-endian 32-bit words; None when it is not whole words.
+pub(crate) fn sum_u32le(b: &[u8]) -> Option<u32> {
+    (b.len() % 4 == 0).then(|| (0..b.len() / 4).fold(0u32, |a, w| a.wrapping_add(u32le(b, 4 * w))))
+}
+
+/// The little-endian 16-bit words of `b` added up with every carry added back in (0xFFFF when a block holds its own
+/// ones' complement sum); None when it is not whole words.
+pub(crate) fn folded_u16le(b: &[u8]) -> Option<u16> {
+    if b.len() % 2 != 0 {
+        return None;
+    }
+    Some((0..b.len() / 2).fold(0u16, |a, w| {
+        let (sum, carry) = a.overflowing_add(u16le(b, 2 * w));
+        sum + carry as u16
+    }))
+}
+
+/// `n` bits (at most 32) of a bit stream from bit `at` on, each byte's and the value's lowest bit first; None past its end.
+pub(crate) fn bits_lsb(b: &[u8], at: usize, n: usize) -> Option<u32> {
+    let mut v = 0;
+    for j in 0..n.min(32) {
+        v |= u32::from((b.get((at + j) >> 3)? >> ((at + j) & 7)) & 1) << j;
+    }
+    Some(v)
 }
 
 /// A small fingerprint of a file's bytes (FNV-1a), to tell which changed between two reads.
@@ -1513,6 +1928,15 @@ fn gen2_with_card(s: &[u8], lang: Lang, crystal: bool) -> (Option<Progress>, Opt
 /// The DS games' CRC-16 (CCITT, from 0xFFFF; PKHeX `Checksums.CRC16_CCITT`) over a block of the save, a byte at a time
 /// by a table (the blocks are up to 62 KiB, read on a handheld).
 pub(crate) fn crc16_ccitt(b: &[u8]) -> u16 {
+    crc16(0xFFFF, b)
+}
+
+/// The same polynomial from 0 (CRC-16/XMODEM), as Crash Team Racing sums its save.
+pub(crate) fn crc16_xmodem(b: &[u8]) -> u16 {
+    crc16(0, b)
+}
+
+fn crc16(start: u16, b: &[u8]) -> u16 {
     const TABLE: [u16; 256] = {
         let mut t = [0u16; 256];
         let mut i = 0;
@@ -1528,7 +1952,7 @@ pub(crate) fn crc16_ccitt(b: &[u8]) -> u16 {
         }
         t
     };
-    b.iter().fold(0xFFFFu16, |c, &x| (c << 8) ^ TABLE[((c >> 8) as u8 ^ x) as usize])
+    b.iter().fold(start, |c, &x| (c << 8) ^ TABLE[((c >> 8) as u8 ^ x) as usize])
 }
 
 /// The egg's and Manaphy's egg's numbers among the DS icons (the games' own: after species 493).
@@ -3012,7 +3436,7 @@ fn golden_sun(s: &[u8], lost_age: bool, before: Option<&Memory>) -> (Option<Prog
 }
 
 /// A name in Golden Sun's letters: plain Latin-1 (the Western releases), 0 the end; None for anything but letters.
-fn golden_sun_name(bytes: &[u8]) -> Option<String> {
+pub(crate) fn golden_sun_name(bytes: &[u8]) -> Option<String> {
     let mut out = String::new();
     for &b in bytes {
         match b {
@@ -3167,6 +3591,14 @@ fn lufia_2(s: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
     (Some(Progress::Hero { lead, hours, minutes }), memory)
 }
 
+/// A recruited Pokémon in a Mystery Dungeon save's bit stream: the level (7 bits, 1 to 100) at bit `level_at`, the name
+/// (10 bytes) at bit `name_at`; None when either can't be one.
+pub(crate) fn named_pokemon(stream: &[u8], level_at: usize, name_at: usize) -> Option<(String, u8)> {
+    let level = bits_lsb(stream, level_at, 7)? as u8;
+    let name = (0..10).map(|k| bits_lsb(stream, name_at + 8 * k, 8).map(|b| b as u8)).collect::<Option<Vec<u8>>>()?;
+    (1..=100).contains(&level).then(|| golden_sun_name(&name)).flatten().map(|n| (n, level))
+}
+
 /// Pokémon Mystery Dungeon: Red Rescue Team (USA; pret/pmd-red `save.c`): 128 KiB of flash, the game's save twice (at 0
 /// and 0x6000, 0x57D4 bytes): the sum of its 32-bit words from 4 at 0, the magic 0x05071412 at 0x414; the second copy
 /// only when the first one's sum fails, as the game does. From 0x448 the recruited Pokémon as a stream of bits (each
@@ -3178,27 +3610,27 @@ fn mystery_dungeon_red(s: &[u8]) -> Option<Progress> {
     const SIZE: usize = 0x57D4;
     let copy = |at: usize| -> Option<&[u8]> {
         let c = s.get(at..at + SIZE)?;
-        let sum = (1..SIZE / 4).fold(0u32, |a, w| a.wrapping_add(u32le(c, 4 * w)));
-        (sum == u32le(c, 0)).then_some(c)
+        (sum_u32le(&c[4..])? == u32le(c, 0)).then_some(c)
     };
     let c = copy(0).or_else(|| copy(0x6000))?;
     if u32le(c, 0x414) != 0x0507_1412 {
         return None;
     }
     let stream = &c[0x448..];
-    let bits = |at: usize, n: usize| -> u32 { (0..n).fold(0, |v, j| v | (((stream[(at + j) >> 3] >> ((at + j) & 7)) & 1) as u32) << j) };
     let w = u32le(c, 0x4EE0);
     let (hours, minutes, seconds) = (u16le(c, 0x4EE4) & 0x3FFF, (w >> 26 & 63) as u8, w >> 20 & 63);
     if hours > 9999 || minutes > 59 || seconds > 59 {
         return None;
     }
-    let leader = bits(134_791, 16) as usize;
-    let lead = (leader < 413).then(|| {
-        let level = bits(323 * leader, 7) as u8;
-        let name: Vec<u8> = (0..10).map(|k| bits(323 * leader + 243 + 8 * k, 8) as u8).collect();
-        golden_sun_name(&name).filter(|_| (1..=100).contains(&level)).map(|n| (n, level))
-    });
-    Some(Progress::Hero { lead: lead.flatten(), hours, minutes })
+    let leader = bits_lsb(stream, 134_791, 16)? as usize;
+    let lead = if leader < 413 { named_pokemon(stream, 323 * leader, 323 * leader + 243) } else { None };
+    Some(Progress::Hero { lead, hours, minutes })
+}
+
+/// Pokémon Mystery Dungeon: Blue Rescue Team (USA, Australia): Red's save with another key. Its leader was never seen
+/// on the game's own screen, so a leader, a name or a level the game can't have leaves no line, not the clock alone.
+fn mystery_dungeon_blue(s: &[u8]) -> Option<Progress> {
+    mystery_dungeon_red(s).filter(|p| matches!(p, Progress::Hero { lead: Some(_), .. }))
 }
 
 /// Final Fantasy VI Advance (USA; Janne Hellas' FF6 save importer and checksum updater, FF3h for the slot the SNES game
@@ -4996,6 +5428,13 @@ pub(crate) mod tests {
             "Legend of Zelda, The - A Link to the Past (USA)",
             "Donkey Kong Country (USA) (Rev 1)",
             "Pokemon - Yellow Version - Special Pikachu Edition (USA, Europe) (CGB+SGB Enhanced)",
+            // One by one, by their keys.
+            "Sonic Advance (USA) (En,Ja)",
+            "Sonic Advance 2 (USA) (En,Ja,Fr,De,Es,It)",
+            "Wario Land 4 (USA, Europe)",
+            "Kingdom Hearts - Chain of Memories (USA)",
+            "Castlevania - Circle of the Moon (USA)",
+            "Pokemon Pinball - Ruby & Sapphire (USA)",
         ] {
             assert!(shown(name), "{name}");
         }
@@ -5004,11 +5443,105 @@ pub(crate) mod tests {
             "Pokemon - Smaragd-Edition (Germany)",
             "Super Metroid (Europe) (En,Fr,De)",
             "Legend of Zelda, The - A Link to the Past (Canada) (Fr)",
+            // "USA" in the name unlocks none of the layouts added since: each release by its key.
+            "Pokemon Mystery Dungeon - Explorers of Sky (USA)",
+            "Pokemon Mystery Dungeon - Blue Rescue Team (USA, Australia)",
+            "Sonic Rush (USA) (En,Ja,Fr,De,Es,It)",
+            "Sonic Advance 3 (USA) (En,Ja,Fr,De,Es,It)",
+            "Pokemon Mystery Dungeon - Explorers of Sky (Europe) (En,Fr,De,Es,It)",
+            "Sonic Rush (Europe) (En,Ja,Fr,De,Es,It)",
+            "Sonic Advance (Europe) (En,Ja,Fr,De,Es)",
+            "Sonic Advance 2 (Europe) (En,Ja,Fr,De,Es,It)",
+            "Sonic Advance 3 (Europe) (En,Ja,Fr,De,Es,It)",
+            "Kingdom Hearts - Chain of Memories (Europe) (En,Fr,De,Es,It)",
+            "Castlevania (Europe)",
+            "Crash Bandicoot (USA)",
+            "Crash Bandicoot (Europe)",
+            "CTR - Crash Team Racing (USA)",
+            "CTR - Crash Team Racing (Europe)",
+            "Silent Hill (USA)",
+            "Silent Hill (Europe)",
+            "Chrono Cross (USA)",
+            "Tomb Raider II (USA)",
+            "Tomb Raider II (Europe)",
         ] {
             assert!(!shown(name), "{name}");
         }
+        for r in RELEASES.iter().filter(|r| r.kind as u32 >= BanjoTooie as u32) {
+            assert!(!r.verified(), "{}: no save this release wrote was compared yet", r.name);
+        }
         assert!(shown("Pokemon - Platinum Version (USA) / (Europe)") && !shown("Pokemon - Platin-Edition (Germany)"));
         assert!(shown("Diddy Kong Racing (Europe) (En,Fr,De) (Rev 1)") && !shown("Diddy Kong Racing (Japan)"));
+    }
+
+    /// Game codes, disc keys and checksums share one key space: a key twice would unlock or read the wrong game.
+    #[test]
+    fn every_release_has_a_key_of_its_own() {
+        let mut seen = std::collections::HashMap::new();
+        for r in RELEASES {
+            if let Some(other) = seen.insert(r.crc, r.name) {
+                panic!("{:08X} is both {other} and {}", r.crc, r.name);
+            }
+        }
+        for key in CHECKED_KEYS {
+            assert!(seen.contains_key(key), "{key:08X} unlocks a release that is not in the table");
+        }
+    }
+
+    /// The ten discs of the five newest PlayStation games: nine keys, Chrono Cross' two discs one game.
+    #[test]
+    fn the_newest_discs_are_known_by_their_serials() {
+        for (serial, key, kind) in [
+            ("SCUS-94900", b"CB1U", CrashBandicoot),
+            ("SCES-00344", b"CB1E", CrashBandicoot),
+            ("SCUS-94426", b"CTRU", CrashTeamRacing),
+            ("SCES-02105", b"CTRE", CrashTeamRacing),
+            ("SLUS-00707", b"SH1U", SilentHill),
+            ("SLES-01514", b"SH1E", SilentHill),
+            ("SLUS-01041", b"CCRU", ChronoCross),
+            ("SLUS-01080", b"CCRU", ChronoCross),
+            ("SLUS-00437", b"TR2U", TombRaider2),
+            ("SLES-00718", b"TR2E", TombRaider2),
+        ] {
+            let found = ps1_key(serial).unwrap_or_else(|| panic!("{serial}"));
+            assert_eq!(found, u32::from_be_bytes(*key), "{serial}");
+            assert_eq!(release(found, None).map(|r| r.kind), Some(kind), "{serial}");
+        }
+        // Japan's discs keep another card.
+        assert_eq!(ps1_key("SCPS-10031"), None);
+    }
+
+    #[test]
+    fn the_two_crcs_differ_only_in_their_start() {
+        // The catalogued check values of CRC-16/XMODEM and CRC-16/CCITT-FALSE.
+        assert_eq!((crc16_xmodem(b"123456789"), crc16_ccitt(b"123456789")), (0x31C3, 0x29B1));
+    }
+
+    /// One release unlocked is another signature, so "no line" kept in the cache is asked again after an update.
+    #[test]
+    fn unlocking_one_release_changes_the_signature() {
+        assert_eq!(signature_with(Release::verified), releases_signature());
+        for changed in RELEASES {
+            assert_ne!(signature_with(|r| r.verified() != (r.crc == changed.crc)), releases_signature(), "{}", changed.name);
+        }
+    }
+
+    #[test]
+    fn a_tally_says_its_facts_in_order_with_one_clock() {
+        let p = Progress::Tally {
+            parts: [Some(Part::Lead("Nathan".into(), 57)), None, Some(Part::MapTenths(509))],
+            meter: None,
+            clock: Some((23, 5)),
+        };
+        assert_eq!(p.parts(), ["Nathan Lv. 57", "50.9% map", "game clock 23:05"]);
+        assert_eq!((p.clock(), p.meter()), (Some((23, 5)), None));
+        let of = |done, of| Progress::Tally { parts: [Some(Part::Of(Goal::Cds, done, of)), None, None], meter: Some((done, of)), clock: None };
+        assert_eq!(of(3, 8).meter(), Some(Meter::Marks { done: 3, of: 8 }), "few enough for a mark each");
+        assert_eq!(of(3, 9).meter(), Some(Meter::Share { done: 3, of: 9 }));
+        assert_eq!(of(300, 1000).meter(), Some(Meter::Share { done: 300, of: 1000 }));
+        assert_eq!(of(3, 8).clock(), None);
+        // No clock kept is never told as 0:00.
+        assert_eq!(Progress::Survival { scenario: "Leon A", area: "Lobby", saves: 1, hours: 0, minutes: 0 }.clock(), None);
     }
 
     #[test]
@@ -5963,6 +6496,10 @@ pub(crate) mod tests {
         assert!(worth_checking("gb", 512 << 10, false), "Super Mario Land 2");
         assert!(worth_checking("gbc", 2 << 20, false) && worth_checking("gb", 1 << 20, false));
         assert!(worth_checking("nes", 128 << 10, false) && worth_checking("nes", (128 << 10) + 16, false), "The Legend of Zelda (NES)");
+        for size in [262_144, 262_160, 786_432, 786_448] {
+            assert!(worth_checking("nes", size, false), "{size}: a 256 or 768 KiB cartridge, with an iNES header or without");
+        }
+        assert!(!worth_checking("nes", 512 << 10, false));
         assert!(!worth_checking("nes", 1 << 20, false) && !worth_checking("psx", 1 << 20, true));
         assert!(worth_checking("megadrive", 2 << 20, false) && worth_checking("genesis", 4 << 20, false), "Sonic 3 & Knuckles");
         assert!(worth_checking("gb", 77, true), "a zip says its checksum without being read");

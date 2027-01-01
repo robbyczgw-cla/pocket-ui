@@ -79,7 +79,10 @@ class CorePackages(unittest.TestCase):
             (out / 'core-downloads/ppsspp-old.tar.gz').write_bytes(b'a download of an earlier build')
             manifest = dict(abi=lock['abi'], ndk=lock['ndk'], cores=[])
             psp_assets = {'compat.ini': b'pinned compat', 'flash0/font/ltn0.pgf': b'pinned font',
-                          'ppge_atlas.zim': b'atlas', 'lang/en_US.ini': b'english', 'vfpu/vfpu_asin_lut65536.dat': b'table'}
+                          'ppge_atlas.zim': b'atlas', 'lang/en_US.ini': b'english',
+                          'font_atlas.zim': b'excluded-ui-atlas', 'themes/alpine.ini': b'excluded-theme',
+                          'lang/README.md': b'excluded-readme'}
+            psp_expected = {'compat.ini', 'flash0/font/ltn0.pgf', 'ppge_atlas.zim', 'lang/en_US.ini'}
             dolphin_assets = {'codehandler.bin': b'pinned gecko', 'GameSettings/GALE01.ini': b'[Core]\n'}
             for core in lock['cores']:
                 cid = core['id']
@@ -113,8 +116,22 @@ class CorePackages(unittest.TestCase):
                 manifest['cores'].append(entry)
             (cache / 'manifest.json').write_text(json.dumps(manifest))
             os.environ['ANDROID_CORE_CACHE'] = str(cache)
+            # Without a full 125-file cache, the real checked-in pin manifest must refuse packaging.
             try:
-                builder.package(out)
+                with self.assertRaisesRegex(AssertionError, 'PPSSPP packaged assets differ from pin manifest'):
+                    builder.package(out)
+                psp_rev = next(c['revision'] for c in lock['cores'] if c['id'] == 'ppsspp')
+                syn_manifest = Path(d) / f'system-manifest-{psp_rev}.tsv'
+                syn_manifest.write_text(
+                    '\n'.join(f'{k}\t{len(psp_assets[k])}\t{hashlib.sha256(psp_assets[k]).hexdigest()}' for k in sorted(psp_expected)) + '\n',
+                    encoding='utf-8',
+                )
+                orig_here = builder._PPSSPP_HASHES.HERE
+                builder._PPSSPP_HASHES.HERE = Path(d)
+                try:
+                    builder.package(out)
+                finally:
+                    builder._PPSSPP_HASHES.HERE = orig_here
             finally:
                 del os.environ['ANDROID_CORE_CACHE']
             bundled_ids = {c['id'] for c in lock['cores'] if c.get('delivery') != 'download'}
@@ -137,8 +154,12 @@ class CorePackages(unittest.TestCase):
                 self.assertIn('core.json', names)
                 for k, v in dolphin_assets.items():
                     self.assertEqual(tar.extractfile('system/dolphin-emu/Sys/' + k).read(), v)
-            for k, v in psp_assets.items():
-                self.assertEqual((out / 'apk/assets/system/PPSSPP' / k).read_bytes(), v, 'PSP system files beside the core')
+            for k in psp_expected:
+                self.assertEqual((out / 'apk/assets/system/PPSSPP' / k).read_bytes(), psp_assets[k], 'PSP system files beside the core')
+            for excluded in ('font_atlas.zim', 'themes/alpine.ini', 'lang/README.md'):
+                self.assertFalse((out / 'apk/assets/system/PPSSPP' / excluded).exists(), f'excluded asset must not be packaged: {excluded}')
+            apk_psp_entry = next(c for c in json.loads((out / 'apk/assets/cores.json').read_text())['cores'] if c['id'] == 'ppsspp')
+            self.assertEqual({a['path'] for a in apk_psp_entry['system_assets']}, psp_expected)
             self.check_release_sources(Path(d), lock)
 
     def check_release_sources(self, tree, lock):

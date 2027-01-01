@@ -62,11 +62,10 @@ pub fn is_mark(s: &str) -> bool {
 }
 
 /// The frame's strings and marks, each with its place in the picture (`text::boxes::finish`), into the record's file.
-pub fn write(placed: &[((i32, i32, i32, i32), bool, &str)]) {
+pub fn write(path: &std::path::Path, placed: &[((i32, i32, i32, i32), bool, &str)]) {
     if !on() {
         return;
     }
-    let Some(path) = std::env::var_os(ENV) else { return };
     let mut out = String::new();
     for ((x0, y0, x1, y1), _, s) in placed {
         // A string's own tabs and line breaks would break the line apart.

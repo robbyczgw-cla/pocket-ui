@@ -121,6 +121,30 @@ fn local_name(lang: Lang, s: &str) -> Option<&'static str> {
         (Lang::Fr, "Firefly") => "Luciole",
         (Lang::It, "Firefly") => "Lucciola",
         (Lang::Pt, "Firefly") => "Vaga-lume",
+        (Lang::Es, "pocket-ui covers only") => "Solo portadas pocket-ui",
+        (Lang::Fr, "pocket-ui covers only") => "Jaquettes pocket-ui seules",
+        (Lang::It, "pocket-ui covers only") => "Solo copertine pocket-ui",
+        (Lang::Pt, "pocket-ui covers only") => "Só capas do pocket-ui",
+        (Lang::Es, "Ignore Imgs/ and use pocket-ui covers") => "Ignora Imgs/ y usa las portadas de pocket-ui",
+        (Lang::Fr, "Ignore Imgs/ and use pocket-ui covers") => "Ignore Imgs/, utilise les jaquettes pocket-ui",
+        (Lang::It, "Ignore Imgs/ and use pocket-ui covers") => "Ignora Imgs/ e usa le copertine di pocket-ui",
+        (Lang::Pt, "Ignore Imgs/ and use pocket-ui covers") => "Ignora Imgs/ e usa as capas do pocket-ui",
+        (Lang::Es, "Only covers in .pocket-mini/covers/ show") => "Solo muestra .pocket-mini/covers/",
+        (Lang::Fr, "Only covers in .pocket-mini/covers/ show") => "Affiche seulement .pocket-mini/covers/",
+        (Lang::It, "Only covers in .pocket-mini/covers/ show") => "Mostra solo .pocket-mini/covers/",
+        (Lang::Pt, "Only covers in .pocket-mini/covers/ show") => "Mostra só .pocket-mini/covers/",
+        (Lang::Es, "Two different saves") => "Dos partidas distintas",
+        (Lang::Fr, "Two different saves") => "Deux sauvegardes différentes",
+        (Lang::It, "Two different saves") => "Due salvataggi diversi",
+        (Lang::Pt, "Two different saves") => "Dois jogos guardados diferentes",
+        (Lang::Es, "with two different saves") => "con dos partidas distintas",
+        (Lang::Fr, "with two different saves") => "avec deux sauvegardes différentes",
+        (Lang::It, "with two different saves") => "con due salvataggi diversi",
+        (Lang::Pt, "with two different saves") => "com dois jogos guardados diferentes",
+        (Lang::Es, "Not synced. This Pocket can't choose. Check the saves in RomM.") => "Sin sincronizar. Este Pocket no puede elegir. Revisa las partidas en RomM.",
+        (Lang::Fr, "Not synced. This Pocket can't choose. Check the saves in RomM.") => "Non synchronisé. Ce Pocket ne peut pas choisir. Vérifie les sauvegardes dans RomM.",
+        (Lang::It, "Not synced. This Pocket can't choose. Check the saves in RomM.") => "Non sincronizzato. Questo Pocket non può scegliere. Controlla i salvataggi in RomM.",
+        (Lang::Pt, "Not synced. This Pocket can't choose. Check the saves in RomM.") => "Não sincronizado. Este Pocket não pode escolher. Vê os jogos guardados no RomM.",
         _ => return onboarding(lang, s),
     })
 }
@@ -155,6 +179,20 @@ fn onboarding(lang: Lang, s: &str) -> Option<&'static str> {
             "Transparence pixel pour GB, GBC et GBA",
             "Trasparenza pixel per GB, GBC e GBA",
             "Transparência pixel para GB, GBC e GBA",
+        ],
+        "Server not found. Try its IP address" => [
+            "Server nicht gefunden. Nimm die IP",
+            "Servidor no encontrado. Prueba la IP",
+            "Serveur introuvable. Essaie son IP",
+            "Server non trovato. Prova il suo IP",
+            "Servidor não encontrado. Tenta o IP",
+        ],
+        "Untrusted certificate. Check the clock" => [
+            "Zertifikat ungültig. Prüf die Uhrzeit",
+            "Certificado no fiable. Revisa la hora",
+            "Certificat refusé. Vérifie l’heure",
+            "Certificato non valido. Verifica l’ora",
+            "Certificado inválido. Verifica a hora",
         ],
         "Strength" => ["Stärke", "Intensidad", "Intensité", "Intensità", "Intensidade"],
         "Subtle" => ["Dezent", "Sutil", "Subtil", "Leggero", "Suave"],
@@ -331,6 +369,9 @@ fn german(s: &str) -> Option<&'static str> {
         "Waits for Wi-Fi" => "Wartet auf WLAN",
         "Covers for games without one, when Wi-Fi is on" => "Cover für Spiele ohne, wenn WLAN an ist",
         "Your own pictures in Imgs/ always show" => "Eigene Bilder in Imgs/ zeigt es immer",
+        "Only covers in .pocket-mini/covers/ show" => "Zeigt nur Cover aus .pocket-mini/covers/",
+        "pocket-ui covers only" => "Nur pocket-ui-Cover",
+        "Ignore Imgs/ and use pocket-ui covers" => "Zeigt pocket-ui-Cover statt der Bilder in Imgs/",
         "Getting covers from libretro" => "Lade Cover von libretro",
         "New covers:" => "Neue Cover:",
         "none found:" => "keins gefunden:",
@@ -394,6 +435,9 @@ fn german(s: &str) -> Option<&'static str> {
         "played apart, both kept" => "getrennt gespielt, beide behalten",
         "next time" => "beim nächsten Mal",
         "Saves in step with RomM" => "Spielstände wie auf RomM",
+        "Two different saves" => "Zwei verschiedene Spielstände",
+        "with two different saves" => "mit zwei verschiedenen Spielständen",
+        "Not synced. This Pocket can't choose. Check the saves in RomM." => "Nicht abgeglichen. Dieses Pocket kann nicht wählen. Sieh dir die Spielstände in RomM an.",
         "Saves" => "Spielstände",
         "Can't reach your RomM server" => "Dein RomM-Server ist nicht erreichbar",
         "RomM did not take the sign-in in romm.json" => "RomM nimmt die Anmeldung aus romm.json nicht an",
@@ -720,7 +764,7 @@ mod tests {
             assert!(german(cat.name()).is_some(), "missing DE for category {:?}", cat);
             assert!(german(cat.about(crate::settings::Has { wifi: true, ..Default::default() })).is_some(), "missing DE for category about {:?}", cat);
         }
-        for s in ["Check", "Update available", "Current:", "New:", "Download:", "Games and settings stay safe", "Install now", "Restart", "Restart? Press A", "Replace? Press A", "Guide", "In game:", "Rewind", "Fast-forward", "RomM is not set up yet", "Create this file on your SD card:", "Or use user and password, then open RomM with Wi-Fi on."] {
+        for s in ["Check", "Update available", "Current:", "New:", "Download:", "Games and settings stay safe", "Install now", "Restart", "Restart? Press A", "Replace? Press A", "Guide", "In game:", "Rewind", "Fast-forward", "RomM is not set up yet", "Server not found. Try its IP address", "Untrusted certificate. Check the clock", "Create this file on your SD card:", "Or use user and password, then open RomM with Wi-Fi on."] {
             assert!(german(s).is_some(), "missing DE for {s}");
         }
     }

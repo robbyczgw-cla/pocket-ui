@@ -76,6 +76,8 @@ cd mini
 - **Box art:** the card's own `Imgs/<rom>.png|jpg` first, then `.pocket-mini/covers/<system>/`. With Wi-Fi on, games
   without a picture get one from the libretro thumbnail collection (`src/boxart.rs`, Settings > Box art). With Wi-Fi
   off, or on a handheld without Wi-Fi (the Mini v4), nothing goes online and the online rows are not shown.
+  Settings > pocket-ui covers only (off by default, there without Wi-Fi too) passes over `Imgs/`: only `.pocket-mini/covers/` shows,
+  and games that had just an `Imgs/` picture get a cover fetched. Pictures in `spines/` stay.
 - **Spines:** the card's own `Roms/<SYSTEM>/spines/<rom>.png|jpg` first, then `.pocket-mini/boxsides/<system>/` (where
   the big pocket-ui keeps ScreenScraper's), else the painted spine. With Wi-Fi on, ScreenScraper brings real spines and
   the covers the libretro collection lacks (`src/scraper.rs`, the library's `screenscraper` client and rules, HTTPS
@@ -193,7 +195,8 @@ cd mini
   descriptions kept), then private saves without a separate clock through the big pocket-ui's sync (`romm_saves::sync_game_report`: RomM's
   `autosave` slot, the agreed version per game, played apart: the newer wins, the other kept; a game's extra files such as
   patches and manuals are never taken for its save, and a save RomM holds in another slot or from another emulator is
-  counted and named on the page, never passed off as in step). A game counts as RomM's
+  counted and named on the page, never passed off as in step). When the save here and RomM's need a choice, nothing of
+  the game syncs and the page names it: the mini has no page to choose on. A game counts as RomM's
   only when its file has RomM's size and MD5. A save is replaced only after it went to `<save>.romm-local.bak`; RomM's version
   that ours replaced is kept as `<save>.romm.bak`. Network requests release the player lock. The sync checks the profile and clock again before installing a save. The page lists the
   server's games not on the card; A downloads one with the big pocket-ui's download (free space first, a `.part` in

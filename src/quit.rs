@@ -61,6 +61,9 @@ pub const RETROARCH_GRACE: Duration = Duration::from_secs(10);
 /// After the SIGKILL: how long a game that is still there keeps the system awake.
 const SETTLE: Duration = Duration::from_secs(3);
 
+/// After pocket-core was asked the same order a second time: how long its answer may take. It has it ready or not at all.
+pub const ANSWER_WAIT: Duration = Duration::from_secs(2);
+
 /// Before a power off: whether to go on waiting for the game to end. `POWER_OFF_WAIT`, and as long as it is still writing its exit
 /// save up to `SAVE_LIMIT`: switching off under a writer loses what Quit keeps.
 pub fn power_off_waits(waited: Duration, alive: bool, saving: bool) -> bool {
@@ -96,11 +99,47 @@ pub struct Escalation {
     term_at: Instant,
     kill_at: Instant,
     sent: Option<Signal>,
+    /// pocket-core's: it answers for its saves, so running out of time leads to a question, never to a signal
+    /// ([`Escalation::silence`]). Some(true) once it was asked again.
+    asked_again: Option<bool>,
+}
+
+/// What an order without an answer comes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Silence {
+    /// The same order once more, for the same answer.
+    AskAgain,
+    /// The player decides.
+    Question,
 }
 
 impl Escalation {
     pub fn new(now: Instant, grace: Duration) -> Escalation {
-        Escalation { since: now, term_at: now + grace, kill_at: now + grace + KILL_AFTER, sent: None }
+        Escalation { since: now, term_at: now + grace, kill_at: now + grace + KILL_AFTER, sent: None, asked_again: None }
+    }
+
+    /// For a wish sent to pocket-core; `heard`: its command FIFO took it.
+    pub fn answer(now: Instant, heard: bool) -> Escalation {
+        Escalation { asked_again: Some(false), ..Escalation::new(now, if heard { WINDOW_GRACE } else { ANSWER_WAIT }) }
+    }
+
+    /// Everything it had to save is on the card: from here it only has to close, like any other game.
+    pub fn proven(&mut self, now: Instant) {
+        if self.asked_again.take().is_some() {
+            (self.term_at, self.kill_at) = (now + WINDOW_GRACE, now + WINDOW_GRACE + KILL_AFTER);
+        }
+    }
+
+    /// What to do at `now` about a wish nobody answered. Each comes once, the question [`ANSWER_WAIT`] after the second asking.
+    pub fn silence(&mut self, now: Instant) -> Option<Silence> {
+        let again = self.asked_again.as_mut().filter(|_| now >= self.term_at)?;
+        if std::mem::replace(again, true) {
+            self.asked_again = None;
+            self.sent = Some(Signal::Kill);
+            return Some(Silence::Question);
+        }
+        (self.term_at, self.kill_at) = (now + ANSWER_WAIT, now + ANSWER_WAIT + KILL_AFTER);
+        Some(Silence::AskAgain)
     }
 
     /// The game didn't end in time and got a signal (cartridge mode then stays on the shelf unless it exited cleanly,
@@ -137,6 +176,9 @@ impl Escalation {
 
     /// The signal that is due at `now`, if any.
     pub fn due(&mut self, now: Instant) -> Option<Signal> {
+        if self.asked_again.is_some() {
+            return None;
+        }
         let due = match self.sent {
             None if now >= self.kill_at => Signal::Kill,
             None if now >= self.term_at => Signal::Term,
@@ -171,6 +213,48 @@ pub fn restart_due(at: Option<Instant>, now: Instant, game_running: bool) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a wait for pocket-core does over `secs`, looked at four times a second; it says it is saving for the first `saving`.
+    fn waits(heard: bool, saving: u64, secs: u64) -> Vec<(u64, Silence)> {
+        let t = Instant::now();
+        let mut q = Escalation::answer(t, heard);
+        let mut did = Vec::new();
+        for ms in (0..secs * 1000).step_by(250) {
+            let now = t + Duration::from_millis(ms);
+            if ms < saving * 1000 {
+                q.still_saving(now);
+            }
+            assert_eq!(q.due(now), None, "a signal after {ms} ms, before anyone looked for the answer");
+            did.extend(q.silence(now).map(|s| (ms / 1000, s)));
+            assert_eq!(q.due(now), None, "a signal after {ms} ms without an answer");
+        }
+        did
+    }
+
+    /// Ten times the longest deadline: asked again once, one question, and never a signal.
+    #[test]
+    fn a_game_that_does_not_answer_becomes_a_question_and_never_a_signal() {
+        assert_eq!(waits(true, 0, 1200), [(5, Silence::AskAgain), (7, Silence::Question)]);
+        assert_eq!(waits(false, 0, 1200), [(2, Silence::AskAgain), (4, Silence::Question)], "nobody took the order");
+        assert_eq!(waits(true, 60, 1200), [(64, Silence::AskAgain), (66, Silence::Question)], "a slow card");
+        assert_eq!(waits(true, 1200, 1200), [(124, Silence::AskAgain), (126, Silence::Question)], "it says it saves for ever");
+    }
+
+    /// Once its save is proven, a teardown that hangs is ended like any other game's.
+    #[test]
+    fn a_proven_save_leaves_only_the_closing() {
+        let t = Instant::now();
+        let mut q = Escalation::answer(t, true);
+        let proven = t + Duration::from_secs(4);
+        q.proven(proven);
+        assert_eq!((q.silence(proven + WINDOW_GRACE), q.due(proven + WINDOW_GRACE - Duration::from_millis(1))), (None, None));
+        assert_eq!(q.due(proven + WINDOW_GRACE), Some(Signal::Term));
+        assert_eq!(q.due(proven + WINDOW_GRACE + KILL_AFTER), Some(Signal::Kill));
+        assert_eq!(q.waited(proven), Duration::from_secs(4), "the player waits since the Quit");
+        // A second look at the same proof moves nothing.
+        q.proven(proven + Duration::from_secs(60));
+        assert_eq!(q.due(proven + Duration::from_secs(60)), None);
+    }
 
     /// The Xbox stand-in (timing journey, 07.12.2026): pocket-ui's Quit plan found no emulator process and was done at
     /// once, then the game waited the whole `QUIT_GRACE` (46 s) on "Still saving". Once the own Quit has seen the

@@ -77,17 +77,19 @@ Inside search results:
 
 ## In the Lens
 
-[Curator](curator.md#curator) → Lens puts filter facets on the left and values on the right:
+Open [Lens](curator.md#lens) from **Find a game · Lens** on Home, or from Curator where Home has a Curator row. Filters
+are on the left and their values on the right:
 
 | Button | What it does |
 |---|---|
 | D-pad Up / Down | Move within the active column (L1 / R1 jump six rows). |
 | D-pad Right, or A on a filter | Enter its values (D-pad Left returns to filters). |
-| A on a value | Toggle that filter value on or off. |
-| Y | Tap: clear all picks in the highlighted filter. Hold for half a second: clear every filter. |
+| A on a value | Pick that value, or let it go again. |
+| X on a value | Exclude: leave out every game with that value, or let them back in. |
+| Y | Tap: clear everything picked or excluded in the highlighted filter. Hold for half a second: clear every filter. |
 | START | Show matching games (B returns to Lens). |
-| X | Save current filters and sort order as a smart shelf. |
-| SELECT | Cycle sort order: Name, Last played first, Most played first, Best rated first, Oldest first, Shortest first ([Lens](curator.md#lens)). |
+| X on a filter | Save current filters and sort order as a smart shelf. |
+| SELECT | Open the **Order** list and pick how results are sorted: Name, Last played first, Most played first, Best rated first, Oldest first or Shortest first ([Lens](curator.md#lens)). |
 | B | Go back (Lens remembers your picks and order until pocket-ui restarts). |
 
 On a game card, Down highlights Curator rows (Similar games, Versions, Stickers) and A opens them (touch: tap to select, tap
@@ -192,6 +194,9 @@ Shortcuts in pocket-ui's own player (toggle each off under Options → Shortcuts
 | HOME + X | Open [Zoom](big-text.md#zoom) on the paused frame (B returns to play; Off until enabled under Options → Shortcuts → Zoom). |
 | HOME + START | Quit the game in one step, saving just like Quit in the pause menu (Off until enabled under Options → Shortcuts → Quick quit). |
 | HOME + A | Save a [screenshot](playing.md#screenshots) ("Screenshot saved"; always physical A regardless of [Button layout](settings-sound.md#button-layout)). |
+
+Fast-forward and rewind can move to another button, for example R2 alone
+([Fast-forward and rewind buttons](options.md#fast-forward-and-rewind-buttons)).
 
 HOME + A also captures screenshots in standalone emulators (PS2, GameCube, Wii, 3DS) and PortMaster ports (always on,
 silent without an overlay; see [Screenshots](playing.md#screenshots)). In RetroArch games it works the same way and can

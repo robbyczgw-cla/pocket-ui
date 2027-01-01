@@ -1,4 +1,4 @@
-//! Settings › System › Time › Date and time: the clock set by hand, for a Pocket with no Wi-Fi and a wrong clock (a flat
+//! Settings › System › Advanced › Time › Date and time: the clock set by hand, for a Pocket with no Wi-Fi and a wrong clock (a flat
 //! RTC battery, the very first start). Without it the Time page could only say "turn Wi-Fi on": a dead end offline,
 //! and play history, today's pick, the dates on saves and the night light all follow the clock.
 //!

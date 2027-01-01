@@ -47,7 +47,7 @@ until timeout. The Smart Pro keeps L3/R3 and has no F-key guidance.
 
 ## Tests (host)
 
-- `cargo test --features brick --lib the_saved_slider_choice_reaches_the_card_watcher`: saves Nothing through the Settings
+- `cargo test --features brick --test button_layout the_saved_slider_choice_reaches_the_card_watcher`: saves Nothing through the Settings
   writer and boots a fake card under dash and BusyBox ash. The watcher must read that choice, prefer it over the legacy file,
   migrate a legacy-only choice, and use the mute default when neither file exists. The same launcher probes run separately with
   `BRICK_SLIDER_TESTS_ONLY=1 bash scripts/test-brick-card.sh`. The regression is mandatory in the merge gate's Brick tier.

@@ -106,10 +106,11 @@ impl Plan {
     }
 
     /// Recovered seconds are valid only near the original deadline. Allow one extra second for
-    /// rounding up the relative alarm. A newer plan always starts on the unmodified boot clock.
+    /// rounding up the relative alarm. A newer plan always starts on the unmodified boot clock. The system may have set
+    /// the wall clock on by just the missing time (`paperplane-suspend`); any other step means it was set.
     pub(crate) fn due_with_gap(&self, now: f64, missing: f64, wall_step: f64) -> bool {
         let corrected = now + missing;
-        wall_step.abs() <= CLOCK_STEP_SECS && self.due(corrected) && corrected <= self.at + EARLY_SECS + 1.0
+        wall_step.abs().min((wall_step - missing).abs()) <= CLOCK_STEP_SECS && self.due(corrected) && corrected <= self.at + EARLY_SECS + 1.0
     }
 
     /// Another full period from `now` (asleep again on the charger, or a time that passed while nothing could act).

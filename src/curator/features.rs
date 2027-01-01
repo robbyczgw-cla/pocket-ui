@@ -252,6 +252,9 @@ impl Axis {
     }
 }
 
+/// The weight of a tag the game is known to lack ([`GameTags::off`]): no facet value and no Echoes term, also not from its genre.
+const TAKEN_OFF: f32 = -1.0;
+
 /// One feel tag of a game: its axis, its vocabulary id, the short label reasons use ("crash takedowns"), weight
 /// (1-3 as shipped: 3 defining, 2 clearly present, 1 minor and only shipped when cross-checked).
 #[derive(Clone, Debug, PartialEq)]
@@ -306,6 +309,8 @@ impl FeelSource for CuratorDbFeel {
 /// For a game it knew (confidence 2 or 3) also what it lacks, as Lens values of weight 0 (no Echoes term): no story
 /// tag is "little story", no grinding tag "little grinding", "lots of reading: no" is "little reading". A weight-1
 /// story or grinding tag ships only when cross-checked, so "little" means at most a minor part of the game.
+///
+/// Last the tags this version lacks although its Wikidata genre says otherwise, at [`TAKEN_OFF`].
 pub fn feel_tags(vocab: &Vocabulary, t: &GameTags) -> Vec<FeelTag> {
     let trust = if t.confidence <= 1 { 0.7 } else { 1.0 };
     let mut out: Vec<FeelTag> = t.tags.iter().filter_map(|&(id, w)| FeelTag::of(vocab, id, w as f32 * trust)).collect();
@@ -331,6 +336,7 @@ pub fn feel_tags(vocab: &Vocabulary, t: &GameTags) -> Vec<FeelTag> {
         }
         out.extend(more);
     }
+    out.extend(t.off.iter().filter_map(|&id| FeelTag::of(vocab, id, TAKEN_OFF)));
     out
 }
 
@@ -465,10 +471,12 @@ pub fn features_for(game: GameRef, info: Option<&GameInfo>, feel: &[FeelTag]) ->
         f.genres = info.genres.clone();
         f.sitelinks = info.sitelinks;
         f.remakes = info.related.iter().filter(|(r, _)| matches!(r, Relation::RemakeOf | Relation::RemadeAs)).map(|(_, q)| q.clone()).collect();
-        // The genre map: a family (and sometimes a sub-genre or setting) for every Wikidata genre.
+        // The genre map: a family (and sometimes a sub-genre or setting) for every Wikidata genre. Wikidata has one list of
+        // genres for all versions of a game, so what this version lacks is left out.
+        let lacks = |t: &FeelTag| feel.iter().any(|x| x.weight == TAKEN_OFF && x.key == t.key);
         for genre in &info.genres {
             for &id in vocab.genre_tags(genre) {
-                let Some(mut t) = FeelTag::of(vocab, id, GENRE_WEIGHT) else { continue };
+                let Some(mut t) = FeelTag::of(vocab, id, GENRE_WEIGHT).filter(|t| !lacks(t)) else { continue };
                 if t.axis == Axis::Family {
                     t.weight = FAMILY_WEIGHT;
                 }
@@ -493,7 +501,11 @@ pub fn features_for(game: GameRef, info: Option<&GameInfo>, feel: &[FeelTag]) ->
             facet(&mut f, Facet::Era, &format!("{decade}s"), &format!("{decade}s"));
         }
     }
-    for t in feel {
+    for t in feel.iter().filter(|t| t.weight != TAKEN_OFF) {
+        // Wikidata often lists the single-player mode alone: a tag that says how two play together says that they can.
+        if t.axis == Axis::Multiplayer && t.weight > 0.0 {
+            facet(&mut f, Facet::Players, "multi", "Two or more");
+        }
         add(&mut f, t.clone());
     }
     f
@@ -519,6 +531,23 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_for_two_players_is_two_or_more_even_when_wikidata_lists_one() {
+        let p = Path::new("/roms/snes/Final Fight 3 (USA).sfc");
+        let solo = info(&["beat 'em up"], &["single-player video game"]);
+        let vocab = curatordb::vocabulary();
+        let players = |feel: &[FeelTag]| -> Vec<String> {
+            features_for(game("snes", p), Some(&solo), feel).facets.into_iter().filter(|(x, ..)| *x == Facet::Players).map(|(_, k, _)| k).collect()
+        };
+        for id in ["couch-coop", "couch-versus", "party-4p", "pass-and-play", "link-play"] {
+            let tag = FeelTag::of(vocab, vocab.id(id).unwrap(), 2.0).unwrap();
+            assert_eq!(players(&[tag]), ["solo", "multi", id]);
+        }
+        let other = FeelTag::of(vocab, vocab.id("pace-fast").unwrap(), 2.0).unwrap();
+        assert_eq!(players(&[other]), ["solo"]);
+        assert_eq!(players(&[]), ["solo"]);
+    }
+
+    #[test]
     fn the_genre_map_gives_every_game_a_family_in_the_vocabulary_s_words() {
         let p = Path::new("/roms/ps2/Burnout 3 - Takedown (USA).chd");
         let f = features_for(game("ps2", p), Some(&info(&["racing video game"], &["single-player video game", "multiplayer video game"])), &[]);
@@ -532,6 +561,26 @@ mod tests {
         let kart = features_for(game("snes", p), Some(&info(&["kart racing game"], &[])), &[]);
         assert!(kart.facets.iter().any(|(x, k, l)| *x == Facet::SubGenre && k == "kart-racing" && l == "Kart racing"), "{:?}", kart.facets);
         assert!(kart.facets.iter().any(|(x, k, l)| *x == Facet::Controls && k == "dpad-friendly" && l == "Plays well on a D-pad"));
+    }
+
+    #[test]
+    fn a_tag_the_version_lacks_is_taken_off_its_genre_too() {
+        let p = Path::new("/roms/gba/x.gba");
+        let v = curatordb::vocabulary();
+        let id = |s: &str| v.id(s).unwrap();
+        let platformer = info(&["3D platform game"], &[]);
+        let flat = GameTags { tags: vec![(id("2d-platformer"), 2)], off: vec![id("3d-platformer"), id("couch-coop")], confidence: 3, ..Default::default() };
+        let of = |t: &GameTags| {
+            let f = features_for(game("gba", p), Some(&platformer), &feel_tags(v, t));
+            let facets: Vec<String> = f.facets.iter().filter(|(x, ..)| matches!(x, Facet::Family | Facet::SubGenre | Facet::Players)).map(|(_, k, _)| k.clone()).collect();
+            let terms: Vec<String> = f.terms.iter().map(|t| t.key.clone()).collect();
+            (facets, terms)
+        };
+        assert_eq!(of(&flat), (vec!["platformer".into(), "2d-platformer".into()], vec!["t:platformer".into(), "t:2d-platformer".into()]));
+        let other = GameTags { off: vec![], ..flat.clone() };
+        assert_eq!(of(&other).0, ["platformer", "3d-platformer", "2d-platformer"], "a version without the correction keeps its genre's");
+        let story = GameTags { off: vec![id("story-driven")], ..flat };
+        assert!(feel_tags(v, &story).iter().any(|t| t.key == LITTLE_STORY.0), "without the tag it is little story, as for any game");
     }
 
     #[test]

@@ -414,36 +414,13 @@ impl Graphics {
         let mut frame_drawn = true;
         unsafe {
             let gl = &self.gl;
-            let channel = |shift: u32| ((backdrop >> shift) & 0xff) as f32 / 255.0;
-            gl.clear_color(channel(16), channel(8), channel(0), 1.0);
-            let clear_wall0 = Instant::now();
-            let clear_cpu0 = pocket_ui::run_ahead::thread_cpu_ms();
-            gl.clear(glow::COLOR_BUFFER_BIT);
-            let clear_wall = clear_wall0.elapsed();
-            let clear_cpu = Duration::from_secs_f64((pocket_ui::run_ahead::thread_cpu_ms() - clear_cpu0).max(0.0) / 1000.0);
-            self.last_clear_idle = clear_wall.saturating_sub(clear_cpu);
             gl.bind_vertex_array(Some(self.vao));
             gl.active_texture(glow::TEXTURE0);
-            // The frame first, on the cleared screen: it draws only the bands around the picture, never a pixel of it, and
-            // never outside its room, which lies inside `view` (the system bars' insets stay clear).
-            if let Some(f) = frame {
-                gl.enable(glow::BLEND);
-                gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
-                let (x, y, w, h) = f.room;
-                gl.viewport(pic_view.0 + x, pic_view.1 + y, w as i32, h as i32);
-                self.frame.set_origin(pic_view.0 + x, pic_view.1 + y);
-                let drawn = self.frame.draw(gl, w, h, f.hole, f.px, Some(f.style));
-                frame_drawn = drawn;
-                if self.frame_state != Some(drawn) {
-                    self.frame_state = Some(drawn);
-                    #[cfg(target_os = "android")]
-                    log::info!("player frame: drawn={drawn} style={:?} room={:?} hole={:?} px={:.2} gl_error={:#x} shader_error={:?}", f.style, f.room, f.hole, f.px, gl.get_error(), self.frame.shader_error);
-                }
-                gl.active_texture(glow::TEXTURE0);
-            }
-            if let Some((image, rect)) = game {
-                // Opaque game picture: disabling blend avoids tile-buffer readback on Mali GPUs.
-                gl.disable(glow::BLEND);
+            // The game's texture and pass before anything goes to the screen: a split look does its per-game-pixel
+            // part first (`Programs::prepare`).
+            let missing_sampler = self.shared_sampler.is_none() && matches!(game, Some((GamePicture::Shared { .. }, _)));
+            let staged = 'stage: {
+                let Some((image, rect)) = game else { break 'stage None };
                 // Compute destination viewport and scale before texture preparation so integer-scale Crisp bypasses to Sharp.
                 let (x, y, w, h) = (
                     pic_view.0 + rect.x * pic_view.2 / pic_size.0,
@@ -497,7 +474,7 @@ impl Graphics {
                         (true, false, (1.0, 1.0))
                     }
                     GamePicture::Shared { texture, size, texture_size, bottom_left } => {
-                        let Some(sampler) = self.shared_sampler else { return frame_drawn };
+                        let Some(sampler) = self.shared_sampler else { break 'stage None };
                         gl.bind_texture(glow::TEXTURE_2D, Some(texture));
                         let mut filters = pocket_ui::video_program::filters(variant);
                         if self.shared_mips_dirty && matches!(filters.1, glow::LINEAR_MIPMAP_NEAREST | glow::LINEAR_MIPMAP_LINEAR) {
@@ -514,33 +491,74 @@ impl Graphics {
                             gl.sampler_parameter_i32(sampler, glow::TEXTURE_MIN_FILTER, filters.1 as i32);
                             self.shared_filters = Some(filters);
                         }
-                        gl.bind_sampler(0, Some(sampler));
                         (false, bottom_left, (
                             size.0 as f32 / texture_size.0 as f32,
                             size.1 as f32 / texture_size.1 as f32,
                         ))
                     }
                 };
-                if crop.is_some() {
-                    gl.enable(glow::SCISSOR_TEST);
-                    gl.scissor(x, y, w, h);
-                }
-                gl.viewport(vx, vy, vw, vh);
                 let lines = pocket_ui::picture_fx::crt_lines(ih as u32, self.upscaled_3d, pocket_ui::picture_fx::native_lines(&self.system));
                 let pt = pocket_ui::picture_fx::pt_profile(&self.system);
                 let pt_strength = self.pt_strength;
                 let pass = pocket_ui::video_program::Pass { rect: [-1.0, -1.0, 1.0, 1.0], src: (iw, ih), scale: (sx, sy), turns: 0, bgr, lines, pt, pt_strength, tint: [1.0; 3] };
-                self.picture_programs.get(gl, variant).draw_region(gl, &pass, flip_y, active_uv);
-                if crop.is_some() {
-                    gl.disable(glow::SCISSOR_TEST);
-                }
                 let shared = matches!(image, GamePicture::Shared { .. });
                 let texture = match image {
                     GamePicture::Shared { texture, .. } => texture,
                     _ => self.game_textures[self.game_slot],
                 };
-                self.last = Some(Drawn { texture, shared, size: (iw, ih), bgr, flip_y, active_uv, lines, pt, pt_strength, variant });
-                if shared {
+                let sampler = self.shared_sampler.filter(|_| shared);
+                gl.bind_sampler(0, sampler);
+                let prepared = self.picture_programs.prepare(gl, variant, &pass, !shared);
+                gl.bind_sampler(0, None);
+                let drawn = Drawn { texture, shared, size: (iw, ih), bgr, flip_y, active_uv, lines, pt, pt_strength, variant };
+                Some((drawn, pass, prepared, sampler, (x, y, w, h), (vx, vy, vw, vh), crop.is_some()))
+            };
+            let channel = |shift: u32| ((backdrop >> shift) & 0xff) as f32 / 255.0;
+            gl.clear_color(channel(16), channel(8), channel(0), 1.0);
+            let clear_wall0 = Instant::now();
+            let clear_cpu0 = pocket_ui::run_ahead::thread_cpu_ms();
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            let clear_wall = clear_wall0.elapsed();
+            let clear_cpu = Duration::from_secs_f64((pocket_ui::run_ahead::thread_cpu_ms() - clear_cpu0).max(0.0) / 1000.0);
+            self.last_clear_idle = clear_wall.saturating_sub(clear_cpu);
+            // The frame first, on the cleared screen: it draws only the bands around the picture, never a pixel of it, and
+            // never outside its room, which lies inside `view` (the system bars' insets stay clear).
+            if let Some(f) = frame {
+                gl.enable(glow::BLEND);
+                gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                let (x, y, w, h) = f.room;
+                gl.viewport(pic_view.0 + x, pic_view.1 + y, w as i32, h as i32);
+                self.frame.set_origin(pic_view.0 + x, pic_view.1 + y);
+                let drawn = self.frame.draw(gl, w, h, f.hole, f.px, Some(f.style));
+                frame_drawn = drawn;
+                if self.frame_state != Some(drawn) {
+                    self.frame_state = Some(drawn);
+                    #[cfg(target_os = "android")]
+                    log::info!("player frame: drawn={drawn} style={:?} room={:?} hole={:?} px={:.2} gl_error={:#x} shader_error={:?}", f.style, f.room, f.hole, f.px, gl.get_error(), self.frame.shader_error);
+                }
+                gl.active_texture(glow::TEXTURE0);
+            }
+            if missing_sampler {
+                return frame_drawn;
+            }
+            if let Some((drawn, pass, prepared, sampler, (x, y, w, h), (vx, vy, vw, vh), cropped)) = staged {
+                // Opaque game picture: disabling blend avoids tile-buffer readback on Mali GPUs.
+                gl.disable(glow::BLEND);
+                gl.bind_texture(glow::TEXTURE_2D, Some(drawn.texture));
+                if sampler.is_some() {
+                    gl.bind_sampler(0, sampler);
+                }
+                if cropped {
+                    gl.enable(glow::SCISSOR_TEST);
+                    gl.scissor(x, y, w, h);
+                }
+                gl.viewport(vx, vy, vw, vh);
+                self.picture_programs.draw(gl, drawn.variant, prepared, &pass, drawn.flip_y, drawn.active_uv);
+                if cropped {
+                    gl.disable(glow::SCISSOR_TEST);
+                }
+                self.last = Some(drawn);
+                if sampler.is_some() {
                     gl.bind_sampler(0, None);
                 }
             }

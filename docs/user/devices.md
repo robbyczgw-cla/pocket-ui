@@ -15,6 +15,7 @@ and tester reports are welcome. Back up your saves before you start.
 | Retroid Pocket Classic | Android app (recommended), or SD card image | Card: Beta | [Retroid Pocket 5, Flip 2, 6, Nova and Classic](device-retroid.md#retroid-pocket-classic) |
 | AYN Odin 2, Odin 2 Mini, Odin 2 Portal | SD card image, or the Android app | Experimental | [AYN Odin 2 family](device-odin-2.md) |
 | Anbernic RG35XX, RG40XX, RG34XX, RG CubeXX, RG28XX, RG-SP | ROCKNIX SD card image (one per model), or BaseOS H700 Edition (New in 1.0, also one per model; RG35XX 2024 and Plus share one) | ROCKNIX: RG35XX Plus and SP Played on; BaseOS: New in 1.0 | [Anbernic H700](device-anbernic-h700.md) |
+| Anbernic H700 on PaperPlaneOS (11 models) | Standalone PaperPlaneOS SD card image (one per model) | Pre-alpha, at your own risk, no warranty (tested on RG35XX Plus) | [PaperPlaneOS (pre-alpha)](device-paperplane.md) |
 | R36S, R36XX | Dedicated SD card, or pocket-ui beta for dArkOS | Beta | [R36S and R36XX](device-r36s.md) |
 | Anbernic RG556, RG Rotate | RG556: pocket-ui OS beside Android; RG Rotate: SD card (Android stays) | Pre-alpha test build, at your own risk, no warranty | [RG556](https://pocketui.xyz/install#rg556), [RG Rotate](https://pocketui.xyz/install#rgrotate) |
 | RK3566 handhelds | Generic SD card image | Experimental | [RK3566 generic card](device-rk3566.md) |

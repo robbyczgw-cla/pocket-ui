@@ -18,9 +18,13 @@ pub const MOST: usize = 5;
 
 /// pocket-core: don't load the auto state, keep it where Load finds it ([`at_launch`]).
 pub const SKIP_RESUME_ENV: &str = "POCKET_SKIP_RESUME";
-/// pocket-core: start the game from its beginning and leave the auto state where it is until the next Quit replaces it: the
-/// pause menu's From the start when changed core options need a new start (`core_reload`).
+/// pocket-core: start the game from its beginning. "1" leaves the auto state where it is until the next Quit replaces it: the
+/// pause menu's From the start when changed core options need a new start (`core_reload`) or the core can't be reset.
+/// "refused" puts everything aside that the start could go on from (`exit_receipt::Again`).
 pub const START_OVER_ENV: &str = "POCKET_START_OVER";
+/// pocket-core: the player starts without the Continue that can't be protected now (`moments::Family::ready_to_continue`).
+/// Nobody loads it, and it stays where it is.
+pub const WITHOUT_CONTINUE_ENV: &str = "POCKET_WITHOUT_CONTINUE";
 /// pocket-core: a line to show over the game's first moments.
 pub const NOTE_ENV: &str = "POCKET_START_NOTE";
 
@@ -31,6 +35,47 @@ pub const OTHER_EMULATOR: &str = "Started fresh: its saved moment belongs to its
 pub const CHANGED: &str = "The game's file changed: started fresh. The moment is still under Load";
 /// A start of a game that shares its save states with another of its file name ([`shared_moment_is_own`]).
 pub const SHARED: &str = "Another game has this file name and shares its save states. Saving here can overwrite its saves. Rename one to keep them apart";
+
+/// The question instead of a start whose Continue can't be protected now (`moments::Family::ready_to_continue`): what
+/// stands in its way, that nothing happened to it, and what helps.
+#[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+pub fn unprotected(name: &str, why: &crate::moments::Blocked) -> String {
+    use crate::{moments::Blocked, save_trouble::Trouble};
+    match why {
+        Blocked::InTheWay(file) => {
+            let file = file.file_name().unwrap_or_default().to_string_lossy();
+            format!("{name} didn't start: its saved moment can't be protected, because the file {file} is in the way. Your moment is unchanged. Rename that file, then try again.")
+        }
+        Blocked::Card(Trouble::Full, _) => format!("{name} didn't start: its saved moment can't be protected, because the SD card is full. Your moment is unchanged. Free some space, then try again."),
+        Blocked::Card(..) => format!("{name} didn't start: its saved moment can't be protected, because the SD card can't be written to right now. Your moment is unchanged."),
+    }
+}
+
+/// How a player that found out only itself says that the Continue can't be protected: it ends before the game goes on, with
+/// this and the reason in the place of a start error, and the shelf asks ([`asked`]).
+const ASK: &str = "continue-unprotected ";
+
+/// What the player leaves for the shelf instead of playing on without the Continue. None: there is nothing to ask.
+/// `blocked`: `moments::Session::blocked`.
+pub fn ask(resume: crate::libretro::Resume, blocked: Option<crate::moments::Blocked>) -> Option<String> {
+    use crate::{moments::Blocked, save_trouble::Trouble};
+    let why = blocked.filter(|_| resume == crate::libretro::Resume::Unprotected)?;
+    Some(match why {
+        Blocked::InTheWay(file) => format!("{ASK}file {}", file.file_name().unwrap_or_default().to_string_lossy().replace(['\n', '\r'], " ")),
+        Blocked::Card(Trouble::Full, _) => format!("{ASK}full"),
+        Blocked::Card(..) => format!("{ASK}card"),
+    })
+}
+
+/// The reason in a start error that is a question ([`ask`]). None for every other one.
+pub fn asked(text: &str) -> Option<crate::moments::Blocked> {
+    use crate::{moments::Blocked, save_trouble::Trouble};
+    match text.strip_prefix(ASK)? {
+        "full" => Some(Blocked::Card(Trouble::Full, "said by the player".into())),
+        "card" => Some(Blocked::Card(Trouble::Unwritable, "said by the player".into())),
+        why => Some(Blocked::InTheWay(why.strip_prefix("file ")?.into())),
+    }
+}
 
 /// What the moment of a recent game was written with, kept in its `recents.json` entry when a session ends with a new
 /// state.
@@ -160,7 +205,7 @@ pub fn patch_stack_of(patches: &[PathBuf]) -> u64 {
     let mut feed = |data: &[u8]| data.iter().for_each(|b| hash = (hash ^ u64::from(*b)).wrapping_mul(0x100000001b3));
     for patch in patches {
         feed(patch.file_name().map_or(&[][..], |n| n.as_encoded_bytes()));
-        let (bytes, time) = rom_stamp(patch).unwrap_or((u64::MAX, u64::MAX));
+        let (bytes, time) = crate::softpatch::patch_stamp(patch).unwrap_or((u64::MAX, u64::MAX));
         feed(&bytes.to_le_bytes());
         feed(&time.to_le_bytes());
     }
@@ -507,6 +552,33 @@ pub fn available() -> bool {
 mod tests {
     use super::*;
 
+    /// The player's question gets to the shelf as it was meant, through the file of a start error on either system, and no
+    /// other start error is taken for one.
+    #[test]
+    fn the_players_question_reaches_the_shelf() {
+        use crate::{libretro::Resume, moments::Blocked, save_trouble::Trouble};
+        let d = tempfile::tempdir().unwrap();
+        let (linux, android) = (d.path().join("pocket-core.error"), d.path().join("player-start-error"));
+        let held = "/card/states/gb/Pok\u{e9}mon Crystal.pstate.auto.z.held";
+        for (why, comes) in [
+            (Blocked::InTheWay(held.into()), Blocked::InTheWay(Path::new(held).file_name().unwrap().into())),
+            (Blocked::Card(Trouble::Full, "no space".into()), Blocked::Card(Trouble::Full, String::new())),
+            (Blocked::Card(Trouble::Unwritable, "i/o error".into()), Blocked::Card(Trouble::Unwritable, String::new())),
+        ] {
+            let word = ask(Resume::Unprotected, Some(why.clone())).unwrap();
+            std::fs::write(&linux, &word).unwrap();
+            crate::save_trouble::report_start_failed(&android, &word);
+            let said = [crate::notice::Notice::take_from(&linux).unwrap().text().to_string(), crate::save_trouble::take_start_failed(&android).unwrap()];
+            for text in said {
+                assert_eq!(unprotected("Crystal", &asked(&text).unwrap()), unprotected("Crystal", &comes), "{text}");
+            }
+        }
+        assert_eq!(ask(Resume::Resumed, Some(Blocked::Card(Trouble::Full, String::new()))), None);
+        assert_eq!(ask(Resume::Unprotected, None), None, "nothing to say why");
+        for other in [crate::save_trouble::START_FAILED, crate::fallback::NO_GPU_DIAGNOSTIC, "continue-unprotected", "continue-unprotected why"] {
+            assert_eq!(asked(other), None, "{other}");
+        }
+    }
 
     /// The sixth game with a moment: it stands open for Easy, the others' limit of five stays theirs.
     #[test]
@@ -973,7 +1045,7 @@ mod tests {
         std::fs::write(&rom, b"original snes rom bytes").unwrap();
         let base = crate::slots::base_for_core_patched("snes", &rom, "snes9x", &[]);
         std::fs::create_dir_all(base.parent().unwrap()).unwrap();
-        crate::state_file::write(&crate::slots::auto_path(&base), b"saved moment").unwrap();
+        crate::state_file::lay_out(&crate::slots::auto_path(&base), b"saved moment").unwrap();
         let mark = Mark::new(crate::frozen_phone::EMULATOR, "snes9x", &rom, None).unwrap();
         crate::frozen_phone::write_mark(&base, &mark);
         let g = Game { system: "snes".into(), path: rom.clone(), emulator: "pocket-core".into(), core: "snes9x".into(), mark: None, patches: Vec::new() };

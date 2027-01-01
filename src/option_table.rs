@@ -382,11 +382,37 @@ pub const GROUPS: &[Group] = &[
                 default: 2,
                 shown_when: None,
             },
+            // The buttons of fast-forward and rewind (`android_hotkeys`, both platforms); Shortcuts' two rows switch them
+            // off too (`options::GameSettings::index`).
+            Setting {
+                key: crate::android_hotkeys::FF_TRIGGER_KEY,
+                name: "Fast-forward button",
+                desc: crate::pause_options::FF_BUTTON_DESC,
+                choices: &[c("menu_r2", "HOME + R2"), c("r2", "R2"), c("l2", "L2"), c("l3", "L3"), c("r3", "R3"), c("select_r2", "Select + R2"), c("off", "Off")],
+                default: 0,
+                shown_when: None,
+            },
+            Setting {
+                key: crate::android_hotkeys::FF_MODE_KEY,
+                name: "Fast-forward mode",
+                desc: crate::pause_options::FF_MODE_DESC,
+                choices: &[c("toggle", "Toggle"), c("hold", "Hold")],
+                default: 0,
+                shown_when: None,
+            },
             Setting {
                 key: "rewind",
                 name: "Rewind",
                 desc: "Buffers the last minute so you can rewind.\nHold HOME + L2. Uses extra battery.",
                 choices: &[c("off", "Off"), c("on", "On")],
+                default: 0,
+                shown_when: None,
+            },
+            Setting {
+                key: crate::android_hotkeys::RW_TRIGGER_KEY,
+                name: "Rewind button",
+                desc: crate::pause_options::RW_BUTTON_DESC,
+                choices: &[c("menu_l2", "HOME + L2"), c("l2", "L2"), c("l3", "L3"), c("r3", "R3"), c("select_l2", "Select + L2"), c("off", "Off")],
                 default: 0,
                 shown_when: None,
             },

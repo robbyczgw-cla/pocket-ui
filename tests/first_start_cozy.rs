@@ -111,6 +111,15 @@ fn the_cozy_page_fits_every_screen_language_and_text_size() {
                     let mut prose = page.prose();
                     prose.sort_by_key(|(r, _)| (r[1], r[0]));
                     let text = prose.iter().map(|(_, s)| s.trim()).collect::<Vec<_>>().join(" ");
+                    // Last on the page, whole and with this device's key: how a game is left (`first_game::LAST_PAGE_LINE`).
+                    let pause = pause_line(lang, if *size == "1024x768" && cfg!(feature = "brick") { "MENU" } else { "HOME" });
+                    let text = match text.strip_suffix(pause.as_str()) {
+                        Some(rest) => rest.trim_end().to_string(),
+                        None => {
+                            failed.push(format!("{name}: the page doesn't end on {pause:?}: {text:?}"));
+                            text
+                        }
+                    };
                     brings.entry((lang.to_string(), level.to_string())).or_default().push((name.clone(), text.clone()));
                     // On the tall screens in Normal text there is room for it: a selected level says what it brings.
                     if !large && !mix && level != "Seasons row" && size.ends_with("x1080") && text.is_empty() {
@@ -247,6 +256,14 @@ impl Page {
             }
         }
     }
+}
+
+/// The line about leaving a game in `lang`, with the pause key's name.
+fn pause_line(lang: &str, key: &str) -> String {
+    let line = pocket_ui::first_game::LAST_PAGE_LINE;
+    let table = std::fs::read_to_string(format!("{ROOT}/assets/i18n/{lang}.tsv")).unwrap_or_default();
+    let said = table.lines().filter_map(|l| l.split_once('\t')).find(|(en, _)| *en == line).map_or(line, |(_, tr)| tr);
+    said.replace("HOME", key)
 }
 
 /// The program's whole texts in `lang` (`assets/i18n/<lang>.tsv`: the English text, a tab, its translation): each

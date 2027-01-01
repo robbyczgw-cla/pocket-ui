@@ -53,6 +53,28 @@ pub fn own_card() -> bool {
     own_card_in(crate::device::brick() && crate::brick_profile::standalone(), crate::baseos::host())
 }
 
+/// ROCKNIX, dArkOS and the desktop: SSH is the system's own.
+#[cfg(not(feature = "brick"))]
+pub fn own_card() -> bool {
+    false
+}
+
+/// `systemctl` leads to `brick-ssh` here: a card with its own helpers ([`own_card`]), and PaperPlaneOS, whose Tailscale is the
+/// system's.
+pub fn own_ssh() -> bool {
+    #[cfg(feature = "brick")]
+    return own_card() || crate::paperplane::host();
+    #[cfg(not(feature = "brick"))]
+    own_card()
+}
+
+/// Whether the running SSH takes the password stored in [`PASSWORD_PATH`]. Our switch sets it. On a card with its own helpers
+/// ([`own_ssh`]) `brick-ssh` starts dropbear with that very file on a developer device too. Everywhere else root's password
+/// is the system's: the stored one may be from an earlier switch and is not the one that works.
+pub fn takes_our_password(mode: Mode, own_ssh: bool) -> bool {
+    mode == Mode::On || (mode == Mode::Dev && own_ssh)
+}
+
 pub fn mode(running: bool, owned: bool, dev: bool) -> Mode {
     match (dev, running, owned) {
         (true, true, _) => Mode::Dev,
@@ -83,7 +105,7 @@ mod imp {
     /// never changed, and a key from the card's `authorized_keys` works too. The marker is in the card's RAM folder (there is no /run).
     #[cfg(feature = "brick")]
     fn brick_card() -> bool {
-        super::own_card()
+        super::own_ssh()
     }
 
     #[cfg(feature = "brick")]
@@ -95,12 +117,10 @@ mod imp {
     }
 
     #[cfg(not(feature = "brick"))]
-    pub fn current() -> Mode {
-        let running = Command::new("systemctl").args(["is-active", "--quiet", "sshd"]).status().is_ok_and(|s| s.success());
-        mode(running, Path::new(OWNED_MARKER).exists(), Path::new(DEV_MARKER).exists())
+    fn owned_marker() -> std::path::PathBuf {
+        OWNED_MARKER.into()
     }
 
-    #[cfg(feature = "brick")]
     pub fn current() -> Mode {
         let running = Command::new("systemctl").args(["is-active", "--quiet", "sshd"]).status().is_ok_and(|s| s.success());
         mode(running, owned_marker().exists(), Path::new(DEV_MARKER).exists())
@@ -139,26 +159,12 @@ mod imp {
         sh(". /etc/profile >/dev/null 2>&1; setrootpass \"$1\"", &[&pw])?;
         // setrootpass also adds root to the smbpasswd file smb.conf names, which is ours: put it back.
         let _ = crate::wifi::ensure_share_login(Path::new(crate::wifi::SHARE_DIR));
-        std::fs::write(OWNED_MARKER, b"").map_err(|e| e.to_string())?;
+        std::fs::write(owned_marker(), b"").map_err(|e| e.to_string())?;
         sh("mkdir -p /storage/.cache/services && touch \"$1\" && systemctl start sshd", &[SERVICE_FLAG])?;
         Ok(pw)
     }
 
     /// Stops sshd (open sessions end with it) and keeps ROCKNIX from starting it at boot.
-    #[cfg(not(feature = "brick"))]
-    pub fn turn_off() -> Result<(), String> {
-        if Path::new(DEV_MARKER).exists() {
-            return Err("SSH is always on on this developer device.".into());
-        }
-        let _ = std::fs::remove_file(OWNED_MARKER);
-        // ROCKNIX's boot setting first, under its lock (`system_cfg`), only if it is on; then the service.
-        if crate::system_cfg::ssh_enabled(&crate::system_cfg::SystemCfg::rocknix().read()) == Some(true) {
-            crate::system_cfg::set("ssh.enabled", "0");
-        }
-        sh("rm -f \"$1\"; systemctl stop sshd", &[SERVICE_FLAG])
-    }
-
-    #[cfg(feature = "brick")]
     pub fn turn_off() -> Result<(), String> {
         if Path::new(DEV_MARKER).exists() {
             return Err("SSH is always on on this developer device.".into());
@@ -225,6 +231,16 @@ mod tests {
         assert!(own_card_in(true, false), "the Brick's own card");
         assert!(own_card_in(false, true), "BaseOS");
         assert!(!own_card_in(false, false), "ROCKNIX, NextUI's Brick card");
+    }
+
+    #[test]
+    fn the_stored_password_belongs_to_our_switch_and_the_cards_own_ssh() {
+        for own_ssh in [false, true] {
+            assert!(takes_our_password(Mode::On, own_ssh));
+            assert!(!takes_our_password(Mode::External, own_ssh), "someone else's daemon");
+        }
+        assert!(takes_our_password(Mode::Dev, true), "brick-ssh reads the stored password");
+        assert!(!takes_our_password(Mode::Dev, false), "ROCKNIX's sshd asks for root's own");
     }
 
     #[test]

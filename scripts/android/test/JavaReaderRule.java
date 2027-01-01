@@ -131,7 +131,7 @@ public final class JavaReaderRule {
     static void prepare(ContextFixture c,File input,String source,byte[] bytes,boolean valid)throws Exception{
         GameCopy copy=new GameCopy(c);File cached=new File(c.getFilesDir(),"content/rule/Game.gb");put(cached,OLD);
         GameCopy.Words words=new GameCopy.Words(){public String tooBig(String a,String b){return "Game is too large";}public String noRoom(String a,String b){return "Not enough room";}public String full(){return "Storage is full";}public String outside(){return "Game part is outside its folder";}};
-        GameCopy.Progress progress=new GameCopy.Progress(){final Object lock=new Object();public boolean at(long a,long b,boolean big){return true;}public boolean current(){return true;}public Object lock(){return lock;}};
+        GameCopy.Progress progress=new GameCopy.Progress(){public boolean at(long a,long b,boolean big){return true;}public boolean current(){return true;}};
         try{
             File got;
             if(source.equals("game-copy-set-stream")){File sheet=new File("sheet.cue");put(sheet,utf8("FILE track.bin BINARY\n"));got=copy.prepareSet(uri(sheet),"Game.gb",Arrays.asList(new GameCopy.Part(uri(input),"track.bin")),"rule",1,"pcsx_rearmed",words,progress);if(bytes!=null)require(Arrays.equals(read(new File(got.getParentFile(),"track.bin")),bytes),"disc part bytes changed");}
@@ -149,7 +149,7 @@ public final class JavaReaderRule {
         String got=SaveBackup.apply(c.resolver,uri(input),saves,plan,()->false);
         require(Arrays.asList("unpacked","import-failed","no-room").contains(got),"backup import has no outcome");
         if(valid)require(got.equals("unpacked"),"valid backup was not unpacked");
-        // Unpacking never touches the phone's saves; Rust swaps the folders afterwards (save_transfer::commit_import).
+        // Unpacking never touches the phone's saves; Rust swaps the folders afterwards (save_import::commit_import).
         require(Arrays.equals(read(kept),OLD),"backup import touched the old save before it was put in place");
         File staged=new File(saves,"import.part/"+ENTRY);
         if(got.equals("unpacked"))require(Arrays.equals(read(staged),DATA),"unpacked save differs from the backup");

@@ -10,6 +10,7 @@ public class Intent {
     public Intent(String a,Uri u){this.action=a;this.data=u;}
     public Intent addFlags(int n){this.flags|=n;return this;}
     public int getFlags(){return flags;}
+    public Intent setFlags(int n){this.flags=n;return this;}
     public Intent setAction(String s){this.action=s;return this;}
     public String getAction(){return action;}
     public Intent setClassName(String pkg,String cls){this.component=new ComponentName(pkg,cls);return this;}
@@ -17,10 +18,11 @@ public class Intent {
     public Intent setDataAndType(Uri u,String t){this.data=u;this.type=t;return this;}
     public Uri getData(){return data;}
     public String getType(){return type;}
-    public Intent setClipData(ClipData c){this.clipData=c;return this;}
+    public void setClipData(ClipData c){this.clipData=c;}
     public ClipData getClipData(){return clipData;}
     public Intent putExtra(String k,int v){extras.put(k,v);return this;}
     public Intent putExtra(String k,String v){extras.put(k,v);return this;}
+    public Intent putExtra(String k,boolean v){extras.put(k,v);return this;}
     public int getIntExtra(String k,int d){Object v=extras.get(k);return v instanceof Integer?(Integer)v:d;}
     public String getStringExtra(String k){Object v=extras.get(k);return v instanceof String?(String)v:null;}
     public boolean getBooleanExtra(String k,boolean d){return d;}

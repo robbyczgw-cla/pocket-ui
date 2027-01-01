@@ -1261,6 +1261,17 @@ fn checksum_helpers_return_none_on_short_or_empty_slices_without_panicking() {
     assert_eq!(case_knows::zelda1_checksum(&[], 0), None);
     assert_eq!(case_knows::zelda1_checksum(&vec![0u8; 0x2000], 3), None);
     assert_eq!(case_knows::aw_checksum(&[]), None);
+
+    assert_eq!(case_knows::sum_u32le(&[]), Some(0));
+    assert_eq!(case_knows::sum_u32le(&[1, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF]), Some(0), "wraps");
+    assert_eq!(case_knows::sum_u32le(&[1, 2, 3]), None);
+    assert_eq!(case_knows::folded_u16le(&[0xFF, 0xFF, 1, 0]), Some(1), "the carry comes back in");
+    assert_eq!(case_knows::folded_u16le(&[0xFE, 0xFF, 1, 0]), Some(0xFFFF));
+    assert_eq!(case_knows::folded_u16le(&[1]), None);
+    assert_eq!(case_knows::bits_lsb(&[0b1010_0000, 0b0000_0011], 5, 5), Some(0b11101));
+    assert_eq!(case_knows::bits_lsb(&[0xFF; 4], 0, 32), Some(u32::MAX));
+    assert_eq!(case_knows::bits_lsb(&[0xFF; 4], 1, 32), None, "one bit past the end");
+    assert_eq!(case_knows::bits_lsb(&[], 0, 1), None);
 }
 
 #[test]

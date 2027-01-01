@@ -2118,6 +2118,12 @@ pub mod linux {
         names
     }
 
+    /// A film or music is silent as soon as the lid closes, whatever the app is busy with and whoever puts the device to sleep.
+    fn lid_closes() {
+        #[cfg(target_os = "linux")]
+        crate::pocket_media_host::quiet::now("the lid closed");
+    }
+
     /// Reads BaseOS clamshell `hallkey` once and emits `PadEvent::Lid` on genuine close/open edges.
     /// Records `sleep::note_lid_open()` on open transitions so auto-off wake detection sees the lid open
     /// immediately even before the UI processes the event. Returns `false` when the receiver closed.
@@ -2128,7 +2134,9 @@ pub mod linux {
         mut send: impl FnMut(PadEvent) -> bool,
     ) -> bool {
         if let Some(closed) = mon.poll(crate::baseos::hallkey_closed_at(path)) {
-            if !closed {
+            if closed {
+                lid_closes();
+            } else {
                 crate::sleep::note_lid_open();
             }
             return send(PadEvent::Lid {
@@ -2148,7 +2156,8 @@ pub mod linux {
 
     #[cfg(feature = "brick")]
     pub(super) fn is_h700_pad(name: &str) -> bool {
-        name.trim() == "H700 Gamepad" || { #[cfg(feature = "brick")] { crate::brick_profile::is_pad(name) } #[cfg(not(feature = "brick"))] { false } }
+        name.trim() == "H700 Gamepad" || crate::brick_profile::is_pad(name)
+            || (crate::paperplane::host() && name.trim() == "gpio-keys-gamepad")
     }
 
     /// `button`, for the device called `name`: the H700 pad's X and Y cross over, so printed X is `North` and printed
@@ -2391,8 +2400,11 @@ pub mod linux {
                 }
                 // A lid opened, counted here as the power key is: the switch-off after sleeping asks whether someone
                 // opened a clamshell during the suspend, even when the UI hasn't read the event yet (`sleep::Watch`).
-                if let EventSummary::Switch(_, SwitchCode::SW_LID, 0) = ev.destructure() {
-                    crate::sleep::note_lid_open();
+                match ev.destructure() {
+                    EventSummary::Switch(_, SwitchCode::SW_LID, 0) => crate::sleep::note_lid_open(),
+                    // The RG Rotate's swivel only turns the screen.
+                    EventSummary::Switch(_, SwitchCode::SW_LID, _) if !crate::device::current().lid_turns_screen() => lid_closes(),
+                    _ => {}
                 }
                 // Kernel evdev ring overflow (for example during a long pause menu session under SIGSTOP):
                 // resync all buttons, hats, and axes against live kernel state so no dropped release stays stuck.
@@ -2660,6 +2672,17 @@ mod ayn_input_tests {
 
     /// An RG28XX (2026-10-31): the built-in "H700 Gamepad" sends the printed X as BTN_WEST and the printed Y as
     /// BTN_NORTH. After the swap printed X is `North` and printed Y `West`; other pads and other keys stay as they are.
+    #[test]
+    #[cfg(feature = "brick")]
+    fn paperplane_buttons() {
+        crate::paperplane::check_hosts(|h| {
+            let (x, y) = if h == "paperplane" { (Button::North, Button::West) } else { (Button::West, Button::North) };
+            assert_eq!(linux::button_on("gpio-keys-gamepad", KeyCode::BTN_WEST), Some(x));
+            assert_eq!(linux::button_on("gpio-keys-gamepad", KeyCode::BTN_NORTH), Some(y));
+            assert_eq!(linux::button_on("USB pad", KeyCode::BTN_WEST), Some(Button::West));
+        });
+    }
+
     #[test]
     fn the_h700_builtin_pad_crosses_x_and_y_and_other_pads_do_not() {
         assert_eq!(linux::button_on("H700 Gamepad", KeyCode::BTN_WEST), Some(Button::North));

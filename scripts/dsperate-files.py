@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import tarfile
 
 ROOT=Path(__file__).resolve().parents[1]
 PIN='27b9d76fb4c900d29f9629806f316527b5da90c2'
@@ -30,7 +31,7 @@ def validate_binary(binary):
 
 def patches():
     return {name:hashlib.sha256((ROOT/'scripts/dsperate'/name).read_bytes()).hexdigest()
-            for name in ['portability.patch','libretro.patch','vk-nx.patch','gpu_scale.h']}
+            for name in ['portability.patch','libretro.patch','vk-nx.patch','no-analog-db.patch','gpu_scale.h']}
 
 def record(source,glibc):
     row=next(line.split() for line in (source/'CORES.txt').read_text().splitlines() if line.startswith('dsperate '))
@@ -54,6 +55,8 @@ def verify_build(source):
     assert archive.is_file(),'Corresponding source missing'
     source_sha=hashlib.sha256(archive.read_bytes()).hexdigest()
     assert built['source_sha256']==source_sha,'Source archive differs from its build'
+    with tarfile.open(archive) as tar:
+        assert not [n for n in tar.getnames() if '/analog_db/' in n],'The analog stick codes have no licence and must stay out'
     notices=source/'licences/dsperate'
     # brick-build-cores flattens each notice's parent into a directory name.
     for relative in NOTICES:

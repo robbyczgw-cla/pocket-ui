@@ -102,7 +102,9 @@ impl StateSet {
     /// pocket-core: `<stem>.pstate` (slot 1) to `.pstate7` (slot 8), `.pstate.auto` and `.pstate.undo`.
     pub fn pocket_core(base: &Path) -> StateSet {
         let auto = crate::slots::auto_path(base);
-        let autos = crate::slots::auto_candidates(&auto, true);
+        let mut autos = crate::slots::auto_candidates(&auto, true);
+        // After a crash the moment is tried once more from a kept name (`moments`), and stays the one to go back to.
+        autos.extend(crate::frozen_phone::kept(base).pop());
         StateSet {
             auto: autos,
             undo: crate::slots::undo_path(base),

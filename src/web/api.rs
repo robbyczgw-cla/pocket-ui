@@ -144,6 +144,9 @@ thread_local! {
 pub struct Ctx {
     pub shared: Arc<Shared>,
     pub(super) accounts: super::accounts::Verifier,
+    pub(super) romm: Arc<Mutex<super::accounts::RommStatus>>,
+    pub(super) romm_available: bool,
+    pub(super) romm_net: fn() -> Box<dyn crate::romm_net::Net>,
     pub roots: Roots,
     pub tailnet: Box<dyn Tailnet>,
     /// The screen as it is now (`image::capture_screen`); tests stand in for it.
@@ -191,6 +194,9 @@ impl Ctx {
             shared,
             roots,
             accounts: super::accounts::Verifier::system(),
+            romm: Default::default(),
+            romm_available: !crate::device::darkos_port(),
+            romm_net: crate::romm_net::system,
             tailnet,
             screenshot: Box::new(|| crate::image::capture_screen(Duration::from_secs(3))),
             cache: Mutex::new(None),
@@ -509,6 +515,7 @@ pub fn respond(ctx: &Ctx, conn: &Conn, req: &Request, body: &mut impl BufRead) -
     let r = match (m, path) {
         (_, "/api/status") => Ok(status(ctx)),
         ("GET" | "HEAD", "/api/accounts") => Ok(super::accounts::status(ctx)),
+        ("POST", "/api/accounts/romm" | "/api/accounts/romm/cancel" | "/api/accounts/romm/logout") => super::accounts::romm_change(ctx, req, body),
         ("POST", "/api/accounts/retroachievements" | "/api/accounts/retroachievements/logout"
             | "/api/accounts/screenscraper" | "/api/accounts/screenscraper/logout") => super::accounts::change(ctx, req, body),
         (_, "/api/table") => Ok(super::table::show(ctx, req)),
@@ -564,6 +571,11 @@ pub fn respond(ctx: &Ctx, conn: &Conn, req: &Request, body: &mut impl BufRead) -
         ("GET" | "HEAD", "/api/migration/bundle.zip") => super::migration_bundle::download(ctx),
         ("POST", "/api/migration/bundle") => Ok(super::migration_bundle::restore(ctx, req, body)),
         (_, "/api/pockets") => Ok(Response::json(200, &super::pockets::overview(ctx))),
+        ("GET" | "HEAD", "/api/lens") => super::lens::vocabulary(ctx, req),
+        ("POST", "/api/lens/query") => super::lens::query(ctx, req, body),
+        ("POST", "/api/lens/games") => super::lens::games(ctx, req, body),
+        ("POST", "/api/lens/shelf") => super::lens::save(ctx, req, body),
+        ("POST", "/api/lens/saved") => super::lens::saved(ctx, req, body),
         ("POST", p) if p.starts_with("/api/") => edit(ctx, p, req, body),
         _ => Err(Response::error(404, "Not found.")),
     };
@@ -657,17 +669,17 @@ fn status(ctx: &Ctx) -> Response {
         let full = cached.as_ref().and_then(|c| c.systems.iter().find(|s| crate::region_pairs::same_shelf(&s.name, &n.system)).map(|s| s.fullname.clone())).unwrap_or_else(|| n.system.clone());
         json!({ "id": game_id(&n.path), "name": n.name, "system": n.system, "systemName": full, "stripe": stripe(&n.system), "since": n.since })
     });
-    Response::json(200, &json!({ "playing": playing, "gameRunning": ctx.shared.playing(), "screenscraperEnabled": ctx.shared.screenscraper_permission().is_some() }))
+    Response::json(200, &json!({ "playing": playing, "gameRunning": ctx.shared.playing(), "screenscraperEnabled": ctx.shared.screenscraper_permission().is_some(), "lens": ctx.shared.curator.lock().unwrap().status() }))
 }
 
 /// What the player said about games, read from the App's files.
-struct Player {
+pub(super) struct Player {
     meta: LibraryMeta,
     favorites: std::collections::HashSet<PathBuf>,
     recents: HashMap<PathBuf, (u64, u64)>,
 }
 
-fn player(data_dir: &Path) -> Player {
+pub(super) fn player(data_dir: &Path) -> Player {
     Player {
         meta: LibraryMeta::load(data_dir),
         favorites: crate::favorites::Favorites::load(data_dir).list.into_iter().map(|f| f.path).collect(),
@@ -692,19 +704,24 @@ fn parse_status(s: &str) -> Option<Status> {
 fn row(ctx: &Ctx, lib: &LibCache, p: &Player, s: usize, g: usize) -> Value {
     let sys = &lib.systems[s];
     let game = &sys.games[g];
-    let m = p.meta.get(&game.path);
-    let (last, recent_secs) = p.recents.get(&game.path).copied().unwrap_or((0, 0));
-    let (cover, cover_custom) = cover_edit::describe(&ctx.shared.data_dir, &sys.name, &game.path);
+    row_of(ctx, p, (&sys.name, &sys.fullname), &game.path, &game.name)
+}
+
+/// A game's row in any list; `system`: its id and its full name.
+pub(super) fn row_of(ctx: &Ctx, p: &Player, (system, fullname): (&str, &str), path: &Path, name: &str) -> Value {
+    let m = p.meta.get(path);
+    let (last, recent_secs) = p.recents.get(path).copied().unwrap_or((0, 0));
+    let (cover, cover_custom) = cover_edit::describe(&ctx.shared.data_dir, system, path);
     json!({
-        "id": game_id(&game.path),
-        "name": game.name,
-        "system": sys.name,
-        "systemName": sys.fullname,
-        "stripe": stripe(&sys.name),
+        "id": game_id(path),
+        "name": name,
+        "system": system,
+        "systemName": fullname,
+        "stripe": stripe(system),
         "cover": cover.is_some(),
         "coverRevision": cover,
         "coverCustom": cover_custom,
-        "favorite": p.favorites.contains(&game.path),
+        "favorite": p.favorites.contains(path),
         "status": status_key(m.status),
         "sessions": m.sessions,
         "secs": m.secs.max(recent_secs),
@@ -732,9 +749,7 @@ fn library_overview(ctx: &Ctx) -> Response {
         }
     }
     let stickers: Vec<Value> = p.meta.stickers().iter().map(|s| json!({ "id": s.id, "name": s.name, "pinned": s.pinned, "games": counts.get(&s.id).copied().unwrap_or(0) })).collect();
-    let prefs = crate::curator::prefs::Prefs::load(&ctx.shared.data_dir);
-    let have_index = ctx.shared.curator.lock().unwrap().is_some();
-    let shelves: Vec<Value> = prefs.shelves.iter().enumerate().map(|(i, s)| json!({ "index": i, "name": s.name, "pinned": s.pinned })).collect();
+    let curator = ctx.shared.curator.lock().unwrap().clone();
     let favorites = lib.by_path.keys().filter(|p2| p.favorites.contains(*p2)).count();
     // How many games of the library have each play status (for the library's "By status" lists).
     let mut by_status: HashMap<&'static str, usize> = Status::ALL.iter().map(|st| (status_key(*st), 0)).collect();
@@ -749,8 +764,8 @@ fn library_overview(ctx: &Ctx) -> Response {
             "statuses": by_status,
             "games": lib.by_path.len(),
             "stickers": stickers,
-            "shelves": shelves,
-            "shelvesReady": have_index,
+            "shelves": curator.list(),
+            "shelvesReady": curator.index.is_some(),
             // The pictures of the player's own shelf (Settings → Screen & sound → Screenshots → "My shelf as a picture"), newest
             // first: only the time of each, served by `/api/shot?shelf=1&at=`.
             "shelfPictures": crate::screenshot::list(&ctx.roots.screenshots, crate::share_shelf::FOLDER, crate::share_shelf::NAME).into_iter().take(SHOTS_MAX).map(|e| e.at).collect::<Vec<_>>(),
@@ -777,12 +792,12 @@ fn games(ctx: &Ctx, req: &Request) -> Result<Response, Response> {
         l.sort_by_key(|&(s, g)| lib.systems[s].games[g].name.to_lowercase());
         (name, l)
     } else if let Some(i) = req.query("shelf").and_then(|s| s.parse::<usize>().ok()) {
-        let prefs = crate::curator::prefs::Prefs::load(&ctx.shared.data_dir);
-        let shelf = prefs.shelves.get(i).ok_or_else(|| Response::error(404, "No such shelf."))?;
-        let ix = ctx.shared.curator.lock().unwrap().clone().ok_or_else(|| Response::error(503, "Curator is still reading the library. Try again in a moment."))?;
+        let curator = ctx.shared.curator.lock().unwrap().clone();
+        let shelf = curator.shelves.get(i).map(|s| &s.shelf).ok_or_else(|| Response::error(404, "No such shelf."))?;
+        let ix = curator.index.as_ref().ok_or_else(|| Response::error(503, "Curator is still reading the library. Try again in a moment."))?;
         let bits = ix.matches(&shelf.lens);
         // In the shelf's own order, as on the Pocket.
-        let l = ix.sorted(&bits, prefs.merge_versions, shelf.order).into_iter().filter_map(|g| lib.by_path.get(&ix.game(g).path).copied()).collect();
+        let l = ix.sorted(&bits, curator.merge, shelf.order).into_iter().filter_map(|g| lib.by_path.get(&ix.game(g).path).copied()).collect();
         (shelf.name.clone(), l)
     } else if let Some(q) = req.query("q") {
         let q: String = q.chars().take(80).collect();
@@ -927,7 +942,7 @@ fn game(ctx: &Ctx, req: &Request) -> Result<Response, Response> {
     v["shots"] = json!(shots.into_iter().take(SHOTS_MAX).map(|e| e.at).collect::<Vec<_>>());
     v["album"] = json!(super::media::game_album(ctx, &sys.name, &gm.path));
     v["albumOn"] = json!(crate::album::on(&ctx.shared.data_dir));
-    let ix = ctx.shared.curator.lock().unwrap().clone();
+    let ix = ctx.shared.curator.lock().unwrap().index.clone();
     if let Some(ix) = ix {
         if let Some(at) = ix.find(&gm.path) {
             let versions = ix.versions(at);
@@ -1543,7 +1558,7 @@ fn edit(ctx: &Ctx, path: &str, req: &Request, body: &mut impl Read) -> Result<Re
         }
         "/api/game/preferred" => {
             let path = game()?.2;
-            let ix = ctx.shared.curator.lock().unwrap().clone().ok_or_else(|| Response::error(503, "Curator is still reading the library."))?;
+            let ix = ctx.shared.curator.lock().unwrap().index.clone().ok_or_else(|| Response::error(503, "Curator is still reading the library."))?;
             let work = ix.find(&path).and_then(|g| ix.game(g).work.clone()).ok_or_else(|| Response::error(409, "This game has no other versions."))?;
             Edit::Preferred { work, path }
         }

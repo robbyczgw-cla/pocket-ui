@@ -12,7 +12,9 @@
 //! A second test makes sure the size comes from settings.json and reaches the Settings row.
 //!
 //! Needs python3 for the made-up library and, on Linux without a compositor, scripts/wayland-stub.py (as
-//! tests/i18n_snapshots.rs). About 700 snapshots, eight at a time.
+//! tests/i18n_snapshots.rs). About 700 snapshots, eight at a time. The Retro sweep and the long game titles paint many
+//! pictures in one pocket-ui (`common/batch.rs`; `POCKETUI_BATCH_CHECK=1` paints each by its own too and fails where they
+//! differ).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,6 +27,8 @@ include!("common/root.rs");
 mod fixture_executable;
 #[path = "common/snapshot.rs"]
 mod snapshot;
+#[path = "common/batch.rs"]
+mod batch;
 use snapshot::SnapshotCommand;
 
 fn states() -> Vec<(bool, String)> {
@@ -135,6 +139,84 @@ fn painted(out: &std::process::Output, png: &Path, with_png: bool) -> bool {
         let skipped = format!("no png {}", png.display());
         !png.exists() && String::from_utf8_lossy(&out.stdout).lines().any(|l| l == skipped)
     }
+}
+
+/// `render_all_in` with one pocket-ui a worker for the states of a device; a state with a finding is painted once more by
+/// its own process (`render_all_in`), for its picture. Safe mode and the charge screen are their own small apps, which
+/// `--snapshot-batch` doesn't start: each of their states is a process as before.
+fn render_batched(tmp: &Path, bin: &Path, stub: Option<&Stub>, jobs: Vec<(String, &'static str, &'static str, bool, String)>, picture: Option<&str>, env: &[(&str, &str)]) -> Vec<String> {
+    let (alone, mut jobs): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|j| j.3 || j.4.starts_with("charge"));
+    let device = |state: &str| state.split_once(":device=").map(|d| d.1.to_string());
+    jobs.sort_by_key(|j| device(&j.4));
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let found = Mutex::new(render_all_in(tmp, bin, stub, alone, picture, "", env, false));
+    let (batches, run) = (AtomicUsize::new(0), format!("{}-{}", env.iter().map(|e| e.1).collect::<String>(), picture.unwrap_or("native")));
+    let order: Vec<usize> = (0..jobs.len()).collect();
+    batch::spread(&order, || workers, |painter: &mut Option<(Option<String>, batch::Batch)>, id| {
+        let job = &jobs[id];
+        let (name, size, lang, _, state) = job;
+        if painter.as_ref().is_none_or(|p| p.0 != device(state)) {
+            drop(painter.take());
+            let data = tmp.join(format!("data-batch-{run}-{}", batches.fetch_add(1, Ordering::Relaxed)));
+            copy_dir(&tmp.join("data"), &data);
+            let mut cmd = Command::new(bin);
+            if let Some(stub) = stub {
+                cmd.env("WAYLAND_DISPLAY", &stub.path);
+            }
+            if let Some(d) = device(state) {
+                // What `:device=…` says, for the whole process.
+                cmd.env("POCKETUI_DEVICE", d);
+            }
+            for per_job in ["POCKETUI_SNAPSHOT_SIZE", "POCKETUI_LANG", "POCKETUI_TEXT_SIZE", "POCKETUI_FONT"] {
+                cmd.env_remove(per_job);
+            }
+            cmd.envs(env.iter().map(|(k, v)| (*k, *v)))
+                .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+                .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg"))
+                .env("POCKETUI_DATA", &data);
+            *painter = Some((device(state), batch::Batch::start(cmd, false)));
+        }
+        let of = |key: &str, unset: &'static str| env.iter().find(|e| e.0 == key).map_or(unset, |e| e.1);
+        let (png, boxes) = (tmp.join(format!("{name}-batch.png")), tmp.join(format!("{name}-batch.box")));
+        let painted = painter.as_mut().unwrap().1.paint(&batch::Line {
+            state,
+            resolution: picture.unwrap_or(""),
+            lang,
+            font: "barlow",
+            retro: of("POCKETUI_RETRO", "off"),
+            letters: of("POCKETUI_RETRO_LETTERS", "departure"),
+            text_size: size,
+            png: &png,
+            boxes: Some(&boxes),
+            ..batch::Line::default()
+        });
+        SNAPSHOTS.fetch_add(1, Ordering::Relaxed);
+        let lines: Result<Vec<String>, String> = painted.and_then(|()| {
+            let text = std::fs::read_to_string(&boxes).map_err(|e| format!("no record of the painted text: {e}"))?;
+            let _ = std::fs::remove_file(&boxes);
+            Ok(text.lines().filter(|l| !l.is_empty()).map(|l| format!("{state} ({size}, {lang}): {}", l.replace('\t', " | "))).collect())
+        });
+        if lines.as_ref().is_ok_and(|l| l.is_empty()) && !batch::check() {
+            return;
+        }
+        if lines.is_err() {
+            *painter = None;
+        }
+        let mut own = render_all_in(tmp, bin, stub, vec![job.clone()], picture, "", env, false);
+        match lines {
+            Ok(lines) => {
+                let sorted = |mut l: Vec<String>| { l.sort(); l };
+                if batch::check() && sorted(own.clone()) != sorted(lines.clone()) {
+                    own.push(format!("{state} ({size}, {lang}): a run of its own differs: batch {lines:?}, own {own:?}"));
+                }
+                own.extend(lines.into_iter().filter(|l| !own.contains(l)).collect::<Vec<_>>().into_iter().map(|l| format!("{l} (in the batch run)")));
+            }
+            Err(why) if !own.iter().any(|l| is_render_error(l)) => own.push(format!("{state} ({size}, {lang}): the batch could not paint it, a run of its own could: {why}")),
+            Err(_) => {}
+        }
+        found.lock().unwrap().extend(own);
+    });
+    found.into_inner().unwrap()
 }
 
 /// `render_jobs`' findings and what it did with the pictures.
@@ -583,7 +665,7 @@ fn retro_in_large_german_text_no_string_runs_into_another_or_off_its_room() {
         for picture in [None, Some("640x480")] {
             let jobs = states().into_iter().enumerate().map(|(i, (safe, state))| (format!("retro-{letters}-{}-{i}", picture.unwrap_or("native")), "large", "de", safe, state)).collect();
             let env = [("POCKETUI_RETRO", "cocoa"), ("POCKETUI_RETRO_LETTERS", letters)];
-            found.extend(render_all_in(&tmp, &bin, stub.as_ref(), jobs, picture, "", &env, false).into_iter().map(|f| format!("{letters} {}: {f}", picture.unwrap_or("1240x1080"))));
+            found.extend(render_batched(&tmp, &bin, stub.as_ref(), jobs, picture, &env).into_iter().map(|f| format!("{letters} {}: {f}", picture.unwrap_or("1240x1080"))));
         }
     }
     drop(stub);
@@ -1102,7 +1184,7 @@ fn romm_page_with_every_row_fits_small_and_short_pages() {
     fake_library(tmp.path());
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
     let stub = wayland(tmp.path());
-    let states = ["romm:free", "romm:paired", "romm:artfirst", "romm:artfirston", "romm:states", "romm:statesoff", "romm:bios", "romm:biosbusy", "romm:biosdone", "romm:biosall", "romm:biosnone", "romm:biosread"];
+    let states = ["romm:free", "romm:paired", "romm:artfirst", "romm:artfirston", "romm:states", "romm:statesoff", "romm:bios", "romm:biosbusy", "romm:biosdone", "romm:biosall", "romm:biosnone", "romm:biosread", "romm:notool", "romm:noname", "romm:certificate"];
     let mut found = Vec::new();
     for (picture, device) in [("1280x960", Some("rg35xx-plus")), ("640x480", None), ("1280x720", None)] {
         let mut jobs = Vec::new();
@@ -1133,7 +1215,7 @@ fn status_panels_on_the_square_keep_the_state_clear_of_its_label_in_tall_letters
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
     let stub = wayland(tmp.path());
     let pages = ["tailscale", "tailscale:off", "tailscale:loggedout", "tailscale:connected", "tailscale:error", "tailscale:offline",
-        "achievements", "achievements:in", "achievements:offline", "achievements:error", "romm", "romm:paired", "romm:error", "romm:busy", "romm:savesread", "romm:justpaired", "romm:big", "romm:free", "sync:off", "sync:busy"];
+        "achievements", "achievements:in", "achievements:offline", "achievements:error", "romm", "romm:paired", "romm:error", "romm:certificate", "romm:busy", "romm:savesread", "romm:justpaired", "romm:big", "romm:free", "sync:off", "sync:busy"];
     let mut jobs = Vec::new();
     for lang in ["zh", "ko", "vi", "ja", "en"] {
         for size in ["normal", "large"] {
@@ -1476,12 +1558,25 @@ fn long_game_titles_fit_at_rest_in_both_languages_and_large_text() {
     if let Some(dir) = &output {
         std::fs::create_dir_all(dir).unwrap();
     }
+    let mut wrong = Vec::new();
+    // What a run of its own writes to check the batch: never a file the batch wrote.
+    let own = tmp.path().join("own");
+    std::fs::create_dir_all(&own).unwrap();
     for look in ["dark", "light"] {
         let lib = tmp.path().join(look);
         let status = Command::new("python3").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
             .args(["-I", &format!("{ROOT}/scripts/curator-fake-library.py"), lib.to_str().unwrap(), look])
             .env("POCKETUI_TEXT_FIT", "1").stdout(std::process::Stdio::null()).status().unwrap();
         assert!(status.success());
+        let command = || {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+            cmd.env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+                .env("POCKETUI_ES_SYSTEMS", lib.join("es_systems.cfg"))
+                .env("POCKETUI_DATA", lib.join("data"));
+            if let Some(s) = &stub { cmd.env("WAYLAND_DISPLAY", &s.path); }
+            cmd
+        };
+        let mut painter: Option<batch::Batch> = None;
         for size in ["normal", "large"] {
             for lang in ["en", "de"] {
                 for dimensions in ["1240x1080", "1280x960"] {
@@ -1490,27 +1585,89 @@ fn long_game_titles_fit_at_rest_in_both_languages_and_large_text() {
                         let png = output.as_deref().unwrap_or(tmp.path()).join(format!("{name}.png"));
                         let boxes = tmp.path().join("text.box");
                         let visible = tmp.path().join("visible.txt");
-                        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
-                        cmd.args(["--snapshot", state, png.to_str().unwrap()])
-                            .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW).env("POCKETUI_LANG", lang)
-                            .env("POCKETUI_TEXT_SIZE", size).env("POCKETUI_SNAPSHOT_SIZE", dimensions)
-                            .env("POCKETUI_SNAPSHOT_PNG", "1")
-                            .env("POCKETUI_TEXT_BOXES", &boxes).env("POCKETUI_VISIBLE_TEXT", &visible)
-                            .env("POCKETUI_ES_SYSTEMS", lib.join("es_systems.cfg"))
-                            .env("POCKETUI_DATA", lib.join("data"));
-                        if let Some(s) = &stub { cmd.env("WAYLAND_DISPLAY", &s.path); }
-                        let out = cmd.output().unwrap();
-                        assert!(out.status.success() && png.exists(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
-                        let painted = std::fs::read_to_string(&visible).expect("visible title record");
+                        // A run of its own into these files, as the batch's records are read.
+                        let alone = |png: &Path, boxes: &Path, visible: &Path| -> Result<(String, String), String> {
+                            for stale in [png, boxes, visible] {
+                                let _ = std::fs::remove_file(stale);
+                            }
+                            let mut cmd = command();
+                            let out = cmd.args(["--snapshot", state, png.to_str().unwrap()])
+                                .env("POCKETUI_LANG", lang)
+                                .env("POCKETUI_TEXT_SIZE", size).env("POCKETUI_SNAPSHOT_SIZE", dimensions)
+                                .env("POCKETUI_SNAPSHOT_PNG", "1")
+                                .env("POCKETUI_TEXT_BOXES", boxes).env("POCKETUI_VISIBLE_TEXT", visible)
+                                .output().unwrap();
+                            if !out.status.success() || !png.exists() {
+                                return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+                            }
+                            Ok((std::fs::read_to_string(visible).expect("visible title record"), std::fs::read_to_string(boxes).expect("painted text record")))
+                        };
+                        let own_png = own.join(format!("{name}.png"));
+                        let own_run = || alone(&own_png, &own.join("text.box"), &own.join("visible.txt"));
+                        if painter.is_none() {
+                            let mut cmd = command();
+                            for per_job in ["POCKETUI_SNAPSHOT_SIZE", "POCKETUI_LANG", "POCKETUI_TEXT_SIZE", "POCKETUI_FONT", "POCKETUI_RETRO"] {
+                                cmd.env_remove(per_job);
+                            }
+                            painter = Some(batch::Batch::start(cmd, output.is_some()));
+                        }
+                        for stale in [&png, &boxes, &visible] {
+                            let _ = std::fs::remove_file(stale);
+                        }
+                        let batched = painter.as_mut().unwrap().paint(&batch::Line {
+                            state, resolution: dimensions, lang, font: "barlow", retro: "off", letters: "departure", text_size: size,
+                            png: &png, visible: Some(&visible), boxes: Some(&boxes),
+                            ..batch::Line::default()
+                        });
+                        let records = match batched {
+                            Ok(()) => {
+                                let records = (std::fs::read_to_string(&visible).expect("visible title record"), std::fs::read_to_string(&boxes).expect("painted text record"));
+                                if batch::check() {
+                                    let again = own_run();
+                                    if again.as_ref() != Ok(&records) {
+                                        wrong.push(format!("{name}: a run of its own differs: batch {records:?}, own {again:?}"));
+                                    }
+                                }
+                                Ok(records)
+                            }
+                            Err(why) => {
+                                painter = None;
+                                let again = alone(&png, &boxes, &visible);
+                                if again.is_ok() {
+                                    wrong.push(format!("{name}: the batch could not paint it, a run of its own could: {why}"));
+                                }
+                                again
+                            }
+                        };
+                        let (painted, problems) = match records {
+                            Ok(records) => records,
+                            Err(e) => {
+                                wrong.push(format!("{name}: {e}"));
+                                continue;
+                            }
+                        };
                         let expected = if state.contains("super mario") { "Super Mario" } else if state.contains("revenge") { "Burnout Revenge" } else { "Pokemon" };
-                        assert!(painted.contains(expected), "{name} did not paint {expected}: {painted}");
-                        let problems = std::fs::read_to_string(&boxes).expect("painted text record");
-                        assert!(problems.trim().is_empty(), "{name}: {problems}");
+                        if !painted.contains(expected) {
+                            wrong.push(format!("{name} did not paint {expected}: {painted}"));
+                        }
+                        if !problems.trim().is_empty() {
+                            wrong.push(format!("{name}: {problems}"));
+                        }
+                        // The batch encodes no picture: one game card of each look and screen is painted by its own
+                        // process too, so that scaling to the screen and writing the PNG stay covered.
+                        if size == "large" && lang == "de" && state == "curator:card:gba:super mario" {
+                            let asked = dimensions.split_once('x').map(|(w, h)| (w.parse::<u32>().unwrap(), h.parse::<u32>().unwrap()));
+                            let got = own_run().map(|_| pocket_ui::image::load_png(&own_png).map(|img| (img.w, img.h)));
+                            if got != Ok(asked) {
+                                wrong.push(format!("{name}: no picture of {dimensions}: {got:?}"));
+                            }
+                        }
                     }
                 }
             }
         }
     }
+    assert!(wrong.is_empty(), "{} problems:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// A real Brick, 2026-11-06: on the first start's "Your games" the hint bar lay on top of the third row ("Box art"), at
@@ -2895,4 +3052,94 @@ fn setup_games_labels_stay_clear_of_values_across_languages() {
     drop(stub);
     found.sort();
     assert!(found.is_empty(), "{} setup:games label/value overlaps or edge issues:\n{}", found.len(), found.join("\n"));
+}
+
+/// Every string of one picture in Large English with its place, `[left, top, right, bottom]` (`POCKETUI_NAV_PROBE`).
+fn placed(tmp: &Path, stub: Option<&Stub>, state: &str, picture: &str, env: &[(&str, &str)]) -> Vec<([i32; 4], String)> {
+    let probe = tmp.join("probe.tsv");
+    let _ = std::fs::remove_file(&probe);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+    if let Some(stub) = stub {
+        cmd.env("WAYLAND_DISPLAY", &stub.path);
+    }
+    let out = cmd
+        .args(["--snapshot", state, tmp.join("probe.png").to_str().unwrap()])
+        .env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+        .envs([("POCKETUI_MOCK", "1"), ("POCKETUI_LANG", "en"), ("POCKETUI_TEXT_SIZE", "large"), ("POCKETUI_SNAPSHOT_SIZE", picture)])
+        .envs(env.iter().copied())
+        .env("POCKETUI_NAV_PROBE", &probe)
+        .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg"))
+        .env("POCKETUI_DATA", tmp.join("data"))
+        .output()
+        .expect("run pocket-ui");
+    assert!(out.status.success(), "{state}: {}", String::from_utf8_lossy(&out.stderr));
+    let strings = std::fs::read_to_string(&probe).unwrap();
+    strings.lines().map(|l| {
+        let f: Vec<&str> = l.splitn(5, '\t').collect();
+        ([0, 1, 2, 3].map(|i| f[i].parse().unwrap()), f[4].to_string())
+    }).collect()
+}
+
+/// B-143: Android's Updates page on the 720x720 square: a long installed version and a long offered one ran over the
+/// row's name. The sizes above never paint that page with an offer and a release's long version name (in Retro, whose
+/// letters are the widest).
+#[test]
+fn a_long_update_offer_keeps_clear_of_the_row_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    fake_library(tmp.path());
+    let stub = wayland(tmp.path());
+    let offered = "1.1.0-beta.1-android.1";
+    let env = [("POCKETUI_ANDROID_PROFILE", "1"), ("POCKETUI_UPDATE_HINT", offered), ("POCKETUI_FONT", "retro")];
+    let page = placed(tmp.path(), stub.as_ref(), "updates:ready", "720x720", &env);
+    let name = page.iter().find(|(_, s)| s == "pocket-ui").expect("the version row's name").0;
+    for (r, s) in page.iter().filter(|(r, s)| s != "pocket-ui" && r[1] < name[3] && r[3] > name[1]) {
+        assert!(r[0] >= name[2] + 8, "{s:?} at {r:?} runs into the row's name at {name:?}");
+    }
+    assert!(page.iter().any(|(_, s)| s.contains(offered)), "the offered version is named nowhere: {page:?}");
+}
+
+/// B-143: at Large text on the H700's 640x480 Tailscale's state stood against its label "Status": a pixel apart is no
+/// overlap, so the checks above let it pass, and they paint no handheld's own type size.
+#[test]
+fn tailscale_s_state_stands_clear_of_its_label() {
+    let tmp = tempfile::tempdir().unwrap();
+    fake_library(tmp.path());
+    let stub = wayland(tmp.path());
+    for state in ["tailscale:connected", "tailscale:off", "tailscale:loggedout"] {
+        let page = placed(tmp.path(), stub.as_ref(), state, "640x480", &[("POCKETUI_DEVICE", "rg35xx-plus")]);
+        let label = page.iter().find(|(_, s)| s == "Status").expect("the label").0;
+        let (value, words) = page.iter().filter(|(r, _)| r[1] > label[1] && r[0] < label[2]).min_by_key(|(r, _)| r[1]).expect("the state under it");
+        assert!(value[1] - label[3] >= 6, "{state}: {} px between \"Status\" and {words:?}", value[1] - label[3]);
+    }
+}
+
+/// The box round "Status" (Tailscale, RomM, RetroAchievements) has the same air over the label as under its last line:
+/// the label stood on the box's top edge.
+#[test]
+fn a_status_box_has_as_much_air_over_its_label_as_under_its_last_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    fake_library(tmp.path());
+    let stub = wayland(tmp.path());
+    // `last`: the box's lowest line; without one, the state right under the label.
+    for (state, last) in [("tailscale:off", None), ("tailscale:connected", Some("2 of 3 online")), ("romm:paired", None), ("achievements:in", None)] {
+        let page = placed(tmp.path(), stub.as_ref(), state, "640x480", &[("POCKETUI_DEVICE", "rg35xx-plus")]);
+        let mut reader = png::Decoder::new(std::fs::File::open(tmp.path().join("probe.png")).unwrap()).read_info().unwrap();
+        let mut px = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut px).unwrap();
+        let bytes = info.color_type.samples();
+        // 640x480 is painted at twice its pixels.
+        let label = page.iter().find(|(_, s)| s == "Status").expect("the label").0.map(|v| v as usize / 2);
+        let under_label = |(r, _): &&([i32; 4], String)| r[1] as usize / 2 > label[1] && (r[0] as usize / 2) < label[2];
+        let below = match last {
+            Some(last) => page.iter().rev().find(|(_, s)| s == last),
+            None => page.iter().filter(under_label).min_by_key(|(r, _)| r[1]),
+        }.expect("the box's last line").0.map(|v| v as usize / 2);
+        // A column inside the box, left of its text; the box ends where its colour does.
+        let x = label[0] - 4;
+        let at = |y: usize| &px[(y * info.width as usize + x) * bytes..][..3];
+        let fill = at(label[1]);
+        let over = (1..label[1]).take_while(|d| at(label[1] - d) == fill).count() as i32;
+        let under = (0..info.height as usize - below[3]).take_while(|d| at(below[3] + d) == fill).count() as i32;
+        assert!(over >= under - 4, "{state}: {over} px over \"Status\", {under} px under the box's last line");
+    }
 }

@@ -336,11 +336,12 @@ impl ThisGamePage {
                 // Rewind and Over the game are in Speed, rumble, fan and Shortcuts both: the shortcut says so.
                 let shortcut = options::GROUPS.iter().any(|g| g.name == "Shortcuts" && g.settings.iter().any(|x| x.key == key));
                 let name = if shortcut { format!("Shortcut: {}", setting.name) } else { setting.name.to_string() };
-                let choice = &setting.choices[s.index(setting)];
+                // Another emulator keeps the HOME combos: its shortcut rows don't name pocket-core's buttons.
+                let said = if shortcut && !self.subject.on_pocket_core { setting.choices[s.index(setting)].label } else { s.label(setting) };
                 #[cfg(feature = "brick")]
-                let label = crate::brick_profile::labelled(key, choice.value, choice.label);
+                let label = crate::brick_profile::labelled(key, setting.choices[s.index(setting)].value, said);
                 #[cfg(not(feature = "brick"))]
-                let label = options::label_in(setting, choice.value, crate::device::android_profile()).to_string();
+                let label = said.to_string();
                 (name, label, options::describe(setting, Some(s)))
             }
             Row::Standalone(i) => self.standalone.as_ref().and_then(|m| m.rows().into_iter().nth(i)).unwrap_or_default(),

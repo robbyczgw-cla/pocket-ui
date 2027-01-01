@@ -359,7 +359,7 @@ pub fn core_name(core: &str) -> String {
         "gambatte" => "Gambatte",
         "mgba" => "mGBA",
         "gpsp" => "gpSP",
-        "armgba" => "armGBA",
+        "armgba" => "arqGBA",
         "gba_ds" => "GBA DS",
         "nestopia" => "Nestopia",
         "fceumm" => "FCEUmm",

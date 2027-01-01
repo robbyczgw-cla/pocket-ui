@@ -16,6 +16,79 @@ use pocket_ui::type_scale;
 
 use super::{App, Item, UserEvent, CANCEL, CONFIRM, NU_BTN_PAD, NU_PAD};
 
+/// Restores of saves that were cut off, and who else writes saves meanwhile (Pocket Sync's lock).
+pub(crate) struct PendingRestores {
+    store: Option<std::sync::Arc<pocket_ui::pocket_sync::net::Store>>,
+    cached: Option<std::sync::Arc<pocket_ui::pocket_sync::net::Store>>,
+}
+
+impl PendingRestores {
+    /// Ok(true): one was finished or taken back. Err: one is still open, and its files are nobody's to read or write.
+    /// `system`: what starts now, if something does. A PSP save that is still between two folders stops the PSP's games
+    /// alone; Pocket Sync waits for it all the same.
+    pub(crate) fn finish(self, system: Option<&str>) -> Result<bool, String> {
+        let data = pocket_ui::moments::outside::data_dir();
+        let swapped = pocket_ui::backup_saves::finish_swaps(&data)?;
+        let slots = pocket_ui::backup_saves::psp::finish(&data, std::time::Duration::from_secs(2));
+        let older = self.finish_older(slots.is_ok());
+        match (older, slots) {
+            (Err(why), _) => Err(why),
+            (Ok(_), Err(why)) if system.is_none_or(|s| s == "psp") => Err(why),
+            (Ok(done), Err(why)) => {
+                eprintln!("backup: a PSP save waits: {why}");
+                Ok(done)
+            }
+            (Ok(done), Ok(slot)) => Ok(done || slot || swapped),
+        }
+    }
+
+    /// The restores of older saves (`save_history`). `rest_done`: nothing else keeps Pocket Sync from writing.
+    fn finish_older(self, rest_done: bool) -> Result<bool, String> {
+        let hroot = save_history::default_root();
+        let sroot = save_history::default_save_root();
+        let stdir = pocket_ui::slots::states_dir();
+        let paths = match save_history::pending_restore_paths(&hroot) {
+            Ok(Some(paths)) => paths,
+            Ok(None) => {
+                if let Some(store) = self.store.as_ref().or(self.cached.as_ref()) {
+                    store.set_restore_blocked(!rest_done);
+                }
+                return Ok(false);
+            }
+            Err(e) => {
+                if let Some(store) = self.store.as_ref().or(self.cached.as_ref()) {
+                    store.set_restore_blocked(true);
+                }
+                return Err(e);
+            }
+        };
+        let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        let mut hold_targets: Vec<&Path> = vec![sroot.as_path(), stdir.as_path()];
+        hold_targets.extend(refs.iter().copied());
+        #[cfg(all(target_os = "linux", not(target_os = "emscripten")))]
+        let hold = pocket_ui::sync::hold_for_restore(&hold_targets, true)?;
+        let journal_pending = || save_history::pending_restore_paths(&hroot).map_or(true, |p| p.is_some());
+        let outcome = if let Some(store) = &self.store {
+            store.run_local_restore(
+                &refs,
+                || "open sync conflict on pending restore".to_string(),
+                |e| e,
+                journal_pending,
+                |commit| save_history::recover_pending_restore_with_hook(&hroot, &sroot, &stdir, commit),
+            )
+        } else if let Some(store) = &self.cached {
+            store.run_under_lock(journal_pending, || {
+                save_history::recover_pending_restore(&hroot, &sroot, &stdir)
+            })
+        } else {
+            save_history::recover_pending_restore(&hroot, &sroot, &stdir)
+        };
+        #[cfg(all(target_os = "linux", not(target_os = "emscripten")))]
+        hold.finish(journal_pending());
+        outcome
+    }
+}
+
 impl App {
     /// Resolve a game's physical folder system ID (matching `app_launch::queue_launch` via `own_id`,
     /// so a Genesis game on a merged Mega Drive shelf uses `"genesis"` for saves and states).
@@ -84,48 +157,12 @@ impl App {
     /// serializing through Pocket Sync's `Store` lock whenever a store exists (and booking version
     /// vectors whenever Pocket Sync is enabled). Used at both startup and pre-launch.
     pub(crate) fn recover_pending_save_history(&mut self) -> Result<bool, String> {
-        let hroot = save_history::default_root();
-        let sroot = save_history::default_save_root();
-        let stdir = pocket_ui::slots::states_dir();
-        let paths = match save_history::pending_restore_paths(&hroot) {
-            Ok(Some(paths)) => paths,
-            Ok(None) => {
-                if let Some(store) = self.pocket_sync_store().or_else(|| self.pocket_sync_cached_store()) {
-                    store.set_restore_blocked(false);
-                }
-                return Ok(false);
-            }
-            Err(e) => {
-                if let Some(store) = self.pocket_sync_store().or_else(|| self.pocket_sync_cached_store()) {
-                    store.set_restore_blocked(true);
-                }
-                return Err(e);
-            }
-        };
-        let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
-        let mut hold_targets: Vec<&Path> = vec![sroot.as_path(), stdir.as_path()];
-        hold_targets.extend(refs.iter().copied());
-        #[cfg(all(target_os = "linux", not(target_os = "emscripten")))]
-        let hold = pocket_ui::sync::hold_for_restore(&hold_targets, true)?;
-        let journal_pending = || save_history::pending_restore_paths(&hroot).map_or(true, |p| p.is_some());
-        let outcome = if let Some(store) = self.pocket_sync_store() {
-            store.run_local_restore(
-                &refs,
-                || "open sync conflict on pending restore".to_string(),
-                |e| e,
-                journal_pending,
-                |commit| save_history::recover_pending_restore_with_hook(&hroot, &sroot, &stdir, commit),
-            )
-        } else if let Some(store) = self.pocket_sync_cached_store() {
-            store.run_under_lock(journal_pending, || {
-                save_history::recover_pending_restore(&hroot, &sroot, &stdir)
-            })
-        } else {
-            save_history::recover_pending_restore(&hroot, &sroot, &stdir)
-        };
-        #[cfg(all(target_os = "linux", not(target_os = "emscripten")))]
-        hold.finish(journal_pending());
-        outcome
+        self.pending_restores().finish(None)
+    }
+
+    /// The same for a thread of its own (a start's preparation).
+    pub(crate) fn pending_restores(&mut self) -> PendingRestores {
+        PendingRestores { store: self.pocket_sync_store(), cached: self.pocket_sync_cached_store() }
     }
 
     pub(crate) fn save_history_input(&mut self, b: Button) {

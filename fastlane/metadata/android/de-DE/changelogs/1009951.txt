@@ -1,0 +1,4 @@
+• In dieser Beta findest du mit Lens Spiele nach Stimmung. Im Schrank liegt Lens unter „Fortsetzen“ oder im Curator.
+• Auf 4:3-Bildschirmen sind die Cover in Schrank, Geteilt und Einfach größer.
+• RomM ab Version 5.0 lässt sich im Web-Begleiter am Handy oder Computer koppeln.
+• Steht beim Start eines heruntergeladenen RomM-Spiels „Wartet auf WLAN“, überspringst du mit B den Abgleich und spielst mit deinem lokalen Spielstand.

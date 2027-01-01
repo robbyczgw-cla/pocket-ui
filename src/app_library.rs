@@ -109,6 +109,7 @@ pub(crate) fn settings_page_holds_games(page: &SettingsPage) -> bool {
         | SettingsPage::Tabs(_)
         | SettingsPage::Advanced(_)
         | SettingsPage::Starter
+        | SettingsPage::Media
         | SettingsPage::Updates
         | SettingsPage::Battery(_)
         | SettingsPage::Shortcuts(_)
@@ -145,6 +146,8 @@ pub(crate) fn settings_page_holds_games(page: &SettingsPage) -> bool {
         | SettingsPage::AndroidExtras
         | SettingsPage::SaveBackup
         | SettingsPage::MediaPlace
+        | SettingsPage::MediaSetup
+        | SettingsPage::Addons
         | SettingsPage::CardImport
         | SettingsPage::Migrate
         | SettingsPage::SleepPower => false,
@@ -159,9 +162,12 @@ pub(crate) enum Picked {
     Other(Item),
 }
 
-/// `picked` in `items` of the new list `systems`.
+/// `picked` in `items` of the new list `systems`. A Lens that is no row any more is in the Curator row, which took its place on
+/// Home with the first smart shelf.
 pub(crate) fn find_picked(picked: &Picked, items: &[Item], systems: &[System]) -> Option<usize> {
+    let lens_gone = matches!(picked, Picked::Other(Item::Lens)) && !items.contains(&Item::Lens);
     items.iter().position(|i| match (picked, i) {
+        (_, Item::Curator) if lens_gone => true,
         (Picked::System(name), Item::System(s)) => systems.get(*s).is_some_and(|s| pocket_ui::region_pairs::same_shelf(&s.name, name)),
         (Picked::Game(path), Item::Game(s, g)) => systems.get(*s).and_then(|s| s.games.get(*g)).is_some_and(|g| &g.path == path),
         (Picked::Other(a), b) => a == b,
@@ -185,6 +191,15 @@ pub(crate) struct KeepSelection(Option<Picked>);
 impl KeepSelection {
     pub(crate) fn note(items: &[Item], sel: usize, systems: &[System]) -> Self {
         Self(items.get(sel).map(|i| picked(*i, systems)))
+    }
+
+    /// The smart shelves changed place (`prefs::shelves_moved`): a selected one is looked for where it is now. One that is
+    /// gone is not found, and the selection stays where it stood.
+    pub(crate) fn follow_shelves(mut self, moved: &[Option<usize>]) -> Self {
+        if let Some(Picked::Other(Item::SmartShelf(i))) = self.0 {
+            self.0 = moved.get(i).copied().flatten().map(|i| Picked::Other(Item::SmartShelf(i)));
+        }
+        self
     }
 
     pub(crate) fn restore(self, items: &[Item], systems: &[System], sel: &mut usize, prev_sel: &mut usize) {
@@ -408,6 +423,9 @@ impl App {
         if self.setup.is_some() {
             self.start_first_start_migration_scan();
         }
+        if !self.library_swap_allowed() {
+            println!("library: the list read again waits for what is open");
+        }
         self.library_apply_pending();
     }
 
@@ -431,7 +449,7 @@ impl App {
             && !self.cabinet.insert_playing(std::time::Instant::now())
     }
 
-    /// The folders are read again once the running game has ended (`library_apply_pending`).
+    /// The folders are read again once the running game, or the read that runs now, has ended (`library_apply_pending`).
     pub(crate) fn library_ui_rescan_after_game(&mut self) {
         self.library_ui.after_start = AfterStart::Rescan;
     }
@@ -549,6 +567,11 @@ mod tests {
         let home_new = [Item::Search, Item::Recent(0), Item::System(0), Item::System(1), Item::System(2)];
         assert_eq!(find_picked(&picked(Item::System(1), &old), &home_new, &new), Some(4), "gba moved one down");
         assert_eq!(find_picked(&picked(Item::Recent(0), &old), &home_new, &new), Some(1));
+        // The Lens by itself: on its own row, and on the Curator row, wherever that stands, once that took its place.
+        let lens = Picked::Other(Item::Lens);
+        assert_eq!(find_picked(&lens, &[Item::Search, Item::Lens, Item::JustPlay], &new), Some(1));
+        assert_eq!(find_picked(&lens, &[Item::Search, Item::Curator, Item::JustPlay], &new), Some(1));
+        assert_eq!(find_picked(&lens, &[Item::Search, Item::JustPlay], &new), None, "switched off: no row to go to");
         let games_new: Vec<Item> = (0..4).map(|g| Item::Game(2, g)).collect();
         assert_eq!(find_picked(&picked(Item::Game(1, 1), &old), &games_new, &new), Some(2), "d is third now");
         // A game that was deleted is not found: the selection stays where it was (clamped by `rebuild`).

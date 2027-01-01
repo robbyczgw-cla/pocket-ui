@@ -8,10 +8,60 @@ use std::path::{Path, PathBuf};
 const MAGIC: &[u8; 8] = b"PCKSTZ\x01\0";
 const HEADER: usize = 32;
 pub const MAX_STATE: usize = 256 * 1024 * 1024;
-const MAX_FILE: usize = MAX_STATE + MAX_STATE / 16 + HEADER;
+pub(crate) const MAX_FILE: usize = MAX_STATE + MAX_STATE / 16 + HEADER;
 
 fn bad(why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
+}
+
+/// Why a file holds no moment this player can hand to a core. None of them says whose file it is: whatever the reason,
+/// the file is kept, never emptied. A wrong checksum too, for a file that carries this format's header and doesn't add up
+/// can just as well be another program's.
+#[derive(Debug)]
+pub enum StateError {
+    /// The card or the system said no. Nothing is known about the content.
+    Io(io::Error),
+    /// Not this format, or another version of it.
+    Unknown,
+    /// This format, cut short.
+    Truncated,
+    /// Larger than a moment may be ([`MAX_STATE`]), whether or not it is whole.
+    TooLarge,
+    /// The packed bytes are the ones the header names, and they don't unpack to the length it names.
+    Inflate,
+    /// All there, but the sums or lengths in the header are not those of the content.
+    Checksum,
+}
+
+impl std::fmt::Display for StateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            StateError::Io(e) => return e.fmt(f),
+            StateError::Unknown => "compressed save state header is damaged or unsupported",
+            StateError::Truncated => "compressed save state is cut short",
+            StateError::TooLarge => "save state is too large",
+            StateError::Inflate => "compressed save state is damaged",
+            StateError::Checksum => "save state checksum failed",
+        })
+    }
+}
+
+impl std::error::Error for StateError {}
+
+impl From<io::Error> for StateError {
+    fn from(e: io::Error) -> StateError {
+        StateError::Io(e)
+    }
+}
+
+/// For the callers that only pass an error on: damage of any kind is `InvalidData`, the card's own error stays itself.
+impl From<StateError> for io::Error {
+    fn from(e: StateError) -> io::Error {
+        match e {
+            StateError::Io(e) => e,
+            e => io::Error::new(io::ErrorKind::InvalidData, e),
+        }
+    }
 }
 
 /// The old name of an automatic state (also its taken/retry names, preview and Android mark).
@@ -63,6 +113,11 @@ fn encode(raw: &[u8]) -> io::Result<Vec<u8>> {
     Ok(file)
 }
 
+/// Whether `file` says of itself that it holds the packed form.
+pub fn says_packed(file: &[u8]) -> bool {
+    file.starts_with(MAGIC)
+}
+
 /// A core's moment as the Continue file holds it (the compressed form [`write`] puts under the Auto name), for a moment
 /// that comes from elsewhere as a core wrote it (RomM's Continue, `romm_states`) and is staged before one rename.
 pub fn pack(raw: &[u8]) -> io::Result<Vec<u8>> {
@@ -71,88 +126,80 @@ pub fn pack(raw: &[u8]) -> io::Result<Vec<u8>> {
 
 /// The moment inside a Continue file's bytes (the compressed form), checked as [`read`] checks it.
 pub fn unpack_packed(file: &[u8]) -> io::Result<Vec<u8>> {
-    decode(file)
+    Ok(unpack_moment(file)?)
 }
 
-fn decode(file: &[u8]) -> io::Result<Vec<u8>> {
-    if file.len() < HEADER || &file[..8] != MAGIC {
-        return Err(bad("compressed save state header is damaged or unsupported"));
+/// [`unpack_packed`] that says what is wrong with the bytes.
+pub fn unpack_moment(file: &[u8]) -> Result<Vec<u8>, StateError> {
+    let start = file.len().min(MAGIC.len());
+    if file.is_empty() || file[..start] != MAGIC[..start] {
+        return Err(StateError::Unknown);
+    }
+    if file.len() < HEADER {
+        return Err(StateError::Truncated);
     }
     let raw_len = u64::from_le_bytes(file[8..16].try_into().unwrap());
     let packed_len = u64::from_le_bytes(file[16..24].try_into().unwrap());
-    if raw_len == 0 || raw_len > MAX_STATE as u64 || packed_len != (file.len() - HEADER) as u64 {
-        return Err(bad("compressed save state size is damaged"));
+    let there = (file.len() - HEADER) as u64;
+    if raw_len > MAX_STATE as u64 || file.len() > MAX_FILE {
+        return Err(StateError::TooLarge);
+    }
+    if packed_len > there {
+        return Err(StateError::Truncated);
     }
     let packed = &file[HEADER..];
-    if crc32fast::hash(packed) != u32::from_le_bytes(file[28..32].try_into().unwrap()) {
-        return Err(bad("compressed save state checksum failed"));
+    if raw_len == 0 || packed_len < there || crc32fast::hash(packed) != u32::from_le_bytes(file[28..32].try_into().unwrap()) {
+        return Err(StateError::Checksum);
     }
-    let raw = miniz_oxide::inflate::decompress_to_vec_with_limit(packed, raw_len as usize)
-        .map_err(|_| bad("compressed save state is damaged or truncated"))?;
-    if raw.len() as u64 != raw_len || crc32fast::hash(&raw) != u32::from_le_bytes(file[24..28].try_into().unwrap()) {
-        return Err(bad("save state checksum failed"));
+    let raw = miniz_oxide::inflate::decompress_to_vec_with_limit(packed, raw_len as usize).map_err(|_| StateError::Inflate)?;
+    if raw.len() as u64 != raw_len {
+        return Err(StateError::Inflate);
+    }
+    if crc32fast::hash(&raw) != u32::from_le_bytes(file[24..28].try_into().unwrap()) {
+        return Err(StateError::Checksum);
     }
     Ok(raw)
 }
 
 /// Reads Auto or a raw slot. A damaged compressed file is never passed to a core as raw bytes.
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
+    Ok(read_moment(path)?)
+}
+
+/// [`read`] that says what is wrong with the file.
+pub fn read_moment(path: &Path) -> Result<Vec<u8>, StateError> {
     let actual = resolve(path);
     let mut file = std::fs::File::open(&actual)?;
     if file.metadata()?.len() > MAX_FILE as u64 {
-        return Err(bad("save state is too large"));
+        return Err(StateError::TooLarge);
     }
     let mut bytes = Vec::new();
     file.by_ref().take(MAX_FILE as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > MAX_FILE {
-        return Err(bad("save state is too large"));
+        return Err(StateError::TooLarge);
     }
-    unpack(&actual, bytes)
+    if legacy_path(&actual).is_some() { unpack_moment(&bytes) } else { Ok(bytes) }
 }
 
 /// Decodes bytes read from one already-open inode (fallback copies keep its matching timestamp).
 pub fn unpack(path: &Path, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
-    if legacy_path(path).is_some() { decode(&bytes) } else { Ok(bytes) }
+    if legacy_path(path).is_some() { unpack_packed(&bytes) } else { Ok(bytes) }
 }
 
-/// Atomic state write, retaining file and directory fsync. Only the new Auto namespace is compressed.
+/// Atomic state write, retaining file and directory fsync: a slot, Before load, an earlier state. Never a name that
+/// [`crate::moments`] gives: this replaces what lies there, and nothing may do that to a Continue.
 pub fn write(path: &Path, raw: &[u8]) -> io::Result<()> {
-    if legacy_path(path).is_some() {
-        let encoded = encode(raw)?;
-        crate::trace::step("save: state compressed");
-        crate::fsutil::write_atomic(path, &encoded)
-    } else {
-        crate::fsutil::write_atomic(path, raw)
+    if crate::moments::is_guarded(path) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is moments' alone", path.display())));
     }
+    crate::fsutil::write_atomic(path, raw)
 }
 
-/// [`write`] confirmed by the card (`fsutil::write_verified`: the temporary file synced and read back before it replaces
-/// the old one): the exit and sleep saves' moment, which pocket-core confirms to pocket-ui (`exit_receipt`). A read-back
-/// that differs (Err(InvalidData)) or fails leaves the file before it as it was.
-pub fn write_checked(path: &Path, raw: &[u8]) -> io::Result<()> {
-    if legacy_path(path).is_some() {
-        let encoded = encode(raw)?;
-        crate::trace::step("save: state compressed");
-        crate::fsutil::write_verified(path, &encoded)
-    } else {
-        crate::fsutil::write_verified(path, raw)
-    }
-}
-
-/// Moves a moment, converting when it crosses the raw/compressed namespace (Android's set-aside slots, old Auto).
-/// A failed conversion leaves the source intact. Preserve its capture time, including for battery-save protection.
-pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
-    let from = resolve(from);
-    if legacy_path(&from).is_some() == legacy_path(to).is_some() {
-        return std::fs::rename(from, to);
-    }
-    let modified = std::fs::metadata(&from)?.modified()?;
-    write(to, &read(&from)?)?;
-    use std::os::unix::fs::OpenOptionsExt;
-    let out = std::fs::File::options().write(true).custom_flags(libc::O_NOFOLLOW).open(to)?;
-    out.set_modified(modified)?;
-    out.sync_all()?;
-    std::fs::remove_file(from)
+/// Writes a state under any name in the format that name stands for, to prepare a test's files. The players have no use
+/// for it: [`write`] and `moments` are their ways.
+#[doc(hidden)]
+pub fn lay_out(path: &Path, raw: &[u8]) -> io::Result<()> {
+    if legacy_path(path).is_some() { crate::fsutil::write_atomic(path, &encode(raw)?) } else { crate::fsutil::write_atomic(path, raw) }
 }
 
 #[cfg(test)]
@@ -160,31 +207,23 @@ mod tests {
     use super::*;
     use crate::testutil::TestDir;
 
-    /// The exit save's moment is read back from the card before it replaces the one before (`exit_receipt`): what was
-    /// written passes, compressed or raw; a temporary file found cut short is an error and the moment before stays whole
-    /// under the name (a read-back after the rename left a bad file as the only Continue).
+    /// This one replaces what lies there: a slot, or "Before load". What a Continue may lie under is `moments`' alone.
     #[test]
-    fn a_checked_write_reads_the_moment_back_and_keeps_the_one_before() {
-        let d = TestDir::new("state-checked-write");
-        let raw = (0..400_000).map(|i| (i % 173) as u8).collect::<Vec<_>>();
-        let older = (0..300_000).map(|i| (i % 7) as u8).collect::<Vec<_>>();
-        for name in ["Game.pstate.auto.z", "Game.pstate"] {
-            let path = d.join(name);
-            write_checked(&path, &older).unwrap();
-            assert_eq!(read(&path).unwrap(), older, "{name}");
-            crate::fsutil::spoil_next_verified_write();
-            assert_eq!(write_checked(&path, &raw).unwrap_err().kind(), io::ErrorKind::InvalidData, "{name}");
-            assert_eq!(read(&path).unwrap(), older, "{name}: the moment before is untouched");
-            write_checked(&path, &raw).unwrap();
-            assert_eq!(read(&path).unwrap(), raw, "{name}");
+    fn a_plain_write_refuses_every_name_of_a_continue() {
+        let d = TestDir::new("state-write-guard");
+        for rest in ["", "1", ".undo"] {
+            let path = d.join(format!("Game.pstate{rest}"));
+            write(&path, b"older").unwrap();
+            write(&path, b"newer").unwrap();
+            assert_eq!(read(&path).unwrap(), b"newer", "{rest}");
         }
-        assert_eq!(std::fs::read_dir(&*d).unwrap().count(), 2, "no temporary file left");
-        // In place, but the folder's sync fails (EIO): no confirmed save, and the caller is told the new one is in place.
-        crate::fsutil::dir_syncs_fail(true);
-        let e = write_checked(&d.join("Game.pstate.auto.z"), &older).unwrap_err();
-        crate::fsutil::dir_syncs_fail(false);
-        assert!(crate::fsutil::is_after_rename(&e), "{e}");
-        assert_eq!(read(&d.join("Game.pstate.auto.z")).unwrap(), older);
+        for rest in [".auto.z", ".auto", ".auto.z.prev", ".auto.z.taken", ".auto.taken", ".auto.z.kept0", ".auto.z.held"] {
+            let path = d.join(format!("Game.pstate{rest}"));
+            assert!(write(&path, b"new").is_err() && !path.exists(), "{rest}");
+            std::fs::write(&path, b"a Continue").unwrap();
+            assert!(write(&path, b"new").is_err(), "{rest}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"a Continue", "{rest}");
+        }
     }
 
     #[test]
@@ -192,12 +231,12 @@ mod tests {
         let d = TestDir::new("state-codec-roundtrip");
         let auto = d.join("Game.pstate.auto.z");
         let raw = (0..400_000).map(|i| (i % 173) as u8).collect::<Vec<_>>();
-        write(&auto, &raw).unwrap();
+        lay_out(&auto, &raw).unwrap();
         assert!(std::fs::metadata(&auto).unwrap().len() < raw.len() as u64 / 5);
         assert_eq!(read(&auto).unwrap(), raw);
         let kept = std::fs::read(&auto).unwrap();
         crate::fsutil::fail_next_write();
-        assert!(write(&auto, b"newer progress on a full card").is_err());
+        assert!(lay_out(&auto, b"newer progress on a full card").is_err());
         assert_eq!(std::fs::read(&auto).unwrap(), kept, "a failed durable write cannot replace the previous moment");
         let old = legacy_path(&auto).unwrap();
         std::fs::remove_file(&auto).unwrap();
@@ -237,20 +276,56 @@ mod tests {
         assert!(read(&auto).is_err(), "inflate cannot exceed the declared decoded length");
     }
 
+    /// Each kind of damage says what it is, and a wrong checksum is only that: no proof of whose file it is, so nothing that
+    /// empties a file takes it (`fsutil::owned::Known`). The callers that pass errors on see what they always saw.
     #[test]
-    fn moving_auto_into_a_manual_slot_gives_old_players_raw_bytes() {
-        let d = TestDir::new("state-codec-aside");
+    fn every_kind_of_damage_has_its_own_error() {
+        let d = TestDir::new("state-codec-errors");
         let auto = d.join("Game.pstate.auto.z");
-        let slot = d.join("Game.pstate");
-        let raw = vec![71; 300_000];
-        write(&auto, &raw).unwrap();
-        let time = std::fs::metadata(&auto).unwrap().modified().unwrap();
-        move_file(&auto, &slot).unwrap();
-        assert!(!auto.exists());
-        assert_eq!(std::fs::read(&slot).unwrap(), raw);
-        assert_eq!(std::fs::metadata(&slot).unwrap().modified().unwrap(), time);
-        move_file(&slot, &auto).unwrap();
-        assert_eq!(read(&auto).unwrap(), raw);
-        assert!(!slot.exists());
+        let good = encode(&(0..200_000u32).map(|i| (i * i % 251) as u8).collect::<Vec<_>>()).unwrap();
+        let set = |at: usize, bytes: &[u8]| {
+            let mut b = good.clone();
+            b[at..at + bytes.len()].copy_from_slice(bytes);
+            b
+        };
+        // Packed bytes that carry the right sum and don't unpack to what the header says.
+        let packed_sum = |mut b: Vec<u8>| {
+            let sum = crc32fast::hash(&b[HEADER..]).to_le_bytes();
+            b[28..32].copy_from_slice(&sum);
+            b
+        };
+        let mut garbage = good.clone();
+        garbage[HEADER..].fill(0xff);
+        let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+            ("empty", Vec::new(), "Unknown"),
+            ("another format", b"\x89PNG\r\n\x1a\n and more".to_vec(), "Unknown"),
+            ("a newer version", set(6, &[2]), "Unknown"),
+            ("cut in the magic", good[..5].to_vec(), "Truncated"),
+            ("cut in the header", good[..20].to_vec(), "Truncated"),
+            ("cut at the end", good[..good.len() - 1].to_vec(), "Truncated"),
+            ("larger than a moment may be", set(8, &(MAX_STATE as u64 + 1).to_le_bytes()), "TooLarge"),
+            ("garbage with the right sum", packed_sum(garbage), "Inflate"),
+            ("shorter than it says", set(8, &300_000u64.to_le_bytes()), "Inflate"),
+            ("longer than it says", set(8, &1u64.to_le_bytes()), "Inflate"),
+            ("a byte changed", set(good.len() - 1, &[good[good.len() - 1] ^ 1]), "Checksum"),
+            ("the sum of the state", set(24, &[good[24] ^ 1]), "Checksum"),
+            ("the sum of the packed bytes", set(28, &[good[28] ^ 1]), "Checksum"),
+            ("something behind it", [good.as_slice(), b"x"].concat(), "Checksum"),
+            ("a state of no length", set(8, &0u64.to_le_bytes()), "Checksum"),
+        ];
+        for (what, bytes, kind) in cases {
+            let name = |e: &StateError| format!("{e:?}").split('(').next().unwrap().to_string();
+            assert_eq!(name(&unpack_moment(&bytes).unwrap_err()), kind, "{what}");
+            std::fs::write(&auto, &bytes).unwrap();
+            assert_eq!(name(&read_moment(&auto).unwrap_err()), kind, "{what}, read");
+            assert_eq!(read(&auto).unwrap_err().kind(), io::ErrorKind::InvalidData, "{what}");
+            assert!(crate::fsutil::owned::Known::of(&bytes).is_err(), "{what}");
+        }
+        std::fs::remove_file(&auto).unwrap();
+        assert!(matches!(read_moment(&auto), Err(StateError::Io(_))));
+        assert_eq!(read(&auto).unwrap_err().kind(), io::ErrorKind::NotFound);
+        std::fs::write(&auto, &good).unwrap();
+        crate::fsutil::owned::Known::of(&good).unwrap();
+        assert_eq!(read(&auto).unwrap(), read_moment(&auto).unwrap());
     }
 }

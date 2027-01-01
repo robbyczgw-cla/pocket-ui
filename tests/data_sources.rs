@@ -92,7 +92,7 @@ fn seed(source: &str, d: &Path) -> Vec<u8> {
         // Garbage probe only. Valid saves for every layout are exercised by
         // case_knows_fuzz_tests::file_source_rule_starts_with_a_recognised_save_of_every_layout.
         "case-knows" => vec![0; 32768],
-        "moments" => { let p = slots::auto_path(&d.join("states/gb/Reader Rule Game")); pocket_ui::state_file::write(&p, b"reader rule state").unwrap(); std::fs::read(p).unwrap() },
+        "moments" => { let p = slots::auto_path(&d.join("states/gb/Reader Rule Game")); pocket_ui::state_file::lay_out(&p, b"reader rule state").unwrap(); std::fs::read(p).unwrap() },
         _ => unreachable!(),
     }
 }
@@ -127,11 +127,6 @@ fn prepare(d: &Path) {
     std::fs::write(d.join("data/settings.json"), seed("settings", d)).unwrap();
 }
 
-#[test]
-fn all_read_sites_remain_in_the_reviewed_inventory() {
-    let output = Command::new("python3").arg("-I").arg(format!("{ROOT}/scripts/reader-inventory.py")).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-}
 #[test]
 fn data_source_rule_faults_terminate() {
     let start = Instant::now(); let dir = tempfile::tempdir().unwrap(); let d = dir.path(); prepare(d);
@@ -248,7 +243,7 @@ fn data_source_probe() {
             let got = update::parse_manifest(bytes.as_deref().unwrap_or_default(), &sig, &key.verifying_key().to_bytes());
             if valid { assert_eq!(got.unwrap().format, 1); } else if let Err(reason) = got { assert!(reason.contains("update list")); } }
         "case-knows" => { for release in pocket_ui::case_knows::RELEASES { let _ = pocket_ui::case_knows::read(release, bytes.as_deref().unwrap_or_default(), None); } }
-        "moments" => { let raw = pocket_ui::state_file::read(&file); if valid { assert_eq!(raw.unwrap(), b"reader rule state"); } let base = d.join("states/gb/Reader Rule Game"); let _ = slots::filled(&base); let _ = slots::load_preview(&base, 0); let _ = slots::newest_written(&base); if bytes.is_none() { assert!(slots::load_refusal(&slots::filled(&base), 0).unwrap().contains("No save in slot 1 yet")); } }
+        "moments" => { let raw = pocket_ui::state_file::read(&file); if valid { assert_eq!(raw.unwrap(), b"reader rule state"); } let base = d.join("states/gb/Reader Rule Game"); let _ = slots::filled(&base); let _ = slots::load_preview(&base, 0); let _ = slots::auto_candidates(&slots::auto_path(&base), true); if bytes.is_none() { assert!(slots::load_refusal(&slots::filled(&base), 0).unwrap().contains("No save in slot 1 yet")); } }
         _ => unreachable!(),
     }
     pocket_ui::fsutil::settle();

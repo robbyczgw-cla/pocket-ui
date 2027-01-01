@@ -143,7 +143,9 @@ They are names, not descriptions, and the manual (still English) uses them:
 - **Same English word, two meanings**: the table is keyed by the English text, so a word gets one translation
   everywhere. Where that matters, the English uses two words: the hint is "Choose" ("Wählen"), the button
   "Select"; a network without a password says "No password" ("Ohne Passwort"), not the hint's "Open" ("Öffnen");
-  the shelf's fact row is "Runs on" ("Läuft mit"), the console page's heading "On this Pocket". Left as it is:
+  the shelf's fact row is "Runs on" ("Läuft mit"), the console page's heading "On this Pocket". Where the English
+  should stay the same, the second one ends in a mark nobody sees (`\u{200b}`): "Play", "Playing" and "Paused" of a film or
+  a song ("Abspielen", "Läuft") beside a game's ("Spielen", "Im Spiel"). Left as it is:
   "Clear" is "Leeren" (Lens: clear the filters), also where it names a see-through shell colour.
 - **A language on its own** is shown in its own name: "English" and "Deutsch" in Settings → System → Language and on the
   Welcome page (`i18n::Cache::get`). In a game's list of languages it is a part of a line and German: "USA ·

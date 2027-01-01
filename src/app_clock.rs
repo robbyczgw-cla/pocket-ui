@@ -4,7 +4,7 @@
 //! start: network time needs a moment after Wi-Fi comes up, and a clock that a server sets in the meantime is never
 //! mentioned. Looking costs a read of the clock, no thread and no program. Where a notice would not be seen (a game, a
 //! page, another notice) it waits and looks again; during a game there is no timer at all, the first turn of the loop
-//! after it asks again. Settings → System → Time says it whenever it is open (`quick_paint`).
+//! after it asks again. Settings → System → Advanced → Time says it whenever it is open (`quick_paint`).
 
 use std::time::{Duration, Instant};
 

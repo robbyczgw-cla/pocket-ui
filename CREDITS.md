@@ -15,9 +15,10 @@
 - [hakuX-lr](https://github.com/portare-ch/hakuX-lr) by portare-ch (PortareOS), based on [hakuX](https://github.com/rfandango/hakuX)
   by rfandango, for Xbox (experimental); pocket-ui ships its 0.38.0 release core
   (GPL-3.0-or-later, see [NOTICE.md](NOTICE.md)).
-- [armGBA](https://github.com/MagnominusGit/armGBA) by MagnominusGit (GPL-2.0-or-later), with code from mGBA by Jeffrey Pfau
+- [arqGBA](https://github.com/Arqulation/arqGBA) (formerly armGBA) with [Arqulators](https://github.com/Arqulation/Arqulators)
+  by Magnominus (GPL-2.0-or-later), with code from mGBA by Jeffrey Pfau
   and contributors (MPL-2.0) and SameBoy by Lior Halphon (MIT), as an optional Game Boy Advance, Game Boy and Game Boy Color
-  emulator; pocket-ui ships its v2.1.1 core (see [NOTICE.md](NOTICE.md)).
+  emulator; pocket-ui ships its v2.6.1 core (see [NOTICE.md](NOTICE.md)).
 - [RetroAchievements](https://retroachievements.org) and its rcheevos library (MIT), in `vendor/rcheevos`.
 - **SkyWalker541** for [PT-SkyWalker541](https://github.com/SkyWalker541/PT-SkyWalker541) (MIT), which inspired the native Pixel Transparency handheld look in `pocket-ui` and `pocket-ui mini` (see [NOTICE.md](NOTICE.md)).
 - Retroid's [u-boot for the Pocket devices](https://github.com/RetroidPocket/u-boot), used by the dual-boot setup.

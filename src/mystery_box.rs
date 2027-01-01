@@ -4,8 +4,10 @@
 //!
 //! Pure platform-independent state machine shared across Linux, TrimUI Brick, Android handheld, and Android player.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+use crate::shelf_space::ShelfSpace;
 
 /// Gentle discovery trial length: 5 minutes (300 seconds).
 pub const TRIAL_DURATION: Duration = Duration::from_secs(5 * 60);
@@ -77,6 +79,13 @@ impl Session {
         } else {
             false
         }
+    }
+
+    /// Whether the try is still on: its game runs, its start is being prepared, or a question before that start waits for
+    /// its answer (the clock, a Continue that can't be protected). Otherwise the start was refused, failed or cancelled, and
+    /// a later start of the same game is no try.
+    pub fn is_on(&self, running: Option<&Path>, starting: Option<&Path>, asked: Option<&Path>) -> bool {
+        [running, starting, asked].contains(&Some(self.path.as_path()))
     }
 
     /// When the event loop should wake to send the gentle 5-minute reminder, or `None` once already sent.
@@ -161,6 +170,17 @@ pub fn keep_in_continue(choice: ExitChoice, secs: u64) -> bool {
     matches!(choice, ExitChoice::Favourite | ExitChoice::KeepPlaying) || secs >= SHORT_PEEK_SECS
 }
 
+/// The Shelf space shelf with the game of a try that ran `secs` seconds on it: after the full five minutes the game goes
+/// from the crate onto a free place. None when the shelf stays as it is: the try was shorter, Shelf space is off, the
+/// game stands there already or no place is free (another game never makes room for it).
+pub fn shelf_after_try(space: &ShelfSpace, game: &Path, secs: u64) -> Option<ShelfSpace> {
+    if secs < u64::from(TRIAL_SECS) || !space.on() || space.free() == 0 || space.on_shelf(game) {
+        return None;
+    }
+    let mut next = space.clone();
+    next.put(game).then_some(next)
+}
+
 /// Concise play-time summary shown on the post-game exit sheet.
 pub fn played_label(secs: u64) -> String {
     let mins = secs / 60;
@@ -224,6 +244,36 @@ mod tests {
         assert!(keep_in_continue(ExitChoice::NextBox, 300));
         assert!(keep_in_continue(ExitChoice::Favourite, 20));
         assert!(keep_in_continue(ExitChoice::KeepPlaying, 20));
+    }
+
+    /// A try's game goes onto the shelf only after the whole five minutes and only onto a free place. In every other case
+    /// (a shorter try, on the shelf already, a full shelf, Shelf space off) the shelf stays exactly as it was.
+    #[test]
+    fn a_full_try_puts_its_game_on_a_free_place_and_never_moves_another() {
+        let p = |s: &str| PathBuf::from(format!("/roms/gba/{s}.gba"));
+        let shelf = |limit: u32, games: &[&str]| {
+            let dir = tempfile::tempdir().unwrap();
+            let list: Vec<String> = games.iter().map(|g| p(g).to_string_lossy().into_owned()).collect();
+            let body = serde_json::json!({ "limit": limit, "shelf": list }).to_string();
+            std::fs::write(dir.path().join("shelf_space.json"), body).unwrap();
+            ShelfSpace::load(dir.path())
+        };
+        let roomy = shelf(3, &["a", "b"]);
+        assert_eq!(shelf_after_try(&roomy, &p("new"), 0), None, "quit at once");
+        assert_eq!(shelf_after_try(&roomy, &p("new"), 299), None, "a second short");
+        for secs in [300, 4000] {
+            let next = shelf_after_try(&roomy, &p("new"), secs).expect("played the five minutes, a place is free");
+            assert_eq!(next.shelf, [p("a"), p("b"), p("new")], "{secs} s: at the end, the others where they were");
+            assert_eq!((next.limit, next.free()), (Some(3), 0));
+            assert_eq!(shelf_after_try(&next, &p("new"), secs), None, "only once");
+            assert_eq!(shelf_after_try(&next, &p("other"), secs), None, "full now: nothing makes room");
+        }
+        assert_eq!(shelf_after_try(&roomy, &p("a"), 300), None, "on the shelf already");
+
+        let mut off = shelf(3, &["a"]);
+        off.switch_off();
+        assert_eq!(shelf_after_try(&off, &p("new"), 300), None, "Shelf space off: what it remembers stays");
+        assert_eq!(shelf_after_try(&ShelfSpace::default(), &p("new"), 300), None, "never switched on");
     }
 
     #[test]

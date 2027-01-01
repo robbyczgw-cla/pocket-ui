@@ -1,14 +1,27 @@
 #!/usr/bin/env python3
-"""Check production source order without downloading or changing signed bytes."""
+"""Check where a production list sends devices, without downloading or changing signed bytes.
+
+  check-channel-sources.py stable|brick|darkos LIST [OWNER/NAME] [--app TARBALL] [--site-mirror]
+  check-channel-sources.py baseos LIST [OWNER/NAME]
+  check-channel-sources.py --detect LIST CHANNEL
+
+Every address in `url`, `preferred_sources` and `mirrors` must be a file of the public repository's GitHub Releases.
+--app TARBALL       the app archive the list names: the same rule for every part in its asset-packages.json
+--site-mirror       emergency lists only: also allow https://pocketui.xyz/updates/<channel>/"""
+import hashlib
 import json
 import re
 import sys
+import tarfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
 MODELS = {'rg28xx', 'rg34xx', 'rg34xxsp', 'rg35xxh', 'rg35xxplus', 'rg35xxpro',
           'rg35xxsp', 'rg40xxh', 'rg40xxv', 'rgcubexx', 'rgsp'}
 BASEOS = ('baseos', 'baseos-beta', 'beta-baseos')
+REPO = 'robbyczgw-cla/pocket-ui'
+FIELDS = ('url', 'preferred_sources', 'mirrors')
+KINDS = ('app', 'hakux', 'os', 'sd_image', 'install_zip')
 
 
 def require(ok, message):
@@ -84,27 +97,80 @@ def unique(items):
     return result
 
 
-def check(manifest, channel, repo):
+def archive_file(url, prefixes):
+    """Whether `url` is a plainly written file below one of `prefixes` (no `..`, no escapes, no query)."""
+    if not isinstance(url, str):
+        return False
+    for prefix in prefixes:
+        if url.startswith(prefix):
+            parts = url[len(prefix):].split('/')
+            return all(re.fullmatch('[A-Za-z0-9._+~-]+', part) and part not in ('.', '..') for part in parts)
+    return False
+
+
+def check_release(where, release, prefixes):
+    require(isinstance(release, dict), f'{where}: expected a release entry')
+    for field in FIELDS:
+        urls = [release.get('url')] if field == 'url' else release.get(field, [])
+        require(isinstance(urls, list), f'{where}: {field} must be a list')
+        for url in urls:
+            require(archive_file(url, prefixes), f'{where}: {field} names a source that is not allowed: {url!r}')
+
+
+def check_parts(app, tarball, channel, prefixes):
+    """The addresses inside the app archive: devices follow them, and a new list alone cannot change them."""
+    digest = hashlib.sha256()
+    with tarball.open('rb') as archive:
+        for block in iter(lambda: archive.read(1 << 20), b''):
+            digest.update(block)
+    require(tarball.stat().st_size == app['size'] and digest.hexdigest() == app['sha256'],
+            f'{channel} app: {tarball.name} is not the archive the list names')
+    inventories = []
+    with tarfile.open(tarball, 'r|*') as archive:
+        for member in archive:
+            if member.name.removeprefix('./') == 'asset-packages.json':
+                require(member.isfile() and member.size <= 1 << 20, f'{channel} parts: invalid asset-packages.json')
+                inventories.append(json.load(archive.extractfile(member), object_pairs_hook=unique))
+    if not inventories and channel == 'stable':
+        return 0
+    require(len(inventories) == 1, f'{channel} parts: expected one asset-packages.json')
+    assets = inventories[0]['assets']
+    require(isinstance(assets, list) and assets, f'{channel} parts: empty asset-packages.json')
+    for asset in assets:
+        check_release(f"{channel} part {asset['path']}", asset['package'], prefixes)
+    return len(assets)
+
+
+def check(manifest, channel, repo, tarball=None, site_mirror=False):
     if channel in BASEOS:
-        return check_baseos(manifest)
-    app = manifest['app']
-    version = app['version']
-    github = f'https://github.com/{repo}/releases/download/v{version}/'
-    website = f'https://pocketui.xyz/updates/{channel}/'
-    if channel == 'stable':
-        assert app['url'].startswith(website), 'legacy clients require the website in url'
-        name = app['url'].rsplit('/', 1)[1]
-        assert app.get('preferred_sources') == [github + name], 'new clients require a signed GitHub preference'
-        assert github + name in app.get('mirrors', []), '0.3.0/0.3.1 retain the GitHub fallback'
-        if 'hakux' in manifest:
-            hakux = manifest['hakux']
-            assert hakux['url'].startswith(github), 'hakuX companion archive must live on GitHub Releases'
-    elif channel == 'brick':
-        assert app['url'].startswith(github), 'Brick requires GitHub first'
-        name = app['url'].rsplit('/', 1)[1]
-        assert app.get('mirrors') == [website + name], 'Brick requires the identical website fallback'
-    else:
-        raise ValueError('production channel must be stable, brick or baseos')
+        require(tarball is None and not site_mirror, 'BaseOS takes neither --app nor --site-mirror')
+        check_baseos(manifest)
+        return 0
+    require(channel in ('stable', 'brick', 'darkos'), 'production channel must be stable, brick, darkos or baseos')
+    prefixes = [f'https://github.com/{repo}/releases/download/']
+    if site_mirror:
+        prefixes.append(f'https://pocketui.xyz/updates/{channel}/')
+    require(isinstance(manifest.get('app'), dict), f'{channel}: the list names no app')
+    for kind in KINDS:
+        if manifest.get(kind) is not None:
+            check_release(f'{channel} {kind}', manifest[kind], prefixes)
+    return check_parts(manifest['app'], tarball, channel, prefixes) if tarball else 0
+
+
+def arguments(options):
+    repo, tarball, site_mirror = REPO, None, False
+    options = list(options)
+    while options:
+        option = options.pop(0)
+        if option == '--site-mirror':
+            site_mirror = True
+        elif option == '--app':
+            require(options, '--app needs the app archive')
+            tarball = Path(options.pop(0))
+        else:
+            require(re.fullmatch('[A-Za-z0-9._-]+/[A-Za-z0-9._-]+', option), f'unknown argument: {option}')
+            repo = option
+    return repo, tarball, site_mirror
 
 
 if __name__ == '__main__':
@@ -118,7 +184,7 @@ if __name__ == '__main__':
                 check_baseos(data)
                 print('baseos')
         else:
-            check(data, mode, options[0] if options else '')
-            print('signed source policy: OK', mode)
-    except (ValueError, KeyError, TypeError, AttributeError) as error:
+            parts = check(data, mode, *arguments(options))
+            print('signed source policy: OK', mode, *([f'({parts} parts)'] if parts else []))
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, tarfile.TarError) as error:
         sys.exit(f'channel source policy: {error}')

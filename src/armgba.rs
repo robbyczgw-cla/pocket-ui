@@ -1,4 +1,4 @@
-//! armGBA: a core of pocket-ui's own player for Game Boy Advance, Game Boy and Game Boy Color (measured
+//! arqGBA: a core of pocket-ui's own player for Game Boy Advance, Game Boy and Game Boy Color (measured
 //! in a bench run: as fast as gpSP, higher peaks, about 1 s more to load a 32 MB game). Since 05.12.2026 ("armGBA
 //! ok") it is the Game Boy Advance default on Android and the Brick, where it replaces mGBA and gpSP: the same picture and
 //! saves as mGBA in 40 games, about half its core time. A game whose moment gpSP or mGBA made keeps that core
@@ -11,11 +11,17 @@
 use std::path::{Path, PathBuf};
 
 pub const CORE: &str = "armgba";
-pub const LABEL: &str = "armGBA";
+pub const LABEL: &str = "arqGBA";
+
+/// Whether a running core is this one, by the `library_name` it gives itself: "arqGBA", or "armGBA" in the versions
+/// before the project was renamed (2.1.1 was one). The core's id, its file name and its moments' folder kept the older name ([`CORE`]).
+pub fn is_name(library_name: &str) -> bool {
+    matches!(library_name, LABEL | "armGBA")
+}
 /// Optional dual-screen Game Boy Advance core (`kyannon/gba-ds`): keeps its own moments in `.cores/gba_ds/`.
 pub const GBA_DS_CORE: &str = "gba_ds";
 pub const GBA_DS_LABEL: &str = "GBA DS";
-/// Android's Plays with / Runs on choice for armGBA (`play_route::own_choice`): launcher.json's `plays_with` and
+/// Android's Plays with / Runs on choice for arqGBA (`play_route::own_choice`): launcher.json's `plays_with` and
 /// `plays_with_game` hold it where they hold an app's package, as DS's "own:dsperate".
 pub const OWN_CHOICE: &str = "own:armgba";
 
@@ -26,7 +32,7 @@ pub const BUNDLED: &str = "cores/armgba_libretro.so";
 /// The last session's mark of the game (pocket-ui's recent games), handed to pocket-core for [`retain_mark`].
 pub const LAST_MARK_ENV: &str = "POCKET_LAST_MARK";
 
-/// The consoles armGBA plays: ROCKNIX's Game Boy Advance, Game Boy and Game Boy Color folders and their hack folders.
+/// The consoles arqGBA plays: ROCKNIX's Game Boy Advance, Game Boy and Game Boy Color folders and their hack folders.
 pub const SYSTEMS: &[&str] = &["gba", "gbah", "gbav", "gb", "gbc", "gbh", "gbch"];
 
 pub fn is_system(system: &str) -> bool {
@@ -37,10 +43,10 @@ pub fn is_system(system: &str) -> bool {
 pub const HEAD: usize = 0x200;
 pub const TAIL: usize = 0x200;
 
-/// Whether a game file is blank: empty, or only zeros (or only 0xFF, erased flash) at its start and end. armGBA starts
+/// Whether a game file is blank: empty, or only zeros (or only 0xFF, erased flash) at its start and end. arqGBA starts
 /// anything it is given and draws a white picture forever for such a file (Android device check 01.12.2026: a 16 MiB
-/// copy that held only zeros), where mGBA says the game couldn't start; the player refuses it before armGBA sees it, the
-/// same way. Only blank files: armGBA reads more than mGBA does (link pair files, Mega Duck, Xploder carts, patches it
+/// copy that held only zeros), where mGBA says the game couldn't start; the player refuses it before arqGBA sees it, the
+/// same way. Only blank files: arqGBA reads more than mGBA does (link pair files, Mega Duck, Xploder carts, patches it
 /// applies itself), so no header rule of ours decides for it.
 pub fn is_blank(head: &[u8], tail: &[u8]) -> bool {
     let mut bytes = head.iter().chain(tail);
@@ -52,7 +58,7 @@ pub fn is_blank(head: &[u8], tail: &[u8]) -> bool {
 
 /// [`BUNDLED`] beside the running program (`POCKETUI_ARMGBA_CORE` for tests and the virtual device). The override must keep
 /// the file name: pocket-core takes the core's id from it, and only "armgba" keeps its moments apart (a `custom.so` would
-/// write armGBA's moments over the other cores').
+/// write arqGBA's moments over the other cores').
 pub fn bundled_path() -> PathBuf {
     std::env::var_os("POCKETUI_ARMGBA_CORE").map(PathBuf::from)
         .filter(|p| p.file_name().is_some_and(|n| n == "armgba_libretro.so")).unwrap_or_else(|| {
@@ -60,7 +66,7 @@ pub fn bundled_path() -> PathBuf {
     })
 }
 
-/// Whether pocket-core can play armGBA here: its core beside the programs, or one installed (`store::core_path`).
+/// Whether pocket-core can play arqGBA here: its core beside the programs, or one installed (`store::core_path`).
 /// Asked once: a start never waits on the card for it twice.
 pub fn available() -> bool {
     #[cfg(all(target_os = "android", not(feature = "handheld")))]
@@ -74,12 +80,12 @@ pub fn available() -> bool {
     }
 }
 
-/// armGBA is a choice for this console here.
+/// arqGBA is a choice for this console here.
 pub fn offered(system: &str) -> bool {
     is_system(system) && available()
 }
 
-/// pocket-core's verified extra cores (`emu_choice::Ctx::pocket_cores`) with armGBA added: the H700's gpSP and mGBA, or
+/// pocket-core's verified extra cores (`emu_choice::Ctx::pocket_cores`) with arqGBA added: the H700's gpSP and mGBA, or
 /// none besides the console's own core.
 #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
 pub fn with_armgba(cores: &'static [&'static str]) -> &'static [&'static str] {
@@ -94,7 +100,7 @@ pub fn with_armgba(cores: &'static [&'static str]) -> &'static [&'static str] {
     }
 }
 
-/// `with_armgba` where armGBA is offered for the console, else `cores` as they are.
+/// `with_armgba` where arqGBA is offered for the console, else `cores` as they are.
 #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
 pub fn pocket_cores(system: &str, cores: &'static [&'static str]) -> &'static [&'static str] {
     if offered(system) { with_armgba(cores) } else { cores }
@@ -119,7 +125,7 @@ pub fn legacy_from(current: &Path) -> Option<PathBuf> {
     Some(namespace.parent()?.parent()?.join(current.file_name()?))
 }
 
-/// Every base a game's moments may be in on this console: the shared one, armGBA's, and (for GBA) GBA DS's. For lists
+/// Every base a game's moments may be in on this console: the shared one, arqGBA's, and (for GBA) GBA DS's. For lists
 /// that count or move a game's moments (Game info, Restore a save, the switcher's pictures): none of them may miss one.
 pub fn bases(system: &str, legacy: &Path) -> Vec<PathBuf> {
     let mut v = vec![legacy.to_path_buf()];
@@ -155,7 +161,7 @@ fn continue_stages(base: &Path) -> [Vec<(PathBuf, std::time::SystemTime)>; 2] {
     [there(groups.clone()), there(groups.iter().map(|p| crate::slots::taken_auto_path(p)).collect())]
 }
 
-/// The least a raw (uncompressed) Game Boy Advance moment can be: gpSP's are 416 KiB, mGBA's 389 KiB, armGBA's 770 KiB
+/// The least a raw (uncompressed) Game Boy Advance moment can be: gpSP's are 416 KiB, mGBA's 389 KiB, arqGBA's 770 KiB
 /// (device runs of 05.12.2026). A shorter raw file is a cut-off one that no core loads.
 pub const MIN_RAW_STATE: u64 = 64 * 1024;
 
@@ -170,13 +176,13 @@ pub fn loads(path: &Path) -> bool {
     }
 }
 
-/// Where armGBA is the default: whether a game the player made no choice for stays with the core of
+/// Where arqGBA is the default: whether a game the player made no choice for stays with the core of
 /// the shared folder (`legacy`: gpSP's and mGBA's moments) because the moment a start would go on with is there. As a
 /// start tries them: the last quit before the one set aside after a crash, the newest first across both folders; where
 /// both folders have one, only a file that loads counts (a damaged newest moment must not take the game away from the
 /// core whose moment loads). Without any Continue, the newest slot. No core loads another core's moment, so starting
-/// such a game on armGBA would start it fresh and leave its Continue behind (device runs of 05.12.: 25 games on the
-/// Brick). A game without moments, or whose moment armGBA made: armGBA. Only stats unless both folders have a Continue.
+/// such a game on arqGBA would start it fresh and leave its Continue behind (device runs of 05.12.: 25 games on the
+/// Brick). A game without moments, or whose moment arqGBA made: arqGBA. Only stats unless both folders have a Continue.
 /// One folder with a Continue that doesn't load: that folder's core all the same (its start begins fresh either way,
 /// as before this rule).
 pub fn shared_folder_owns(legacy: &Path) -> bool {
@@ -193,7 +199,7 @@ pub fn shared_folder_owns(legacy: &Path) -> bool {
         return any_shared;
     }
     if any_shared {
-        // Both: in the order a start tries them (stage by stage, newest first; on a tie armGBA's, the default), the first
+        // Both: in the order a start tries them (stage by stage, newest first; on a tie arqGBA's, the default), the first
         // that loads decides; a damaged one gives way, also to the other folder's moment set aside after a crash.
         for stage in 0..2 {
             let mut both: Vec<(&PathBuf, std::time::SystemTime, bool)> = shared[stage].iter().map(|(p, t)| (p, *t, true))
@@ -215,7 +221,7 @@ pub fn shared_folder_owns(legacy: &Path) -> bool {
 }
 
 /// The line a start shows when it has no moment of its own to continue but the other namespace has some: the player
-/// switched between armGBA and another core. Named after the core that made them where its mark says so.
+/// switched between arqGBA and another core. Named after the core that made them where its mark says so.
 pub const NOTE_NAMED: &str = "Your other saved moments of this game are for {s}: choose it in Runs on to load them. Your in-game save is shared.";
 pub const NOTE: &str = "Your other saved moments of this game are for another emulator: choose it in Runs on to load them. Your in-game save is shared.";
 
@@ -389,6 +395,16 @@ mod tests {
 
     use super::*;
 
+    /// The blank-file check on every device and Android's cheats go by the name the running core gives itself.
+    #[test]
+    fn the_core_is_known_by_its_name_and_the_one_it_had_before() {
+        assert!(is_name("arqGBA"), "2.6.1");
+        assert!(is_name("armGBA"), "2.1.1");
+        for other in ["mGBA", "GBA DS", "gpSP", "Gambatte", "armgba", ""] {
+            assert!(!is_name(other), "{other:?} is another core");
+        }
+    }
+
     #[test]
     fn armgba_moments_live_apart_and_the_others_stay_where_they_are() {
         let legacy = Path::new("/s/gba/Golden Sun");
@@ -417,7 +433,7 @@ mod tests {
         std::fs::create_dir_all(gds.parent().unwrap()).unwrap();
         std::fs::create_dir_all(arm.parent().unwrap()).unwrap();
         std::fs::write(crate::slots::auto_path(&arm), b"armgba moment").unwrap();
-        assert_eq!(note_for(&gds, GBA_DS_CORE), Some(NOTE_NAMED.replace("{s}", "armGBA")));
+        assert_eq!(note_for(&gds, GBA_DS_CORE), Some(NOTE_NAMED.replace("{s}", "arqGBA")));
         std::fs::write(crate::slots::auto_path(&gds), b"gba_ds moment").unwrap();
         assert_eq!(note_for(&gds, GBA_DS_CORE), None);
         std::fs::remove_file(crate::slots::auto_path(&arm)).unwrap();
@@ -447,7 +463,7 @@ mod tests {
         // Nothing anywhere: no line.
         assert_eq!(note_for(&own, CORE), None);
         assert_eq!(note_for(&legacy, "gpsp"), None);
-        // gpSP's Continue and a slot: armGBA's first start says so, once, and with gpSP's name from its mark.
+        // gpSP's Continue and a slot: arqGBA's first start says so, once, and with gpSP's name from its mark.
         std::fs::write(crate::slots::auto_path(&legacy), b"gpsp moment").unwrap();
         std::fs::write(crate::slots::state_path(&legacy, 2), b"gpsp slot").unwrap();
         assert_eq!(note_for(&own, CORE).as_deref(), Some(NOTE));
@@ -460,20 +476,20 @@ mod tests {
         assert_eq!(crate::frozen_phone::read_mark(&legacy).as_ref(), Some(&gpsp), "the old moments keep their maker");
         assert_eq!(note_for(&own, CORE), Some(NOTE_NAMED.replace("{s}", "gpSP")));
         assert_eq!(note_for(&own, CORE), None);
-        // A newer gpSP moment re-arms the note once when armGBA has no Continue of its own.
+        // A newer gpSP moment re-arms the note once when arqGBA has no Continue of its own.
         let slot3 = crate::slots::state_path(&legacy, 3);
         std::fs::write(&slot3, b"newer gpsp slot").unwrap();
         std::fs::File::options().write(true).open(&slot3).unwrap()
             .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
         assert_eq!(note_for(&own, CORE), Some(NOTE_NAMED.replace("{s}", "gpSP")));
         assert_eq!(note_for(&own, CORE), None);
-        // armGBA's own Continue: no line any more.
+        // arqGBA's own Continue: no line any more.
         std::fs::write(crate::slots::auto_path(&own), b"armgba moment").unwrap();
         assert_eq!(note_for(&own, CORE), None);
-        // Back on gpSP: its own Continue is there, no line; without it the line names armGBA.
+        // Back on gpSP: its own Continue is there, no line; without it the line names arqGBA.
         assert_eq!(note_for(&legacy, "gpsp"), None);
         std::fs::remove_file(crate::slots::auto_path(&legacy)).unwrap();
-        assert_eq!(note_for(&legacy, "gpsp"), Some(NOTE_NAMED.replace("{s}", "armGBA")));
+        assert_eq!(note_for(&legacy, "gpsp"), Some(NOTE_NAMED.replace("{s}", "arqGBA")));
         // Every file is still there, byte for byte.
         assert_eq!(std::fs::read(crate::slots::state_path(&legacy, 2)).unwrap(), b"gpsp slot");
         assert_eq!(std::fs::read(crate::slots::auto_path(&own)).unwrap(), b"armgba moment");
@@ -483,8 +499,8 @@ mod tests {
         assert_eq!(note_for(&snes, "snes9x"), None);
     }
 
-    /// ArmGBA the default: a game whose Continue (else slot) is in the shared folder stays with its
-    /// core; one with nothing, or whose moment armGBA made, starts on armGBA. As a start tries them: the last quit before
+    /// arqGBA the default: a game whose Continue (else slot) is in the shared folder stays with its
+    /// core; one with nothing, or whose moment arqGBA made, starts on arqGBA. As a start tries them: the last quit before
     /// the one set aside after a crash, a damaged newest one gives way, the retired retry never counts.
     #[test]
     fn the_continue_a_start_would_load_then_the_newest_slot_says_whose_game_it_is() {
@@ -497,45 +513,45 @@ mod tests {
         };
         let (mgba_auto, own_auto) = (crate::slots::auto_path(&legacy), crate::slots::auto_path(&own));
         let (mgba_taken, own_taken) = (crate::slots::taken_auto_path(&mgba_auto), crate::slots::taken_auto_path(&own_auto));
-        assert!(!shared_folder_owns(&legacy), "nothing saved: armGBA");
+        assert!(!shared_folder_owns(&legacy), "nothing saved: arqGBA");
         // Slots only: the newest.
         std::fs::write(crate::slots::state_path(&legacy, 3), b"mgba slot").unwrap();
         assert!(shared_folder_owns(&legacy), "mGBA's slot");
         std::fs::write(crate::slots::state_path(&own, 0), b"armgba slot").unwrap();
         at(&crate::slots::state_path(&legacy, 3), 1_700_000_000);
         at(&crate::slots::state_path(&own, 0), 1_700_000_100);
-        assert!(!shared_folder_owns(&legacy), "armGBA's slot is newer");
+        assert!(!shared_folder_owns(&legacy), "arqGBA's slot is newer");
         // A Continue comes before any slot, also one set aside after a crash.
-        crate::state_file::write(&mgba_taken, b"mgba moment").unwrap();
+        crate::state_file::lay_out(&mgba_taken, b"mgba moment").unwrap();
         at(&mgba_taken, 1_600_000_000);
-        assert!(shared_folder_owns(&legacy), "mGBA's Continue, though older than armGBA's slot");
+        assert!(shared_folder_owns(&legacy), "mGBA's Continue, though older than arqGBA's slot");
         // The last quit comes before the one set aside after a crash, whatever their times.
-        crate::state_file::write(&own_auto, b"armgba moment").unwrap();
+        crate::state_file::lay_out(&own_auto, b"armgba moment").unwrap();
         at(&own_auto, 1_500_000_000);
-        assert!(!shared_folder_owns(&legacy), "armGBA's last quit before mGBA's crash moment");
+        assert!(!shared_folder_owns(&legacy), "arqGBA's last quit before mGBA's crash moment");
         // Both quit: the newest one that loads.
-        crate::state_file::write(&mgba_auto, b"mgba moment").unwrap();
+        crate::state_file::lay_out(&mgba_auto, b"mgba moment").unwrap();
         at(&mgba_auto, 1_600_000_200);
         assert!(shared_folder_owns(&legacy), "mGBA's is newer");
         at(&own_auto, 1_600_000_300);
-        assert!(!shared_folder_owns(&legacy), "armGBA's is newer");
+        assert!(!shared_folder_owns(&legacy), "arqGBA's is newer");
         let mut damaged = std::fs::read(&own_auto).unwrap();
         damaged[24] ^= 1;
         std::fs::write(&own_auto, &damaged).unwrap();
         at(&own_auto, 1_600_000_300);
-        assert!(shared_folder_owns(&legacy), "armGBA's newer moment doesn't load: mGBA's does");
+        assert!(shared_folder_owns(&legacy), "arqGBA's newer moment doesn't load: mGBA's does");
         // A damaged last quit gives way to the other folder's moment set aside after a crash.
         std::fs::remove_file(&mgba_auto).unwrap();
-        crate::state_file::write(&mgba_taken, b"mgba moment").unwrap();
-        assert!(shared_folder_owns(&legacy), "armGBA's last quit doesn't load, mGBA's crash moment does");
-        crate::state_file::write(&mgba_auto, b"mgba moment").unwrap();
+        crate::state_file::lay_out(&mgba_taken, b"mgba moment").unwrap();
+        assert!(shared_folder_owns(&legacy), "arqGBA's last quit doesn't load, mGBA's crash moment does");
+        crate::state_file::lay_out(&mgba_auto, b"mgba moment").unwrap();
         // The retired retry is never tried by a start, so it never decides.
         std::fs::remove_file(&mgba_auto).unwrap();
         std::fs::remove_file(&mgba_taken).unwrap();
-        crate::state_file::write(&own_taken, b"armgba moment").unwrap();
+        crate::state_file::lay_out(&own_taken, b"armgba moment").unwrap();
         std::fs::remove_file(&own_auto).unwrap();
-        crate::state_file::write(&crate::slots::retry_auto_path(&mgba_auto), b"mgba retry").unwrap();
-        assert!(!shared_folder_owns(&legacy), "armGBA's crash moment, not mGBA's retired retry");
+        crate::state_file::lay_out(&crate::slots::retry_auto_path(&mgba_auto), b"mgba retry").unwrap();
+        assert!(!shared_folder_owns(&legacy), "arqGBA's crash moment, not mGBA's retired retry");
         // A folder with a moment's name is no moment.
         std::fs::remove_file(&own_taken).unwrap();
         std::fs::remove_file(crate::slots::state_path(&own, 0)).unwrap();
@@ -546,7 +562,7 @@ mod tests {
 
     /// Android keeps a game's files under its key (`frozen_phone::base`: `states/<key>/<stem>`), not under the console's
     /// folder: the player's namespace and its start line work there too, and mGBA's files and the shared save stay as they
-    /// were (01.12.2026, armGBA on Android).
+    /// were (01.12.2026, arqGBA on Android).
     #[test]
     fn on_android_s_key_folders_the_namespaces_and_the_start_line_hold_too() {
         let d = crate::testutil::TestDir::new("armgba-android-keys");
@@ -558,23 +574,23 @@ mod tests {
         assert_eq!(crate::frozen_phone::namespace(&mgba, "dsperate"), crate::ds::state_base(&mgba, "dsperate"));
         std::fs::create_dir_all(mgba.parent().unwrap()).unwrap();
         std::fs::create_dir_all(own.parent().unwrap()).unwrap();
-        // mGBA's Continue with its mark: armGBA's first start names it.
+        // mGBA's Continue with its mark: arqGBA's first start names it.
         let rom = d.join("Game.gba");
         std::fs::write(&rom, b"game").unwrap();
         std::fs::write(crate::slots::auto_path(&mgba), b"mgba moment").unwrap();
         crate::frozen_phone::write_mark(&mgba, &crate::frozen::Mark::new(crate::frozen_phone::EMULATOR, "mgba", &rom, None).unwrap());
         assert_eq!(note_for_system("gba", &own, CORE), Some(NOTE_NAMED.replace("{s}", "mGBA")));
-        // Back on mGBA without its Continue, armGBA's moments there: the key folder names no console, the system does.
+        // Back on mGBA without its Continue, arqGBA's moments there: the key folder names no console, the system does.
         std::fs::write(crate::slots::auto_path(&own), b"armgba moment").unwrap();
         std::fs::remove_file(crate::slots::auto_path(&mgba)).unwrap();
         assert_eq!(note_for(&mgba, "mgba"), None, "a key folder says nothing about the console");
-        assert_eq!(note_for_system("gba", &mgba, "mgba"), Some(NOTE_NAMED.replace("{s}", "armGBA")));
-        assert_eq!(note_for_system("gb", &mgba, "gambatte"), Some(NOTE_NAMED.replace("{s}", "armGBA")));
+        assert_eq!(note_for_system("gba", &mgba, "mgba"), Some(NOTE_NAMED.replace("{s}", "arqGBA")));
+        assert_eq!(note_for_system("gb", &mgba, "gambatte"), Some(NOTE_NAMED.replace("{s}", "arqGBA")));
         assert_eq!(note_for_system("snes", &mgba, "snes9x"), None);
         assert_eq!(std::fs::read(crate::slots::auto_path(&own)).unwrap(), b"armgba moment");
     }
 
-    /// Switching gpSP → armGBA → gpSP → armGBA: each core continues its own moment, the start of the other has no
+    /// Switching gpSP → arqGBA → gpSP → arqGBA: each core continues its own moment, the start of the other has no
     /// Continue taken for another runner's (it would be set aside), and a changed game file still starts fresh.
     #[test]
     fn continue_follows_each_core_through_switches() {
@@ -598,29 +614,29 @@ mod tests {
             system: "gba".into(), path: rom.clone(), emulator: "pocket-core".into(), core: core.into(), mark: Some(mark.clone()), patches: Vec::new(),
         };
         let frozen = |g: &crate::frozen::Game| crate::frozen::is_frozen(g, &crate::frozen::resume_files(g));
-        // gpSP played last (a moment from before armGBA: no mark beside it).
-        crate::state_file::write(&crate::slots::auto_path(&gpsp_base), b"gpsp moment").unwrap();
+        // gpSP played last (a moment from before arqGBA: no mark beside it).
+        crate::state_file::lay_out(&crate::slots::auto_path(&gpsp_base), b"gpsp moment").unwrap();
         let gpsp = crate::frozen::Mark::new("pocket-core", "gpsp", &rom, None).unwrap();
         assert!(frozen(&game("gpsp", &gpsp)));
-        // armGBA chosen: no Continue of its own, and its start files gpSP's mark with gpSP's moment.
-        assert!(!frozen(&game(CORE, &gpsp)), "armGBA has nothing to continue yet");
+        // arqGBA chosen: no Continue of its own, and its start files gpSP's mark with gpSP's moment.
+        assert!(!frozen(&game(CORE, &gpsp)), "arqGBA has nothing to continue yet");
         retain_mark("gba", &own_base, CORE, &gpsp);
-        // armGBA played and quit.
-        crate::state_file::write(&crate::slots::auto_path(&own_base), b"armgba moment").unwrap();
+        // arqGBA played and quit.
+        crate::state_file::lay_out(&crate::slots::auto_path(&own_base), b"armgba moment").unwrap();
         let armgba = crate::frozen::Mark::new("pocket-core", CORE, &rom, None).unwrap();
         crate::frozen_phone::write_mark(&own_base, &armgba);
         assert!(frozen(&game(CORE, &armgba)));
         // Back on gpSP: its own moment continues, it isn't another runner's.
         let back = game("gpsp", &armgba);
-        assert!(frozen(&back), "gpSP continues its own moment after armGBA");
+        assert!(frozen(&back), "gpSP continues its own moment after arqGBA");
         assert_eq!(crate::frozen::at_launch(&back, true), crate::frozen::AtLaunch::Normal);
-        // gpSP played and quit; armGBA again continues its moment.
+        // gpSP played and quit; arqGBA again continues its moment.
         let gpsp2 = crate::frozen::Mark::new("pocket-core", "gpsp", &rom, None).unwrap();
         crate::frozen_phone::write_mark(&gpsp_base, &gpsp2);
-        assert!(frozen(&game(CORE, &gpsp2)), "armGBA continues its own moment after gpSP");
+        assert!(frozen(&game(CORE, &gpsp2)), "arqGBA continues its own moment after gpSP");
         // A detour through RetroArch on the same game: each pocket-core namespace still knows its own moment.
         let retroarch = crate::frozen::Mark::new("retroarch", "mgba", &rom, None).unwrap();
-        assert!(frozen(&game(CORE, &retroarch)), "armGBA after RetroArch");
+        assert!(frozen(&game(CORE, &retroarch)), "arqGBA after RetroArch");
         assert!(frozen(&game("gpsp", &retroarch)), "gpSP after RetroArch");
         // Another game file of that name: neither moment is taken for it.
         std::fs::write(&rom, b"a different game file, longer").unwrap();
@@ -631,18 +647,18 @@ mod tests {
         assert_eq!(crate::state_file::read(&crate::slots::auto_path(&own_base)).unwrap(), b"armgba moment");
     }
 
-    /// What the pause menu needs from a core, with the real armGBA through pocket-ui's own libretro host: Continue
+    /// What the pause menu needs from a core, with the real arqGBA through pocket-ui's own libretro host: Continue
     /// (`Core::resume` from a compressed moment), slots and Earlier (a state that plays the same frames again), slot
     /// pictures (a frame to keep), screen frames (the console's own picture size), RetroAchievements (rcheevos maps the
     /// console's memory through the core's map), cheats (a code changes the game's memory), fast-forward (frames far
     /// faster than 60 a second) and the shared in-game save. Rumble is the libretro rumble interface pocket-core answers
-    /// for every core; armGBA asks for it only with a rumble cartridge. Needs the core and games the repository doesn't
+    /// for every core; arqGBA asks for it only with a rumble cartridge. Needs the core and games the repository doesn't
     /// carry, so it is ignored:
     ///   POCKETUI_TEST_ARMGBA_CORE=<armgba_libretro.so> POCKETUI_TEST_GBA_ROM=<game.gba> [POCKETUI_TEST_GB_ROM=<game.gb>]
     ///   cargo test --profile gate --lib armgba::tests::real_core -- --ignored --nocapture --test-threads=1
-    /// Run on 01.12.2026 (feat/armgba-optional-core): armGBA 2.1.1 aarch64 on the aarch64 build machine, Golden Sun and a Game Boy probe.
+    /// Run with arqGBA 2.6.1 for aarch64 and homebrew games.
     #[test]
-    #[ignore = "needs the armGBA core and a game: POCKETUI_TEST_ARMGBA_CORE, POCKETUI_TEST_GBA_ROM"]
+    #[ignore = "needs the arqGBA core and a game: POCKETUI_TEST_ARMGBA_CORE, POCKETUI_TEST_GBA_ROM"]
     fn real_core_gives_the_pause_menu_everything_it_needs() {
         let (Some(core), Some(gba)) = (std::env::var_os("POCKETUI_TEST_ARMGBA_CORE"), std::env::var_os("POCKETUI_TEST_GBA_ROM")) else {
             eprintln!("needs POCKETUI_TEST_ARMGBA_CORE and POCKETUI_TEST_GBA_ROM");
@@ -667,10 +683,30 @@ mod tests {
         let probed = Core::probe_options(core_path).expect("options");
         let curation = crate::core_options::curation(CORE);
         for key in curation.only.iter().chain(curation.defaults.iter().map(|(k, _)| k)) {
-            assert!(probed.options.iter().any(|o| o.key == *key), "{key} is no armGBA option");
+            assert!(probed.options.iter().any(|o| o.key == *key), "{key} is no arqGBA option");
         }
-        let core = Core::load(core_path, rom, &bios, &saves, curation.defaults).expect("armGBA loads the game");
+        // Every value we set is one the core offers for that option: ours, the Console boot screen's, and a choice saved
+        // under the core's older names (`core_options::rename_old_choices`).
+        let offers = |key: &str, value: &str| {
+            let option = probed.options.iter().find(|o| o.key == key).unwrap_or_else(|| panic!("{key} is no arqGBA option"));
+            assert!(option.values.iter().any(|(v, _)| v == value), "{key} has no {value}");
+        };
+        curation.defaults.iter().for_each(|(k, v)| offers(k, v));
+        let boot = d.join("boot");
+        std::fs::create_dir_all(&boot).unwrap();
+        for (file, bytes) in [("gba_bios.bin", 16384), ("gb_bios.bin", 256), ("gbc_bios.bin", 2304)] {
+            std::fs::write(boot.join(file), vec![1u8; bytes]).unwrap();
+        }
+        let crate::boot_screen::Boot::Screen(shown) = crate::boot_screen::plan(CORE, system, rom, &boot) else { panic!("{system}: no boot screen") };
+        assert!(!shown.is_empty());
+        shown.iter().for_each(|(k, v)| offers(k, v));
+        let mut old = std::collections::BTreeMap::from([("opt.armgba_player1_saves".to_string(), "armgba".to_string()),
+            ("opt.armgba_color_correction".to_string(), "enabled".to_string()), ("opt.armgba_gb_screen".to_string(), "pocket measured".to_string())]);
+        crate::core_options::rename_old_choices(&mut old);
+        crate::core_options::saved_from(&old).iter().for_each(|(k, v)| offers(k, v));
+        let core = Core::load(core_path, rom, &bios, &saves, curation.defaults).expect("arqGBA loads the game");
         assert_eq!(core.name, LABEL);
+        assert!(is_name(&core.name), "the blank-file check and Android's cheats go by this name");
         // Screen frames and slot pictures go by the console's own picture.
         let want = if system == "gba" { (240, 160) } else { (160, 144) };
         assert_eq!((core.av.geometry.base_width, core.av.geometry.base_height), want, "{system}: picture size");
@@ -705,14 +741,14 @@ mod tests {
         let base = d.join(system).join("Game");
         std::fs::create_dir_all(base.parent().unwrap()).unwrap();
         let auto = crate::slots::auto_path(&base);
-        crate::state_file::write(&auto, &state).unwrap();
+        crate::state_file::lay_out(&auto, &state).unwrap();
         let mut core = core;
-        assert!(matches!(core.resume(&auto), Resume::Resumed), "{system}: Continue");
+        assert!(matches!(crate::libretro::resume_at(&mut core, &auto), Resume::Resumed), "{system}: Continue");
         assert_eq!(run_after(&core, 120), first, "{system}: Continue goes on where it was");
         // RetroAchievements: rcheevos reaches the console's memory through the core.
         let console = crate::achievements::consoles::console_id(system).expect("console id");
         let name = std::ffi::CString::new(core.name.clone()).unwrap();
-        assert!(unsafe { crate::achievements::ffi::pocket_rc_is_core_allowed(name.as_ptr(), console) } != 0, "rcheevos allows armGBA");
+        assert!(unsafe { crate::achievements::ffi::pocket_rc_is_core_allowed(name.as_ptr(), console) } != 0, "rcheevos allows arqGBA");
         let m = core.achievement_memory();
         let bytes = unsafe {
             unsafe extern "C" fn call(_: *mut std::ffi::c_void, _: *const std::ffi::c_char, _: *const std::ffi::c_char, _: *const std::ffi::c_char,
@@ -736,7 +772,7 @@ mod tests {
         let _ = core.run(0);
         assert_eq!(core.peek_ram(0), Some(0xAB), "{system}: the cheat writes memory");
         core.set_cheats(&[]);
-        // The in-game save: armGBA leaves it to pocket-core (the same .srm as gpSP, mGBA and Gambatte).
+        // The in-game save: arqGBA leaves it to pocket-core (the same .srm as gpSP, mGBA and Gambatte).
         let save = m.size.map(|size| unsafe { size(0) }).unwrap_or(0);
         println!("armgba {system}: {fps:.0} fps, state {} bytes, rcheevos {bytes} bytes, save {save} bytes", state.len());
         assert!(core.write_sram().is_ok());

@@ -396,7 +396,7 @@ fn romm_download_and_single_game_sync_fit_normal_and_large() {
     fs::create_dir_all(&saves_dir).unwrap();
     let saves_env = saves_dir.to_string_lossy().to_string();
     let mut bad = Vec::new();
-    for (resolution, device) in [("1280x720", "smartpro"), ("1024x768", "brick")] {
+    for (resolution, device) in [("1280x720", "smartpro"), ("1024x768", "brick"), ("640x480", "rg35xx-plus")] {
         for lang in ["en", "de"] {
             for size in ["normal", "large"] {
                 for state in [
@@ -407,6 +407,9 @@ fn romm_download_and_single_game_sync_fit_normal_and_large() {
                     "romm:card-download",
                     "romm:card-sync",
                     "romm:card-sync-done",
+                    "romm:card-conflict",
+                    "romm:save-choice",
+                    "romm:save-choice-changed",
                 ] {
                     let (shown, boxes, _) = scene.shot_env(state, device, resolution, lang, "barlow", size, &[("POCKET_CORE_SAVE_DIR", &saves_env)]);
                     for f in faults(&boxes) {
@@ -421,9 +424,16 @@ fn romm_download_and_single_game_sync_fit_normal_and_large() {
                         "romm:card-download" => "Download",
                         "romm:card-sync" => "Sync saves",
                         "romm:card-sync-done" => "Synced: save sent to RomM",
+                        "romm:card-conflict" => "Two different saves",
+                        "romm:save-choice" => "The other one stays in Older saves.",
+                        "romm:save-choice-changed" => "One of the saves changed. Choose again.",
                         _ => unreachable!(),
                     };
-                    let want = squeeze(&i18n::tr_in(l, must));
+                    let line = i18n::tr_in(l, must);
+                    // The Brick build calls the handheld by its own word (`i18n::brick_words`).
+                    #[cfg(feature = "brick")]
+                    let line = line.replace("Pocket", pocket_ui::brick_profile::Board::by_key(device).unwrap().word());
+                    let want = squeeze(&line);
                     let all = squeeze(&shown.replace('\n', " "));
                     if !all.contains(&want) {
                         bad.push(format!("{state} {device}/{resolution}/{lang}/{size}: missing {want:?} in {shown:?}"));

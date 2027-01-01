@@ -1,5 +1,6 @@
-//! Configurable fast-forward and rewind hotkeys for the Android player, saved per console or per game in
-//! `game_settings` (`android_ff_key`, `android_ff_mode`, `android_rw_key`).
+//! Configurable fast-forward and rewind hotkeys for Android's player and pocket-core, saved per console or per game in
+//! `game_settings` (`android_ff_key`, `android_ff_mode`, `android_rw_key`; the keys keep the names Android gave them).
+//! The "Menu" key is Linux's HOME.
 //!
 //! Defaults stay 100 % backwards-compatible with the built-in chords (`Menu + R2` toggle for fast-forward,
 //! `Menu + L2` hold for rewind). Single-button triggers (`R2`, `L2`, `L3`, `R3`) reserve that button for the
@@ -19,7 +20,26 @@ pub const RW_TRIGGER_KEY: &str = "android_rw_key";
 /// All `game_settings` keys belonging to configurable Android player hotkeys.
 pub const KEYS: [&str; 3] = [FF_TRIGGER_KEY, FF_MODE_KEY, RW_TRIGGER_KEY];
 
-/// Button or chord that activates fast-forward in the Android player.
+/// A trigger as buttons: `key`, pressed while `modifier` is held, or alone (never with Menu) without one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chord {
+    pub modifier: Option<Button>,
+    pub key: Button,
+}
+
+impl Chord {
+    /// `button` going down completes the trigger, with Menu and Select held or not.
+    pub fn completed_by(self, button: Button, menu: bool, select: bool) -> bool {
+        button == self.key
+            && match self.modifier {
+                Some(Button::Select) => !menu && select,
+                Some(_) => menu,
+                None => !menu,
+            }
+    }
+}
+
+/// Button or chord that activates fast-forward.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FfTrigger {
     /// Physical Menu key (HOME, physical BACK, or hardware centre key) + R2.
@@ -92,15 +112,23 @@ impl FfTrigger {
         Self::ALL[(idx + delta).rem_euclid(Self::ALL.len() as i32) as usize]
     }
 
+    /// The buttons that fire it; None when off.
+    pub fn chord(self) -> Option<Chord> {
+        let (modifier, key) = match self {
+            Self::MenuR2 => (Some(Button::Mode), Button::R2),
+            Self::SelectR2 => (Some(Button::Select), Button::R2),
+            Self::R2 => (None, Button::R2),
+            Self::L2 => (None, Button::L2),
+            Self::L3 => (None, Button::L3),
+            Self::R3 => (None, Button::R3),
+            Self::Off => return None,
+        };
+        Some(Chord { modifier, key })
+    }
+
     /// Dedicated single button consumed by this trigger, if any.
     pub fn single_button(self) -> Option<Button> {
-        match self {
-            Self::R2 => Some(Button::R2),
-            Self::L2 => Some(Button::L2),
-            Self::L3 => Some(Button::L3),
-            Self::R3 => Some(Button::R3),
-            Self::MenuR2 | Self::SelectR2 | Self::Off => None,
-        }
+        self.chord().filter(|c| c.modifier.is_none()).map(|c| c.key)
     }
 
     /// Shortcut key label for the controls help card, substituting `menu_key` (e.g. `BACK` or `HOME`).
@@ -157,7 +185,7 @@ impl FfMode {
     }
 }
 
-/// Button or chord held to rewind in the Android player.
+/// Button or chord held to rewind.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RwTrigger {
     /// Physical Menu key (HOME, physical BACK, or hardware centre key) + L2.
@@ -224,14 +252,22 @@ impl RwTrigger {
         Self::ALL[(idx + delta).rem_euclid(Self::ALL.len() as i32) as usize]
     }
 
+    /// The buttons that are held for it; None when off.
+    pub fn chord(self) -> Option<Chord> {
+        let (modifier, key) = match self {
+            Self::MenuL2 => (Some(Button::Mode), Button::L2),
+            Self::SelectL2 => (Some(Button::Select), Button::L2),
+            Self::L2 => (None, Button::L2),
+            Self::L3 => (None, Button::L3),
+            Self::R3 => (None, Button::R3),
+            Self::Off => return None,
+        };
+        Some(Chord { modifier, key })
+    }
+
     /// Dedicated single button consumed by this trigger, if any.
     pub fn single_button(self) -> Option<Button> {
-        match self {
-            Self::L2 => Some(Button::L2),
-            Self::L3 => Some(Button::L3),
-            Self::R3 => Some(Button::R3),
-            Self::MenuL2 | Self::SelectL2 | Self::Off => None,
-        }
+        self.chord().filter(|c| c.modifier.is_none()).map(|c| c.key)
     }
 
     /// Shortcut key label for the controls help card, substituting `menu_key` (e.g. `BACK` or `HOME`).
@@ -247,7 +283,7 @@ impl RwTrigger {
     }
 }
 
-/// Complete Android player fast-forward and rewind hotkey configuration.
+/// Complete fast-forward and rewind hotkey configuration.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HotkeyConfig {
     pub ff_trigger: FfTrigger,
@@ -287,6 +323,16 @@ impl HotkeyConfig {
     pub fn has_conflict(self) -> bool {
         self.ff_trigger.single_button().is_some()
             && self.ff_trigger.single_button() == self.rw_trigger.single_button()
+    }
+
+    /// Fast-forward's and rewind's chords as a button meets them with Select held or not: a single button gives way to
+    /// the other's Select chord on it.
+    pub fn chords(self, select: bool) -> (Option<Chord>, Option<Chord>) {
+        let (ff, rw) = (self.ff_trigger.chord(), self.effective_rw_trigger().chord());
+        let gives_way = |own: Chord, other: Option<Chord>| {
+            select && own.modifier.is_none() && other == Some(Chord { modifier: Some(Button::Select), key: own.key })
+        };
+        (ff.filter(|&c| !gives_way(c, rw)), rw.filter(|&c| !gives_way(c, ff)))
     }
 
     /// Effective rewind trigger after deterministic conflict resolution: when fast-forward and rewind share the same

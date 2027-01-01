@@ -1,0 +1,146 @@
+#!/bin/sh
+# Translate the small NetworkManager command set used by the Wi-Fi page.
+export LC_ALL=C
+wifi=$PAPERPLANE_LIB/ppwifi
+fields=
+while [ $# -gt 0 ]; do
+    case $1 in
+        -f|-g) fields=$2; shift 2 ;;
+        -w|-e) shift 2 ;;
+        -t|-s) shift ;;
+        *) break ;;
+    esac
+done
+hex() { printf '%s' "$1" | od -An -tx1 -v | tr -d ' \n'; }
+valid() {
+    case $1 in ''|*[!0-9a-fA-F]*) return 1;; esac
+    [ "${#1}" -le 64 ] && [ $((${#1}%2)) = 0 ]
+}
+decode() {
+    valid "$1" || return 1
+    printf '%s\n' "$1" | /bin/busybox awk '{
+        digits="0123456789abcdef"
+        for (i=1;i<=length;i+=2) {
+            v=16*(index(digits,tolower(substr($0,i,1)))-1)+index(digits,tolower(substr($0,i+1,1)))-1
+            if (v<32 || v==127) exit 1
+            printf "%c",v
+        }
+    }'
+}
+escape() { printf '%s' "$1" | /bin/busybox sed 's/[\\:]/\\&/g'; }
+active=$(/bin/busybox awk -F= '$1=="connected"{on=$2} $1=="ssid_hex"{s=$2} END{if(on==1) print tolower(s)}' /run/ppwifi/summary 2>/dev/null)
+join() {
+    valid "$1" || exit 2
+    previous=$("$wifi" status | grep '^connect=' | tr A-Z a-z)
+    "$wifi" connect_hex "$@" >/dev/null 2>&1 || exit 1
+    n=0
+    while [ "$n" -lt 140 ]; do
+        sleep 0.2
+        n=$((n+1))
+        reply=$("$wifi" status | grep '^connect=' | tr A-Z a-z)
+        [ "$reply" != "$previous" ] || [ "$n" -ge 5 ] || continue
+        previous=
+        case "$reply " in
+            *" ssid_hex=$1 "*)
+                case $reply in
+                    connect=ok*) exit 0 ;;
+                    connect=failed*password*) echo "Wrong password" >&2; exit 4 ;;
+                    connect=failed*) echo "Connection failed" >&2; exit 4 ;;
+                esac ;;
+        esac
+    done
+    echo "Connection timed out" >&2
+    exit 3
+}
+scan() {
+    "$wifi" scan || exit 1
+    n=0
+    while [ "$n" -lt 50 ]; do
+        sleep 0.2
+        case $("$wifi" status | grep '^scan=') in
+            scan=done*) return ;;
+            scan=error*) exit 1 ;;
+        esac
+        n=$((n+1))
+    done
+    exit 1
+}
+case "$1 $2" in
+    "radio wifi")
+        case $3 in on) exec wifictl enable;; off) exec wifictl disable;; esac
+        wifictl status
+        if [ "$(cat "$POCKETUI_HW_ROOT/sys/class/rfkill/rfkill0/soft")" = 0 ]; then echo enabled; else echo disabled; fi ;;
+    "device show")
+        if [ -n "$active" ]; then printf '100\n%s\n0\n' "$active"; else printf '30\n--\n0\n'; fi ;;
+    "device disconnect") exit 0 ;;
+    "device wifi"|"dev wifi")
+        case $3 in
+            connect)
+                id=$(hex "$4")
+                shift 4
+                psk=
+                while [ $# -ge 2 ]; do
+                    case $1 in
+                        hidden) [ "$2" != yes ] || { echo "Hidden networks are not supported" >&2; exit 2; } ;;
+                        password) psk=$2 ;;
+                    esac
+                    shift 2
+                done
+                if [ -n "$psk" ]; then join "$id" "$psk"; else join "$id"; fi ;;
+            list)
+                if [ "$fields" = ACTIVE,SSID ]; then
+                    [ -z "$active" ] || printf 'yes:%s\n' "$(escape "$(decode "$active")")"
+                    exit 0
+                fi
+                [ "$5" = no ] || scan
+                # wpa_cli escapes non-ASCII bytes, quotes and backslashes.
+                "$wifi" scan_results | /bin/busybox awk -F '\t' '
+                    NF==5 && $3 ~ /^-?[0-9]+$/ && length($5)>0 {
+                        s=$5; raw=""; digits="0123456789abcdef"
+                        for(i=1;i<=length(s);i++) {
+                            c=substr(s,i,1)
+                            if(c=="\\") {
+                                c=substr(s,++i,1)
+                                if(c=="x") {
+                                    a=index(digits,tolower(substr(s,++i,1)))
+                                    b=index(digits,tolower(substr(s,++i,1)))
+                                    if(!a || !b || a<3) next
+                                    c=sprintf("%c",(a-1)*16+b-1)
+                                } else if(c!="\\" && c!="\"") next
+                            }
+                            raw=raw c
+                        }
+                        sig=2*($3+100)
+                        printf "%d\t%s\t%s\n", (sig>100?100:sig<0?0:sig), ($4~/WPA|WEP|SAE/?"WPA":"--"), raw
+                    }' | while IFS="$(printf '\t')" read -r signal security ssid; do
+                        used=
+                        [ "$(hex "$ssid")" != "$active" ] || used='*'
+                        printf '%s:%s:%s:%s\n' "$(escape "$ssid")" "$signal" "$security" "$used"
+                    done ;;
+            *) exit 2 ;;
+        esac ;;
+    "connection show")
+        if [ "$3" = uuid ]; then
+            decode "$4" || exit 1
+            echo
+            case $fields in *,802-11-wireless.hidden) echo no;; esac
+        elif [ -z "$3" ]; then
+            "$wifi" list | while IFS= read -r row; do
+                case $row in ssid=*) id=${row#ssid=};; *) continue;; esac
+                case $id in
+                    \"*\") name=${id#?}; name=${name%?}; id=$(hex "$name") ;;
+                    *) id=$(printf '%s' "$id" | tr A-F a-f); name=$(decode "$id") || continue ;;
+                esac
+                on=no:
+                [ "$id" != "$active" ] || on=yes:activated
+                printf '%s:%s:802-11-wireless:%s\n' "$(escape "$name")" "$id" "$on"
+            done
+        else exit 1; fi ;;
+    "connection modify") exit 0 ;;
+    "connection up") [ "$3" = uuid ] || exit 2; join "$4" ;;
+    "connection delete")
+        case $3 in uuid) id=$4;; id) id=$(hex "$4");; *) exit 2;; esac
+        valid "$id" || exit 2
+        exec "$wifi" forget_hex "$id" ;;
+    *) exit 2 ;;
+esac

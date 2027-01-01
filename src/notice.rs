@@ -11,6 +11,10 @@ use crate::palette::*;
 use crate::text::{Face, Text};
 
 pub const ERROR_FILE: &str = "/tmp/pocket-core.error";
+/// [`ERROR_FILE`]; host test runs (`POCKET_CORE_TEST`) keep theirs in their own temporary folder, as the command pipe.
+pub fn error_file() -> std::path::PathBuf {
+    if std::env::var_os("POCKET_CORE_TEST").is_some() { std::env::temp_dir().join("pocket-core.error") } else { ERROR_FILE.into() }
+}
 /// The last line of every notice: how it goes away.
 pub const CLOSE_HINT: &str = "Press A to close.";
 /// The room the status corner (time, Wi-Fi, battery) takes at the top line's right end, and the place its left end.
@@ -35,7 +39,7 @@ pub enum Go {
     GameCheck { rom: std::path::PathBuf, system: String, name: String },
     /// Settings → Games → Game check, the whole card: a notice about files it can't read, with no one game to name.
     GameCheckAll,
-    /// Settings → System → Time, to set the clock.
+    /// Settings → System → Advanced → Time, to set the clock.
     Time,
     /// Settings → System → Storage: what takes up the space.
     Storage,
@@ -48,6 +52,15 @@ pub enum Go {
     Web,
     /// The clock is wrong before a game that keeps time (`rtc_games`): A sets it, B starts the game as it is.
     ClockFirst { system: String, name: String, path: std::path::PathBuf },
+    /// The game's Continue can't be protected right now (`frozen::unprotected`), so nothing was started: A tries again, X
+    /// starts the game without it, B goes back.
+    Unprotected { system: String, name: String, path: std::path::PathBuf },
+    /// An import of saves isn't finished with the game (`save_import::ImportPending`), so nothing was started: A tries again,
+    /// B goes back. `missing`: a kept moment was found nowhere, and X plays the game without it.
+    Import { system: String, name: String, path: std::path::PathBuf, missing: bool },
+    /// A save of another system is on the games card and pocket-ui doesn't read it (`foreign_save`), so nothing was
+    /// started: A starts the game (copying the save if it fits, else as new), B goes back.
+    ForeignSave { system: String, name: String, path: std::path::PathBuf },
 }
 
 impl Go {
@@ -68,6 +81,12 @@ impl Go {
             (Go::Web, false) => "Press A to copy saves to a computer, B to close.",
             (Go::ClockFirst { .. }, true) => "Press A to set the clock, B to play anyway, SELECT for more.",
             (Go::ClockFirst { .. }, false) => "Press A to set the clock, B to play anyway.",
+            (Go::Unprotected { .. }, true) => "Press A to try again, X to start without Continue, SELECT for more, B to go back.",
+            (Go::Unprotected { .. }, false) => "Press A to try again, X to start without Continue, B to go back.",
+            (Go::Import { missing: true, .. }, _) => "Press A to try again, X to play without this moment, B to go back.",
+            (Go::Import { missing: false, .. }, _) => "Press A to try again, B to go back.",
+            (Go::ForeignSave { .. }, true) => "Press A to start, SELECT for more, B to go back.",
+            (Go::ForeignSave { .. }, false) => "Press A to start, B to go back.",
         }
     }
 
@@ -80,6 +99,8 @@ impl Go {
             Go::Backup => "Back up saves",
             Go::Updates => "Look for updates",
             Go::Web => "Copy to a computer",
+            Go::Unprotected { .. } | Go::Import { .. } => TRY_AGAIN,
+            Go::ForeignSave { .. } => START_GAME,
         }
     }
 }
@@ -89,6 +110,11 @@ pub const CHECK_CLOSELY: &str = "Check closely";
 pub const MORE_ABOUT_THIS: &str = "More about this";
 pub const CLOSE: &str = "Close";
 pub const PLAY_ANYWAY: &str = "Play anyway";
+pub const TRY_AGAIN: &str = "Try again";
+pub const START_GAME: &str = "Start the game";
+pub const WITHOUT_CONTINUE: &str = "Start without it";
+pub const WITHOUT_MOMENT: &str = "Play without this moment";
+pub const BACK: &str = "Back";
 
 /// The last line of a notice with nothing for A to do but a page of the manual for SELECT.
 /// B closes, as on every notice that leads somewhere (A closes it too, but is never taught: on the next card it goes on).
@@ -124,6 +150,8 @@ pub mod more {
     pub const STUCK: &str = "continue#a-game-that-got-stuck";
     /// A big emulator's Continue that didn't load (`standalone::UNLOADED_FOR`).
     pub const NOT_RESUMED: &str = "continue#a-moment-that-didnt-load";
+    /// A Continue that can't be protected before its start (`frozen::unprotected`).
+    pub const UNPROTECTED: &str = "continue#when-your-moment-cant-be-protected";
     pub const BACKUP: &str = "settings-system#backup--reset";
     pub const SLEEP: &str = "settings-system#sleep--power";
     /// Game check's own page: files it can't read, what it finds and how to put it right.
@@ -152,7 +180,7 @@ pub mod more {
     pub const TROUBLE: &str = "troubleshooting#report-a-problem";
     pub const ALL: &[&str] = &[
         START_FAILED, CRASH, SETTINGS_RESET, LOOK, ADD_GAMES, ARTWORK, CONTROLS, BIOS, ZIP, UPDATES, CARD_UPDATE, CLOCK,
-        TOOLS, GAME_CLOCK, NEARLY_FULL, CARD_CHECK, SAVES, SECOND_CARD, BATTERY, STUCK, NOT_RESUMED, BACKUP, SLEEP, GAME_CHECK,
+        TOOLS, GAME_CLOCK, NEARLY_FULL, CARD_CHECK, SAVES, SECOND_CARD, BATTERY, STUCK, NOT_RESUMED, UNPROTECTED, BACKUP, SLEEP, GAME_CHECK,
         ROMM, POCKET_SYNC, TWO_VERSIONS, EMULATOR, SAFE_MODE, LAST_RESTART, CONTINUE, TROUBLE,
         #[cfg(not(feature = "brick"))]
         STREAM,
@@ -293,7 +321,7 @@ pub struct Notice {
 impl Notice {
     /// Takes the reason pocket-core left behind, if any (and removes it, so it shows once).
     pub fn take() -> Option<Notice> {
-        Self::take_from(std::path::Path::new(ERROR_FILE))
+        Self::take_from(&error_file())
     }
 
     pub fn take_from(file: &std::path::Path) -> Option<Notice> {
@@ -417,12 +445,19 @@ impl Notice {
         } else if let Some(go) = &self.go {
             keys.push(("A", go.label()));
         }
+        if matches!(self.go, Some(Go::Unprotected { .. })) {
+            keys.push(("X", WITHOUT_CONTINUE));
+        }
+        if matches!(self.go, Some(Go::Import { missing: true, .. })) {
+            keys.push(("X", WITHOUT_MOMENT));
+        }
         if self.more.is_some() && !self.card && !self.updates && !self.cancels {
             keys.push(("SELECT", MORE_ABOUT_THIS));
         }
         keys.push(match (&self.go, self.cancels) {
             (_, true) => ("B", "Cancel"),
             (Some(Go::ClockFirst { .. }), _) => ("B", PLAY_ANYWAY),
+            (Some(Go::Unprotected { .. } | Go::Import { .. }), _) => ("B", BACK),
             _ => ("B", CLOSE),
         });
         keys
@@ -664,9 +699,18 @@ mod tests {
         assert_eq!(Notice { more: None, ..Notice::new("x") }.go(Go::Backup).actions(), "Press A to back up your saves, B to close.");
         let ask = Notice::new("x").go(Go::ClockFirst { system: "gbc".into(), name: "P".into(), path: "/p.gbc".into() });
         assert!(ask.actions().contains("B to play anyway"), "{}", ask.actions());
+        let kept = Notice::new("x").go(Go::Unprotected { system: "gbc".into(), name: "P".into(), path: "/p.gbc".into() }).more(more::UNPROTECTED);
+        assert_eq!(kept.actions(), "Press A to try again, X to start without Continue, SELECT for more, B to go back.");
+        let import = |missing| Notice::new("x").go(Go::Import { system: "gbc".into(), name: "P".into(), path: "/p.gbc".into(), missing });
+        assert_eq!(import(true).actions(), "Press A to try again, X to play without this moment, B to go back.");
+        assert_eq!(import(false).actions(), "Press A to try again, B to go back.", "nothing is known to be gone: there is nothing to do without");
+        let foreign = Notice::new("x").go(Go::ForeignSave { system: "gb".into(), name: "P".into(), path: "/p.gb".into() });
+        assert_eq!(Notice { more: None, ..foreign }.actions(), "Press A to start, B to go back.");
+        let foreign_more = Notice::new("x").go(Go::ForeignSave { system: "gb".into(), name: "P".into(), path: "/p.gb".into() }).more(more::SECOND_CARD);
+        assert_eq!(foreign_more.actions(), "Press A to start, SELECT for more, B to go back.");
         // The update cards keep their own lines.
         assert_eq!(Notice::update_ready("1.0").go(Go::Time).actions(), crate::update_hint::actions(crate::device::android_profile()));
-        for line in [n.actions(), ask.actions(), MORE_HINT] {
+        for line in [n.actions(), ask.actions(), kept.actions(), import(true).actions(), import(false).actions(), MORE_HINT] {
             assert!(!line.contains('!') && !line.contains('—') && !line.contains('–'), "{line}");
         }
     }
@@ -763,6 +807,13 @@ mod tests {
         assert_eq!(plain.keys(), [("B", CLOSE)]);
         let ask = Notice { go: Some(Go::ClockFirst { system: "gbc".into(), name: "P".into(), path: "/p.gbc".into() }), more: Some(more::GAME_CLOCK), ..Notice::new("x") };
         assert_eq!(ask.keys(), [("A", "Set the clock"), ("SELECT", MORE_ABOUT_THIS), ("B", PLAY_ANYWAY)]);
+        let kept = Notice { go: Some(Go::Unprotected { system: "gbc".into(), name: "P".into(), path: "/p.gbc".into() }), more: Some(more::UNPROTECTED), ..Notice::new("x") };
+        assert_eq!(kept.keys(), [("A", TRY_AGAIN), ("X", WITHOUT_CONTINUE), ("SELECT", MORE_ABOUT_THIS), ("B", BACK)]);
+        let import = |missing| Notice { go: Some(Go::Import { system: "gbc".into(), name: "P".into(), path: "/p.gbc".into(), missing }), more: None, ..Notice::new("x") };
+        assert_eq!(import(true).keys(), [("A", TRY_AGAIN), ("X", WITHOUT_MOMENT), ("B", BACK)]);
+        assert_eq!(import(false).keys(), [("A", TRY_AGAIN), ("B", BACK)]);
+        let foreign = Notice { go: Some(Go::ForeignSave { system: "gb".into(), name: "P".into(), path: "/p.gb".into() }), more: Some(more::SECOND_CARD), ..Notice::new("x") };
+        assert_eq!(foreign.keys(), [("A", START_GAME), ("SELECT", MORE_ABOUT_THIS), ("B", CLOSE)]);
         assert_eq!(Notice::card_update("1.0").keys(), [("A", "Install"), ("B", CLOSE)]);
         assert_eq!(Notice::update_progress("x", true).keys(), [("B", "Cancel")]);
         // Every A word is short enough for a hint, and no word of the bar is a sentence.

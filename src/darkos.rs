@@ -45,7 +45,8 @@ pub const BOARDS: &[H700Board] = crate::devices::DARKOS_BOARDS;
 /// to put a game. Updates stays: the port has its own signed channel. Pocket Sync and the web companion stay, and so does Wi-Fi: its page says
 /// to set Wi-Fi up in dArkOS and shows the connection (`setup::DARKOS_WIFI`), the row the offline texts point to. Cartridge
 /// mode too: the port sees only the card it runs from, so there is no other games card, and dArkOS owns the power off.
-pub const LEAVES_OUT: &[&str] = &["bluetooth", "remote", "tailscale", "sync", "time", "romm", "leds", "cartridge"];
+/// Pocket Media has no player for it.
+pub const LEAVES_OUT: &[&str] = &["bluetooth", "remote", "tailscale", "sync", "time", "romm", "leds", "cartridge", "addons"];
 
 /// What needs the bridge's GPU picture path, which pocket-fb has not here (it runs without `--gl`, `soft_screen` draws the
 /// game): Screen frames (with the pause menu's Picture rows, `brick_profile::picture_rows_out`) and Pixel Path's live strip.

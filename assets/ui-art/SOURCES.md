@@ -183,3 +183,13 @@ the ones above, now painted by the year's cards.
 | `sticker-rosette.png` | Cute die cut sticker with thick white sticker border and black outer outline, warm tangerine and gold pleated award rosette ribbon with a star in the center, warm cocoa palette |
 | `sticker-sleep.png` | Cute die cut sticker with thick white sticker border and black outer outline, glowing warm amber crescent moon resting on a small cream pillow, warm cocoa palette |
 | `sticker-weekend.png` | Cute die cut sticker with thick white sticker border and black outer outline, cozy terracotta armchair cushion with a small steaming cream teacup beside it, warm cocoa palette |
+
+## Pocket Media's emblem (2026-12-28)
+
+| File | Meant for | Picture |
+|---|---|---|
+| `emblem-media.png` | Pocket Media's front on the shelf | a slate cinema clapperboard with cream and coral stripes and a golden play triangle, a brass film reel and a cream and tangerine audio cassette in front of it, no text, no letters, warm cocoa palette, thin dark outline |
+
+Made with Google's Gemini image model from a text prompt, with a sheet of the emblems above as the reference for its style.
+Finished with a script: the green ground cut out, each 8x8 block brought down to one pixel, 28 colours, the outline closed, the
+clapperboard's three rivets and the reel's holes cleaned up, 94x91.

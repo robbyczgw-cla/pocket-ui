@@ -329,7 +329,7 @@ pub enum RowKind {
     Screenshots,
     /// "Manual": the game's real manual from ScreenScraper (`app_manual`), only for a game it lists one for.
     Manual,
-    /// "Into the crate": Shelf space's, while the game is on the shelf (`app_crate`), before Delete.
+    /// "Into the crate" (on the shelf) or "Put on shelf" (in the crate): Shelf space's row (`app_crate`), before Delete.
     Crate,
     /// "Setting up Dolphin" (NetherSX2, DuckStation, Azahar): Android, a game that plays in that app
     /// (`rescue::DialogKind::AppSetup`). The app's key (`rescue::SetupApp::key`): this module is also built for Android's

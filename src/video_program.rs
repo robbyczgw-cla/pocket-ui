@@ -479,6 +479,27 @@ pub fn effective_sharpness(sharpness: Sharpness, effect: Effect, sx: f32, sy: f3
     }
 }
 
+/// Whether a picture can be drawn in two parts (`shaders/video.frag`, Pixel Transparency) and stay the same picture:
+/// Sharp, where every output pixel shows exactly one game pixel, at 2x and up, where doing its share once pays. Crisp
+/// and Soft filter between game pixels before the look's maths, and filtering its results instead draws other pixels
+/// (Mali does so even at whole-number scales).
+///
+/// Only for a picture from the CPU (`from_cpu`), never for one a core rendered with GL: that one may be drawn on the
+/// core's own context, where the texture units the parts are read from hold the core's textures.
+pub fn splits((sharpness, effect, _): Variant, (sx, sy): (f32, f32), from_cpu: bool) -> bool {
+    from_cpu && effect == Effect::PixelTransparency && sharpness == Sharpness::Sharp && sx >= 2.0 && sy >= 2.0
+}
+
+/// Which part of its variant a program draws: all of it, or one of the two parts of a split look (`splits`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Stage {
+    Whole,
+    /// Once per game pixel, into `Texels`.
+    Texels,
+    /// The picture, reading `Texels`.
+    FromTexels,
+}
+
 /// Variant key: (sharpness, effect, the GBA screen's colours).
 pub type Variant = (Sharpness, Effect, bool);
 pub const PLAIN: Variant = (Sharpness::Sharp, Effect::None, false);
@@ -641,6 +662,8 @@ pub struct Program {
     grain: Option<(glow::Texture, Option<glow::UniformLocation>)>,
     /// Baked 32x32x32 3D LUT for `LCD_COLOUR` variants, read from texture unit `GBA_LUT_UNIT`.
     gba_lut: Option<(glow::Texture, Option<glow::UniformLocation>)>,
+    /// The samplers of `Texels`, from texture unit `TEXELS_UNIT` on (`Stage::FromTexels` only).
+    texels: [Option<glow::UniformLocation>; 3],
     /// Cached per-program uniform state so steady-state frames issue zero redundant `glUniform*` calls.
     uniforms: Cell<UniformState>,
 }
@@ -665,6 +688,8 @@ pub struct Pass {
 const GRAIN_UNIT: u32 = 1;
 /// Texture unit of the 32x32x32 GBA colour 3D LUT (`LCD_COLOUR`).
 const GBA_LUT_UNIT: u32 = 2;
+/// The first of the three texture units of `Texels`.
+const TEXELS_UNIT: u32 = 3;
 
 /// Uploads SimpleTex's paper grain tile (`picture_fx::simpletex_grain_tile`) as a repeating, nearest-sampled R8 texture
 /// on unit `GRAIN_UNIT`. The game texture's unit and binding and the unpack state are left as they were.
@@ -751,7 +776,18 @@ impl Program {
         grain: Option<glow::Texture>,
         gba_lut: Option<glow::Texture>,
     ) -> Result<Program, String> {
-        let grain = match (variant.1.uses_grain(), grain) {
+        Self::compile_stage(gl, cache, variant, Stage::Whole, grain, gba_lut)
+    }
+
+    fn compile_stage(
+        gl: &glow::Context,
+        cache: &ProgramCache,
+        variant: Variant,
+        stage: Stage,
+        grain: Option<glow::Texture>,
+        gba_lut: Option<glow::Texture>,
+    ) -> Result<Program, String> {
+        let grain = match (variant.1.uses_grain() && stage != Stage::Texels, grain) {
             (true, None) => return Err(format!("{:?} without its grain tile", variant.1)),
             (true, grain) => grain,
             (false, _) => None,
@@ -761,7 +797,12 @@ impl Program {
             (true, lut) => lut,
             (false, _) => None,
         };
-        let defines = variant_defines(variant);
+        let defines = variant_defines(variant)
+            + match stage {
+                Stage::Whole => "",
+                Stage::Texels => "#define PT_TEXELS\n",
+                Stage::FromTexels => "#define PT_FROM_TEXELS\n",
+            };
         let vs = with_defines(VS, &defines);
         let fs = with_defines(FS, &defines);
         let program = cache.compile_or_load(gl, &vs, &fs)?;
@@ -769,6 +810,7 @@ impl Program {
             let loc = |name: &str| gl.get_uniform_location(program, name);
             let grain = grain.map(|texture| (texture, loc("grain_tex")));
             let gba_lut = gba_lut.map(|texture| (texture, loc("gba_lut_tex")));
+            let texels = [loc("pt_pix"), loc("pt_backing"), loc("pt_shade")];
             Ok(Program {
                 program,
                 effect: variant.1,
@@ -792,6 +834,7 @@ impl Program {
                 u_tint: loc("u_tint"),
                 grain,
                 gba_lut,
+                texels,
                 uniforms: Cell::new(UniformState::default()),
             })
         }
@@ -828,6 +871,11 @@ impl Program {
                 }
                 if let Some((_, sampler)) = &self.gba_lut {
                     gl.uniform_1_i32(sampler.as_ref(), GBA_LUT_UNIT as i32);
+                }
+                for (unit, sampler) in (TEXELS_UNIT..).zip(&self.texels) {
+                    if sampler.is_some() {
+                        gl.uniform_1_i32(sampler.as_ref(), unit as i32);
+                    }
                 }
             }
             if dirty.rect {
@@ -1023,6 +1071,70 @@ fn compute_uniforms(effect: Effect, p: &Pass, flip_y: bool, active_uv: (f32, f32
     ComputedUniforms { state, fx_a, fx_b, fx_c, has_fx_a, has_fx_b, has_fx_c }
 }
 
+/// What a split look works out once per game pixel (`Stage::Texels`): three textures of the game picture's size in a
+/// framebuffer of their own, nearest-sampled as Sharp samples the game's texture.
+struct Texels {
+    fbo: glow::Framebuffer,
+    textures: [glow::Texture; 3],
+    size: (i32, i32),
+}
+
+impl Texels {
+    fn new(gl: &glow::Context, size: (i32, i32)) -> Result<Texels, String> {
+        unsafe {
+            let fbo = gl.create_framebuffer()?;
+            let textures = [gl.create_texture()?, gl.create_texture()?, gl.create_texture()?];
+            let previous = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(fbo));
+            let formats = [(glow::RGBA8, glow::RGBA), (glow::RGBA8, glow::RGBA), (glow::RG8, glow::RG)];
+            for (i, (texture, (internal, format))) in textures.into_iter().zip(formats).enumerate() {
+                gl.active_texture(glow::TEXTURE0 + TEXELS_UNIT + i as u32);
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, internal as i32, size.0, size.1, 0, format, glow::UNSIGNED_BYTE, None);
+                for (param, value) in [
+                    (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                    (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+                    (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
+                    (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+                ] {
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, param, value as i32);
+                }
+                gl.framebuffer_texture_2d(glow::DRAW_FRAMEBUFFER, glow::COLOR_ATTACHMENT0 + i as u32, glow::TEXTURE_2D, Some(texture), 0);
+            }
+            gl.draw_buffers(&[glow::COLOR_ATTACHMENT0, glow::COLOR_ATTACHMENT1, glow::COLOR_ATTACHMENT2]);
+            let status = gl.check_framebuffer_status(glow::DRAW_FRAMEBUFFER);
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, previous);
+            gl.active_texture(glow::TEXTURE0);
+            let texels = Texels { fbo, textures, size };
+            if status != glow::FRAMEBUFFER_COMPLETE {
+                texels.delete(gl);
+                return Err(format!("framebuffer status {status:#x}"));
+            }
+            Ok(texels)
+        }
+    }
+
+    /// Binds the textures from unit `TEXELS_UNIT` on; unit 0 is active afterwards.
+    fn bind(&self, gl: &glow::Context) {
+        unsafe {
+            for (unit, texture) in (TEXELS_UNIT..).zip(self.textures) {
+                gl.active_texture(glow::TEXTURE0 + unit);
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            }
+            gl.active_texture(glow::TEXTURE0);
+        }
+    }
+
+    fn delete(&self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_framebuffer(self.fbo);
+            for texture in self.textures {
+                gl.delete_texture(texture);
+            }
+        }
+    }
+}
+
 /// The variants compiled so far: compiled on first use (when the menu applies a change, not per frame); one the driver
 /// rejects falls back to the plain one (Crisp then shows as Sharp).
 pub struct Programs {
@@ -1032,6 +1144,18 @@ pub struct Programs {
     grain: Option<Result<glow::Texture, String>>,
     /// Baked 32x32x32 GBA colour 3D LUT, uploaded with the first `LCD_COLOUR` variant.
     gba_lut: Option<Result<glow::Texture, String>>,
+    /// The programs of split looks, by stage and the GBA's colours (`part`); None: the driver rejected it.
+    parts: HashMap<(Stage, bool), Option<Program>>,
+    texels: Option<Texels>,
+    /// Off: every picture is drawn whole (`set_split`).
+    split: bool,
+}
+
+/// The key and variant of one stage of a split look (always Sharp): the picture part finds the GBA's colours already
+/// mixed in by the per-game-pixel part.
+fn part(stage: Stage, (sharpness, effect, lcd_colour): Variant) -> ((Stage, bool), Variant) {
+    let lcd_colour = lcd_colour && stage == Stage::Texels;
+    ((stage, lcd_colour), (sharpness, effect, lcd_colour))
 }
 
 impl Programs {
@@ -1044,7 +1168,7 @@ impl Programs {
     pub fn new_with_cache(gl: &glow::Context, cache: ProgramCache) -> Result<Self, String> {
         let mut map = HashMap::new();
         map.insert(PLAIN, Some(Program::compile_cached(gl, &cache, PLAIN, None, None)?));
-        Ok(Programs { map, cache, grain: None, gba_lut: None })
+        Ok(Programs { map, cache, grain: None, gba_lut: None, parts: HashMap::new(), texels: None, split: true })
     }
 
     /// Compiles `variant`, uploading the grain tile and/or GBA 3D LUT first if needed.
@@ -1057,8 +1181,11 @@ impl Programs {
     /// Deletes every program, the grain tile, and the GBA 3D LUT; the context must be current.
     pub fn delete(&mut self, gl: &glow::Context) {
         unsafe {
-            for program in self.map.drain().filter_map(|(_, p)| p) {
+            for program in self.map.drain().filter_map(|(_, p)| p).chain(self.parts.drain().filter_map(|(_, p)| p)) {
                 gl.delete_program(program.program);
+            }
+            if let Some(texels) = self.texels.take() {
+                texels.delete(gl);
             }
             if let Some(Ok(grain)) = self.grain.take() {
                 gl.delete_texture(grain);
@@ -1078,6 +1205,99 @@ impl Programs {
             }
             self.map.insert(variant, compiled.ok());
         }
+        if variant.1 == Effect::PixelTransparency && variant.0 == Sharpness::Sharp {
+            for stage in [Stage::Texels, Stage::FromTexels] {
+                self.warm_part(gl, stage, variant);
+            }
+        }
+    }
+
+    /// `warm` for one stage of a split variant; true when its program is there.
+    fn warm_part(&mut self, gl: &glow::Context, stage: Stage, variant: Variant) -> bool {
+        let (key, of) = part(stage, variant);
+        if !self.parts.contains_key(&key) {
+            let compiled = self.compile_part(gl, stage, of);
+            if let Err(log) = &compiled {
+                eprintln!("video: shader part {stage:?} of {of:?} failed, drawing the look whole: {log}");
+            }
+            self.parts.insert(key, compiled.ok());
+        }
+        self.parts[&key].is_some()
+    }
+
+    fn compile_part(&mut self, gl: &glow::Context, stage: Stage, variant: Variant) -> Result<Program, String> {
+        let grain = if stage == Stage::FromTexels { Some(self.grain.get_or_insert_with(|| grain_texture(gl)).clone()?) } else { None };
+        let gba_lut = if variant.2 { Some(self.gba_lut.get_or_insert_with(|| gba_lut_texture(gl)).clone()?) } else { None };
+        Program::compile_stage(gl, &self.cache, variant, stage, grain, gba_lut)
+    }
+
+    /// Off: every picture is drawn whole, as `splits` pictures were before; for tests and tools to compare the two.
+    pub fn set_split(&mut self, on: bool) {
+        self.split = on;
+    }
+
+    /// Does the part of the next picture that is done once per game pixel, for a look and size that have one
+    /// (`splits`), into a framebuffer of its own; the answer goes to `draw`. Call it with the game texture bound on
+    /// unit 0 and before anything is drawn into the framebuffer in use (which is bound again): a tiling GPU pays a
+    /// store and a load for a switch in the middle of a picture. Changes the viewport; unit 0 is active afterwards.
+    pub fn prepare(&mut self, gl: &glow::Context, variant: Variant, p: &Pass, from_cpu: bool) -> bool {
+        if !self.split || !splits(variant, p.scale, from_cpu) {
+            return false;
+        }
+        self.warm(gl, variant);
+        if !(self.warm_part(gl, Stage::Texels, variant) && self.warm_part(gl, Stage::FromTexels, variant)) {
+            return false;
+        }
+        let size = (p.src.0.max(1.0) as i32, p.src.1.max(1.0) as i32);
+        if self.texels.as_ref().is_none_or(|t| t.size != size) {
+            if let Some(old) = self.texels.take() {
+                old.delete(gl);
+            }
+            match Texels::new(gl, size) {
+                Ok(texels) => self.texels = Some(texels),
+                Err(e) => {
+                    eprintln!("video: no framebuffer for the per-pixel part, drawing the look whole: {e}");
+                    self.split = false;
+                    return false;
+                }
+            }
+        }
+        let (Some(texels), Some(Some(program))) = (&self.texels, self.parts.get(&(Stage::Texels, variant.2))) else {
+            return false;
+        };
+        unsafe {
+            let previous = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
+            // The values are data: nothing may blend or cut them.
+            let was = [glow::BLEND, glow::SCISSOR_TEST].map(|cap| (cap, gl.is_enabled(cap)));
+            for (cap, _) in was {
+                gl.disable(cap);
+            }
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(texels.fbo));
+            gl.viewport(0, 0, size.0, size.1);
+            // Every texel is written: a tiling GPU need not load the old ones.
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            program.draw_region(gl, &Pass { rect: [-1.0, -1.0, 1.0, 1.0], turns: 0, ..*p }, false, (1.0, 1.0));
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, previous);
+            for (cap, on) in was {
+                if on {
+                    gl.enable(cap);
+                }
+            }
+        }
+        true
+    }
+
+    /// The picture pass (`Program::draw_region`) with `variant`'s program; `prepared` is what `prepare` returned for
+    /// this very pass.
+    pub fn draw(&mut self, gl: &glow::Context, variant: Variant, prepared: bool, p: &Pass, flip_y: bool, active_uv: (f32, f32)) {
+        if prepared {
+            if let (Some(texels), Some(Some(program))) = (&self.texels, self.parts.get(&(Stage::FromTexels, false))) {
+                texels.bind(gl);
+                program.draw_region(gl, p, flip_y, active_uv);
+                return;
+            }
+        }
+        self.get(gl, variant).draw_region(gl, p, flip_y, active_uv);
     }
 
     /// The program for `variant`, compiled now if it isn't yet.
@@ -1096,6 +1316,15 @@ impl Programs {
             if !matches!(self.map.get(v), Some(Some(_))) {
                 let p = self.compile(gl, *v).map_err(|log| format!("{v:?}: {log}"))?;
                 self.map.insert(*v, Some(p));
+            }
+            if v.1 == Effect::PixelTransparency && v.0 == Sharpness::Sharp {
+                for stage in [Stage::Texels, Stage::FromTexels] {
+                    let (key, of) = part(stage, *v);
+                    let p = self.compile_part(gl, stage, of).map_err(|log| format!("{stage:?} of {of:?}: {log}"))?;
+                    if let Some(Some(old)) = self.parts.insert(key, Some(p)) {
+                        unsafe { gl.delete_program(old.program) };
+                    }
+                }
             }
         }
         Ok(all.len())

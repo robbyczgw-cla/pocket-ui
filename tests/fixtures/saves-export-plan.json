@@ -1,0 +1,25 @@
+{
+ "manifest": "{\n  \"format\": 1,\n  \"app\": \"pocket-ui\",\n  \"made\": 1762000000,\n  \"games\": [\n    {\n      \"key\": \"00000000000000aa\",\n      \"system\": \"gba\",\n      \"file\": \"Zelda.gba\",\n      \"title\": \"Zelda.gba\",\n      \"core\": \"\"\n    },\n    {\n      \"key\": \"00000000000000bb\",\n      \"system\": \"snes\",\n      \"file\": \"Mario.sfc\",\n      \"title\": \"Mario.sfc\",\n      \"core\": \"\"\n    }\n  ],\n  \"files\": {\n    \"saves/00000000000000aa/Zelda.srm\": 1000000,\n    \"states/00000000000000aa/Zelda.pstate.auto.z\": 2000000,\n    \"states/00000000000000aa/Zelda.pstate1\": 1500000,\n    \"states/00000000000000aa/Zelda.pstate1.png\": 1500000,\n    \"states/00000000000000bb/Mario.pstate.auto.z\": 3000000\n  }\n}",
+ "files": [
+  [
+   "saves/00000000000000aa/Zelda.srm",
+   "{files}/saves/00000000000000aa/Zelda.srm"
+  ],
+  [
+   "states/00000000000000aa/Zelda.pstate.auto.z",
+   "{files}/states/00000000000000aa/Zelda.pstate.auto.z"
+  ],
+  [
+   "states/00000000000000aa/Zelda.pstate1",
+   "{files}/states/00000000000000aa/Zelda.pstate1"
+  ],
+  [
+   "states/00000000000000aa/Zelda.pstate1.png",
+   "{files}/states/00000000000000aa/Zelda.pstate1.png"
+  ],
+  [
+   "states/00000000000000bb/Mario.pstate.auto.z",
+   "{files}/states/00000000000000bb/Mario.pstate.auto.z"
+  ]
+ ]
+}

@@ -1,18 +1,27 @@
 #!/bin/bash
-# Linux host check on the unpacked fa50bb1 tree with submodules, before the Linux patch.
+# Host check on the unpacked PPSSPP 2.0.2 (facf1f40) tree with submodules, before patching.
 # Overlay just the patched files so the input remains untouched.
 set -euo pipefail
 src=$(cd "${1:?unpacked PPSSPP source tree}" && pwd)
-patch=$(cd "$(dirname "$0")" && pwd)/no-xbrz-linux-aarch64.patch
+pdir=$(cd "$(dirname "$0")" && pwd)
+patches=(
+  "$pdir/no-xbrz-aarch64.patch"
+  "$pdir/skip-buffer-effects-backbuffer.patch"
+  "$pdir/no-case-probe-write.patch"
+)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-git apply --numstat "$patch" | while read -r added removed path; do
-  mkdir -p "$(dirname "$path")"
-  cp "$src/$path" "$path"
+for patch in "${patches[@]}"; do
+  git apply --numstat "$patch" | while read -r added removed path; do
+    mkdir -p "$(dirname "$path")"
+    [ -f "$path" ] || cp "$src/$path" "$path"
+  done
 done
-git apply --check "$patch"
-git apply "$patch"
+for patch in "${patches[@]}"; do
+  git apply --check "$patch"
+  git apply "$patch"
+done
 cat > check.cpp <<'CPP'
 #include "libretro/libretro_core_options.h"
 #include "GPU/Common/TextureScalerCommon.h"

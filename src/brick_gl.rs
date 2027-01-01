@@ -7,6 +7,7 @@
 //! its window is a GBM surface scanned out through DRM/KMS (`gbm`, `brick_gbm`). Only behind the `brick` feature.
 
 use std::ffi::{c_void, CStr, CString};
+use std::os::fd::{AsRawFd, BorrowedFd};
 
 use glow::HasContext;
 use libloading::Library;
@@ -31,15 +32,22 @@ pub const EGL_CONTEXT_LOST: i32 = 0x300e;
 const EGL_OPENGL_ES_API: u32 = 0x30A0;
 const EGL_QUERIES: [(&str, i32); 4] = [("EGL_VENDOR", 0x3053), ("EGL_VERSION", 0x3054), ("EGL_CLIENT_APIS", 0x308D), ("EGL_EXTENSIONS", 0x3055)];
 
-/// `libEGL.so.1`, or what `BRICK_EGL_LIB` names (the test of a system without the library); then the Mali blob, which exports EGL
-/// itself (the Smart Pro S firmware has no `libEGL.so.1`).
+/// `libEGL.so.1`, then the Mali blob, which exports EGL itself (the Smart Pro S firmware has no `libEGL.so.1`). Only what
+/// `BRICK_EGL_LIB` names when it is set (the test of a system without the library).
 pub fn egl_libraries() -> Vec<String> {
-    crate::brick_gbm::with_mali("BRICK_EGL_LIB", "libEGL.so.1")
+    named_or_mali("BRICK_EGL_LIB", "libEGL.so.1")
 }
 
-/// `libGLESv2.so.2`, then the Mali blob.
+/// `libGLESv2.so.2`, then the Mali blob; only what `BRICK_GLES_LIB` names when it is set.
 pub fn gles_libraries() -> Vec<String> {
-    crate::brick_gbm::with_mali("BRICK_GLES_LIB", "libGLESv2.so.2")
+    named_or_mali("BRICK_GLES_LIB", "libGLESv2.so.2")
+}
+
+fn named_or_mali(var: &str, usual: &str) -> Vec<String> {
+    match std::env::var(var) {
+        Ok(named) if !named.is_empty() => vec![named],
+        _ => crate::brick_gbm::with_mali(var, usual),
+    }
 }
 
 const EGL_NATIVE_VISUAL_ID: i32 = 0x302E;
@@ -113,6 +121,8 @@ pub struct Egl {
     /// Which surface is currently bound to `context` on this thread (None: not known), avoiding redundant `eglMakeCurrent` calls.
     current_surface: std::cell::Cell<Option<Handle>>,
     config: Handle,
+    /// EGL's extension string, space-separated.
+    extensions: String,
     create_pbuffer: unsafe extern "C" fn(Handle, Handle, *const i32) -> Handle,
     swap: unsafe extern "C" fn(Handle, Handle) -> u32,
     get_error: unsafe extern "C" fn() -> i32,
@@ -224,6 +234,8 @@ impl Egl {
                     say(format!("{name}: {}", CStr::from_ptr(s).to_string_lossy()));
                 }
             }
+            let extensions = query(display, EGL_EXTENSIONS);
+            let extensions = if extensions.is_null() { String::new() } else { CStr::from_ptr(extensions).to_string_lossy().into_owned() };
             bind_api(EGL_OPENGL_ES_API);
             let mut es3 = true;
             let mut surfaceless = false;
@@ -385,15 +397,40 @@ impl Egl {
             for (name, v) in [("GL_VERSION", glow::VERSION), ("GL_RENDERER", glow::RENDERER), ("GL_VENDOR", glow::VENDOR), ("GL_SHADING_LANGUAGE_VERSION", glow::SHADING_LANGUAGE_VERSION)] {
                 say(format!("{name}: {}", gl.get_parameter_string(v)));
             }
-            Ok(Egl { gl, es3, display, surface, context, pbuffer: null, current_surface: std::cell::Cell::new(Some(surface)), config, create_pbuffer, swap, get_error, make_current, destroy_surface, destroy_context, terminate, get_proc, native, _native: fbdev, _egl: egl, _gles: gles })
+            Ok(Egl { gl, es3, display, surface, context, pbuffer: null, current_surface: std::cell::Cell::new(Some(surface)), config, extensions, create_pbuffer, swap, get_error, make_current, destroy_surface, destroy_context, terminate, get_proc, native, _native: fbdev, _egl: egl, _gles: gles })
+        }
+    }
+
+    /// Off screen on a GBM render device (`gbm-pbuffer`): what `alloc_dmabuf` needs.
+    pub fn on_render_device(&self) -> bool {
+        matches!(self.native, Native::Render(_))
+    }
+
+    /// Memory for a picture the GPU draws and another process shows (`brick_gbm::DmaBo`): only with `gbm-pbuffer`.
+    pub fn alloc_dmabuf(&self, size: (u32, u32)) -> Result<crate::brick_gbm::DmaBo, String> {
+        match &self.native {
+            Native::Render(o) => o.alloc(size),
+            _ => Err("no GBM render device on this window".into()),
+        }
+    }
+
+    /// The mode chosen when opening the DRM display. No new connector query is needed.
+    pub fn scanout_mode(&self) -> Option<crate::brick_gbm::ModeInfo> {
+        match &self.native {
+            Native::Scanout(k) => Some(k.borrow().route.mode),
+            _ => None,
         }
     }
 
     /// The size of the screen's mode when this context scans out through DRM (`gbm`), else None: the size the caller gave.
     pub fn scanout_size(&self) -> Option<(i32, i32)> {
-        match &self.native {
-            Native::Scanout(k) => Some(k.borrow().route.mode.size()),
-            _ => None,
+        self.scanout_mode().map(|mode| mode.size())
+    }
+
+    /// Cancel a wait for a missing page-flip event during shutdown.
+    pub fn set_flip_stop(&self, stop: &'static std::sync::atomic::AtomicBool) {
+        if let Native::Scanout(k) = &self.native {
+            k.borrow_mut().flip_stop = Some(stop);
         }
     }
 
@@ -490,6 +527,118 @@ impl Egl {
     pub fn swap(&self) -> Result<(), String> {
         self.swap_with_code().map_err(|(_, e)| e)
     }
+
+    /// After a swap that worked: where the picture is. With a display of our own its CRTC and framebuffer, None when it
+    /// reached none (another program has the display); elsewhere the window's owner shows it.
+    pub fn on_screen(&self) -> Option<String> {
+        match &self.native {
+            Native::Scanout(k) => k.borrow().on_screen().map(|(crtc, fb)| format!("CRTC {crtc}, buffer {fb}")),
+            _ => Some("the window's own page".into()),
+        }
+    }
+}
+
+const EGL_LINUX_DMA_BUF_EXT: u32 = 0x3270;
+const EGL_LINUX_DRM_FOURCC_EXT: i32 = 0x3271;
+const EGL_DMA_BUF_PLANE0_FD_EXT: i32 = 0x3272;
+const EGL_DMA_BUF_PLANE0_OFFSET_EXT: i32 = 0x3273;
+const EGL_DMA_BUF_PLANE0_PITCH_EXT: i32 = 0x3274;
+const EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT: i32 = 0x3443;
+const EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT: i32 = 0x3444;
+
+/// A picture in memory the GPU can reach, as EGL takes it: one plane of 32-bit pixels.
+pub struct DmabufDesc<'a> {
+    pub fd: BorrowedFd<'a>,
+    pub fourcc: u32,
+    pub size: (u32, u32),
+    pub stride: u32,
+    pub offset: u32,
+    pub modifier: u64,
+}
+
+/// EGL's and GLES's calls that make a texture of a `DmabufDesc`, good for as long as the `Egl` they were loaded from.
+pub struct DmabufApi {
+    create_image: unsafe extern "C" fn(Handle, Handle, u32, *mut c_void, *const i32) -> Handle,
+    destroy_image: unsafe extern "C" fn(Handle, Handle) -> u32,
+    image_target_texture: unsafe extern "C" fn(u32, Handle),
+    /// Whether EGL takes a modifier; without that it reads the driver's own idea of the layout.
+    modifiers: bool,
+}
+
+impl DmabufApi {
+    /// The error names the extension or the function this system lacks.
+    pub fn load(egl: &Egl) -> Result<DmabufApi, String> {
+        let has = |name: &str| egl.extensions.split_ascii_whitespace().any(|e| e == name);
+        for name in ["EGL_KHR_image_base", "EGL_EXT_image_dma_buf_import"] {
+            if !has(name) {
+                return Err(format!("no {name}"));
+            }
+        }
+        if !egl.gl.supported_extensions().contains("GL_OES_EGL_image") {
+            return Err("no GL_OES_EGL_image".into());
+        }
+        let get = |name: &CStr| {
+            // SAFETY: the libraries are loaded and `name` is NUL-terminated.
+            let p = unsafe { (egl.get_proc)(name.as_ptr()) };
+            if p.is_null() { Err(format!("no {}", name.to_string_lossy())) } else { Ok(p) }
+        };
+        let (create, destroy, target) = (get(c"eglCreateImageKHR")?, get(c"eglDestroyImageKHR")?, get(c"glEGLImageTargetTexture2DOES")?);
+        // SAFETY: the types are the extensions' own signatures for these names, which the system says it has.
+        Ok(unsafe {
+            DmabufApi {
+                create_image: std::mem::transmute::<*const c_void, unsafe extern "C" fn(Handle, Handle, u32, *mut c_void, *const i32) -> Handle>(create),
+                destroy_image: std::mem::transmute::<*const c_void, unsafe extern "C" fn(Handle, Handle) -> u32>(destroy),
+                image_target_texture: std::mem::transmute::<*const c_void, unsafe extern "C" fn(u32, Handle)>(target),
+                modifiers: has("EGL_EXT_image_dma_buf_import_modifiers"),
+            }
+        })
+    }
+
+    /// The memory as a texture (NEAREST, edges clamped), which keeps it alive by itself: the descriptor stays the caller's, and the
+    /// caller deletes the texture. What was bound to `TEXTURE_2D` is bound again afterwards.
+    ///
+    /// # Safety
+    /// `egl` is the one this was loaded from, its context current on this thread.
+    pub unsafe fn texture(&self, egl: &Egl, d: &DmabufDesc) -> Result<glow::Texture, String> {
+        let gl = &egl.gl;
+        let number = |v: u32| i32::try_from(v).map_err(|_| format!("a picture of {}x{}, {} bytes per row at {}", d.size.0, d.size.1, d.stride, d.offset));
+        let mut attrs = vec![
+            EGL_WIDTH, number(d.size.0)?, EGL_HEIGHT, number(d.size.1)?, EGL_LINUX_DRM_FOURCC_EXT, d.fourcc as i32,
+            EGL_DMA_BUF_PLANE0_FD_EXT, d.fd.as_raw_fd(), EGL_DMA_BUF_PLANE0_OFFSET_EXT, number(d.offset)?, EGL_DMA_BUF_PLANE0_PITCH_EXT, number(d.stride)?,
+        ];
+        if self.modifiers {
+            attrs.extend([EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, d.modifier as u32 as i32, EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT, (d.modifier >> 32) as i32]);
+        }
+        attrs.push(EGL_NONE);
+        // Errors of before are not this picture's. A lost context reports without end.
+        for _ in 0..16 {
+            if gl.get_error() == glow::NO_ERROR {
+                break;
+            }
+        }
+        let null: Handle = std::ptr::null_mut();
+        let image = (self.create_image)(egl.display, null, EGL_LINUX_DMA_BUF_EXT, null, attrs.as_ptr());
+        if image.is_null() {
+            return Err(format!("eglCreateImageKHR: EGL error 0x{:x}", (egl.get_error)()));
+        }
+        let was = gl.get_parameter_texture(glow::TEXTURE_BINDING_2D);
+        let made = gl.create_texture().and_then(|texture| {
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            for (what, value) in [(glow::TEXTURE_MIN_FILTER, glow::NEAREST), (glow::TEXTURE_MAG_FILTER, glow::NEAREST), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE)] {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, what, value as i32);
+            }
+            (self.image_target_texture)(glow::TEXTURE_2D, image);
+            let e = gl.get_error();
+            gl.bind_texture(glow::TEXTURE_2D, was);
+            if e == glow::NO_ERROR {
+                return Ok(texture);
+            }
+            gl.delete_texture(texture);
+            Err(format!("glEGLImageTargetTexture2DOES: GL error 0x{e:x}"))
+        });
+        (self.destroy_image)(egl.display, image);
+        made
+    }
 }
 
 /// The code a failed page flip reports through `swap_with_code` (EGL's own for a native window it cannot use).
@@ -505,7 +654,9 @@ impl Drop for Egl {
             if self.on_window(false).is_ok() {
                 self.gl.finish();
             }
-            (self.make_current)(self.display, null, null, null);
+            if (self.make_current)(self.display, null, null, null) == 0 {
+                eprintln!("eglMakeCurrent: failed to release context (EGL error 0x{:x})", (self.get_error)());
+            }
             if let Native::Scanout(k) = &self.native {
                 k.borrow_mut().restore();
             }
@@ -639,6 +790,15 @@ impl Presenter {
                 last_gain: None,
                 last_prev_gain: None,
             })
+        }
+    }
+
+    /// Restore scan-out on the next swap, even if the client has sent no new damage.
+    pub fn resume_scanout(&mut self) {
+        if let Native::Scanout(k) = &self.egl.native {
+            k.borrow_mut().resume();
+            self.holds = None;
+            self.previous_holds = None;
         }
     }
 

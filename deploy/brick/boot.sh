@@ -9,10 +9,13 @@
 # 2. pocket-ui exits with 75 after it installed an update: app/start.sh ends with 75 and this script starts the new app/.
 # 3. While storage/pocket-ui/update-pending names the version in app/, any end of app/start.sh is that version failing to start
 #    (pocket-ui confirms itself by removing the file once its first picture is on screen): app.previous goes back in its place.
+#    That works on a full card too: update-pending itself is renamed into the note that the way back has begun
+#    (app.previous/.restore-assets) and in the end into the one pocket-ui tells the player about (rolled-back). No file is written.
 # Plain sh (BusyBox ash). BRICK_DATA moves the folder for the tests (scripts/test-brick-card.sh).
 D=${BRICK_DATA:-$(cd "$(dirname "$0")" && pwd)}
 ENTRY=${1:-direct}
-PENDING=$D/storage/pocket-ui/update-pending
+STATE=$D/storage/pocket-ui
+PENDING=$STATE/update-pending
 mkdir -p "$D/logs" 2>/dev/null
 say() { echo "$(date '+%H:%M:%S' 2>/dev/null) boot: $*" >>"$D/logs/boot.log" 2>/dev/null; }
 release() { cat "$1/RELEASE" 2>/dev/null || echo unknown; }
@@ -88,32 +91,44 @@ restore_assets() { # first check the WHOLE manifest, then restore only absent ol
   done <"$old/.asset-moves"
 }
 blocked() { say "asset recovery blocked: $*; kept program folders for recovery"; exit 1; }
+regular() { [ -f "$1" ] && [ ! -L "$1" ]; }
+folder() { [ -d "$1" ] && [ ! -L "$1" ]; }
+state_folder() { folder "$D/storage" && folder "$STATE"; }
+names() { [ ! -e "$2" ] || [ "$(cat "$1")" = "$(release "$2")" ]; } # marker, program folder: the version of that folder, while it is there
 finish_rollback() {
-  [ -f "$D/app/.restore-assets" ] && [ ! -L "$D/app/.restore-assets" ] || return 1
-  restore_assets "$D/app" "$D/app.failed" || return 1
-  mkdir -p "$D/storage/pocket-ui" && cat "$D/app/.restore-assets" >"$D/storage/pocket-ui/rolled-back.tmp" && sync &&
-    mv "$D/storage/pocket-ui/rolled-back.tmp" "$D/storage/pocket-ui/rolled-back" &&
-    rm -f "$PENDING" "$D/app/.asset-moves" && sync && rm -f "$D/app/.restore-assets" && sync
+  regular "$D/app/.restore-assets" && check_assets "$D/app" "$D/app.failed" && names "$D/app/.restore-assets" "$D/app.failed" &&
+    restore_assets "$D/app" "$D/app.failed" || return 1
+  mkdir -p "$STATE" && state_folder || return 1
+  # The marker goes last and becomes the note itself: until then every start comes back here. A link in the note's place is
+  # removed, never followed. The two .tmp files are what an older version of this script left when the card was full.
+  if [ -L "$STATE/rolled-back" ]; then rm -f "$STATE/rolled-back" || return 1; fi
+  [ ! -d "$STATE/rolled-back" ] || return 1
+  rm -f "$PENDING" "$D/app/.asset-moves" "$D/app/.restore-assets.tmp" "$STATE/rolled-back.tmp" && sync &&
+    mv -f "$D/app/.restore-assets" "$STATE/rolled-back" && sync
 }
 rollback() {
   # The phase marker stays in the old tree until BOTH renames and the health
   # markers are durable. A reboot can resume before/after either directory rename.
-  [ ! -L "$D/app.previous" ] && [ -d "$D/app.previous" ] || return 1
-  if [ ! -e "$D/app.previous/.restore-assets" ]; then
-    check_assets "$D/app.previous" "$D/app" || return 1
-    release "$D/app" >"$D/app.previous/.restore-assets.tmp" && sync &&
-      mv "$D/app.previous/.restore-assets.tmp" "$D/app.previous/.restore-assets" && sync || return 1
+  old=$D/app.previous; marker=$old/.restore-assets
+  folder "$old" || return 1
+  if [ -e "$D/app" ] || [ -L "$D/app" ]; then folder "$D/app" || return 1; source=$D/app; else source=$D/app.failed; fi
+  if [ ! -e "$marker" ] && [ ! -L "$marker" ]; then
+    # Nothing has moved yet: the whole list and the version must be right before anything does.
+    check_assets "$old" "$source" && state_folder && regular "$PENDING" &&
+      [ "$(cat "$PENDING")" = "$(release "$source")" ] || return 1
+    mv -f "$PENDING" "$marker" && sync || return 1
   fi
-  [ -f "$D/app.previous/.restore-assets" ] && [ ! -L "$D/app.previous/.restore-assets" ] || return 1
-  if [ -d "$D/app" ] && [ ! -L "$D/app" ]; then source=$D/app; else source=$D/app.failed; fi
+  regular "$marker" && check_assets "$old" "$source" && names "$marker" "$source" || return 1
   restore_assets "$D/app.previous" "$source" || return 1
-  if [ -e "$D/app" ] || [ -L "$D/app" ]; then
-    [ -d "$D/app" ] && [ ! -L "$D/app" ] || return 1
+  if [ -e "$D/app" ]; then
     rm -rf "$D/app.failed" && mv "$D/app" "$D/app.failed" && sync || return 1
   fi
   mv "$D/app.previous" "$D/app" && sync && finish_rollback
 }
 
+# A program folder or a start script that is a link is never followed, and neither is update-pending: look before reading.
+[ ! -L "$D/app" ] && [ ! -L "$D/app/start.sh" ] || blocked "the program folder or its start script is a link"
+[ ! -L "$PENDING" ] || blocked "update-pending is a link"
 # Resume rollback before considering a staged update: a ready app.new left over
 # from an older transaction must never win over a rollback already in progress.
 if [ -e "$D/app/.restore-assets" ] || [ -L "$D/app/.restore-assets" ]; then
@@ -145,6 +160,8 @@ if [ -f "$PENDING" ] && [ "$(cat "$PENDING" 2>/dev/null)" != "$(release "$D/app"
   rm -f "$PENDING"
 fi
 
+# The folder may have changed its place above.
+[ ! -L "$D/app" ] && [ ! -L "$D/app/start.sh" ] || blocked "the start script is a link"
 sh "$D/app/start.sh" "$ENTRY"
 rc=$?
 if [ "$rc" = 75 ]; then

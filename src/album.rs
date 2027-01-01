@@ -21,7 +21,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::case_knows::Progress;
+use crate::case_knows::{map_share, Counted, Part, Progress, Stage};
 
 /// Settings → Screen & sound → Photos of big moments (settings.json): Off unless switched on (19.11.: optional, never in the way).
 pub const KEY: &str = "moment_photos";
@@ -197,21 +197,7 @@ pub fn has(photos: &[Photo], note: &[String]) -> bool {
 
 /// The game's own clock as the note's second part ("4 h 12 min"), where the save keeps one.
 fn clock(p: &Progress) -> Option<String> {
-    let (h, m) = match p {
-        Progress::Pokemon { hours, minutes, .. }
-        | Progress::Items { hours, minutes, .. }
-        | Progress::StarSpirits { hours, minutes, .. }
-        | Progress::Hero { hours, minutes, .. }
-        | Progress::Chapter { hours, minutes, .. }
-        | Progress::Jiggies { hours, minutes, .. }
-        | Progress::Castle { hours, minutes, .. }
-        | Progress::DiscRpg { hours, minutes, .. }
-        | Progress::Squad { hours, minutes, .. }
-        | Progress::Stealth { hours, minutes, .. }
-        | Progress::Survival { hours, minutes, .. } => (*hours, *minutes),
-        Progress::Complete { clock: Some((h, m)), .. } => (*h, *m),
-        _ => return None,
-    };
+    let (h, m) = p.clock()?;
     (h > 0 || m > 0).then(|| crate::play_time::duration(h as u64 * 3600 + m as u64 * 60))
 }
 
@@ -230,6 +216,33 @@ fn level_up(before: &Option<(String, u8)>, after: &Option<(String, u8)>) -> Opti
 
 /// Super Mario 64's stars that open something: the first, the doors of 8, 30, 50 and 70, and all 120.
 const STAR_DOORS: [u8; 6] = [1, 8, 30, 50, 70, 120];
+
+/// The biggest step between two [`Progress::Tally`] lines: a new stage of the story, then a count towards the game's
+/// total, a level of ten, each fifth of the map, 25 more creatures caught.
+fn tally_step(before: &[Option<Part>; 3], after: &[Option<Part>; 3]) -> Option<String> {
+    let find = |parts: &[Option<Part>; 3], f: fn(&Part) -> bool| parts.iter().flatten().find(|p| f(p)).cloned();
+    let stage = |parts| match find(parts, |p| matches!(p, Part::Stage(_))) {
+        Some(Part::Stage(s)) => Some(s),
+        _ => None,
+    };
+    let (was, now) = (stage(before), stage(after));
+    // The Moon Zone opens after the ending: a step on, though it is not the last stage.
+    if now != was && (now > was || now == Some(Stage::MoonZone)) {
+        return now.map(|s| Part::Stage(s).text());
+    }
+    // Each hero has a count of their own in some games: only the same hero's two are compared.
+    let hero = |parts| find(parts, |p| matches!(p, Part::Hero(_)));
+    if hero(before) != hero(after) {
+        return None;
+    }
+    before.iter().zip(after).find_map(|(a, b)| match (a.as_ref()?, b.as_ref()?) {
+        (Part::Of(ga, na, _), Part::Of(gb, nb, of)) if ga == gb => milestone(*na, *nb, if *of > 10 { of / 4 } else { 1 }, *of).then(|| Part::Of(*gb, *nb, *of).text()),
+        (Part::Lead(na, la), Part::Lead(nb, lb)) => level_up(&Some((na.clone(), *la)), &Some((nb.clone(), *lb))),
+        (Part::MapTenths(ma), Part::MapTenths(mb)) => milestone(*ma, *mb, 200, 0).then(|| map_share(*mb)),
+        (Part::Count(Counted::Caught, na), Part::Count(Counted::Caught, nb)) => (nb / 25 > na / 25).then(|| Part::Count(Counted::Caught, *nb).text()),
+        _ => None,
+    })
+}
 
 /// What the save says happened between two reads of it, as the note's parts in English (the step first, then the
 /// game's clock where it has one); None when nothing an album would keep happened. One step per change: the biggest
@@ -304,14 +317,12 @@ pub fn moment(before: &Progress, after: &Progress) -> Option<Vec<String>> {
                 if milestone(*s0, *s1, 20, *of) {
                     Some(format!("{s1} of {of} souls"))
                 } else if milestone(*ma, *mb, 200, 1000) {
-                    let pct = format!("{}.{}", mb / 10, mb % 10);
-                    Some(format!("{pct}% map"))
+                    Some(map_share(*mb))
                 } else {
                     level_up(&la.map(|l| ((*ha).to_string(), l)), &lb.map(|l| ((*hb).to_string(), l)))
                 }
             } else if milestone(*ma, *mb, 200, 2006) {
-                let pct = format!("{}.{}", mb / 10, mb % 10);
-                Some(format!("{pct}% map"))
+                Some(map_share(*mb))
             } else {
                 level_up(&la.map(|l| ((*ha).to_string(), l)), &lb.map(|l| ((*hb).to_string(), l)))
             }
@@ -406,6 +417,7 @@ pub fn moment(before: &Progress, after: &Progress) -> Option<Vec<String>> {
                 (cb > ca).then(|| format!("{cb} of {} COs", 11))
             }
         }
+        (P::Tally { parts: a, .. }, P::Tally { parts: b, .. }) => tally_step(a, b),
         _ => None,
     };
     let step = step?;
@@ -982,6 +994,34 @@ mod tests {
         assert_eq!(moment(&s(2), &s(3)), None);
         assert_eq!(moment(&s(29), &s(30)).unwrap()[0], "30 of 120 stars");
         assert_eq!(moment(&s(119), &s(120)).unwrap()[0], "120 of 120 stars");
+    }
+
+    #[test]
+    fn a_tally_keeps_the_stage_the_count_and_the_level() {
+        use crate::case_knows::{Counted::*, Goal::*, Part::*, Stage::*};
+        let tally = |parts| Progress::Tally { parts, meter: None, clock: Some((4, 12)) };
+        let sonic = |hero, stage, emeralds| tally([Some(Hero(hero)), Some(Stage(stage)), Some(Of(Emeralds, emeralds, 7))]);
+        let step = |a: &Progress, b: &Progress| moment(a, b).map(|n| n[0].clone());
+        let from = sonic("Sonic", Zone(3), 2);
+        assert_eq!(moment(&from, &sonic("Sonic", Zone(4), 3)), Some(vec!["Zone 4".into(), "4 h 12 min".into()]), "the stage before the emerald");
+        assert_eq!(step(&from, &sonic("Sonic", Zone(3), 3)).as_deref(), Some("3 of 7 emeralds"));
+        assert_eq!(step(&sonic("Sonic", Zone(7), 7), &sonic("Sonic", FinalZone, 7)).as_deref(), Some("Final Zone"));
+        assert_eq!(step(&sonic("Sonic", FinalZone, 7), &sonic("Sonic", Cleared, 7)).as_deref(), Some("Cleared"));
+        assert_eq!(step(&sonic("Sonic", Cleared, 7), &sonic("Sonic", MoonZone, 7)).as_deref(), Some("Moon Zone"), "it opens after the ending");
+        // Another hero's emeralds are another count, and going back is nothing.
+        assert_eq!(step(&from, &sonic("Tails", Zone(3), 7)), None);
+        assert_eq!(step(&from, &sonic("Sonic", Zone(2), 1)), None);
+        assert_eq!(step(&from, &from.clone()), None);
+        // The ending where no stage was told before.
+        let rush = |ending: Option<crate::case_knows::Stage>| tally([Some(Of(Emeralds, 7, 7)), ending.map(Stage), None]);
+        assert_eq!(step(&rush(None), &rush(Some(Cleared))).as_deref(), Some("Cleared"));
+        let discs = |n| tally([Some(Of(Bosses, 2, 6)), Some(Of(Cds, n, 16)), None]);
+        assert_eq!((step(&discs(2), &discs(3)), step(&discs(3), &discs(4)).as_deref()), (None, Some("4 of 16 CDs")));
+        let caught = |n| tally([Some(Count(Caught, n)), Some(Count(Seen, 200)), None]);
+        assert_eq!((step(&caught(23), &caught(24)), step(&caught(24), &caught(26)).as_deref()), (None, Some("26 caught")));
+        let nathan = |level, map| tally([Some(Lead("Nathan".into(), level)), Some(MapTenths(map)), None]);
+        assert_eq!(step(&nathan(19, 390), &nathan(20, 390)).as_deref(), Some("Nathan reached Lv. 20"));
+        assert_eq!(step(&nathan(20, 390), &nathan(20, 401)).as_deref(), Some("40.1% map"));
     }
 
     #[test]

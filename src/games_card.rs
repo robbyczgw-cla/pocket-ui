@@ -10,6 +10,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Where `automount` mounts a games card.
 pub const MOUNT: &str = "/storage/games-external";
 
+/// Where PaperPlaneOS's start script says in one word why a card in the second slot isn't on the shelf.
+pub const NOTE: &str = "/run/pocket-ui/games-card-note";
+
+/// The sentence for the word in `file`, which is taken away: said once, not at every start of pocket-ui.
+pub fn take_note(file: &Path) -> Option<&'static str> {
+    let word = std::fs::read_to_string(file).ok()?;
+    let _ = std::fs::remove_file(file);
+    match word.trim() {
+        "unreadable" => Some("pocket-ui can't read the card in the second slot. It needs FAT32, exFAT or ext4. Check it on a computer."),
+        "readonly" => Some("The card in the second slot can't be written to, so it isn't used: your games couldn't save on it."),
+        "nogames" => Some("No games found on the card in the second slot. Put them in a Roms folder, one folder per system."),
+        _ => None,
+    }
+}
+
 /// The games card, as far as the mount table and `/dev` say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Card {
@@ -29,6 +44,8 @@ pub enum Change {
     Gone,
     /// `automount` went back to the first card (nothing pulled).
     Left,
+    /// PaperPlaneOS's start script has finished its look at the second slot, begun before pocket-ui ([`wait_for_script`]).
+    Looked,
 }
 
 /// The card from the text of `/proc/mounts`; `exists` asks whether a device file is there.
@@ -81,6 +98,46 @@ pub fn watch(tell: impl Fn(Change) + Send + 'static) {
     let _ = std::thread::Builder::new().name("games-card".into()).spawn(move || {
         watch_paths(Path::new("/dev"), &|| std::fs::read_to_string("/proc/self/mounts").unwrap_or_default(), &tell);
     });
+}
+
+/// PaperPlaneOS: the start script is still looking at the second slot. `done` appears when it has finished, whatever
+/// came of it; the thread sleeps until then and says so once.
+#[cfg(target_os = "linux")]
+pub fn wait_for_script(done: std::path::PathBuf, tell: impl Fn(Change) + Send + 'static) {
+    let _ = std::thread::Builder::new().name("games-card-look".into()).spawn(move || {
+        if appears(&done) {
+            tell(Change::Looked);
+        }
+    });
+}
+
+/// Sleeps until `file` is there. False when its folder can't be watched.
+#[cfg(target_os = "linux")]
+fn appears(file: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let Some(Ok(dir)) = file.parent().map(|d| std::ffi::CString::new(d.as_os_str().as_bytes())) else { return false };
+    // SAFETY: inotify_init1 takes flags only and returns a new descriptor or -1.
+    let raw = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+    if raw < 0 {
+        return false;
+    }
+    // SAFETY: `raw` is a new descriptor nothing else owns.
+    let inotify = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(raw) };
+    // SAFETY: both are valid for the call.
+    if unsafe { libc::inotify_add_watch(inotify.as_raw_fd(), dir.as_ptr(), libc::IN_CREATE | libc::IN_MOVED_TO) } < 0 {
+        return false;
+    }
+    let mut buf = [0u8; 1024];
+    // Watched before the first look, so a file that comes in between is not missed.
+    while !file.exists() {
+        // SAFETY: `buf` is writable for its length; the read sleeps until the folder changes.
+        let n = unsafe { libc::read(inotify.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+        if n <= 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(target_os = "linux")]
@@ -147,6 +204,37 @@ mod tests {
         assert_eq!(card_of(&m, |_| false), Card::Out("/dev/mmcblk1p1".into()), "pulled: the mount stays, the device goes");
         assert_eq!(card_of(STORAGE, |_| true), Card::None);
         assert_eq!(card_of("", |_| true), Card::None);
+    }
+
+    #[test]
+    fn a_word_from_the_start_script_is_said_once() {
+        let dir = crate::testutil::TestDir::new("games-card-note");
+        let file = dir.join("note");
+        assert_eq!(take_note(&file), None, "no word, nothing to say");
+        for word in ["unreadable", "readonly", "nogames"] {
+            std::fs::write(&file, format!("{word}\n")).unwrap();
+            let said = take_note(&file).unwrap_or_else(|| panic!("{word} says nothing"));
+            assert!(said.contains("second slot"), "{said}");
+            assert_ne!(crate::i18n::tr_in(crate::i18n::Lang::De, said), said, "German for {word}");
+            assert_eq!(take_note(&file), None, "once");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_look_that_ends_is_told_once_and_not_before() {
+        let dir = crate::testutil::TestDir::new("games-card-look");
+        let done = dir.join("done");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        wait_for_script(done.clone(), move |c| {
+            let _ = tx.lock().unwrap().send(c);
+        });
+        std::fs::write(dir.join("something-else"), b"").unwrap();
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(200)).is_err(), "not before the file is there");
+        std::fs::write(&done, b"").unwrap();
+        assert_eq!(rx.recv_timeout(crate::testutil::timeout(std::time::Duration::from_secs(6))), Ok(Change::Looked));
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(200)).is_err(), "once");
     }
 
     #[test]

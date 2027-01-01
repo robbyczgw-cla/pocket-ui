@@ -21,6 +21,9 @@
 //!   replaced (a player's own cover stays). What ScreenScraper said of each game is kept in
 //!   `<data>/screenscraper/<system>.tsv` ([`Index`]): a stopped run goes on from there, a game it does not know is not
 //!   asked for again (that costs the day's quota of unknown games) until its file changes.
+//! * **A console's logo** for its system's spine ([`Client::download_system_spine`], `mediaSysteme.php`) goes by the same
+//!   lane and the same day's count, only once the day's limit is known. It is kept apart from the player's own logos
+//!   (`media::system_spine`); one ScreenScraper doesn't have is not asked for again for a day ([`SPINE_MISS_TTL`]).
 //!
 //! Every function that talks to the server blocks: a worker's job, never the UI thread. The HTTP is `romm_net`'s: the
 //! system's curl on Linux (the whole address, with the ids, goes in through stdin), Android's HTTPS on Android.
@@ -1124,7 +1127,7 @@ pub enum Booking {
     Game,
     /// A request whose answer says the day's limit (`jeuInfos` again, `ssuserInfos`).
     Ask,
-    /// A picture (`mediaJeu`): only on a known limit.
+    /// A picture (`mediaJeu`, `mediaSysteme`): only on a known limit.
     Media,
 }
 
@@ -1694,6 +1697,74 @@ pub enum Got {
     NoAnswer,
 }
 
+/// What came of asking for a console's logo ([`Client::download_system_spine`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemSpineFetch {
+    /// A new one is on the card.
+    Saved,
+    /// There is one already: the player's own, or ScreenScraper's.
+    Present,
+    /// ScreenScraper has none for this console (asked now, or within the last day).
+    Missing,
+    /// None is ever asked for: ScreenScraper has no logo of this console's own, or its name is no file name.
+    Unsupported,
+    /// Not asked: nothing has said the day's limit yet. As soon as an answer has, it can be.
+    LimitUnknown,
+    /// Asked, and the connection failed: there is no point in asking for another one now.
+    Unreachable,
+    /// Not asked (stopped, no card), or no usable answer: again on the next run.
+    Skipped,
+}
+
+/// How long a logo ScreenScraper doesn't have is not asked for again (seconds).
+pub const SPINE_MISS_TTL: u64 = 86_400;
+/// The logos it doesn't have, `quota  key  media  region  unix seconds`, a line each. The quota's name is hashed: the
+/// account's stands in the login's file only.
+const SPINE_MISSES: &str = "system-spines-missing.tsv";
+
+/// The logos a quota was told don't exist, each of a console's name, a kind and a region.
+struct SpineMisses {
+    file: PathBuf,
+    who: String,
+    now: u64,
+    lines: Vec<String>,
+}
+
+impl SpineMisses {
+    fn load(data_dir: &Path, login: Option<&Login>, now: u64) -> SpineMisses {
+        let file = dir(data_dir).join(SPINE_MISSES);
+        // A time ahead of the clock counts for nothing: a clock set back must not hold a logo off for longer.
+        let fresh = |line: &&str| line.rsplit('\t').next().and_then(|at| at.parse::<u64>().ok()).is_some_and(|at| at <= now && now - at < SPINE_MISS_TTL);
+        let lines = std::fs::read_to_string(&file).map(|t| t.lines().filter(fresh).map(str::to_string).collect()).unwrap_or_default();
+        let who = crate::fsutil::sha256_hex(quota_of(login).as_bytes())[..16].to_string();
+        SpineMisses { file, who, now, lines }
+    }
+
+    fn line(&self, key: &str, media: &str, region: &str) -> String {
+        format!("{}\t{key}\t{media}\t{region}\t", self.who)
+    }
+
+    fn has(&self, key: &str, media: &str, region: &str) -> bool {
+        let line = self.line(key, media, region);
+        self.lines.iter().any(|l| l.starts_with(&line))
+    }
+
+    /// A card that refuses it only costs the question again.
+    fn add(&mut self, key: &str, media: &str, region: &str) {
+        self.lines.push(format!("{}{}", self.line(key, media, region), self.now));
+        let text: String = self.lines.iter().flat_map(|l| [l, "\n"]).collect();
+        let _ = crate::fsutil::write_atomic(&self.file, text.as_bytes());
+    }
+}
+
+/// ScreenScraper's id of the console whose logo `key` shows; None: it has none for it, or another one's.
+fn system_spine_id(key: &str) -> Option<u32> {
+    if crate::media::system_spine::borrows_a_logo(key) {
+        return None;
+    }
+    system_id(if key == "snes-us" { "snes" } else { key })
+}
+
 /// The way to ScreenScraper: one request at a time, at the account's pace, within its day.
 pub struct Client<'a> {
     net: &'a dyn Net,
@@ -1713,6 +1784,10 @@ pub struct Client<'a> {
     /// The day the last request was booked on: its answer is counted on that day (review round 4), even when it
     /// comes after midnight.
     booked_day: u64,
+    /// The last picture's connection failed (no answer, or one that broke off).
+    no_connection: bool,
+    /// The account was asked for the day's limit because a logo needed it: once is enough.
+    limit_asked: bool,
 }
 
 /// A part of an answer the day's file still has to take (`UNSAVED`).
@@ -1757,6 +1832,11 @@ fn write_unsaved(data_dir: &Path) -> bool {
     !waiting.iter().any(|(dir, ..)| dir == data_dir)
 }
 
+/// ScreenScraper's own "there is none", sent as a page with status 200.
+fn says_none(body: &[u8]) -> bool {
+    body.trim_ascii().starts_with(b"NOMEDIA")
+}
+
 /// `s` for an address's query.
 fn enc(s: &str) -> String {
     crate::covers::percent_encode(s)
@@ -1777,6 +1857,8 @@ impl<'a> Client<'a> {
             ledger: Ledger { day: french_day(now_unix()), ..Ledger::default() },
             day_dir: None,
             booked_day: 0,
+            no_connection: false,
+            limit_asked: false,
         })
     }
 
@@ -2086,13 +2168,30 @@ impl<'a> Client<'a> {
         if let Some(d) = dest.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        let part = dest.with_extension("part");
+        self.fetch_picture(&url, &dest.with_extension("part"), MAX_MEDIA_BYTES, stop, &mut |part| {
+            // Decoded whole before it is kept: a PNG whose header is right and whose picture is broken would
+            // otherwise stay on the card as "there" and never show.
+            if crate::image::settle_as_png(part) {
+                // A card that refuses the name: tried again on the next run, the picture stays listed.
+                if std::fs::rename(part, dest).is_ok() { Got::Saved } else { Got::NoAnswer }
+            } else if std::fs::read(part).is_ok_and(|b| says_none(&b)) {
+                Got::Nothing
+            } else {
+                // An error page or a broken file: no answer this time.
+                Got::NoAnswer
+            }
+        })
+    }
+
+    /// Fetches the picture at `url` into `part` (at most `max` bytes), booked as a [`Booking::Media`]; `keep` looks at the whole
+    /// file, puts it where it belongs and says what it was. `part` is gone afterwards. `Ok(None)`: stopped.
+    fn fetch_picture(&mut self, url: &str, part: &Path, max: u64, stop: &(dyn Fn() -> bool + Sync), keep: &mut dyn FnMut(&Path) -> Got) -> Result<Option<Got>, Refusal> {
         let mut busy = 0;
         loop {
             if !self.turn(stop)? {
                 return Ok(None);
             }
-            let _ = std::fs::remove_file(&part);
+            let _ = std::fs::remove_file(part);
             let started = self.clock.now();
             // A stop while it downloads (Off, a game) ends the transfer, not only the run after it.
             let stopping = AtomicBool::new(stop());
@@ -2107,7 +2206,7 @@ impl<'a> Client<'a> {
                     self.unreserve(Booking::Media);
                     return Ok(None);
                 }
-                let fetched = self.net.fetch(&url, "", &part, MAX_MEDIA_BYTES, &stopping, &|_| {
+                let fetched = self.net.fetch(url, "", part, max, &stopping, &|_| {
                     if stop() {
                         stopping.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
@@ -2124,33 +2223,24 @@ impl<'a> Client<'a> {
                 fetched
             };
             use crate::romm::Fetched;
+            self.no_connection = matches!(fetched, Fetched::Unreachable | Fetched::Unanswered(_) | Fetched::Broke);
             let got = match fetched {
                 Fetched::Done => {
-                    let bytes = std::fs::metadata(&part).map_or(0, |m| m.len());
+                    let bytes = std::fs::metadata(part).map_or(0, |m| m.len());
                     // The account's download speed: the rest of the time this picture should have taken.
                     if self.quota.max_kbps > 0 {
                         let should = Duration::from_millis(bytes * 1000 / (self.quota.max_kbps as u64 * 1024));
                         let took = self.clock.now().saturating_sub(started);
                         if should > took && !self.clock.wait(should - took, stop) {
-                            let _ = std::fs::remove_file(&part);
+                            let _ = std::fs::remove_file(part);
                             return Ok(None);
                         }
                     }
                     if stop() {
-                        let _ = std::fs::remove_file(&part);
+                        let _ = std::fs::remove_file(part);
                         return Ok(None);
                     }
-                    // Decoded whole before it is kept: a PNG whose header is right and whose picture is broken would
-                    // otherwise stay on the card as "there" and never show.
-                    if crate::image::settle_as_png(&part) {
-                        // A card that refuses the name: tried again on the next run, the picture stays listed.
-                        if std::fs::rename(&part, dest).is_ok() { Got::Saved } else { Got::NoAnswer }
-                    } else if std::fs::read(&part).is_ok_and(|b| b.trim_ascii().starts_with(b"NOMEDIA")) {
-                        Got::Nothing
-                    } else {
-                        // An error page or a broken file: no answer this time.
-                        Got::NoAnswer
-                    }
+                    keep(part)
                 }
                 Fetched::Status(429) if busy < BUSY_RETRIES => {
                     busy += 1;
@@ -2160,11 +2250,11 @@ impl<'a> Client<'a> {
                     continue;
                 }
                 Fetched::Status(429) => {
-                    let _ = std::fs::remove_file(&part);
+                    let _ = std::fs::remove_file(part);
                     return Err(Refusal::Busy);
                 }
                 Fetched::Status(403) => {
-                    let _ = std::fs::remove_file(&part);
+                    let _ = std::fs::remove_file(part);
                     // The picture's 403 comes without ScreenScraper's line: only a refused login is known for sure (the
                     // account's own answer says so); anything else gets the neutral line, never "update pocket-ui"
                     // on a guess.
@@ -2178,26 +2268,105 @@ impl<'a> Client<'a> {
                     return Err(Refusal::PicturesRefused);
                 }
                 Fetched::Status(status) => {
-                    let _ = std::fs::remove_file(&part);
+                    let _ = std::fs::remove_file(part);
                     if let Some(r) = refusal_for(status, b"", self.login.is_some()) {
                         return Err(r);
                     }
                     if status == 404 { Got::Nothing } else { Got::NoAnswer }
                 }
                 Fetched::Stopped => {
-                    let _ = std::fs::remove_file(&part);
+                    let _ = std::fs::remove_file(part);
                     return Ok(None);
                 }
                 Fetched::NoSpace | Fetched::CantWrite => Got::NoAnswer,
-                Fetched::Unreachable | Fetched::Broke => Got::NoAnswer,
+                Fetched::Unreachable | Fetched::Unanswered(_) | Fetched::Broke => Got::NoAnswer,
             };
-            let _ = std::fs::remove_file(&part);
+            let _ = std::fs::remove_file(part);
             self.silent = if got == Got::NoAnswer { self.silent + 1 } else { 0 };
             if self.silent >= GIVE_UP_AFTER {
                 return Err(Refusal::Unreachable);
             }
             return Ok(Some(got));
         }
+    }
+
+    /// Fetches the logo of the console `key` (`media::system_spine::key`) when the card has none: ScreenScraper's
+    /// one-colour logo in the first region that has it, and only when no region has one, the coloured one. With a logo
+    /// of the player's own nothing is asked for. Nothing goes before the day's limit is known (the day's file, a game's
+    /// answer, or the account, asked once; a guest has no account to ask).
+    pub fn download_system_spine(&mut self, data_dir: &Path, key: &str, limits: crate::media::system_spine::Limits, stop: &(dyn Fn() -> bool + Sync)) -> Result<SystemSpineFetch, Refusal> {
+        use crate::media::system_spine::{self as spine, Source};
+        let stop = &|| stop() || crate::background_io::paused() || crate::background_io::cancelled();
+        let Some(key) = spine::key(key) else { return Ok(SystemSpineFetch::Unsupported) };
+        if spine::own_there(data_dir, &key) {
+            return Ok(SystemSpineFetch::Present);
+        }
+        let Some(system_id) = system_spine_id(&key) else { return Ok(SystemSpineFetch::Unsupported) };
+        if spine::cached(data_dir, &key, limits).is_some() {
+            return Ok(SystemSpineFetch::Present);
+        }
+        if stop() || !crate::media_place::writable(data_dir) {
+            return Ok(SystemSpineFetch::Skipped);
+        }
+        let mut misses = SpineMisses::load(data_dir, self.login.as_ref(), self.clock.unix());
+        let wanted: Vec<(Source, &str, &str)> = [Source::Monochrome, Source::Wheel]
+            .into_iter()
+            .filter_map(|s| Some((s, s.media()?)))
+            .flat_map(|(s, media)| spine::regions(&key).iter().map(move |region| (s, media, *region)))
+            .filter(|(_, media, region)| !misses.has(&key, media, region))
+            .collect();
+        if wanted.is_empty() {
+            return Ok(SystemSpineFetch::Missing);
+        }
+        self.keep_day(data_dir);
+        if !self.limit_known() && self.signed_in() && !self.limit_asked {
+            self.limit_asked = true;
+            self.user_info(stop)?;
+        }
+        if !self.limit_known() {
+            return Ok(if stop() { SystemSpineFetch::Skipped } else { SystemSpineFetch::LimitUnknown });
+        }
+        let Ok(folder) = spine::cache_folder(data_dir) else { return Ok(SystemSpineFetch::Skipped) };
+        let part = folder.join(format!("{key}.part"));
+        for (source, media, region) in wanted {
+            if spine::own_there(data_dir, &key) {
+                return Ok(SystemSpineFetch::Present);
+            }
+            let params = [("systemeid", system_id.to_string()), ("media", format!("{media}({region})")), ("outputformat", "png".to_string())];
+            let url = self.url("mediaSysteme.php", &params);
+            let (mut own_came, mut unusable) = (false, false);
+            let got = self.fetch_picture(&url, &part, spine::MAX_FILE, stop, &mut |part| {
+                let small = std::fs::metadata(part).is_ok_and(|m| m.len() <= spine::MAX_FILE);
+                let Some(bytes) = small.then(|| std::fs::read(part).ok()).flatten() else { return Got::NoAnswer };
+                if says_none(&bytes) {
+                    return Got::Nothing;
+                }
+                match spine::usable(&bytes, source, limits) {
+                    Some(true) => {}
+                    // The server did answer: that says nothing against it (`GIVE_UP_AFTER`), nor that it has none.
+                    Some(false) => {
+                        unusable = true;
+                        return Got::Nothing;
+                    }
+                    None => return Got::NoAnswer,
+                }
+                own_came = spine::own_there(data_dir, &key);
+                if own_came {
+                    return Got::Saved;
+                }
+                // The artwork moved, or its card went, while this came: not into the place it no longer has.
+                let same_place = crate::media_place::writable(data_dir) && spine::cache_path(data_dir, &key).parent() == Some(folder.as_path());
+                if same_place && spine::keep(data_dir, &key, source, region, &bytes).is_ok() { Got::Saved } else { Got::NoAnswer }
+            })?;
+            match got {
+                Some(Got::Saved) => return Ok(if own_came { SystemSpineFetch::Present } else { SystemSpineFetch::Saved }),
+                Some(Got::Nothing) if !unusable => misses.add(&key, media, region),
+                Some(Got::NoAnswer) if self.no_connection => return Ok(SystemSpineFetch::Unreachable),
+                // Not another region or the coloured one in its place, and nothing noted: only a "none" says there is none.
+                Some(Got::Nothing | Got::NoAnswer) | None => return Ok(SystemSpineFetch::Skipped),
+            }
+        }
+        Ok(SystemSpineFetch::Missing)
     }
 }
 

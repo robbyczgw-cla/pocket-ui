@@ -1,9 +1,9 @@
 #!/bin/sh
 # Builds the signed update channel for pocketui.xyz from a folder of release artefacts (docs/UPDATE-CHANNEL.md):
-#   scripts/release-channel.sh --check OUT/updates/<channel>/update.json      (after the GitHub upload, see below)
+#   scripts/release-channel.sh --check OUT/updates/<channel>/update.json [--site-copy]   (after the GitHub upload, see below)
 #   scripts/release-channel.sh --repo OWNER/NAME [--version V] [--in DIR] [--out DIR] [--channel NAME]
 #                              [--key FILE] [--notes TEXT | --notes-file FILE] [--previous FILE | --initial]
-#                              [--os-tar FILE --os-version V] [--base-url URL] [--github-primary] [--allow-foreign-key]
+#                              [--os-tar FILE --os-version V] [--base-url URL] [--direct-app] [--allow-foreign-key]
 #     --repo        the public GitHub repository whose release v<version> will hold the files
 #     --version     plain X.Y.Z; brick also accepts X.Y.Z.W; beta/test channels also accept X.Y.Z-beta.N, X.Y.Z-rc.N, X.Y.Z.W (default: from --in)
 #     --ds-core     pinned portable DSperate build folder (binary, licences, full source and recipe)
@@ -24,17 +24,17 @@
 #     --initial     create the first list for a new BaseOS channel. Use only when no live list exists.
 #     --os-tar      a system update tar of our own image build, with --os-version (its version, YYYYMMDD)
 #     --base-url    where the files will be (default https://github.com/OWNER/NAME/releases/download/v<version>)
-#     --direct-app  keep identical app bytes on pocketui.xyz and --base-url (80 MB guard; nothing deployed).
-#                   Stable: website in legacy `url`, GitHub preferred by new clients and kept as mirror.
-#                   Brick: GitHub in `url`, website fallback; all public Brick clients know mirrors.
-#                   The default unless --base-url is given. Stable clients up to 0.2.5 know no mirrors
-#                   and download only `url`, so their source remains reachable without GitHub.
-#     --github-primary  the app only at --base-url (GitHub), for a test channel
+#     --github-primary  the default: every file only at --base-url (GitHub), only the signed list on the website
+#     --direct-app  emergency only, while GitHub Releases can't be reached: identical app and hakuX bytes on
+#                   pocketui.xyz too (80 MB guard per file; nothing deployed). Stable: website in `url`, GitHub
+#                   preferred by new clients and kept as mirror. Brick: GitHub in `url`, website as mirror.
+#                   hakuX: GitHub in `url`, website as mirror.
 #     --allow-foreign-key  sign with a key pocket-ui does not have built in (tests); devices would refuse the result
 #
 # --check downloads every file the list names, the way a device does (https only, redirects followed), and compares
-# size and sha256: run it after the upload to GitHub and before the list goes to Vercel. A pocketui.xyz file that is not
-# live yet is compared in the folder next to the list, which goes live with it.
+# size and sha256: run it after the upload to GitHub and before the list goes to Vercel. A file that is not there is
+# MISSING. --site-copy (only for a --direct-app list): a pocketui.xyz file that is not live yet is compared in the folder
+# next to the list, which goes live with it; a file on GitHub never is.
 #
 # Publishes nothing: it writes OUT and prints the upload and deploy commands. Needs store-tool (STORE_TOOL=<path>, or
 # it is built with cargo), tar, gzip, od.
@@ -63,6 +63,7 @@ BASE_URL=
 DIRECT_APP=
 FOREIGN=0
 CHECK=
+SITE_COPY=0
 # The website (tests put a file:// folder here).
 SITE=${POCKETUI_SITE_URL:-https://pocketui.xyz}
 while [ $# -gt 0 ]; do
@@ -70,6 +71,7 @@ while [ $# -gt 0 ]; do
     --direct-app) DIRECT_APP=1 ;;
     --github-primary) DIRECT_APP=0 ;;
     --check) CHECK=$2; shift ;;
+    --site-copy) SITE_COPY=1 ;;
     --repo) REPO=$2; shift ;;
     --version) VERSION=$2; shift ;;
     --ds-core) DS_CORE_DIR=$2; shift ;;
@@ -90,7 +92,7 @@ while [ $# -gt 0 ]; do
     --os-version) OS_VERSION=$2; shift ;;
     --base-url) BASE_URL=$2; shift ;;
     --allow-foreign-key) FOREIGN=1 ;;
-    -h | --help) sed -n '2,27p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,/^set -eu$/s/^#//p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -121,6 +123,7 @@ fi
 if [ "$SYSTEM" = 1 ]; then
   [ "$BASEOS" = 1 ] && [ -z "$CHECK" ] && [ "$#" -gt 0 ] || die "--system needs a BaseOS build and target arguments"
 fi
+[ "$SITE_COPY" = 0 ] || [ -n "$CHECK" ] || die "--site-copy only goes with --check"
 if [ -n "$CHECK" ]; then
   [ -f "$CHECK" ] || die "no list at $CHECK"
   tool
@@ -135,15 +138,16 @@ if [ -n "$CHECK" ]; then
     ''|*[!0-9]*) die "bad CHANNEL_CHECK_JOBS: '$CHECK_JOBS' (use 1..32)" ;;
   esac
   [ "$CHECK_JOBS" -ge 1 ] && [ "$CHECK_JOBS" -le 32 ] || die "bad CHANNEL_CHECK_JOBS: '$CHECK_JOBS' (use 1..32)"
-  python3 -I - "$TOOL" "$CHECK" "$SITE" "$ROOT" "$T" "$CHECK_JOBS" <<'PY' || die "the list names files that are not there as signed: do not deploy it"
+  python3 -I - "$TOOL" "$CHECK" "$SITE" "$ROOT" "$T" "$CHECK_JOBS" "$SITE_COPY" <<'PY' || die "the list names files that are not there as signed: do not deploy it"
 import concurrent.futures
 import os
 import shutil
 import subprocess
 import sys
 
-tool, check_path, site, root, tmpdir, jobs_s = sys.argv[1:7]
+tool, check_path, site, root, tmpdir, jobs_s, site_copy_s = sys.argv[1:8]
 jobs = int(jobs_s)
+site_copy = site_copy_s == "1"
 check_dir = os.path.dirname(os.path.abspath(check_path))
 channel_name = os.path.basename(check_dir)
 prefix = f"{site}/updates/{channel_name}/"
@@ -185,11 +189,11 @@ def check_one(idx, row, keep_app):
             text=True,
         )
         if dl.returncode != 0:
-            # The website's own copy is deployed together with the list: before that, the one in the list's folder counts
-            # (also below it: the Brick's packages are in updates/brick/assets/).
-            in_channel = url[len(prefix):] if url.startswith(prefix) else url
+            # With --site-copy the website's own copy is deployed together with the list: before that, the one in the
+            # list's folder counts (also below it: the Brick's packages are in updates/brick/assets/).
+            in_channel = url[len(prefix):] if site_copy and url.startswith(prefix) else ""
             local_copy = os.path.join(check_dir, in_channel)
-            if in_channel == url or ".." in in_channel or not os.path.isfile(local_copy):
+            if not in_channel or ".." in in_channel or not os.path.isfile(local_copy):
                 return (idx, False, f"  MISSING  {kind} {version}  {url}", None)
             shutil.copyfile(local_copy, dest)
             where = " (not live yet: the copy next to the list, deployed with it)"
@@ -350,8 +354,8 @@ esac
 [ -z "$VERSION_BAD" ] || { echo "bad or no version: '$VERSION' (give --version, plain X.Y.Z; brick also accepts X.Y.Z.W; beta/test channels also accept X.Y.Z-beta.N, X.Y.Z-rc.N, X.Y.Z.W)" >&2; exit 2; }
 [ -z "$OS_TAR" ] || case $OS_VERSION in '' | *[!0-9]*) echo "--os-tar needs --os-version YYYYMMDD" >&2; exit 2 ;; esac
 [ -f "$KEY" ] || die "no signing key at $KEY (docs/UPDATE-CHANNEL.md, 'The signing key')"
-# The app on the website first, unless the files go somewhere of their own (--base-url) or a test channel wants GitHub only.
-[ -n "$DIRECT_APP" ] || { if [ -n "$BASE_URL" ]; then DIRECT_APP=0; else DIRECT_APP=1; fi; }
+# Every file on GitHub only; the website carries the signed list. --direct-app is the way out while GitHub can't be reached.
+[ -n "$DIRECT_APP" ] || DIRECT_APP=0
 [ -n "$BASE_URL" ] || BASE_URL=https://github.com/$REPO/releases/download/v$VERSION
 BASE_URL=${BASE_URL%/}
 case $BASE_URL in https://* | file://*) ;; *) die "the files must be on https (pocket-ui refuses anything else): $BASE_URL" ;; esac
@@ -578,6 +582,13 @@ if [ "$DIRECT_APP" = 1 ]; then
 fi
 if [ -n "$HAKUX_TAR" ]; then
   add hakux "$HAKUX_VER" "$GH/$HAKUX_TAR"
+  if [ "$DIRECT_APP" = 1 ]; then
+    # An update that needs hakuX fails as a whole without it, so the emergency copy covers it as well.
+    [ "$(size_of "$GH/$HAKUX_TAR")" -le 80000000 ] || die "hakuX exceeds the 80 MB direct-hosting budget"
+    cp "$GH/$HAKUX_TAR" "$CH/$HAKUX_TAR"
+    "$TOOL" mirror "$KEY" "$INDEX" hakux "$SITE/updates/$CHANNEL/$HAKUX_TAR" >/dev/null
+    printf '  %-12s %-10s %s (website fallback)\n' hakux "$HAKUX_VER" "$SITE/updates/$CHANNEL/$HAKUX_TAR"
+  fi
 fi
 if [ -n "$OS_TAR" ]; then
   [ -f "$OS_TAR" ] || die "no system tar $OS_TAR"
@@ -647,7 +658,13 @@ cat >"$OUT/vercel-headers.json" <<'EOF'
 }
 EOF
 SITE_KB=$(du -sk "$OUT/updates" | cut -f1)
-[ "$SITE_KB" -lt 20480 ] || echo "release-channel: WARNING: updates/ is $SITE_KB KB; Vercel Hobby takes 100 MB per deployment in all. Put big store packages on GitHub Releases"
+CHECK_FLAGS=
+if [ "$DIRECT_APP" = 1 ]; then
+  CHECK_FLAGS=" --site-copy"
+  echo "release-channel: WARNING: --direct-app puts $SITE_KB KB on the website; go back to a GitHub-only list as soon as GitHub Releases can be reached"
+elif [ "$SITE_KB" -ge 20480 ]; then
+  echo "release-channel: WARNING: updates/ is $SITE_KB KB; the website is for signed lists. Put big store packages on GitHub Releases"
+fi
 cat >"$OUT/NEXT-STEPS.txt" <<EOF
 pocket-ui $VERSION, channel $CHANNEL. Nothing has been published.
 
@@ -655,9 +672,9 @@ pocket-ui $VERSION, channel $CHANNEL. Nothing has been published.
    gh release create v$VERSION --repo $REPO --title "pocket-ui $VERSION" --notes-file $GH/notes.md \\
      \$(cat $GH/assets.txt)
 2. Check the uploads against the signed list (downloads every file once, as a device does):
-   scripts/release-channel.sh --check $INDEX
-3. Copy $OUT/updates/ into the website's folder (updates/ next to index.html; with the app it carries, keep the files
-   of earlier versions that are there), keep the /updates/ rule of vercel-headers.json in its vercel.json, deploy the
-   website, and run step 2 again: now every file is the live one.
+   scripts/release-channel.sh --check $INDEX$CHECK_FLAGS
+3. Copy $OUT/updates/ into the website's folder (updates/ next to index.html), keep the /updates/ rule of
+   vercel-headers.json in its vercel.json and deploy the website. Then run --check without --site-copy: every file is live.
+4. Never delete or replace a file of the GitHub release: it is the only source for every device that is offered this list.
 EOF
 echo "release-channel: wrote $OUT ($(wc -l <"$GH/assets.txt" | tr -d ' ') files for the GitHub release); next: $OUT/NEXT-STEPS.txt"

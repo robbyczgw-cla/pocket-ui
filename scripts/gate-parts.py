@@ -99,6 +99,9 @@ NOT_SHELL = {"scripts/reader-inventory.py", "scripts/check-changelog.py", "scrip
              # 25.11.2026: their own tests run in gate.sh's fast checks; no shell suite reads them (a kern-walk.py change
              # started both shell lanes, ~6 min, on 25.11.).
              "scripts/test-reader-inventory.py", "scripts/test-i18n-extract.py", "scripts/kern-walk.py",
+             # The Lens data's builders, its audit and their tests: the fast checks too.
+             "scripts/curator-audit.py", "scripts/curator_data.py", "scripts/test-curator-data.py", "scripts/build-gamedb.py",
+             "scripts/build-curatordb.py", "scripts/test-build-curatordb.py",
              "scripts/host-budgets.sh", "scripts/host-budgets.txt", "scripts/test-host-budgets.sh",
              # The device tables' generator: gate.sh's fast checks and its own Rust test (src/devices_tests.rs) run it.
              "scripts/devices-gen.py"}
@@ -109,7 +112,7 @@ SHELL_DATA = {"assets/data/devices.toml", "src/devices.rs"}
 # don't start every slow suite as other fixtures do.
 READER_FIXTURES = re.compile(r"^tests/fixtures/reader-(inventory|coverage|audit)\.tsv$")
 # The Brick's own code: its corpus/UI walk, F keys, text-fit and navigation cases run in the merge gate only for these.
-BRICK = re.compile(r"brick|^src/(input_corpus|fn_keys)")
+BRICK = re.compile(r"brick|^src/(input_corpus|fn_keys)|^tests/button_layout\.rs$")
 TEXT = ["text_size", "long_titles", "meta_line", "spine_titles", "spine_names", "small_screen", "home_panel_labels", "info_page",
         "first_start_cozy"]
 # Library tests that paint the Android player's pieces at phone and handheld formats (src/android_player_tests.rs includes

@@ -5,7 +5,8 @@ use pocket_ui::game_card::Mode;
 use pocket_ui::gfx::Canvas;
 use pocket_ui::library_meta::LibraryMeta;
 use pocket_ui::recents::Recents;
-use pocket_ui::settings::{self, Settings};
+use pocket_ui::cabinet::ShelfKey;
+use pocket_ui::settings::{self, Settings, Theme};
 use pocket_ui::shelf::{FirstGameTip, Item};
 
 use super::{App, Screen};
@@ -48,10 +49,18 @@ impl App {
         eligible(self.first_game_tip, self.onboarded, self.kids_live(), &system.name)
     }
 
+    /// Where Up and Down lead in the Cabinet, for a new player's first bar: the other consoles' shelves (by series, the
+    /// other series'). None in the looks that list the consoles, and with a single shelf of games.
+    fn shelf_tip_shelves(&self) -> Option<&'static str> {
+        let games = self.cabinet.cab.shelves.iter().filter(|s| matches!(s.key, ShelfKey::System(_) | ShelfKey::Series(_))).count();
+        (self.theme == Theme::Cabinet && games > 1).then(|| if self.series_on() { "Shelves" } else { "Consoles" })
+    }
+
     pub(crate) fn paint_game_hints(&mut self, c: &mut Canvas, hints: &[(&str, &'static str)]) {
         if let Some(tip) = self.shelf_tip() {
             let play = hints.iter().find(|h| h.0 == "A").map_or("Play", |h| h.1);
-            for (area, button) in pocket_ui::kit::first_game_hints(c, &mut self.text, tip, false, play) {
+            let shelves = self.shelf_tip_shelves();
+            for (area, button) in pocket_ui::kit::first_game_hints(c, &mut self.text, tip, false, play, shelves) {
                 self.hits.button(area, button);
             }
         } else {

@@ -259,7 +259,8 @@ look_around() {
   # and record whether the lid was closed at entry so a last-millisecond reopen aborts mem sleep.
   if is_clamshell; then
     [ -w "$OS_SLEEP" ] && printf '0' >"$OS_SLEEP" 2>/dev/null || :
-    [ "$(read_hallkey)" = 0 ] && lid_closed_at_entry=1
+    # A closed lid asked for this sleep (POCKETUI_LID_SLEEP, from sleep.rs): it may be open again already.
+    if [ "$(read_hallkey)" = 0 ] || [ "${POCKETUI_LID_SLEEP:-}" = 1 ]; then lid_closed_at_entry=1; fi
   fi
 
   # Remember the last non-zero panel brightness so a suspend entered after the screen was already dimmed to 0
@@ -355,6 +356,11 @@ after=$(sed -n 's/^success: *//p' "$STATS" 2>/dev/null)
 # From the note on, whatever ends this suspend is undone from it. Without the note nothing goes off: the radios that are on
 # their way back go on, too.
 if [ "$recover" = 0 ]; then
+  # A lid that is open again before anything went off: nothing to undo.
+  if [ "${POCKETUI_LID_SLEEP:-}" = 1 ] && is_clamshell && [ "$(read_hallkey)" = 1 ]; then
+    note_log "lid reopened before the way down; no sleep"
+    exit "$LID_REOPENED"
+  fi
   look_around
   if ! write_note; then
     rm -f "$RECOVERY.tmp" 2>/dev/null

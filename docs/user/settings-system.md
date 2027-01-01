@@ -54,7 +54,7 @@ Settings → Connections → **PC streaming** pairs Moonlight with your gaming P
 
 ## System
 
-Settings → **System** covers updates, language, sleep/power, battery stats, clock, storage, backups, Kids mode and Advanced.
+Settings → **System** covers updates, language, sleep/power, battery stats, storage, add-ons, backups, Kids mode and Advanced.
 
 | Entry | What it holds |
 |---|---|
@@ -65,14 +65,15 @@ Settings → **System** covers updates, language, sleep/power, battery stats, cl
 | **Android extras** | pocket-ui for Android only, optional: more of Android with a one-time ADB grant, Shizuku or root (no pop-up notifications, no animations, screen on while charging, pocket-ui's pause menu over other emulator apps). Off until you set it up. See [Android extras](android-mvp.md#android-extras) |
 | **Sleep & power** | Screen-off timeout, sleep timer, auto-power-off after sleeping and Power button actions (shows current screen-off time, e.g. "2 min"). See [Sleep & power](#sleep--power) |
 | **Battery** | Live charge, runtime estimate, 48-hour graph and per-console battery draw. See [Battery](#battery) |
-| **Time** | Time zone search, network time sync and manual clock setup. See [Time](#time) |
 | **Storage** | Space breakdown across games, saves, states, art and hidden games on pocket-ui OS and TrimUI Brick (shows free space, e.g. "41.2 GB free"). On pocket-ui for Android, **Hidden games** sits directly under Settings → Games. See [Storage](storage.md) |
 | **Save backup** | pocket-ui for Android only: **Save mirror** atomically mirrors saves, save states and central settings to a visible `pocket-ui/` folder on internal storage or a removable card (Syncthing and backup friendly, with safe fresh-install restore that never overwrites newer saves), **Emulator app saves** adds read-safe snapshots of visible Dolphin, DuckStation, PPSSPP, NetherSX2 / AetherSX2 and Azahar / Citra saves under `pocket-ui/standalone-saves/`, and **Export saves** / **Import saves** write and restore a single `pocket-ui-saves-<date>.zip`. See [Save backup](android-mvp.md#save-backup) |
 | **Artwork storage** | pocket-ui for Android only: keeps box art, game pictures and manuals on **Internal storage** (the default) or a **microSD card**. Saves and settings always stay on internal storage. See [Artwork storage](android-mvp.md#artwork-storage) |
+| **Pocket Media** | pocket-ui for Android only: switches your own films and music on, and chooses the folder for each. Pocket Media only reads them; it never changes or deletes a file |
+| **Add-ons** | Extras you can add to pocket-ui, on ROCKNIX (pocket-ui OS included), BaseOS H700 Edition and TrimUI handhelds with pocket-ui's own card: install, update and remove **Pocket Media** for your own films and music. See [Add-ons](#add-ons) |
 | **Pocket Sync** | Sync saves directly between your Pockets using a 6-digit code, with no PC, account or cloud. Off by default. See [Your other Pockets](sync.md#your-other-pockets) |
 | **Backup & reset** | Back up or restore saves and settings to your SD card, or reset settings to defaults. See [Backup & reset](#backup--reset) |
 | **Kids mode** | Curated, PIN-locked shelf for kids with daily play limits and max volume (pocket-ui OS and TrimUI Brick). See [Kids mode](kids-mode.md) |
-| **Advanced** | Overlays, performance, boot screens, Cartridge mode, ROCKNIX tools and background running in one place. See [Advanced](#advanced) |
+| **Advanced** | The clock, overlays, performance, boot screens, Cartridge mode, ROCKNIX tools and background running in one place. See [Advanced](#advanced) |
 
 ### Advanced
 
@@ -81,6 +82,7 @@ categories stay calm and short. Nothing is removed; devices show only the rows t
 
 | Entry | What it holds |
 |---|---|
+| **Time** | Time zone search, network time sync and manual clock setup. See [Time](#time) |
 | **Screen colour** | White balance from **Cooler 10** through **Neutral** to **Warmer 10**. Adjust live with Left/Right; press A to snap back to Neutral. Synced with [SELECT + Vol](controls-settings.md#volume-and-brightness-keys) |
 | **Console boot screen** | Play the original console boot logo on a fresh start (GB, GBC, GBA, PS1, Dreamcast, Saturn, Mega-CD, PC Engine CD; requires your own BIOS files): **Off** (default) or **On**. Toggle with A or Left/Right. See [Console boot screen](settings-playing.md#console-boot-screen) |
 | **Over the game** | On-screen stats while playing: **Off** (default), **FPS**, **FPS + sensors**, or **Pixel Path** (when enabled in Curator). See [Over the game](settings-playing.md#over-the-game) |
@@ -92,9 +94,32 @@ categories stay calm and short. Nothing is removed; devices show only the rows t
 | **Tools** | Launch ROCKNIX utilities: emulator menus, RetroArch, gamepad test/calibration, file manager, terminal and installed tools. See [Tools](#tools) |
 | **Run in background** | pocket-ui for Android only: **On** takes pocket-ui off Android's battery optimisation (Android asks once, no USB debugging), so Android doesn't hold it back in the background, for example a download with the screen off. Android can still close it when it needs the memory. Your progress is saved every time you leave a game either way. A on **On** opens pocket-ui's App info in Android, where **App battery usage** sets it back |
 
+### Add-ons
+
+Settings → System → **Add-ons** shows what you can add to pocket-ui. The row is there only on systems an add-on is
+released for: ROCKNIX (pocket-ui OS included), BaseOS H700 Edition, and TrimUI handhelds (Brick, Smart Pro) running pocket-ui's own card. pocket-ui for
+Android has Pocket Media built in, so it needs no download there.
+
+- **Install** downloads Pocket Media over Wi-Fi, checks it and plays a short test before it counts as installed. A
+  download that stopped goes on where it was. B stops it. Your own films and music go in `Roms/Videos` and `Roms/Music`.
+- **What plays** on Linux handhelds: H.264 films up to 1080p, and H.265 (HEVC, 4:2:0) films up to 1280×720, upright or
+  wide, up to 1080p on Snapdragon handhelds. For H.265 and smooth 1080p you need the newer add-on: **Check for updates**
+  gets it. 720p H.264 is still the safest pick on larger screens or slower handhelds, where 1080p and H.265 can stutter
+  occasionally. HDR films may look pale. AV1 video and DTS sound don't play. A film that is too large for your handheld
+  says so when you open it.
+- **Without Wi-Fi:** put `addons.json`, `addons.json.sig` and the package file on your card, in the same folder as an
+  update file ([Updates](updates.md)): `Roms/pocket-ui` on your games card. The page finds them there and installs
+  without a network.
+- **Check for updates** looks for a newer version when you ask for it. The version you have stays until the new one has
+  passed its test.
+- **Go back to the previous version** shows up when a new version keeps stopping on different files.
+- **Remove** takes the add-on away and frees its space. Your films, your music and where you were in them stay.
+
+Pocket Media opens films and music in a separate part with no access to your other files or the network. On TrimUI Brick and Smart Pro, the system lacks one extra filter that the other systems have, so only play films and music from sources you trust there.
+
 ### Time
 
-Settings → System → **Time**:
+Settings → System → Advanced → **Time**:
 
 - **Time zone:** browse by region and city (showing UTC offset and local time) or search with the on-screen keyboard in
   any supported language ("wien", "viena" and "vienna" all match Vienna, with or without accents).
@@ -107,6 +132,8 @@ Settings → System → **Time**:
   saves, B cancels (touch taps work too). Automatically respects month lengths and leap years. Persists across reboots
   (tells you if hardware can't hold time). Network time stays active and takes over once you reconnect. While synced, the
   row shows **From network time**.
+- **Systems that set the clock only from a time server** have no **Date and time** row, and on a handheld without Wi-Fi
+  the page shows **Time zone** alone. The wrong-clock notes there ask for Wi-Fi.
 - **Wrong-clock alert:** if the clock falls before 2026 or before your pocket-ui build date (common after a flat
   battery), an orange note warns you, since Play history, Night light and save timestamps depend on it. Set it manually
   (Date and time pre-fills the build date to save scrolling) or join Wi-Fi. Offline handhelds with a plausible clock show
@@ -196,6 +223,14 @@ Settings → System → **Backup & reset**:
 - **Restoring saves:** press A on any **Saves** backup to preview changes, then A again to restore. Missing saves return;
   older files on the card are safely copied into a **Before restore** backup before updating; newer files on the card
   stay untouched while the backup keeps its copy. No restart needed.
+  - A save that arrives while the restore runs (sync, a computer) stays too. If the power goes off, the next start finishes the
+    file that was on its way or puts the old one back.
+  - When a newer save on the card stays, **Continue** from the backup doesn't replace it either.
+  - A PSP save is a folder of several files. It is put back as a whole or not at all, also when the power goes off
+    halfway. If a file in it on the card is newer than the backup's, or pocket-ui doesn't know it, the folder stays as it is.
+  - A backup from an older version can hold saves that belong to the original or to a [patch](patches-msu1.md). Restore asks
+    whose they are before it changes anything. **Leave them in the backup** skips them, B cancels the restore.
+  - While a PSP game runs, its saves can't be put back. Quit the game first.
 - **Back up settings:** saves pocket-ui settings, Options pages and library metadata (statuses, notes, play time,
   favourites, recents) to `/storage/roms/backup/pocket-ui` (`backup/pocket-ui` over File sharing). Excludes ROMs, saves,
   File sharing passwords and RetroAchievements tokens.
@@ -204,7 +239,8 @@ Settings → System → **Backup & reset**:
   reversible).
 - **Reset settings** (press A twice): resets layout, appearance, motion, sounds, haptics, LEDs, sleep, Performance &
   fan, Curator and all console/game Options back to defaults after taking a safety backup. Keeps library notes, Sync,
-  Tailscale, accounts, downloaded extras and skips first-start setup.
+  Tailscale, accounts, downloaded extras and skips first-start setup. If the card has no room, it tells you and changes
+  nothing.
 - Settings restores and resets restart pocket-ui automatically within a few seconds.
 
 ROCKNIX's own settings and standalone PS2/GameCube/Wii/3DS configs in `system.cfg` aren't included.
@@ -226,7 +262,7 @@ live under Settings → System → [Advanced](#advanced).
 | **Report a problem** | Jumps to About with Report a problem highlighted; press A to save a diagnostic bundle into `pocket-ui/reports` on the games share ([Report a problem](troubleshooting.md#report-a-problem)); on Android it is **Share the report** or **Copy the report**. Also available from SELECT + START held |
 | **Last restart** | Only after an unexpected restart, for 30 days: its six-character code (for example `D140AK`). Press A to read what happened, on which version and day. See [Last restart code](safe-mode.md#last-restart-code) |
 | **Licences** | Android only: pocket-ui's licence and each emulator's, with where its source is, its commit and its patches, as a page of this manual (on pocket-ui OS the texts are in `/storage/pocket-ui/licences`, named under About) |
-| **About** | Version, base OS (e.g. "pocket-ui OS 1.0.2 · built on ROCKNIX 20261202 (SM8250)" on SD images, or ROCKNIX version on add-on installs), game count, free space, IP, battery, log paths and open-source licences (`/storage/pocket-ui/licences`). Marks experimental Retroid models ([Other handhelds](other-handhelds.md#other-retroid-devices)). Includes **Report a problem** and **Open EmulationStation…** (with warning, [Safe mode](safe-mode.md#opening-rocknixs-own-menu); omitted on TrimUI Brick and Android) |
+| **About** | Version, base OS (e.g. "pocket-ui OS 1.1.0-beta.2 · built on ROCKNIX 20261202 (SM8250)" on SD images, or ROCKNIX version on add-on installs), game count, free space, IP, battery, log paths and open-source licences (`/storage/pocket-ui/licences`). Marks experimental Retroid models ([Other handhelds](other-handhelds.md#other-retroid-devices)). Includes **Report a problem** and **Open EmulationStation…** (with warning, [Safe mode](safe-mode.md#opening-rocknixs-own-menu); omitted on TrimUI Brick and Android) |
 
 ### Shortcuts
 
@@ -246,13 +282,12 @@ downloads that report file, this one only opens Discord. Press **B** to go back.
 Sets all optional extras in one go (first start leaves stock defaults untouched so you can get playing fast). Pick with
 Up/Down, press A to apply, and check the live summary below. See [Features and the Tour](tour.md) for every card.
 
-- **The shelf:** *"Your games on a shelf, as it comes."* Clean defaults: Motion On; Lens & smart shelves, Similar games,
-  Versions, Pixel Path, Similar games beyond this device, Screen frames and On start → Last game all Off (with Just Play ready
-  on Home). Picking this later restores all defaults.
+- **The shelf:** *"Clean shelf, ready out of the box."* The defaults: Motion On, with Lens and Just Play ready on Home;
+  Similar games, Versions, Pixel Path, Similar games beyond this device, Screen frames and On start → Last game all Off. Picking this later sets these back, On start and Screen frames included.
 - **Easy:** same defaults paired with the [Easy](easy.md) layout.
-- **Enthusiast:** *"Suggestions, play statistics, picture details and frames, all on."* Enables all of Curator, Pixel
+- **Enthusiast:** *"Curator picks, play stats, Pixel Path and frames."* Enables all of Curator with its own row on Home, Pixel
   Path in the pause menu (overlay stays Off), Auto screen frames on every console and On start → Last game.
-- **Choose for yourself:** walks through one preview card per feature with **On**, **Off** and **Later** (Up/Down + A,
+- **Choose for yourself:** *"Pick each feature with a preview: on, off, or later."* Walks through one preview card per feature with **On**, **Off** and **Later** (Up/Down + A,
   B goes back, START skips the rest).
 
 Every toggle stays editable individually in Settings afterwards. Menu sounds, haptics and stick LEDs are left untouched.

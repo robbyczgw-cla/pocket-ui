@@ -612,7 +612,8 @@ pub fn listed_missing(data_dir: &Path, system: &str) -> std::collections::HashSe
 /// What `scrape_until` got through.
 pub struct Scraped {
     pub found: usize,
-    /// The games it looked up (found or not); the rest were left for later.
+    /// The games it looked up (found or not); the rest were left for later, also the one it was stopped on without a
+    /// picture.
     pub looked_up: Vec<PathBuf>,
     /// It gave up because the server didn't answer `GIVE_UP_AFTER` times in a row, not because games have no art.
     pub unreachable: bool,
@@ -760,14 +761,18 @@ pub(crate) fn scrape_from(
         if stop() {
             break;
         }
-        looked_up.push(rom.clone());
         let list = playlist(sys).unwrap_or_default();
         let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
         let already_missing = missing_store.for_system(sys).contains(stem);
         if stop() { break; }
         if retry_missing || !already_missing {
             let catalog = Catalog::for_playlist(&mut index, remote, list, Kind::Box);
-            match catalog.lookup(remote, stem, names.get(rom).map(String::as_str), crate::arcade_names::is_arcade(sys), &cover_path(data_dir, sys, rom)) {
+            let answer = catalog.lookup(remote, stem, names.get(rom).map(String::as_str), crate::arcade_names::is_arcade(sys), &cover_path(data_dir, sys, rom));
+            // Whatever stopped it may be why there is no picture.
+            if !matches!(answer, Lookup::Got) && crate::game_pictures::stopped_without(data_dir, &stop) {
+                break;
+            }
+            match answer {
                 Lookup::Got => {
                     failures = 0;
                     found += 1;
@@ -775,12 +780,11 @@ pub(crate) fn scrape_from(
                 Lookup::Failed | Lookup::Unusable => failures += 1,
                 Lookup::Missing => {
                     failures = 0;
-                    if !stop() {
-                        missing_store.for_system(sys).record(stem);
-                    }
+                    missing_store.for_system(sys).record(stem);
                 }
             }
         }
+        looked_up.push(rom.clone());
         done += 1;
         progress(done, total, found);
         if failures >= GIVE_UP_AFTER {
@@ -819,6 +823,58 @@ mod tests {
         let took = cpu() - t;
         assert_eq!((found, none), (400, 100));
         assert!(took < std::time::Duration::from_millis(2500), "500 look-ups in 4,000 names took {took:?} of CPU");
+    }
+
+    /// A collection that lists one game, for whoever stops a run while it is asked.
+    struct Asked<'a> {
+        answer: crate::game_pictures::Fetched,
+        during: &'a dyn Fn(),
+    }
+
+    impl crate::game_pictures::Remote for Asked<'_> {
+        fn index(&self, _: &str, _: crate::game_pictures::Kind) -> Vec<String> {
+            vec!["Advance Wars (USA)".into()]
+        }
+        fn download(&self, _: &str, _: crate::game_pictures::Kind, _: &str, _: &Path) -> crate::game_pictures::Fetched {
+            (self.during)();
+            self.answer
+        }
+        fn available(&self, _: &str, _: crate::game_pictures::Kind, _: &str, _: &Path) -> bool {
+            (self.during)();
+            true
+        }
+    }
+
+    /// Pictures switched off, or a game started, while a game was looked up: it counted as done and was not asked for again
+    /// until the next start.
+    #[test]
+    fn a_game_the_run_was_stopped_on_is_not_done_with() {
+        use crate::game_pictures::Fetched;
+        let d = crate::testutil::TestDir::new("covers-stopped-on");
+        let games = |stem: &str| vec![("gba".to_string(), PathBuf::from(format!("/storage/roms/gba/{stem}.gba")))];
+        let nothing = || {};
+        // Between the two looks at `stop` before a download: while the `.missing` list is read.
+        let looks = std::cell::Cell::new(0);
+        let second = || {
+            looks.set(looks.get() + 1);
+            looks.get() > 1
+        };
+        let run = scrape_from(&Asked { answer: Fetched::Got, during: &nothing }, &d, &games("Advance Wars (USA)"), false, |_, _, _| panic!("no progress"), second);
+        assert_eq!(run.looked_up, Vec::<PathBuf>::new(), "nobody looked for it");
+        // During the download, or while the collection is asked whether it is there at all.
+        let stopped = std::cell::Cell::new(false);
+        let stops = || stopped.set(true);
+        for (stem, answer, done) in [
+            ("Advance Wars (USA)", Fetched::Failed, 0),
+            ("Advance Wars (USA)", Fetched::Unusable, 0),
+            ("Homebrew Thing", Fetched::Failed, 0),
+            ("Advance Wars (USA)", Fetched::Got, 1),
+        ] {
+            stopped.set(false);
+            let run = scrape_from(&Asked { answer, during: &stops }, &d, &games(stem), false, |_, _, _| {}, || stopped.get());
+            assert_eq!((run.looked_up.len(), run.found), (done, done), "{stem}, {answer:?}");
+            assert!(listed_missing(&d, "gba").is_empty(), "{stem}, {answer:?}");
+        }
     }
 
     #[test]

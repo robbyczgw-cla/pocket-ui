@@ -13,11 +13,15 @@ This hashes the build script's sources (CRATE_DIR/build.rs and every file it tak
 hash the last COMMAND of this kind ran with: per crate (its path in the repository, as cargo shares a build script's
 program between checkouts at other paths) and per kind of build (profile, target, features: each has a program of its
 own). A different hash, or none yet: CRATE_DIR/build.rs gets the time now (newer than any program in the folder), so
-cargo compiles the script again; the shared files keep their times. Then COMMAND runs, under a lock on the folder
-(cargo's own lock covers only cargo, and another tree's compile between our look and our build would be taken as
-fresh). The hash is kept only after COMMAND succeeded; after a failed build the kept one is dropped too (cargo may
-have compiled this tree's script before it failed), so the next build of any tree looks again. Name every
-crate whose build script the build compiles (android/'s launcher builds the root crate's too: `. android`).
+cargo compiles the script again; the shared files keep their times. The same when the last COMMAND of this kind ran for
+another checkout: cargo names a crate by its path inside the repository and compares file times only, so a checkout
+whose files are older than the other one's build would be taken for built, with the other one's result (an error that is
+only in this one would pass). A build script that runs again makes cargo look at everything that depends on it. Then
+COMMAND runs, under a lock on the folder (cargo's own lock covers only cargo, and another tree's compile between our
+look and our build would be taken as fresh). The hash is kept only after COMMAND succeeded; after a failed or a killed
+build there is none (cargo may have compiled this tree's script before it failed), so the next build of any tree looks
+again. Name every crate whose build script the build compiles (android/'s launcher builds the root crate's too:
+`. android`).
 Exit: COMMAND's; 2 on a usage error or when the sources can't be read or touched.
 """
 import fcntl
@@ -72,10 +76,13 @@ def kind(command):
 
 
 def repo_root(start):
-    """The repository's root: up from the crate while the folder above has a Cargo.toml (android/handheld -> android ->
-    the root), so the name is the same in every checkout."""
-    d = os.path.realpath(start)
-    while os.path.isfile(os.path.join(os.path.dirname(d), "Cargo.toml")) and os.path.dirname(d) != d:
+    """The checkout's root: the closest folder at or above the crate that has this script in scripts/, so a crate's name
+    is the same in every checkout and no two crates share one (android/handheld lies in a folder without a Cargo.toml).
+    A crate outside such a checkout is its own root."""
+    d = here = os.path.realpath(start)
+    while not os.path.isfile(os.path.join(d, "scripts", "build-scripts-fresh.py")):
+        if os.path.dirname(d) == d:
+            return here
         d = os.path.dirname(d)
     return d
 
@@ -88,17 +95,22 @@ def refresh(stamps, crate, command):
     root = repo_root(crate)
     files = sources(build_rs)
     now = digest(files, root)
+    now += " " + root   # the sources and the checkout they were built from
     name = os.path.relpath(os.path.realpath(crate), root) + "\0" + kind(command)
     stamp = os.path.join(stamps, hashlib.sha256(name.encode()).hexdigest()[:24])
     try:
-        kept = open(stamp).read().strip()
+        kept = open(stamp).read()
     except OSError:
         kept = None
-    if kept == now:
+    if kept == now + "\n":   # with its line end: a stamp that was cut off counts for nothing
         return None
+    # From here on the folder no longer holds what the stamp says, also when this run is killed.
+    if kept is not None:
+        os.remove(stamp)
     t = time.time()
     os.utime(build_rs, (t, t))
-    why = "new to this target folder" if kept is None else "its sources changed by content"
+    same_sources = kept is not None and kept.split(" ", 1)[0] == now.split(" ", 1)[0]
+    why = "new to this target folder" if kept is None else "another checkout was built here" if same_sources else "its sources changed by content"
     print(f"build-scripts-fresh: {os.path.relpath(crate)} ({kind(command) or 'default'}): build script compiled again ({why})",
           file=sys.stderr)
     return stamp, now

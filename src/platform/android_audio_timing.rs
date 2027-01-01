@@ -14,8 +14,16 @@ pub(crate) fn ahead_us(timestamp: Option<u64>, counter: u64, handoff: u64, buffe
 mod tests {
     use super::*;
     #[test]
-    fn a_valid_timestamp_keeps_the_hardware_delay_when_read_is_coarse() {
-        assert_eq!(ahead_us(Some(37_000), 0, 16_000, 9_000, 3_000, true), 53_000);
+    fn a_fast_local_route_counts_each_delay_once() {
+        for (what, timestamp, counter, handoff, buffer, burst, want) in [
+            ("a valid timestamp keeps the hardware's delay when the read counter is coarse", Some(37_000), 0, 16_000, 9_000, 3_000, 53_000),
+            ("a backlog the read counter confirms is not thrown away", Some(529_000), 529_000, 16_000, 9_000, 3_000, 545_000),
+            ("a large software handoff counts once and is no driver fault", Some(25_000), 9_000, 800_000, 9_000, 3_000, 825_000),
+            ("before a timestamp exists the buffer covers the lead", None, 0, 16_000, 24_000, 3_000, 24_000),
+            ("before a timestamp exists the real queue covers the lead", None, 9_000, 16_000, 9_000, 3_000, 25_000),
+        ] {
+            assert_eq!(ahead_us(timestamp, counter, handoff, buffer, burst, true), want, "{what}");
+        }
     }
     #[test]
     fn bluetooth_and_unknown_routes_keep_their_real_presentation_delay() {
@@ -23,19 +31,6 @@ mod tests {
             let lead = ahead_us(Some(529_000), 8_000, 16_000, buffer, burst, false);
             assert_eq!(700_000u64.saturating_sub(lead) + 545_000, 700_000);
         }
-    }
-    #[test]
-    fn a_backlog_confirmed_by_the_read_counter_is_not_discarded() {
-        assert_eq!(ahead_us(Some(529_000), 529_000, 16_000, 9_000, 3_000, true), 545_000);
-    }
-    #[test]
-    fn a_large_software_handoff_is_preserved_once_and_not_mistaken_for_a_driver_fault() {
-        assert_eq!(ahead_us(Some(25_000), 9_000, 800_000, 9_000, 3_000, true), 825_000);
-    }
-    #[test]
-    fn before_a_timestamp_exists_the_buffer_or_actual_queue_covers_the_lead() {
-        assert_eq!(ahead_us(None, 0, 16_000, 24_000, 3_000, true), 24_000);
-        assert_eq!(ahead_us(None, 9_000, 16_000, 9_000, 3_000, true), 25_000);
     }
     #[test]
     fn a_false_local_timestamp_does_not_play_the_scheduled_click_half_a_second_early() {

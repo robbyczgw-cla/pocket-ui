@@ -169,7 +169,7 @@ fn the_data_of_a_genesis_shelf_from_before_stays_with_its_games() {
     let tally = put(crate::achievements::snapshot::Summary::path(&data, "genesis", &game));
     let custom = crate::covers::custom::path(&data, "genesis", &game);
     let mut favourites = crate::favorites::Favorites::load(&data);
-    favourites.toggle("genesis", "Comix Zone", &game);
+    favourites.toggle("genesis", "Comix Zone", &game).unwrap();
     let mut recents = crate::recents::Recents::load(&data);
     recents.record("genesis", "Comix Zone", &game, 600);
 

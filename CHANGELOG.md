@@ -5,6 +5,84 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## [Unreleased]
 
+## [1.1.0-beta.2] - 2027-01-01
+
+### Highlights
+
+- **More films in Pocket Media.** Update Pocket Media under **Settings → System → Add-ons → Check for updates**, then choose **Update to 1.1.1** to play H.265 (HEVC, 4:2:0) up to 720p (1080p on Snapdragon handhelds) and smoother 1080p H.264. 720p H.264 is still the safest pick on larger screens or slower handhelds, where 1080p and H.265 can stutter occasionally.
+- **Android: empty shelf and Android 8 to 10 fixed.** Granting **All files access** on a fresh install no longer leaves the shelf stuck on "No games yet", and updating fixes shelves already stuck there. pocket-ui also starts and finds your games on **Android 8, 9 and 10** (verified in Android 8.0 and 10 emulators).
+- **Saturn, SNES and Mega Drive cheats.** **pocket-ui for Android** adds **Cheats** for Saturn (**YabaSanshiro**), and Saturn cheats now take effect in full from the start of the game on Linux and Android. Most SNES cheats on **bsnes** (Android, and Mode 7 HD) work again, and long Mega Drive codes on **PicoDrive** no longer risk a crash.
+- **Faster Pixel Transparency on a TV.** In games that use software rendering, **Pixel Transparency** uses less graphics power at 2x and above with **Sharp** (the default for this effect on Anbernic H700 and RK3326). On **BaseOS H700** on a TV under **Auto**, the graphics chip also stays at full speed for **Pixel Transparency** and saved **Trinitron** looks (**Battery** stays first).
+
+**Before you try the beta**, make an in-game save and back up your saves. On Android, install the update over your existing app. Uninstalling first deletes private app data. Older save states may still need the emulator version that made them.
+
+### New features
+
+- **Restart game.** **Pause menu → Options → Restart game** resets a game from the start (keeping your in-game save and cartridge clock) in pocket-ui's player on Linux and Android, including Hardcore (not in Kids Mode). Press **A**, wait for the question, then press **A** again to confirm.
+- **Fast-forward and rewind buttons on Linux.** Under **Pause menu → Options → Speed, rumble, fan** (or **Speed & rumble**), bind **Fast-forward button** (`R2`, `L2`, `L3`, `R3`, `Select + R2`, `HOME + R2`), **Fast-forward mode** (**Toggle** or **Hold**) and **Rewind button** per console or game. Turn on **Rewind** before using your rewind button.
+- **Pocket Media error messages.** Unplayable files now say why (AV1, DTS, too large, H.265 needing the newer add-on, or damaged).
+- **Game check names missing emulators.** **Settings → Games → Game check** no longer counts games without an emulator as ready and names what is missing.
+
+- **Pocket Media on pocket-ui OS (ROCKNIX).** Install under **Settings → System → Add-ons** for films in `Roms/Videos` and music in `Roms/Music`.
+
+- **Pocket Media on TrimUI.** On TrimUI cards (Brick, Brick Pro and Smart Pro), install under **Settings → System → Add-ons** for `Roms/Videos` and `Roms/Music`. On these handhelds, Pocket Media can run without a security filter used on other systems, so only play films and music from sources you trust.
+
+### Fixes & polish
+
+- Fixed: Buttons respond as soon as the shelf appears instead of pausing for up to a second on slower cards.
+- Fixed: On Android, granting file access while pocket-ui stays on screen (split screen or after **Later**) closes the prompt and loads your games.
+- Fixed: Seeking in **Pocket Media** keeps the bar where you jumped instead of snapping back, and skips while paused count from the last jump.
+- Fixed: Sleeping or closing the lid during **Pocket Media** playback or pause sleeps cleanly without locking up on wake.
+- Fixed: A stalled video process in **Pocket Media** no longer freezes pocket-ui, and **Add-ons** keeps **B** in the hint bar and holds your selection after update checks.
+- Fixed: Saturn cheat codes the emulator cannot run whole are skipped and counted instead of half applied.
+- Fixed: Starting a game at 0% speaker volume on TrimUI Brick and Smart Pro no longer pauses for two seconds.
+- Fixed: After a power cut during a save, pocket-ui recovers a complete copy when one is available on FAT or exFAT.
+- Fixed: **Cabinet**'s TV and **Pocket TV** no longer freeze occasionally when the handheld is busy.
+- Fixed: **Syncthing** locks its page until a share change applies and pauses during save restores.
+- Fixed: Small display fixes ("1 game" and "1 system" on first start, "…" on clipped 3D box text, cleaner labels on **Updates**, **Tailscale**, **RomM** and **RetroAchievements**, and **Tailscale** no longer saying missing while checking).
+- Removed **Analog (CPAD) patch for the sticks** from **DSperate** (off by default, 75 games; unlicenced codes). The left stick still acts as the D-pad.
+
+### Thanks to testers
+
+- **thaBadfish** for suggesting an easier-to-find game restart and reporting **Pixel Transparency** slowdowns on a TV over HDMI.
+- **DigitalPhantom** for the Android 10 crash report, single-button fast-forward and rewind on Linux, and the H.265 and lid-close reports in **Pocket Media**.
+- **kubrick89** for suggesting **Restart game**, catching the **Pocket Media** seek jump-back and pointing out what the H700 can handle for video.
+- **Empty** for asking about Saturn cheats on Android, leading to Saturn cheats on Android and the Saturn, SNES and Mega Drive fixes.
+
+## [1.1.0-beta.1] - 2026-12-30
+
+This is a test version. Save in-game and back up your saves before you try it. Save states made with an older emulator version may not load.
+
+### Highlights
+
+- **Pocket Media.** Watch your own films, pick up an episode where you left off and play your music. In **pocket-ui for Android** it is built in: turn it on under **Settings › System › Pocket Media** and choose a folder for videos and one for music. On **BaseOS H700**, install it under **Settings › System › Add-ons**. Pocket Media only reads your files and never changes them.
+- **Lens can leave games out.** Press **X** on a value to exclude it, for example every sports game. Press **X** on the filters to save the search as a smart shelf. In a paired browser, the **Web companion** can make and change smart shelves too.
+- **Larger box art on 4:3 screens.** Covers are bigger in **Cabinet**, **Split** and **Easy** on 640x480, 960x720 and 1024x768 screens. **Shelf** no longer shrinks them with **Large** text on 640x480, and wide covers are a little larger in **Split**'s game info. **Split** also shows larger covers on 1280x720.
+- **Six more Living Box Backs.** *Wario Land 4* (USA, Europe) and the US versions of *Sonic Advance*, *Sonic Advance 2*, *Kingdom Hearts: Chain of Memories*, *Castlevania: Circle of the Moon* and *Pokémon Pinball: Ruby & Sapphire* show your progress from your in-game save.
+
+### New features
+
+- **Shelf space** can fill the shelf with a mix of favourites and recent games. In the Crate, **L1** and **R1** go from console to console. **Put on shelf** on a game's card brings a game back from the Crate.
+- **RomM saves.** On an unresolved save conflict, the game's card says **Two different saves**. Look at both and choose the one to keep playing. That game doesn't sync until you do.
+- **Console logos.** With **Real spines** on, ScreenScraper also fetches your consoles' logos for the spines in **Shelf**.
+
+### Fixes & polish
+
+- **PSP and Game Boy Advance.** The built-in PSP player moves to PPSSPP 2.0.2 and armGBA becomes arqGBA 2.6.1. Your own PSP fonts, shaders and cheat files stay.
+- **Saves on exFAT cards.** On H700 handhelds, in-game saves, **Continue** and uploads through the Web companion work on exFAT cards again.
+- **Save conflicts.** If another save of a game arrives while you play, pocket-ui keeps both. If your progress can't be saved, the game stays open and asks before it closes.
+- **Backup & reset.** Anything saved while a restore or a reset runs is kept, and you can undo both.
+- **Android.** You can pick the `bios` folder itself, more Sega CD BIOS file names are recognised, and **B** stops a running save import. A slow memory card no longer holds up the shelf while pocket-ui looks for missing covers. On Android 11 and newer, problem reports can include details about recent freezes.
+- **Favourites first.** A gap separates your favourites from the other games in **Shelf** and **Cabinet**.
+- **Faster first shelf.** **Cabinet** uses more than one processor core to prepare the first shelf, so it shows up sooner after a cold start.
+- **A shorter first start.** After **How cozy should it be?** you are on your shelf. **Settings › Help & tools › Shortcuts** still lists every button.
+- **Consoles first in Cabinet.** Up and Down go from your recent games straight to your consoles. Without the Curator row, Play history, Mystery Box and Rediscover stand below the last console. The first tips on the hint bar name Up and Down too.
+- **Just Play says what it does.** Its line now reads "Picks a game for you and starts it."
+- **Large text on small screens.** Game details, the save card, **Split**, **Cabinet** and **How you like to play** keep whole lines and one size on 640x480 and 720x720. The Lens shows **Save shelf** and **Clear** there.
+- **Save slots show their numbers on 1920x1080.**
+- **Messages in the Lens stand at the bottom,** clear of the page's name and the clock.
+- **Cabinet's TV** no longer shows the last console's game for a moment when you move to another console.
+
 ## [1.0.2] - 2026-12-26
 
 ### Highlights

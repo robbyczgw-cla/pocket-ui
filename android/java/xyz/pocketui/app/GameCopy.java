@@ -32,8 +32,18 @@ final class GameCopy {
 
     /** Cancel was pressed: the part is gone and nothing else changed. */
     static final class Cancelled extends IOException {}
-    /** Asked at every block, `big` from the size on where a window is due; false stops the copy. The rename to the real name happens holding `lock` while `current`. */
-    interface Progress { boolean at(long done,long total,boolean big); boolean current(); Object lock(); }
+    /** `at` is asked at every block, `big` from the size on where a window is due; false stops the copy. `current`: the start
+     *  is still wanted; once false it stays false. Both only look and never wait for a file. */
+    interface Progress { boolean at(long done,long total,boolean big); boolean current(); }
+    /**
+     * Held by the worker that changes the kept copies, over its file operations, so that two starts of a game never mix
+     * their files. A start looks whether it is still wanted (`current`) once it has the lock: each takes it before it looks at
+     * the copy there is, so from then on no earlier start changes one any more. Held by workers only and for the app's own storage
+     * only (a provider may never answer). Cancelling a start doesn't take it: a storage that hangs would hold Android's UI
+     * thread with it.
+     */
+    private static final Object FILES=new Object();
+    private static void stillWanted(Progress progress) throws Cancelled { if(!progress.current())throw new Cancelled(); }
     /** The sentences for a person, in the player's language. */
     interface Words { String tooBig(String size,String most); String noRoom(String size,String free); String full(); String outside(); }
     /** One file of a game of several: its document and its place beside the sheet's copy (`document_library::Part`). */
@@ -50,40 +60,43 @@ final class GameCopy {
         File folder=new File(content,key);
         if(!folder.mkdirs()&&!folder.isDirectory())throw new IOException("Cannot prepare content");
         File rom=new File(folder,name), part=new File(folder,partName), stage=new File(folder,STAGE);
-        removeParts(part);
+        synchronized(FILES){stillWanted(progress);removeParts(part);}
         boolean big=now[0]>COPIED_EVERY_START;
         if(big&&sameAsCopy(document,rom,stage,now)){stage.setLastModified(System.currentTimeMillis());return rom;}
-        if(big)makeRoom(now[0],key,()->{stage.delete();rom.delete();},part,words);
+        if(big)synchronized(FILES){stillWanted(progress);makeRoom(now[0],key,()->{stage.delete();rom.delete();},part,words);}
         CRC32 whole=new CRC32();
         long total=0;
-        try(InputStream in=context.getContentResolver().openInputStream(document);FileOutputStream out=new FileOutputStream(part)) {
-            if(in==null)throw new FileNotFoundException("no stream");
-            byte[] bytes=new byte[big?1<<20:65536];int n;
-            while((n=in.read(bytes))!=-1){
-                total+=n;
-                if(!PLAYED_FROM_FILE.contains(core)&&total>LARGEST_IN_MEMORY)throw new IOException(words.tooBig(shown(total),shown(LARGEST_IN_MEMORY)));
-                out.write(bytes,0,n);whole.update(bytes,0,n);
-                if(!progress.at(total,now[0],big||total>COPIED_EVERY_START))throw new Cancelled();
+        long[] after=null;
+        try{
+            try(InputStream in=context.getContentResolver().openInputStream(document);FileOutputStream out=new FileOutputStream(part)) {
+                if(in==null)throw new FileNotFoundException("no stream");
+                byte[] bytes=new byte[big?1<<20:65536];int n;
+                while((n=in.read(bytes))!=-1){
+                    total+=n;
+                    if(!PLAYED_FROM_FILE.contains(core)&&total>LARGEST_IN_MEMORY)throw new IOException(words.tooBig(shown(total),shown(LARGEST_IN_MEMORY)));
+                    out.write(bytes,0,n);whole.update(bytes,0,n);
+                    if(!progress.at(total,now[0],big||total>COPIED_EVERY_START))throw new Cancelled();
+                }
+                if(total==0)throw new FileNotFoundException("empty");
+                if(total>COPIED_EVERY_START)out.getFD().sync();
             }
-            if(total==0)throw new FileNotFoundException("empty");
-            if(total>COPIED_EVERY_START)out.getFD().sync();
+            if(total>COPIED_EVERY_START)after=stamp(document);
         }catch(IOException|RuntimeException e){
             part.delete();
             String why=e.getMessage();
             if(why!=null&&(why.contains("ENOSPC")||why.contains("No space left")))throw new IOException(words.full(),e);
             throw e;
         }
-        synchronized(progress.lock()){
+        synchronized(FILES){
             if(!progress.current()){part.delete();throw new Cancelled();}
             stage.delete();
             if(!part.renameTo(rom)){part.delete();throw new IOException("Cannot finish content copy");}
-        }
-        if(total>COPIED_EVERY_START){
-            long[] after=stamp(document);
-            // The crc is what the copy holds, always true. Time 0 (the provider says none, or the file changed under the copy): nothing to know the document by, so the next start copies again.
-            boolean known=after[0]==total&&after[1]>0&&after[1]==now[1];
-            writeStage(stage,total,known?after[1]:0,whole.getValue());
-            trim(key);
+            if(after!=null){
+                // The crc is what the copy holds, always true. Time 0 (the provider says none, or the file changed under the copy): nothing to know the document by, so the next start copies again.
+                boolean known=after[0]==total&&after[1]>0&&after[1]==now[1];
+                writeStage(stage,total,known?after[1]:0,whole.getValue());
+                trim(key);
+            }
         }
         return rom;
     }
@@ -121,12 +134,13 @@ final class GameCopy {
             if(!parent.mkdirs()&&!parent.isDirectory())throw new IOException("Cannot prepare content");
             partFiles[i]=new File(parent,files[i].getName()+"."+turn+".part");
         }
-        removeParts(new HashSet<>(Arrays.asList(partFiles)));
+        synchronized(FILES){stillWanted(progress);removeParts(new HashSet<>(Arrays.asList(partFiles)));}
         boolean big=whole>COPIED_EVERY_START;
         if(big&&sameSetAsCopy(all,files,stage,now,whole)){stage.setLastModified(System.currentTimeMillis());return rom;}
-        if(big)makeRoom(whole,key,()->{stage.delete();clear(folder,Collections.emptySet());},partFiles[0],words);
+        if(big)synchronized(FILES){stillWanted(progress);makeRoom(whole,key,()->{stage.delete();clear(folder,Collections.emptySet());},partFiles[0],words);}
         CRC32 crc=new CRC32();
         long total=0;
+        long[][] after=null;
         try{
             byte[] bytes=new byte[big?1<<20:65536];
             for(int i=0;i<all.size();i++){
@@ -144,33 +158,36 @@ final class GameCopy {
                     if(total>COPIED_EVERY_START)out.getFD().sync();
                 }
             }
+            if(total>COPIED_EVERY_START){
+                after=new long[all.size()][];
+                for(int i=0;i<all.size();i++)after[i]=stamp(all.get(i).document);
+            }
         }catch(IOException|RuntimeException e){
             for(File part:partFiles)part.delete();
             String why=e.getMessage();
             if(why!=null&&(why.contains("ENOSPC")||why.contains("No space left")))throw new IOException(words.full(),e);
             throw e;
         }
-        synchronized(progress.lock()){
+        synchronized(FILES){
             if(!progress.current()){for(File part:partFiles)part.delete();throw new Cancelled();}
             // `.stage` first: a kill among the renames leaves a set that is copied again, never one taken for current.
             stage.delete();
             for(int i=0;i<all.size();i++)if(!partFiles[i].renameTo(files[i])){for(File part:partFiles)part.delete();throw new IOException("Cannot finish content copy");}
-        }
-        // An older copy's files under other names (a track renamed, a disc taken out) don't stay beside this one.
-        Set<File> keep=new HashSet<>(Arrays.asList(files));
-        keep.add(stage);
-        clear(folder,keep);
-        if(total>COPIED_EVERY_START){
-            StringBuilder lines=new StringBuilder();
-            boolean known=true;long newest=0;
-            for(int i=0;i<all.size();i++){
-                long[] after=stamp(all.get(i).document);
-                boolean same=after[0]==files[i].length()&&after[1]>0&&after[1]==now[i][1];
-                known&=same;newest=Math.max(newest,after[1]);
-                lines.append(files[i].length()).append(' ').append(same?after[1]:0).append(' ').append(all.get(i).name).append('\n');
+            // An older copy's files under other names (a track renamed, a disc taken out) don't stay beside this one.
+            Set<File> keep=new HashSet<>(Arrays.asList(files));
+            keep.add(stage);
+            clear(folder,keep);
+            if(after!=null){
+                StringBuilder lines=new StringBuilder();
+                boolean known=true;long newest=0;
+                for(int i=0;i<all.size();i++){
+                    boolean same=after[i][0]==files[i].length()&&after[i][1]>0&&after[i][1]==now[i][1];
+                    known&=same;newest=Math.max(newest,after[i][1]);
+                    lines.append(files[i].length()).append(' ').append(same?after[i][1]:0).append(' ').append(all.get(i).name).append('\n');
+                }
+                writeStage(stage,total+" "+(known?newest:0)+" "+crc.getValue()+"\n"+lines);
+                trim(key);
             }
-            writeStage(stage,total+" "+(known?newest:0)+" "+crc.getValue()+"\n"+lines);
-            trim(key);
         }
         return rom;
     }

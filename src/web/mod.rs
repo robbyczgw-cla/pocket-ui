@@ -31,6 +31,7 @@ pub mod customize;
 mod diagnostics;
 pub mod files;
 pub mod http;
+pub mod lens;
 pub mod media;
 pub mod migration_bundle;
 pub mod net;
@@ -145,6 +146,8 @@ pub enum Edit {
     FramesChanged,
     /// An account verified by a worker, committed only when the App takes the edit.
     Account(Box<accounts::Change>),
+    /// The Lens builder saves a smart shelf, or asks what became of a save (`web::lens`).
+    Lens(lens::Ask),
     /// A migration bundle finished restoring saves and allowlisted data files: reload live state.
     MigrationBundleRestored,
 }
@@ -254,8 +257,9 @@ pub struct Shared {
     pub sessions: Mutex<auth::Sessions>,
     pub edits: Mutex<Option<EditSink>>,
     pub notice: Mutex<Option<NoticeSink>>,
-    /// Curator's index, as the App last built it (smart shelves and versions are read from it).
-    pub curator: Mutex<Option<Arc<crate::curator::Index>>>,
+    /// Curator's index and the smart shelves, as the App last had them. Only the UI thread writes it (`lens::Desk`).
+    pub curator: Mutex<lens::CuratorShare>,
+    pub(crate) lens_turns: lens::Turns,
     /// The addresses the server listens on now ("100.101.102.103"), for the Settings page.
     pub listening: Mutex<Vec<std::net::SocketAddr>>,
     /// Of `listening`, the Wi-Fi's addresses ("192.168.1.42"): shown first on the Settings page and in the QR code.
@@ -299,7 +303,8 @@ impl Shared {
             sessions: Mutex::new(sessions),
             edits: Mutex::new(None),
             notice: Mutex::new(None),
-            curator: Mutex::new(None),
+            curator: Mutex::default(),
+            lens_turns: lens::Turns::default(),
             listening: Mutex::new(Vec::new()),
             lan: Mutex::new(Vec::new()),
             lan_name: Mutex::new(None),

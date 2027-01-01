@@ -217,7 +217,8 @@ scanlines, CRT), every screen frame (the console's own, Ambient, the handhelds, 
   setting needs is compiled when the setting arrives (`Renderer::warm`), not in the middle of a frame.
 - *Without the GPU:* `pocket_shaders` and `pocket_picture` answer no (CPU copy, or a GPU that was lost later), pocket-core keeps the CPU scale
   (`soft_screen::blit`, whole-number, centred) and **pocket-ui leaves the rows out that would do nothing**: the pause menu's Picture group and
-  the This game page's Picture rows, and Settings > Screen frames (`brick_profile::picture_rows_out`, one answer for all three, asked once).
+  the This game page's Picture rows, and Settings > Screen frames (`brick_profile::picture_rows_out`, one answer for all three, kept once
+  it is a yes or a no). No answer in time, a closed connection or "Not now." (the screen is off for a suspend, or a native port has the GPU) is neither: asked again after 2 s.
   With a working GPU they come back. If the GPU is lost mid-game, the bridge shows the native-size picture the way the CPU path would
   (`show_copy`) and the next `pocket_picture` is refused. What the bridge would draw over the game (the FPS line, the badge, toasts and
   notes, the volume and brightness bar) pocket-core then blends into its CPU copy itself (`soft_hud`, the same pills), only while one is up.

@@ -35,7 +35,16 @@ The `Twin` frame is offered for the Nintendo DS only and is not in the GBA's men
 
 ## Pixel Transparency (GE8300 optimization)
 
-The native **Pixel Transparency** look (`EFFECT 8` in `src/shaders/video.frag`, inspired by [PT-SkyWalker541](https://github.com/SkyWalker541/PT-SkyWalker541) by SkyWalker541 under the MIT License) runs in a single fragment pass using compile-time `#define` variants (zero GPU cost when disabled), branchless `mediump` colour math, CPU-precomputed per-frame uniforms, and reuses the baked 128x128 R8 grain tile shared with SimpleTex alongside one upper-left neighbour tap for directional optical drop shadows.
+The native **Pixel Transparency** look (`EFFECT 8` in `src/shaders/video.frag`, inspired by [PT-SkyWalker541](https://github.com/SkyWalker541/PT-SkyWalker541) by SkyWalker541 under the MIT License) runs as compile-time `#define` variants (zero GPU cost when disabled), branchless `mediump` colour math, CPU-precomputed per-frame uniforms, and reuses the baked 128x128 R8 grain tile shared with SimpleTex alongside one upper-left neighbour tap for directional optical drop shadows.
+
+With Sharp at 2x and up (`video_program::splits`), where every screen pixel shows exactly one game pixel, the part that
+depends on the game pixel alone (brightness, saturation, transparency, backing and LCD colours) is worked out once per
+game pixel, into three textures of the game picture's size, before anything is drawn on the screen. Each screen pixel
+then looks it up and adds shadow, grid, paper grain and bezel. Both ways draw the same picture
+(`tests/picture_shaders.rs`). Crisp and Soft stay in one pass: they filter between game pixels before the look's maths,
+and filtering its results instead draws other pixels (Mali does so even at whole-number scales). So does a picture a
+core rendered with GL (N64, PSP): it may be drawn on the core's own context, where the texture units the parts are read
+from hold the core's textures. So does the Nintendo DS's lower screen on Android.
 
 ## Only the device can confirm
 

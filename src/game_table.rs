@@ -1068,37 +1068,11 @@ impl Drop for TempGuard {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let (a, b) = (std::ffi::CString::new(from.as_os_str().as_bytes())?, std::ffi::CString::new(to.as_os_str().as_bytes())?);
-    const RENAME_NOREPLACE: libc::c_uint = 1;
-    // SAFETY: renameat2 with two valid C strings relative to the working directory.
-    let rc = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), RENAME_NOREPLACE) };
-    if rc == 0 {
-        return Ok(());
-    }
-    let e = io::Error::last_os_error();
-    match e.raw_os_error() {
-        Some(libc::EINVAL) | Some(libc::ENOSYS) => {
-            std::fs::hard_link(from, to)?;
-            std::fs::remove_file(from)
-        }
-        _ => Err(e),
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    std::fs::hard_link(from, to)?;
-    std::fs::remove_file(from)
-}
-
 fn place_upload(tmp: &Path, dest: &Path, name: &str, overwrite: bool) -> Result<(), UploadError> {
     if overwrite {
         return std::fs::rename(tmp, dest).map_err(|_| UploadError::Io("Could not save the guide on the Pocket.".into()));
     }
-    match rename_noreplace(tmp, dest) {
+    match crate::web::files::rename_noreplace(tmp, dest) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(UploadError::Exists {
             name: name.to_string(),
@@ -1741,5 +1715,57 @@ mod tests {
             scope.spawn(|| tx.send(update_state(&dir, "snes", other, |s| s.guide_line = 7).is_ok()).unwrap());
             assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(true));
         });
+    }
+
+    #[test]
+    fn streamed_guide_upload_falls_back_to_rename_reserving_on_fat_and_preserves_existing() {
+        let dir = crate::testutil::TestDir::new("game-table-upload-fat");
+        let rom = Path::new("/roms/gba/Metroid Fusion.gba");
+        let guard = crate::web::files::RenameFallbackGuard::new(Some(libc::EINVAL), Some(libc::EPERM));
+
+        // New upload succeeds via rename_reserving when renameat2 and hard_link are unsupported.
+        let mut cur = io::Cursor::new(b"Sector 1 tips\n");
+        let saved = stream_uploaded_guide(&dir, "gba", rom, "walkthrough.txt", &mut cur, Some(14), false, &|| false, &|| false).unwrap();
+        assert_eq!(saved.name, "Metroid Fusion.txt");
+        assert_eq!(std::fs::read(&saved.path).unwrap(), b"Sector 1 tips\n");
+        assert_eq!(guard.reserved_calls(), 1);
+
+        // A file appearing during the upload triggers Exists at placement and stays untouched.
+        struct RacingReader {
+            data: io::Cursor<&'static [u8]>,
+            dest: PathBuf,
+            planted: bool,
+        }
+        impl Read for RacingReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if !self.planted {
+                    self.planted = true;
+                    std::fs::write(&self.dest, b"Existing guide\n")?;
+                }
+                self.data.read(buf)
+            }
+        }
+        let rom2 = Path::new("/roms/gba/Zero Mission.gba");
+        let dest2 = guides_dir(&dir, "gba").join("Zero Mission.md");
+        let mut racing = RacingReader { data: io::Cursor::new(b"New guide\n"), dest: dest2.clone(), planted: false };
+        let conflict = stream_uploaded_guide(&dir, "gba", rom2, "tips.md", &mut racing, Some(10), false, &|| false, &|| false);
+        assert!(matches!(conflict, Err(UploadError::Exists { ref name, .. }) if name == "Zero Mission.md"));
+        assert_eq!(std::fs::read(&dest2).unwrap(), b"Existing guide\n");
+        assert_eq!(guard.reserved_calls(), 2);
+
+        // Rename failure removes only the 0-byte placeholder and leaves no empty guide behind.
+        let missing_tmp = guides_dir(&dir, "gba").join(".missing.upload");
+        let failed_dest = guides_dir(&dir, "gba").join("Ghost.txt");
+        assert!(matches!(place_upload(&missing_tmp, &failed_dest, "Ghost.txt", false), Err(UploadError::Io(_))));
+        assert!(!failed_dest.exists());
+        assert_eq!(guard.reserved_calls(), 3);
+
+        // No leftover .upload temporary files remain in the guides directory.
+        let leftovers: Vec<_> = std::fs::read_dir(guides_dir(&dir, "gba"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".upload"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
     }
 }

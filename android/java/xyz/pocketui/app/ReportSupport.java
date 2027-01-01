@@ -14,6 +14,8 @@ import android.util.DisplayMetrics;
 import android.view.InputDevice;
 
 import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
@@ -38,6 +40,19 @@ final class ReportSupport {
     /** The lines asked from logcat: a few runs of the app and the player. */
     private static final int LOG_LINES = 6000;
     private static final long LOG_WAIT_MS = 6000;
+    /** Markers framing Android 11+ historical process exits inside `log(Activity)` for `report_phone`. */
+    static final String EXITS_BEGIN = "--- pocket-ui:exits ---";
+    static final String EXITS_END = "--- pocket-ui:exits-end ---";
+    private static final int MAX_EXITS = 6;
+    private static final int MAX_ANR_TRACES = 2;
+    /** Hard upper bound on bytes read from an ANR trace stream (avoids loading multi-MB dumps). */
+    static final int TRACE_MAX_BYTES = 64 * 1024;
+    static final int TRACE_MAX_LINES = 40;
+    private static final int TRACE_MAIN_MAX_LINES = 28;
+    private static final int TRACE_EXTRA_MAX_LINES = 12;
+    private static final int TRACE_FALLBACK_MAX_LINES = 15;
+    private static final int DESC_MAX_CHARS = 240;
+    private static final int TRACE_LINE_MAX_CHARS = 240;
 
     private ReportSupport() {}
 
@@ -170,7 +185,292 @@ final class ReportSupport {
             boolean crash = f[3].equals("AndroidRuntime") && ours.containsKey(f[0]);
             if (written || (mine && trouble) || crash) out.append(line).append('\n');
         }
+        if (Build.VERSION.SDK_INT >= 30 && am != null) {
+            Api30.appendExits(a.getPackageName(), am, out);
+        }
         return out.toString();
+    }
+
+    /** Android 11+ (API 30) process exit history, isolated so API 26-29 never resolves `ApplicationExitInfo`. */
+    private static final class Api30 {
+        private Api30() {}
+
+        static void appendExits(String pkg, ActivityManager am, StringBuilder out) {
+            List<android.app.ApplicationExitInfo> exits;
+            try {
+                exits = am.getHistoricalProcessExitReasons(pkg, 0, MAX_EXITS);
+            } catch (Exception e) {
+                android.util.Log.w(TAG, "report: exit info unavailable", e);
+                return;
+            }
+            out.append(EXITS_BEGIN).append('\n');
+            if (exits != null) {
+                int anrTraces = 0;
+                for (android.app.ApplicationExitInfo info : exits) {
+                    if (info == null) continue;
+                    String proc = info.getProcessName();
+                    if (pkg != null && !pkg.isEmpty() && proc != null && !proc.equals(pkg) && !proc.startsWith(pkg + ":")) {
+                        continue;
+                    }
+                    int reason = info.getReason();
+                    out.append(formatExitLine(info.getTimestamp(), proc, pkg, info.getPid(), reason, info.getStatus(), info.getDescription())).append('\n');
+                    if (reason == android.app.ApplicationExitInfo.REASON_ANR && anrTraces < MAX_ANR_TRACES) {
+                        try (InputStream raw = info.getTraceInputStream()) {
+                            if (raw != null) {
+                                List<String> trace = extractAnrTrace(raw);
+                                if (!trace.isEmpty()) {
+                                    anrTraces++;
+                                    for (String line : trace) {
+                                        out.append("  ").append(line).append('\n');
+                                    }
+                                }
+                            }
+                        } catch (Exception e) {
+                            android.util.Log.w(TAG, "report: ANR trace read failed", e);
+                        }
+                    }
+                }
+            }
+            out.append(EXITS_END).append('\n');
+        }
+    }
+
+    /** Readable name for an `ApplicationExitInfo.REASON_*` code. */
+    static String formatReason(int reason) {
+        switch (reason) {
+            case 0: return "UNKNOWN";
+            case 1: return "EXIT_SELF";
+            case 2: return "SIGNALED";
+            case 3: return "LOW_MEMORY";
+            case 4: return "CRASH";
+            case 5: return "CRASH_NATIVE";
+            case 6: return "ANR";
+            case 7: return "INITIALIZATION_FAILURE";
+            case 8: return "PERMISSION_CHANGE";
+            case 9: return "EXCESSIVE_RESOURCE_USAGE";
+            case 10: return "USER_REQUESTED";
+            case 11: return "USER_STOPPED";
+            case 12: return "DEPENDENCY_DIED";
+            case 13: return "OTHER";
+            case 14: return "FREEZER";
+            case 15: return "PACKAGE_STATE_CHANGE";
+            case 16: return "PACKAGE_UPDATED";
+            default: return "REASON_" + reason;
+        }
+    }
+
+    /** Shortens the app's process name to `main`, `:handheld`, `:player`, etc. */
+    static String shortProcessName(String processName, String packageName) {
+        if (processName == null || processName.trim().isEmpty()) return "unknown";
+        String proc = processName.trim();
+        if (packageName != null && !packageName.isEmpty()) {
+            if (proc.equals(packageName)) return "main";
+            if (proc.startsWith(packageName + ":")) return proc.substring(packageName.length());
+        }
+        int colon = proc.indexOf(':');
+        return colon >= 0 ? proc.substring(colon) : proc;
+    }
+
+    /** Compact single-line summary of one `ApplicationExitInfo` entry. */
+    static String formatExitLine(long timestampMs, String processName, String packageName, int pid, int reason, int status, String description) {
+        String time;
+        if (timestampMs > 0L) {
+            SimpleDateFormat utc = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss 'UTC'", Locale.US);
+            utc.setTimeZone(TimeZone.getTimeZone("UTC"));
+            time = utc.format(new Date(timestampMs));
+        } else {
+            time = "unknown-time";
+        }
+        StringBuilder b = new StringBuilder();
+        b.append(time)
+         .append("  ").append(shortProcessName(processName, packageName))
+         .append(" (pid ").append(pid).append(")  ")
+         .append(formatReason(reason))
+         .append(" (status ").append(status).append(')');
+        if (description != null) {
+            String clean = description.replace('\r', ' ').replace('\n', ' ').trim().replaceAll("\\s+", " ");
+            if (!clean.isEmpty()) {
+                b.append(": ").append(clipLine(clean, DESC_MAX_CHARS));
+            }
+        }
+        return b.toString();
+    }
+
+    /**
+     * Reads at most {@link #TRACE_MAX_BYTES} from an ART ANR trace stream and extracts the `"main"` thread stack
+     * (plus any lock-holder or PocketHandheld/PocketMvp/RenderThread/GLThread frames) within {@link #TRACE_MAX_LINES}.
+     */
+    static List<String> extractAnrTrace(InputStream raw) {
+        List<String> out = new ArrayList<>();
+        if (raw == null) return out;
+        List<String> mainLines = new ArrayList<>();
+        List<String> extraLines = new ArrayList<>();
+        List<String> fallbackLines = new ArrayList<>();
+        boolean mainTruncated = false;
+        boolean seenPid = false;
+        int section = 0; // 0 = none, 1 = main, 2 = extra
+        int extraForThread = 0;
+        boolean extraThreadTruncated = false;
+        String lockHolderTid = null;
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(new LimitedInputStream(raw, TRACE_MAX_BYTES), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                String trimmed = line.trim();
+                if (trimmed.startsWith("----- pid ")) {
+                    if (seenPid) break;
+                    seenPid = true;
+                    section = 0;
+                    continue;
+                }
+                if (trimmed.startsWith("----- end ")) {
+                    if (!mainLines.isEmpty()) break;
+                    section = 0;
+                    continue;
+                }
+                if (trimmed.isEmpty()) {
+                    if (section == 2 && extraThreadTruncated && extraLines.size() < TRACE_MAX_LINES) {
+                        extraLines.add("  ... (truncated)");
+                    }
+                    section = 0;
+                    extraThreadTruncated = false;
+                    continue;
+                }
+                if (trimmed.startsWith("\"")) {
+                    if (section == 2 && extraThreadTruncated && extraLines.size() < TRACE_MAX_LINES) {
+                        extraLines.add("  ... (truncated)");
+                    }
+                    extraThreadTruncated = false;
+                    if (trimmed.startsWith("\"main\"") && mainLines.isEmpty()) {
+                        section = 1;
+                        mainLines.add(clipLine(trimmed, TRACE_LINE_MAX_CHARS));
+                    } else if (isInterestingThread(trimmed, lockHolderTid) && extraLines.size() < TRACE_MAX_LINES) {
+                        section = 2;
+                        extraForThread = 1;
+                        extraLines.add(clipLine(trimmed, TRACE_LINE_MAX_CHARS));
+                    } else {
+                        section = 0;
+                    }
+                    continue;
+                }
+                if (trimmed.startsWith("|")) {
+                    continue;
+                }
+                if (section == 1) {
+                    if (lockHolderTid == null) {
+                        lockHolderTid = parseHeldByTid(trimmed);
+                    }
+                    if (mainLines.size() < TRACE_MAIN_MAX_LINES) {
+                        mainLines.add("  " + clipLine(trimmed, TRACE_LINE_MAX_CHARS));
+                    } else {
+                        mainTruncated = true;
+                    }
+                } else if (section == 2) {
+                    if (extraForThread < TRACE_EXTRA_MAX_LINES && extraLines.size() < TRACE_MAX_LINES) {
+                        extraLines.add("  " + clipLine(trimmed, TRACE_LINE_MAX_CHARS));
+                        extraForThread++;
+                    } else {
+                        extraThreadTruncated = true;
+                    }
+                } else if (mainLines.isEmpty() && extraLines.isEmpty() && fallbackLines.size() < TRACE_FALLBACK_MAX_LINES) {
+                    fallbackLines.add(clipLine(trimmed, TRACE_LINE_MAX_CHARS));
+                }
+            }
+            if (section == 2 && extraThreadTruncated && extraLines.size() < TRACE_MAX_LINES) {
+                extraLines.add("  ... (truncated)");
+            }
+        } catch (IOException ignored) {
+            // Return whatever bounded prefix was already decoded before the stream failed.
+        }
+        if (!mainLines.isEmpty()) {
+            out.addAll(mainLines);
+            if (mainTruncated && out.size() < TRACE_MAX_LINES) {
+                out.add("  ... (truncated)");
+            }
+            for (String l : extraLines) {
+                if (out.size() >= TRACE_MAX_LINES) break;
+                out.add(l);
+            }
+        } else if (!extraLines.isEmpty()) {
+            for (String l : extraLines) {
+                if (out.size() >= TRACE_MAX_LINES) break;
+                out.add(l);
+            }
+        } else {
+            out.addAll(fallbackLines);
+        }
+        return out;
+    }
+
+    private static boolean isInterestingThread(String header, String lockHolderTid) {
+        if (lockHolderTid != null && hasToken(header, lockHolderTid)) return true;
+        int endQuote = header.indexOf('"', 1);
+        if (endQuote <= 1) return false;
+        String name = header.substring(1, endQuote).toLowerCase(Locale.US);
+        return name.startsWith("pockethandheld")
+                || name.startsWith("pocketmvp")
+                || name.startsWith("renderthread")
+                || name.startsWith("glthread");
+    }
+
+    private static boolean hasToken(String text, String token) {
+        int at = text.indexOf(token);
+        while (at >= 0) {
+            boolean leftOk = at == 0 || Character.isWhitespace(text.charAt(at - 1));
+            int end = at + token.length();
+            boolean rightOk = end == text.length() || Character.isWhitespace(text.charAt(end));
+            if (leftOk && rightOk) return true;
+            at = text.indexOf(token, at + 1);
+        }
+        return false;
+    }
+
+    private static String parseHeldByTid(String line) {
+        String needle = "held by thread ";
+        int at = line.indexOf(needle);
+        if (at < 0) return null;
+        int start = at + needle.length();
+        int end = start;
+        while (end < line.length() && Character.isDigit(line.charAt(end))) end++;
+        return end > start ? "tid=" + line.substring(start, end) : null;
+    }
+
+    private static String clipLine(String s, int maxChars) {
+        if (s.length() <= maxChars) return s;
+        return s.substring(0, maxChars) + "...";
+    }
+
+    /** InputStream capped at a fixed byte count so large ANR traces are never buffered whole. */
+    private static final class LimitedInputStream extends InputStream {
+        private final InputStream in;
+        private int remaining;
+
+        LimitedInputStream(InputStream in, int maxBytes) {
+            this.in = in;
+            this.remaining = Math.max(0, maxBytes);
+        }
+
+        @Override
+        public int read() throws IOException {
+            if (remaining <= 0) return -1;
+            int b = in.read();
+            if (b >= 0) remaining--;
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (len <= 0) return 0;
+            if (remaining <= 0) return -1;
+            int n = in.read(b, off, Math.min(len, remaining));
+            if (n > 0) remaining -= n;
+            return n;
+        }
+
+        @Override
+        public void close() throws IOException {
+            in.close();
+        }
     }
 
     /** `threadtime`: `MM-DD HH:MM:SS.mmm  PID  TID L TAG: message` as {pid, tid, level, tag}; null for any other line. */

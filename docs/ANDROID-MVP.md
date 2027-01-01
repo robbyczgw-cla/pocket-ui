@@ -162,14 +162,37 @@ key's console, file name, title and core namespace, each file's time of writing 
 - **Never half.** An export that fails or is cancelled deletes its document. A zip that lacks any file its manifest
   lists (an export killed between two entries still reads as a zip) is refused whole with `INCOMPLETE_BACKUP`, before
   anything is asked. An import unpacks everything into
-  `files/import.part` first (`SaveBackup.apply` answers `unpacked`; nothing of the phone's is touched). Then
-  `save_transfer::commit_import` writes the journal `files/import.commit`, moves each replaced folder of the phone into
-  `files/import.old` and the backup's folder in, and removes `import.old` only when all are in. A failed step moves
-  everything back ("your saves are as they were"; if even that fails, the import is finished at once); a kill after the
-  journal is finished at the next start of the view that runs (`recover_import`, under `files/import.lock`, before a game
-  can start), a kill before it leaves the phone's saves and removes the part. A folder a start made empty meanwhile does
-  not count; one a game saved into does, and the phone's earlier folder of it moves to `files/import.kept/<import>/` (never removed
-  by pocket-ui). Unpacked files and moves are synced (up to the app's files) before the next step. Tested by failing and killing at every step (`an_import_that_fails_at_any_step_…`).
+  `files/import.part` first, a folder made new for it (`SaveBackup.apply` answers `unpacked`; nothing of the phone's is
+  touched). What lies there has to be exactly what was picked, not a file more. Then
+  `save_import::commit_import` takes the locks of all its games and compares the saves here with what the player was asked
+  about (`ChoiceSeen`: names, lengths and contents). Any difference, or a file that can't be read, ends it with nothing
+  changed, and the page asks again; `SavesTransfer.java` keeps the picked file open until the import has ended, so it can
+  be unpacked a second time.
+- **One journal, one direction.** `files/import.commit` says what the import does and how far it is:
+
+  | Phase | What happens |
+  |---|---|
+  | `swap` | each folder of the phone goes to `import.old`, the backup's folder goes in |
+  | `undo` | after three tries that got stuck in `swap`: everything goes back |
+  | `list` | the moments under `import.old` that must stay are written down with length and SHA-256 |
+  | `carry` | each of them gets a free `.kept<n>` name in the new folder, with its picture |
+  | `carried` | all of them are proven to be there; only now `import.old` is cleared |
+  | `aside` | after three tries that got stuck in `list` or `carry`: `import.old` goes whole to `import.kept/<id>.old` |
+  | `done` | proven on the storage; only now the games' locks are free |
+
+  A game in an open journal can't start (`ImportPending`), also after a restart: the start finishes the import first
+  (`recover_import`). When a kept moment is found nowhere the player is asked and may play without it (`play_without`).
+- **What is deleted.** Only battery and clock files that the player wrote itself, by the note it leaves with the exact bytes
+  (`files/battery-notes/<key>`, never for PSP), the packed moments that were carried over with their pictures, and the
+  slots, Before load and Earlier states the player was asked about: only under the names pocket-ui gives this very game,
+  in its own folder or that of a core that plays its console (`carry::Whose`, `carry::is_replaceable`). What lies there
+  under another game's name, or belongs to a game the library doesn't know, is neither carried over nor removed. An equal
+  file under another game's or core's name, or one that only Previous quit protects, is no copy of a kept moment
+  (`carry::admits`). Everything else stays in
+  `files/import.kept/<id>.old`, `.part` or `.extra` under its old name, and pocket-ui never removes it. pocket-ui's own
+  work files (`.pui-…`, `.held`) are in no export, copy or mirror.
+- **Tests.** `save_import/tests.rs` ends the process, fails a step, cuts the power and lets another program step in at
+  every single step.
 - **Finding a game again.** By its key (same folder chosen again). Otherwise by console, file name and core namespace
   when exactly one game of the library fits and its key is free; otherwise the files keep their key and wait.
 - **What comes back, when both have saves.** Nothing without the player's answer: Keep adds only the games without
@@ -232,7 +255,8 @@ without a user grant, so a restore would need SAF anyway).
   only while the folder is as this phone left it. Otherwise nothing is written and `copy-state.json` records the conflict;
   logcat has `save copy: conflict for … nothing overwritten`. Restore brings back only games without saves here; identical
   files are in sync, differing ones are a conflict. A restore checks every file against the list's size and hash and moves a
-  game's folders in only when all are right (`copy-restore.part`); times come back as they were.
+  game's folders in only when all are right (`copy-restore.part`, then `copy-ready/<key>`: a restore that is cut there is
+  finished before anybody else gets the game's lock); times come back as they were.
 - **Direct documents.** Games read through a document descriptor (no copy of the ROM, CHD, etc.) copy the same: the copy
   only knows the game's key (and its console and file name for finding it on another phone).
 - **Tests.** `save_copy::tests` (copy, nothing rewritten, restore after reinstall with times, found by console and file,
@@ -584,10 +608,15 @@ release) can follow it. Nothing here publishes anything: the release itself need
    --lock android/cores.lock.json` fails when a core the lock pins (Runs on offers it) is not in the APK.
 3. The maintainers' APK release check (not in this repository) on the same host, with the APK, the cores'
    corresponding source and the last published versionCode. It checks the signature (the signer's certificate must be the release key, fingerprint in
-   `android/release-cert.sha256`), package and version, minSdk 26 and arm64-v8a only, the size (90 MB, a limit of our own: every core is in the APK since 0.5.x, about 60 MB in all; IzzyOnDroid's 30 MB line needs their size exception), that every core of `android/cores.lock.json` is packed and none offered as a download (`--lock`), the 16 KB
-   page alignment of every library, that `assets/cores.json` matches the packed libraries and names a source archive for each core,
+   `android/release-cert.sha256`), package and version, minSdk 26 and arm64-v8a only, `requestLegacyExternalStorage` in the manifest (Android 10 reads the games folders by path only with it; Android 11 and newer ignore it for our target SDK), the size (90 MB, a limit of our own: every core is in the APK since 0.5.x, about 60 MB in all; IzzyOnDroid's 30 MB line needs their size exception), that every core of `android/cores.lock.json` is packed and none offered as a download (`--lock`), the 16 KB
+   page alignment of every library, that every library loads on Android 8 (`scripts/android/check_symbols.py`, below), that `assets/cores.json` matches the packed libraries and names a source archive for each core,
    the store listing, and the export's leak scan over the APK's contents. Its parts that need no Android SDK are tested by
    `scripts/android/test-release-check.py` (part of the shell lane of the gate).
+
+   Android 8 (minSdk 26): the linker refuses a whole library for one symbol nothing on the device defines, and the build's own
+   link does not notice. `check_symbols.py APK` holds every strong undefined symbol of every `.so` against the NDK's stubs for
+   API 26 and the libraries the file names, and refuses RELR relocations. A function bionic only has from a later Android is
+   called as a system call (`src/syscalls.rs`: `syncfs`, API 28, and `memfd_create`, API 30) or looked up at run time.
 4. 16 KB pages: Android 15 devices may use 16 KB memory pages and Google Play requires aligned libraries. `build-cores.py` links every core
    with `-Wl,-z,max-page-size=16384` and asserts it on the finished library; `build-apk.sh` does the same for our two libraries and aligns
    stored libraries with `zipalign -P 16` (ours are deflated: `extractNativeLibs` is true, so the ELF alignment is what counts).
@@ -830,7 +859,7 @@ the gate. Settings has the row (`Setting::Extra(FrozenGames)`, on by default). D
   (Linux samples them), so a patch in the middle counts as another file. The launcher hands `frozen_shown` in the settings JSON.
   A frozen start has no old-TV switch-on (`cabinet::starts_cozy`).
 - A moment that isn't loaded (another file or core, refused, older than the in-game save) goes to the first free slot, or to
-  `.pstate.auto.z.kept<n>` when all eight are taken: the next Quit would remove it where it lies (`slots::auto_written`). The pause
+  `.pstate.auto.z.kept<n>` when all eight are taken: under its old name it would be in the next Quit's way (`moments::Session::refuse`). The pause
   menu's slot picker goes on after slot 8 through the kept moments (`frozen_phone::kept`), which Load loads and Save refuses, and a
   start moves them into a slot that has come free. A note over the game's first 8 seconds says so (`Player::note`, also a semantic node).
 - `Player::automatic` writes the battery save before the state, as pocket-core's exit does.

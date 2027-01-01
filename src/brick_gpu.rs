@@ -69,14 +69,19 @@ pub fn tint(gain: [u32; 3]) -> bool {
     if TINT.with(Cell::get) == gain {
         return true;
     }
-    let command = format!("pocket_tint {} {} {}", gain[0], gain[1], gain[2]);
-    let ok = ipc::request(ipc::RUN_COMMAND, &command, ASK).is_ok_and(|r| ipc::all_succeeded(&r));
+    let ok = send_tint(gain);
     if ok {
         TINT.with(|t| t.set(gain));
     } else {
         println!("brick: the GPU didn't take the colour look, the CPU draws it");
     }
     ok
+}
+
+/// The Soft look over this process's pictures in GPU memory from now on (`pocket_tint`). False when pocket-fb refused.
+pub fn send_tint(gain: [u32; 3]) -> bool {
+    let command = format!("pocket_tint {} {} {}", gain[0], gain[1], gain[2]);
+    ipc::request(ipc::RUN_COMMAND, &command, ASK).is_ok_and(|r| ipc::all_succeeded(&r))
 }
 
 /// The transition as `pocket_transition` reads it: kind, the label's row (Rise) and the page's top.

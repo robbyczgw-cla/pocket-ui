@@ -660,3 +660,87 @@ fn the_1_0_tour_keeps_every_card_whole() {
     }
     assert!(bad.is_empty(), "{} failures:\n{}", bad.len(), bad.into_iter().take(60).collect::<Vec<_>>().join("\n"));
 }
+
+/// The 1.1.0 tour's one page whole in every language on the small and the 4:3 screens, in both text sizes.
+#[test]
+fn the_1_1_tour_keeps_every_line_whole() {
+    use pocket_ui::features::FEATURES;
+    let scene = Scene::new();
+    let four: Vec<_> = FEATURES.iter().filter(|f| f.since == "1.1.0").collect();
+    let state = format!("tour-new:{}", four.iter().map(|f| f.id).collect::<Vec<_>>().join(","));
+    let mut specs = Vec::new();
+    let mut meta = Vec::new();
+    for lang in Lang::ALL {
+        for panel in ["640x480", "720x720", "1024x768"] {
+            for font in ["barlow", "retro"] {
+                for size in ["normal", "large"] {
+                    specs.push(ShotSpec::on(state.clone(), panel, lang.code(), font, size, false));
+                    meta.push((format!("{panel} {lang:?} {font} {size}"), lang));
+                }
+            }
+        }
+    }
+    let mut bad = Vec::new();
+    for ((at, lang), (shown, boxes)) in meta.into_iter().zip(scene.shots(&specs)) {
+        if !boxes.trim().is_empty() { bad.push(format!("{at}: {}", boxes.trim())); }
+        if shown.contains('\u{2026}') { bad.push(format!("{at}: a line is cut")); }
+        let seen = squeezed(&shown);
+        for text in four.iter().flat_map(|f| [f.title, f.line]) {
+            let text = i18n::tr_in(lang, text);
+            if !seen.contains(&squeezed(&text)) { bad.push(format!("{at}: missing {text}")); }
+        }
+    }
+    assert!(bad.is_empty(), "{} failures:\n{}", bad.len(), bad.into_iter().take(60).collect::<Vec<_>>().join("\n"));
+}
+
+#[test]
+fn snapshot_batch_does_not_open_start_wait_window() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let scene = Scene::new();
+    let root = scene.dir.path();
+    let spec_file = root.join("empty-batch.tsv");
+    let stdout_file = root.join("batch-wait.out");
+    let stderr_file = root.join("batch-wait.err");
+    fs::write(&spec_file, "").unwrap();
+
+    let mut child = Command::new(Scene::binary())
+        .args(["--snapshot-batch"])
+        .arg(&spec_file)
+        .env("WAYLAND_DISPLAY", root.join("wl"))
+        .env_remove("SWAYSOCK")
+        .env_remove("POCKETUI_START_WAIT")
+        .env("POCKETUI_START_WAIT_TRY", "2")
+        .env("POCKETUI_MOCK", "1")
+        .env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+        .env("POCKETUI_ES_SYSTEMS", root.join("es_systems.cfg"))
+        .env("POCKETUI_DATA", root.join("data"))
+        .stdout(Stdio::from(fs::File::create(&stdout_file).unwrap()))
+        .stderr(Stdio::from(fs::File::create(&stderr_file).unwrap()))
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let out = fs::read_to_string(&stdout_file).unwrap_or_default();
+            let err = fs::read_to_string(&stderr_file).unwrap_or_default();
+            panic!("--snapshot-batch hung during slow start:\nstdout:\n{out}\nstderr:\n{err}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+
+    let out = fs::read_to_string(&stdout_file).unwrap_or_default();
+    let err = fs::read_to_string(&stderr_file).unwrap_or_default();
+    assert!(status.success(), "--snapshot-batch failed ({status}):\nstdout:\n{out}\nstderr:\n{err}");
+    assert!(
+        !out.contains("the boot picture shows meanwhile"),
+        "--snapshot-batch requested an early start-wait window:\nstdout:\n{out}\nstderr:\n{err}"
+    );
+}

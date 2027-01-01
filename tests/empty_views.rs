@@ -550,7 +550,7 @@ fn development_build_explains_why_it_does_not_offer_a_release_as_newer() {
     }
 }
 
-/// Decision of 05.12.2026: on the Brick armGBA is the Game Boy Advance default where it is on the card, and
+/// Decision of 05.12.2026: on the Brick arqGBA is the Game Boy Advance default where it is on the card, and
 /// Settings › Games › Emulators says so; a Brick without it (gpSP), and a handheld that isn't a Brick (mGBA in this
 /// fixture), name their usual core as before. The Brick's build only: it alone knows the Brick (`device::brick`).
 #[cfg(feature = "brick")]
@@ -558,19 +558,19 @@ fn development_build_explains_why_it_does_not_offer_a_release_as_newer() {
 fn settings_emulators_names_armgba_as_the_brick_s_gba_default() {
     let card = Card::new();
     let core = card.dir.path().join("armgba_libretro.so");
-    std::fs::write(&core, b"armGBA").unwrap();
+    std::fs::write(&core, b"arqGBA").unwrap();
     let brick: [(&str, &std::ffi::OsStr); 3] = [("POCKETUI_DEVICE", "brick".as_ref()), ("POCKETUI_BRICK_STANDALONE", "1".as_ref()), ("POCKETUI_ARMGBA_CORE", core.as_os_str())];
     // The row's name may be cut with "…" at a large text size ("Game Boy Advan…"), as the list does for long names.
     let gba_row = |words: &str| words.lines().skip_while(|l| !l.starts_with("Game Boy Advan")).take(3).collect::<Vec<_>>().join(" ");
     let (list, problems) = card.screen_env("emulators", "1024x768", "en", "", "", &brick);
-    assert!(gba_row(&list).contains("Default · armGBA on pocket-core"), "{list}");
+    assert!(gba_row(&list).contains("Default · arqGBA on pocket-core"), "{list}");
     assert!(problems.trim().is_empty(), "{problems}");
     let (de, problems) = card.screen_env("emulators", "1024x768", "de", "large", "", &brick);
-    assert!(gba_row(&de).contains("Standard · armGBA"), "{de}");
+    assert!(gba_row(&de).contains("Standard · arqGBA"), "{de}");
     assert!(problems.trim().is_empty(), "de large: {problems}");
     std::fs::remove_file(&core).unwrap();
     let (without, _) = card.screen_env("emulators", "1024x768", "en", "", "", &brick);
-    assert!(gba_row(&without).contains("Default · gpSP on pocket-core"), "a Brick without armGBA keeps its usual core: {without}");
+    assert!(gba_row(&without).contains("Default · gpSP on pocket-core"), "a Brick without arqGBA keeps its usual core: {without}");
     let other = card.screen("emulators", "640x480");
     assert!(gba_row(&other).contains("Default · mGBA on pocket-core"), "a handheld that isn't a Brick keeps its core: {other}");
 }
@@ -659,4 +659,13 @@ fn the_report_download_on_phone_page_is_whole_and_says_what_to_do_in_every_state
             }
         }
     }
+}
+
+/// B-151: until the first answer is in, Tailscale's page says it is looking, not that this system has no Tailscale.
+#[test]
+fn tailscale_is_looking_before_its_first_answer() {
+    let card = Card::new();
+    let opening = card.screen("tailscale:opening", "");
+    assert!(opening.lines().any(|l| l == "Looking"), "no loading state: {opening}");
+    assert!(!opening.contains("This system image"), "it says there is none before it has looked: {opening}");
 }

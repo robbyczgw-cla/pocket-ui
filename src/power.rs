@@ -18,13 +18,23 @@
 //!
 //! **The note comes first**: the whole restore plan is written atomically
 //! (`fsutil::write_atomic`) before the first sysfs write; when that fails nothing is changed (the game runs
-//! with the system's settings, and the log says so). The note goes only once everything is back; a note that
-//! can't be read is kept as `<note>.bad` and the CPU goes to safe settings (`schedutil`, full speed).
+//! with the system's settings, and the log says so). The note goes only once everything is back; a damaged one
+//! is kept as `<note>.bad` and the CPU goes to safe settings (`schedutil`, full speed). One whose read fails says nothing
+//! about what it holds: it stays as it is for the next try, and nothing is noted over it until then. What could not
+//! be put back (a write that failed, a file that couldn't be read just then) stays in the note, and the next game takes
+//! it over with its originals ([`Power::take_up_open`]) instead of writing its own note over it.
 //!
 //! **One owner at a time**: whoever changes the CPU for a game (pocket-core, a port's
 //! session in pocket-ui, a PS2/GameCube/Wii/3DS game) holds the [`Lease`] (`flock` on [`LEASE_FILE`]) from before
 //! it notes the originals until it has put them back. So the next game notes the system's own limits, never the
-//! caps of the one before that is still putting them back, and two owners never share a note.
+//! caps of the one before that is still putting them back, and two owners never share a note. pocket-core and a native
+//! port each have a note of their own, but BaseOS H700 has one GPU: a floor that one of them couldn't put back moves into
+//! the note of whoever starts next ([`Power::start_after`]), so there is never more than one record of the floor before.
+//! While that note can't be read or the move can't be written, the GPU is left alone: what is in there may not be the system's.
+//!
+//! **No lease, no write**: a game that starts while the one before still has the lease ([`LEASE_WAIT`] is over) changes nothing,
+//! neither a clock, the fan's trips nor a note, at its start, at a later choice or at its end. What is in there is the other's and
+//! only its note knows the system's own values. Once the lease is free, the game takes it and its profile goes in (`extras::Extras::catch_up`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -70,7 +80,7 @@ impl Lease {
     }
 
     /// A game's start (pocket-core, a standalone emulator): the lease on the real system, after the game before has
-    /// put the CPU back. Says in the log when it had to wait, and when it went on without (after [`LEASE_WAIT`]).
+    /// put the CPU back. Says in the log when it had to wait, and when it didn't come (after [`LEASE_WAIT`]): then nothing may be changed.
     pub fn for_game(who: &str) -> Option<Lease> {
         let t0 = Instant::now();
         let lease = Lease::take(Path::new(LEASE_FILE), LEASE_WAIT, || false);
@@ -78,7 +88,7 @@ impl Lease {
         match &lease {
             Some(_) if ms >= 5.0 => println!("{who}: waited {ms:.0} ms for the game before to put the CPU back"),
             Some(_) => {}
-            None => eprintln!("{who}: the CPU is still another game's after {ms:.0} ms; going on without the lease"),
+            None => eprintln!("{who}: the CPU is still another game's after {ms:.0} ms; its settings stay as they are"),
         }
         lease
     }
@@ -175,6 +185,10 @@ impl Fan {
     }
 }
 
+/// The GPU's devfreq node on BaseOS H700 (Mali-G31, kernel 4.9.170). Its `min_freq` is what holds the clock: 420 MHz in
+/// 3D games without it, 648 MHz with it.
+const BASEOS_GPU: &str = "sys/class/devfreq/gpu";
+
 /// The share of a cluster's top speed that Battery allows.
 const BATTERY_SHARE: f64 = 0.5;
 
@@ -185,21 +199,26 @@ struct Saved {
     /// trip file name (`trip_point_2_temp`) → temperature, in the fan's thermal zone
     fan_zone: String,
     fan: BTreeMap<String, String>,
-    /// Set by `set_standalone`: `restore` then only undoes what is still as we wrote it.
+    /// Set by `set_standalone`: the CPU is in `ours` too, and `restore` only undoes what is still as we wrote it.
     #[serde(default)]
     standalone: bool,
     /// The GPU's devfreq device → governor as we found it.
     #[serde(default)]
     gpu: BTreeMap<String, String>,
-    /// File below the root → (what we wrote, what was there before).
+    /// File below the root → (what we wrote, what was there before). Outside `standalone` only the BaseOS GPU's floor.
     #[serde(default)]
     ours: BTreeMap<String, (String, String)>,
+    /// File in `ours` → what we wrote there before: until the newer value is in, a crash or a refused write leaves this one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    earlier: BTreeMap<String, Vec<String>>,
 }
 
 pub struct Power {
     root: PathBuf,
     restore_file: PathBuf,
     saved: Saved,
+    /// `note_cpu` has looked at every cluster for this game (`saved.cpu` may hold what an earlier one left open).
+    cpu_noted: bool,
     /// [`Power::set_gpu_floor`].
     gpu_floor: bool,
     /// Active system id (e.g. `"gb"`, `"gba"`, `"n64"`), used by TrimUI Brick `Auto` clock tiers
@@ -209,11 +228,37 @@ pub struct Power {
     active_mode: Performance,
     /// Whether BaseOS fast-forward currently forces the `performance` governor.
     fast_forward_boost: bool,
+    /// Whether the picture on BaseOS H700 costs enough to hold the GPU at its top clock ([`Power::set_heavy_picture`]).
+    heavy_picture: bool,
     /// Whether BaseOS Rewind or Run-Ahead currently boosts light-2D `Auto` games to `performance`.
     extra_load_boost: bool,
     /// Whether this handle manages a BaseOS native game (PortMaster / native `pico8_64` / Splore),
     /// which always lifts to `performance` under `Auto` and `Performance`.
     native_boost: bool,
+    /// Notes of the other start path whose GPU floor is still to be taken over ([`Power::start_after`]). Only while the lease is held.
+    floors_elsewhere: Vec<PathBuf>,
+    /// The note on disk couldn't be read just now ([`Power::take_up_open`]): what it holds is unknown, so nothing is written over it.
+    note_unread: bool,
+    /// [`Power::start_after`] came without the lease: the clocks and the notes are another game's, and this handle writes none of them.
+    no_lease: bool,
+}
+
+/// A restore note's text, None when there is none. A read that fails is tried again, and is never taken for a missing note.
+fn note_text(note: &Path) -> std::io::Result<Option<String>> {
+    let mut looks = 0;
+    loop {
+        looks += 1;
+        #[cfg(test)]
+        let text = fake::read_note(note);
+        #[cfg(not(test))]
+        let text = std::fs::read(note);
+        match text {
+            Ok(text) => return Ok(Some(String::from_utf8_lossy(&text).into_owned())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if looks == 3 => return Err(e),
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
 }
 
 fn read(p: &Path) -> Option<String> {
@@ -373,13 +418,26 @@ impl Power {
             root: root.into(),
             restore_file: restore_file.into(),
             saved: Saved::default(),
+            cpu_noted: false,
             gpu_floor: false,
             system: None,
             active_mode: Performance::Auto,
             fast_forward_boost: false,
+            heavy_picture: false,
             extra_load_boost: false,
             native_boost: false,
+            floors_elsewhere: Vec::new(),
+            note_unread: false,
+            no_lease: false,
         }
+    }
+
+    /// Whether `what` has to be left alone: another game has the lease ([`Power::start_after`]). Asked before anything is read or written.
+    fn not_ours(&self, what: &str) -> bool {
+        if self.no_lease {
+            eprintln!("power: {what} not applied: the CPU is still another game's");
+        }
+        self.no_lease
     }
 
     /// Associates a game system id with this `Power` handle so TrimUI Brick `Auto` clock tiers and
@@ -391,7 +449,7 @@ impl Power {
 
     /// Whether this handle has already captured and journaled the original CPU policy state.
     pub(crate) fn has_saved_cpu(&self) -> bool {
-        !self.saved.cpu.is_empty()
+        self.cpu_noted && !self.saved.cpu.is_empty()
     }
 
     /// Where the GPU's devfreq has no `performance` governor (the RG556's kernel: `simple_ondemand` only, which dropped
@@ -461,20 +519,26 @@ impl Power {
     /// The plan in `self.saved` is on disk, or everything is as before: `before` is what was saved until now.
     /// False: nothing may be written (the caller says what wasn't applied).
     fn journal_or_rollback(&mut self, before: Saved, what: &str) -> bool {
-        if self.persist() {
+        if !self.note_unread && self.persist() {
             return true;
         }
         self.saved = before;
+        self.cpu_noted = false;
         eprintln!("power: {what} not applied: without its restore note it couldn't be undone after a crash");
         false
     }
 
     /// Notes the governors and limits before the first change (in memory; the caller writes the note).
     fn note_cpu(&mut self) {
-        if !self.saved.cpu.is_empty() {
+        if self.has_saved_cpu() {
             return;
         }
+        self.cpu_noted = true;
         for p in self.policies() {
+            // Left open by an earlier game: its original counts, not the profile that is still in there.
+            if self.saved.cpu.contains_key(&*p.file_name().unwrap().to_string_lossy()) {
+                continue;
+            }
             if let (Some(gov), Some(max)) = (read(&p.join("scaling_governor")), read(&p.join("scaling_max_freq"))) {
                 self.saved.cpu.insert(p.file_name().unwrap().to_string_lossy().into_owned(), (gov, max));
             }
@@ -500,6 +564,10 @@ impl Power {
     /// `set_performance` with the game's profile brings its speed back on waking.
     #[cfg(feature = "brick")]
     pub fn set_dark(&mut self) -> bool {
+        if self.not_ours("dark") {
+            return false;
+        }
+        self.take_up_open();
         let before = self.saved.clone();
         self.note_cpu();
         if !self.journal_or_rollback(before, "dark") {
@@ -552,18 +620,26 @@ impl Power {
     ///   under `Auto` (and every system under `Performance`) run on `performance` @ `cpuinfo_max_freq`.
     /// - Explicit `Battery` runs on dynamic scaling with `battery_cap` (temporarily lifted to `performance`
     ///   @ `cpuinfo_max_freq` only while Fast-Forward is active).
-    /// Returns `false` cleanly when sysfs is missing or read-only.
+    /// The GPU follows with a floor of its own ([`Power::plan_baseos_gpu`]). Returns `false` cleanly when the CPU's sysfs
+    /// is missing or read-only.
     pub(crate) fn set_performance_baseos(&mut self, mode: Performance) -> bool {
         self.active_mode = mode;
+        if self.not_ours(&format!("performance {}", mode.value())) {
+            return false;
+        }
         let policies = self.policies();
         if policies.is_empty() {
             return false;
         }
+        let gpu_known = self.take_over_floors();
+        self.take_up_open();
         let before = self.saved.clone();
         self.note_cpu();
         if self.saved.cpu.is_empty() {
             return false;
         }
+        // With a floor of the other start path still in its note, what the GPU has now may be that one: neither noted nor changed.
+        let gpu = if gpu_known { self.plan_baseos_gpu(mode) } else { None };
         if !self.journal_or_rollback(before, &format!("performance {}", mode.value())) {
             return false;
         }
@@ -586,7 +662,46 @@ impl Power {
             };
             ok |= max_ok & gov_ok;
         }
+        if let Some((floor, hz)) = gpu {
+            if write(&floor, &hz) {
+                self.settle(&[floor]);
+            } else {
+                eprintln!("power: the GPU's lowest clock stays as it is ({} takes no {hz})", floor.display());
+            }
+        }
         ok
+    }
+
+    /// Whether the BaseOS H700 GPU is held at its top clock: heavy systems, native games and a costly picture
+    /// (`heavy_picture`) under `Auto`, every system under `Performance`, and Fast-Forward. Never under `Battery`, and not
+    /// for Rewind or Run-Ahead, which only cost CPU.
+    fn baseos_wants_gpu(&self, mode: Performance) -> bool {
+        match mode {
+            Performance::Performance => true,
+            Performance::Battery => false,
+            Performance::Auto => {
+                self.fast_forward_boost
+                    || self.native_boost
+                    || self.heavy_picture
+                    || self.system.as_deref().is_some_and(baseos_heavy_system)
+            }
+        }
+    }
+
+    /// The GPU floor `mode` asks for as (file, Hz), noted in `saved` before anything is written: the top clock the kernel
+    /// lists, or the floor found before this game once that is no longer wanted. None: nothing to write.
+    fn plan_baseos_gpu(&mut self, mode: Performance) -> Option<(PathBuf, String)> {
+        let floor = self.root.join(BASEOS_GPU).join("min_freq");
+        let rel = format!("{BASEOS_GPU}/min_freq");
+        let noted = self.saved.ours.get(&rel).map(|(_, original)| original.clone());
+        if !self.baseos_wants_gpu(mode) {
+            // The note keeps the pair: a crash before this write still finds the floor ours and undoes it.
+            return noted.map(|original| (floor, original));
+        }
+        let top = gpu_top(&self.root.join(BASEOS_GPU))?;
+        let original = noted.or_else(|| read(&floor))?;
+        self.note_ours(rel, &top, &original);
+        Some((floor, top))
     }
 
     /// On BaseOS H700, lifts the CPU governor to `performance` while Fast-Forward is active and returns to the
@@ -600,6 +715,24 @@ impl Power {
             return false;
         }
         self.fast_forward_boost = active;
+        self.set_performance_baseos(self.active_mode)
+    }
+
+    /// On BaseOS H700, holds the GPU at its top clock under `Auto` while the picture needs it ([`baseos_heavy_picture`])
+    /// and lets it go when that ends. No-op off BaseOS or when the clock wanted stays the same (zero per-frame sysfs I/O).
+    pub fn set_heavy_picture(&mut self, heavy: bool) -> bool {
+        self.set_heavy_picture_for_host(heavy, crate::device::baseos_host())
+    }
+
+    pub(crate) fn set_heavy_picture_for_host(&mut self, heavy: bool, is_baseos: bool) -> bool {
+        if !is_baseos || self.heavy_picture == heavy {
+            return false;
+        }
+        let before = self.baseos_wants_gpu(self.active_mode);
+        self.heavy_picture = heavy;
+        if before == self.baseos_wants_gpu(self.active_mode) {
+            return false;
+        }
         self.set_performance_baseos(self.active_mode)
     }
 
@@ -631,12 +764,16 @@ impl Power {
 
     #[allow(dead_code)]
     fn set_performance_on(&mut self, mode: Performance, h700: bool) -> bool {
+        if self.not_ours(&format!("performance {}", mode.value())) {
+            return false;
+        }
         // H700 games bypass runemu.sh: Auto and Battery keep the existing full-speed game profile.
         // Battery saves in menus/idle, not by imposing a half-speed cap while audio must meet deadlines.
         // Preserve the kernel's maximum (no overclock), and journal/restore through the existing lease.
         let mode = if h700 && matches!(mode, Performance::Auto | Performance::Battery) {
             Performance::Performance
         } else { mode };
+        self.take_up_open();
         if mode == Performance::Auto && self.saved.cpu.is_empty() {
             return true; // never touched: nothing to undo
         }
@@ -672,6 +809,10 @@ impl Power {
     /// TrimUI Brick CPU profile application (separated so host tests can verify sysfs writes with a mock root).
     #[cfg(any(feature = "brick", test))]
     fn set_performance_brick(&mut self, mode: Performance, is_brick: bool) -> bool {
+        if self.not_ours(&format!("performance {}", mode.value())) {
+            return false;
+        }
+        self.take_up_open();
         if !is_brick && mode == Performance::Auto && self.saved.cpu.is_empty() {
             return true; // never touched: nothing to undo
         }
@@ -717,6 +858,14 @@ impl Power {
 
     /// Applies a fan profile (the trip temperatures of the fan's thermal zone).
     pub fn set_fan(&mut self, fan: Fan) -> bool {
+        if self.not_ours(&format!("fan {}", fan.value())) {
+            return false;
+        }
+        self.take_up_open();
+        self.apply_fan(fan)
+    }
+
+    fn apply_fan(&mut self, fan: Fan) -> bool {
         if crate::device::rocknix_cooling(&self.root) {
             return true;
         }
@@ -770,8 +919,36 @@ impl Power {
     /// Notes `value` for `file` (below the root) as ours, with what was there before; written once the note is.
     fn plan_ours(&mut self, plan: &mut Vec<(PathBuf, String)>, file: PathBuf, value: &str, original: &str) {
         let rel = file.strip_prefix(&self.root).unwrap_or(&file).to_string_lossy().into_owned();
-        self.saved.ours.insert(rel, (value.to_string(), original.to_string()));
+        self.note_ours(rel, value, original);
         plan.push((file, value.to_string()));
+    }
+
+    /// `value` for `rel` as ours. An original noted before stays, and so does a value of ours that `value` has yet to replace.
+    fn note_ours(&mut self, rel: String, value: &str, original: &str) {
+        let (wrote, original) = self.saved.ours.entry(rel.clone()).or_insert_with(|| (value.to_string(), original.to_string()));
+        if wrote == value {
+            return;
+        }
+        let old = std::mem::replace(wrote, value.to_string());
+        let old = (old != *original).then_some(old);
+        let mut earlier = self.saved.earlier.remove(&rel).unwrap_or_default();
+        earlier.retain(|v| v != value && Some(v) != old.as_ref());
+        earlier.extend(old);
+        if !earlier.is_empty() {
+            self.saved.earlier.insert(rel, earlier);
+        }
+    }
+
+    /// `files` hold what was planned last: what we wrote there before is no longer ours, in the note either.
+    fn settle(&mut self, files: &[PathBuf]) {
+        let mut changed = false;
+        for f in files {
+            let rel = f.strip_prefix(&self.root).unwrap_or(f).to_string_lossy().into_owned();
+            changed |= self.saved.earlier.remove(&rel).is_some();
+        }
+        if changed {
+            let _ = self.persist();
+        }
     }
 
     /// A standalone emulator's game (PS2, GameCube, Wii, 3DS), after runemu.sh has set ROCKNIX's governor:
@@ -811,8 +988,12 @@ impl Power {
     }
 
     fn set_guest_on(&mut self, mode: Performance, battery_caps_all: bool, h700: bool) -> bool {
+        if self.not_ours(&format!("performance {}", mode.value())) {
+            return false;
+        }
         // runemu.sh has already chosen the game's governor. H700 Battery retains it and its existing limit.
         let mode = if h700 && mode == Performance::Battery { Performance::Auto } else { mode };
+        self.take_up_open();
         let before = self.saved.clone();
         self.note_cpu();
         self.note_gpu();
@@ -861,33 +1042,194 @@ impl Power {
             return false;
         }
         let mut ok = false;
+        let mut done = Vec::new();
+        let mut put = |f: PathBuf, v: String| {
+            let ok = write(&f, &v);
+            if ok {
+                done.push(f);
+            }
+            ok
+        };
         for pair in clusters {
-            ok |= pair.iter().fold(true, |all, (f, v)| write(f, v) & all);
+            ok |= pair.into_iter().fold(true, |all, (f, v)| put(f, v) & all);
         }
         for (f, v) in gpus {
-            ok &= write(&f, &v);
+            ok &= put(f, v);
         }
+        self.settle(&done);
         ok
     }
 
     /// Puts back everything we changed. After a standalone game only what is still as we wrote it: runemu.sh puts
-    /// ROCKNIX's own governors back when the emulator ends, and those stay. The note goes only when every write
-    /// back worked; otherwise it stays for the next `recover` (and the log says so). True when all is back.
+    /// ROCKNIX's own governors back when the emulator ends, and those stay. The note goes only when everything is
+    /// back; otherwise what is still open stays in it for the next `recover` or game (and the log says so). True when
+    /// all is back. Without the lease nothing is this game's to put back, and a note that is there may be the other's.
     pub fn restore(&mut self) -> bool {
-        let mut ok = true;
-        if self.saved.standalone {
-            for (rel, (wrote, original)) in std::mem::take(&mut self.saved.ours) {
-                let file = self.root.join(&rel);
-                if wrote != original && read(&file).as_deref() == Some(wrote.as_str()) {
-                    ok &= write(&file, &original);
-                }
+        if self.no_lease {
+            return false;
+        }
+        // The last chance with the lease; what is still in the other note then stays there for the next start or `recover`.
+        let mut ok = self.take_over_floors();
+        self.floors_elsewhere.clear();
+        if self.saved == Saved::default() {
+            // Nothing of this game's; a note that is there all the same is what one before couldn't put back.
+            match self.noted_on_disk() {
+                Ok(open) => self.saved = open.unwrap_or_default(),
+                Err(_) => ok = false,
             }
-        } else if !self.saved.cpu.is_empty() {
+        }
+        ok &= self.saved == Saved::default() || self.undo();
+        self.saved = Saved::default();
+        self.cpu_noted = false;
+        ok
+    }
+
+    /// The plan in the note, if there is one that isn't damaged. An error when it can't be read now.
+    fn noted_on_disk(&self) -> std::io::Result<Option<Saved>> {
+        Ok(note_text(&self.restore_file)?.and_then(|t| serde_json::from_str(&t).ok()))
+    }
+
+    /// Whether a GPU floor still waits in another note: [`Power::restore`] tries it once more, so whoever has the lease keeps it until then.
+    pub(crate) fn floor_waits(&self) -> bool {
+        !self.floors_elsewhere.is_empty()
+    }
+
+    /// A game's start, before it notes anything: undoes what a killed run left in this note ([`Power::recover`]), and with the
+    /// `lease` also a GPU floor that a game of the other start path left open in one of `others`. What can't be put back now
+    /// either stays in this note, and the game takes it over whatever its profile. A note in `others` that can't be moved yet is
+    /// tried again at each profile this handle applies and at its `restore`. True when there was something to undo.
+    ///
+    /// Without the `lease` the game before still runs or is still putting back: its clocks and notes are its own, in this start path's
+    /// file too. Nothing is looked at, and this handle writes nothing until it is called again with the lease.
+    pub fn start_after(&mut self, lease: Option<&Lease>, others: &[&Path]) -> bool {
+        self.no_lease = lease.is_none();
+        if self.no_lease {
+            return false;
+        }
+        self.floors_elsewhere = others.iter().map(|o| o.to_path_buf()).collect();
+        self.take_over_floors();
+        self.recover()
+    }
+
+    /// [`Power::inherit_gpu_floor`] from every note still waiting for it. True when none is left.
+    fn take_over_floors(&mut self) -> bool {
+        let mut waiting = std::mem::take(&mut self.floors_elsewhere);
+        waiting.retain(|other| !self.inherit_gpu_floor(other));
+        self.floors_elsewhere = waiting;
+        self.floors_elsewhere.is_empty()
+    }
+
+    /// Moves the BaseOS GPU's floor from the note `other` into this one: written here first, so a crash in between leaves it in
+    /// both and never in none. The rest of `other` stays where it is. False when it couldn't be moved now: `other` still has it.
+    fn inherit_gpu_floor(&mut self, other: &Path) -> bool {
+        let rel = format!("{BASEOS_GPU}/min_freq");
+        let mut left = Power::with_root(&self.root, other);
+        left.saved = match note_text(other) {
+            Ok(text) => text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
+            Err(e) => {
+                eprintln!("power: {} can't be read now ({e}); the GPU's lowest clock stays as it is", other.display());
+                return false;
+            }
+        };
+        let Some((mut wrote, mut original)) = left.saved.ours.remove(&rel) else { return true };
+        let mut earlier = left.saved.earlier.remove(&rel).unwrap_or_default();
+        // A game that already plays has its note in memory too, and goes on with it.
+        let before = self.saved.clone();
+        let playing = before != Saved::default();
+        if !playing {
+            match note_text(&self.restore_file).map(|t| t.map(|t| serde_json::from_str(&t))) {
+                Ok(Some(Ok(saved))) => self.saved = saved,
+                Ok(None) => {}
+                Ok(Some(Err(_))) => {
+                    // A damaged note of our own: kept aside, and the floor is not guessed, `other` knows it.
+                    self.recover_for_host(false);
+                }
+                Err(_) => return false,
+            }
+        }
+        if let Some((mine, before)) = self.saved.ours.remove(&rel) {
+            // In both: a value of the other game's is not what was there before the two of them.
+            if before != wrote && !earlier.contains(&before) {
+                original = before;
+            }
+            earlier.push(std::mem::replace(&mut wrote, mine));
+            earlier.extend(self.saved.earlier.remove(&rel).unwrap_or_default());
+            earlier.sort();
+            earlier.dedup();
+            earlier.retain(|v| *v != wrote);
+        }
+        self.saved.ours.insert(rel.clone(), (wrote, original));
+        if !earlier.is_empty() {
+            self.saved.earlier.insert(rel, earlier);
+        }
+        let taken = self.persist() || self.persist();
+        if !taken || !playing {
+            self.saved = before;
+        }
+        if !taken {
+            return false;
+        }
+        println!("power: the GPU's lowest clock from before {} is this game's to put back", other.display());
+        if left.saved == Saved::default() {
+            let _ = std::fs::remove_file(other);
+        } else {
+            let _ = left.persist();
+        }
+        true
+    }
+
+    /// Before this game notes anything: what an earlier one couldn't put back is tried once more, and what is still open
+    /// becomes part of this game's plan, so its note never replaces the only record of those originals.
+    fn take_up_open(&mut self) {
+        self.note_unread = false;
+        if self.saved != Saved::default() {
+            return;
+        }
+        match self.noted_on_disk() {
+            Ok(Some(open)) => {
+                self.saved = open;
+                self.undo();
+            }
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("power: {} can't be read now ({e}); nothing is noted over it", self.restore_file.display());
+                self.note_unread = true;
+            }
+        }
+    }
+
+    /// Undoes `saved`; what isn't back stays in it and in the note, which goes when nothing is left. True when all is back.
+    fn undo(&mut self) -> bool {
+        let mut open = Saved::default();
+        // Everything a standalone game or port changed, or the GPU's floor on BaseOS H700.
+        for (rel, (wrote, original)) in std::mem::take(&mut self.saved.ours) {
+            let earlier = self.saved.earlier.remove(&rel).unwrap_or_default();
+            if wrote == original && earlier.is_empty() {
+                continue;
+            }
+            let file = self.root.join(&rel);
+            let back = match read(&file) {
+                Some(now) if now != original && (now == wrote || earlier.contains(&now)) => write(&file, &original),
+                // The original, or somebody else's since.
+                Some(_) => true,
+                // Whose value is in there can't be told now.
+                None => false,
+            };
+            if !back {
+                if !earlier.is_empty() {
+                    open.earlier.insert(rel.clone(), earlier);
+                }
+                open.ours.insert(rel, (wrote, original));
+            }
+        }
+        if !self.saved.standalone && !self.saved.cpu.is_empty() {
             let mut restored_ondemand = false;
             for p in self.policies() {
                 let key = p.file_name().unwrap().to_string_lossy().into_owned();
                 if let Some((gov, max)) = self.saved.cpu.get(&key) {
-                    ok &= write(&p.join("scaling_max_freq"), max) & write(&p.join("scaling_governor"), gov);
+                    if !(write(&p.join("scaling_max_freq"), max) & write(&p.join("scaling_governor"), gov)) {
+                        open.cpu.insert(key, (gov.clone(), max.clone()));
+                    }
                     restored_ondemand |= gov == "ondemand";
                 }
             }
@@ -895,35 +1237,53 @@ impl Power {
                 let _ = quick_ondemand(&self.root);
             }
         }
-        ok &= self.set_fan(Fan::Auto);
-        self.saved = Saved::default();
-        if ok {
-            let _ = std::fs::remove_file(&self.restore_file);
-        } else {
-            eprintln!("power: not everything went back; {} stays for the next try", self.restore_file.display());
+        if !self.apply_fan(Fan::Auto) {
+            open.fan_zone = std::mem::take(&mut self.saved.fan_zone);
+            open.fan = std::mem::take(&mut self.saved.fan);
         }
-        ok
+        self.saved = open;
+        if self.saved == Saved::default() {
+            let _ = std::fs::remove_file(&self.restore_file);
+            return true;
+        }
+        // Not written: the note as it was has all of it too.
+        let _ = self.persist();
+        eprintln!("power: not everything went back; {} stays for the next try", self.restore_file.display());
+        false
     }
 
-    /// After a crash: undoes what a previous pocket-core (or port, or big game) left behind, if anything. A note
-    /// that can't be read is never just deleted: it is kept as `<note>.bad` and the CPU goes to safe settings
-    /// ([`SAFE_GOVERNOR`], every cluster's full speed), since what it held is unknown. True when something was undone.
+    /// After a crash: undoes what a previous pocket-core (or port, or big game) left behind, if anything. A damaged
+    /// note is never just deleted: it is kept as `<note>.bad` and the CPU goes to safe settings
+    /// ([`SAFE_GOVERNOR`], every cluster's full speed), since what it held is unknown. One whose read fails is not damaged:
+    /// it stays where it is, and so does everything else, until it reads again. True when something was undone.
     pub fn recover(&mut self) -> bool {
-        let text = match std::fs::read_to_string(&self.restore_file) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
-            Err(e) => format!("unreadable: {e}"),
+        self.recover_for_host(crate::device::baseos_host())
+    }
+
+    pub(crate) fn recover_for_host(&mut self, is_baseos: bool) -> bool {
+        if self.no_lease {
+            return false;
+        }
+        let text = match note_text(&self.restore_file) {
+            Ok(Some(t)) => t,
+            Ok(None) => return false,
+            Err(e) => {
+                eprintln!("power: {} can't be read now ({e}); it stays for the next try", self.restore_file.display());
+                return false;
+            }
         };
         match serde_json::from_str::<Saved>(&text) {
             Ok(saved) => {
                 self.saved = saved;
-                self.restore();
+                self.undo();
+                self.saved = Saved::default();
+                self.cpu_noted = false;
                 true
             }
             Err(e) => {
                 let bad = PathBuf::from(format!("{}.bad", self.restore_file.display()));
                 let kept = std::fs::rename(&self.restore_file, &bad).is_ok();
-                let ok = self.safe_defaults();
+                let ok = self.safe_defaults(is_baseos && self.may_hold_gpu_floor(&text));
                 eprintln!(
                     "power: {} can't be read ({e}); {}; the CPU goes back to {SAFE_GOVERNOR} at full speed{}",
                     self.restore_file.display(),
@@ -935,14 +1295,27 @@ impl Power {
         }
     }
 
-    /// Every cluster on [`SAFE_GOVERNOR`] with its full speed allowed (`cpuinfo_max_freq`). True when all worked.
-    fn safe_defaults(&self) -> bool {
+    /// Whether a note that doesn't read may be of a BaseOS game that raised the GPU's floor: not pocket-ui's fan note, and not one
+    /// without a CPU profile, which every BaseOS game that touches the GPU notes with it.
+    fn may_hold_gpu_floor(&self, text: &str) -> bool {
+        let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        self.restore_file.file_name() != Path::new(OUTSIDE_RESTORE_FILE).file_name() && !compact.starts_with(r#"{"cpu":{}"#)
+    }
+
+    /// Every cluster on [`SAFE_GOVERNOR`] with its full speed allowed (`cpuinfo_max_freq`); with `gpu_floor` a GPU held at its top
+    /// clock let go too. True when all worked.
+    fn safe_defaults(&self, gpu_floor: bool) -> bool {
         let mut ok = true;
         for p in self.policies() {
             if let Some(top) = read(&p.join("cpuinfo_max_freq")) {
                 ok &= write(&p.join("scaling_max_freq"), &top);
             }
             ok &= write(&p.join("scaling_governor"), SAFE_GOVERNOR);
+        }
+        // After a BaseOS game a floor at the top clock is ours; 0 is the kernel's own "no floor".
+        let gpu = self.root.join(BASEOS_GPU);
+        if gpu_floor && gpu_top(&gpu).is_some_and(|top| read(&gpu.join("min_freq")) == Some(top)) {
+            ok &= write(&gpu.join("min_freq"), "0");
         }
         ok
     }
@@ -968,10 +1341,29 @@ pub fn fan_trips(root: &Path) -> Vec<i64> {
     fan_zone(root).map(|z| Power::active_trips(&z).into_iter().filter_map(|(_, t)| t.parse().ok()).collect()).unwrap_or_default()
 }
 
+/// The highest clock the devfreq device `gpu` lists that its own `max_freq` allows (0 there: no limit, as BaseOS 4.9.170
+/// says it). None without a list: no clock is ever guessed.
+fn gpu_top(gpu: &Path) -> Option<String> {
+    let limit = read(&gpu.join("max_freq")).and_then(|m| m.parse::<u64>().ok()).filter(|m| *m > 0);
+    read(&gpu.join("available_frequencies"))?
+        .split_whitespace()
+        .filter_map(|f| f.parse::<u64>().ok())
+        .filter(|f| *f > 0 && limit.is_none_or(|m| *f <= m))
+        .max()
+        .map(|f| f.to_string())
+}
+
 /// Battery cap on the TrimUI Brick (A133P, one cluster, 408 MHz to 2.0 GHz): steady `performance`
 /// under 1.416 GHz (or the system's Auto tier when already lower), avoiding `ondemand` audio crackles.
 #[cfg(any(feature = "brick", test))]
 const BRICK_BATTERY_KHZ: u64 = 1_416_000;
+
+/// Whether the picture alone needs the H700's GPU at its top clock: a costly Look on a picture of more than 480 lines, which
+/// is a TV (a panel mounted upright counts its short side).
+pub fn baseos_heavy_picture(effect: crate::video_program::Effect, (w, h): (u32, u32)) -> bool {
+    use crate::video_program::Effect;
+    matches!(effect, Effect::PixelTransparency | Effect::Trinitron) && w.min(h) > 480
+}
 
 /// Systems that always run on `performance` at full clock under BaseOS H700 `Performance::Auto`.
 /// Light 2D systems (GB/GBC/GBA/NES/SNES/Mega Drive/PCE/NGP/WonderSwan/FAKE-08 PICO-8, etc.) stay on
@@ -1115,11 +1507,52 @@ pub(crate) mod fake {
         }
     }
 
+    /// `min_freq` can't be read for a moment (a folder in its place, which fails for root too); what it held comes back with [`readable`].
+    pub fn unreadable(gpu: &Path) {
+        std::fs::rename(gpu.join("min_freq"), gpu.join("held")).unwrap();
+        std::fs::create_dir(gpu.join("min_freq")).unwrap();
+    }
+
+    pub fn readable(gpu: &Path) {
+        std::fs::remove_dir(gpu.join("min_freq")).unwrap();
+        std::fs::rename(gpu.join("held"), gpu.join("min_freq")).unwrap();
+    }
+
+    static FAILING_NOTES: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+    /// The next read of this note fails, once.
+    pub fn fail_next_read(note: &Path) {
+        FAILING_NOTES.lock().unwrap().push(note.to_path_buf());
+    }
+
+    static UNREADABLE_NOTES: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+    /// Every read of this note fails until [`note_readable`]; it can still be seen, moved and written.
+    pub fn note_unreadable(note: &Path) {
+        UNREADABLE_NOTES.lock().unwrap().push(note.to_path_buf());
+    }
+
+    pub fn note_readable(note: &Path) {
+        UNREADABLE_NOTES.lock().unwrap().retain(|n| n != note);
+    }
+
+    pub fn read_note(note: &Path) -> std::io::Result<Vec<u8>> {
+        if UNREADABLE_NOTES.lock().unwrap().iter().any(|n| n == note) {
+            return Err(std::io::Error::from_raw_os_error(libc::EIO));
+        }
+        let mut failing = FAILING_NOTES.lock().unwrap();
+        if let Some(i) = failing.iter().position(|n| n == note) {
+            failing.remove(i);
+            return Err(std::io::Error::from_raw_os_error(libc::EIO));
+        }
+        drop(failing);
+        std::fs::read(note)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::fake::Fake;
+    use super::fake::{readable, unreadable, Fake};
     use super::*;
     use crate::testutil::TestDir;
 
@@ -1645,6 +2078,40 @@ mod tests {
         }
     }
 
+    /// A read error says nothing about what is in the note: neither a clean-up nor the next game may move it or write over it.
+    #[test]
+    fn h700_a_note_whose_read_fails_stays_as_it_is_until_it_reads_again() {
+        let (root, gpu) = h700("read-error");
+        let note = root.join("restore.json");
+        let governor = || read(&root.join("sys/devices/system/cpu/cpufreq/policy0/scaling_governor")).unwrap();
+        std::fs::write(gpu.join("min_freq"), "456000000").unwrap();
+        std::fs::write(gpu.join("max_freq"), "600000000").unwrap();
+        let mut p = h700_power(&root, "n64");
+        assert!(p.set_performance_baseos(Performance::Auto));
+        drop(p); // killed
+        std::fs::write(gpu.join("max_freq"), "0").unwrap();
+        let before = std::fs::read(&note).unwrap();
+        super::fake::note_unreadable(&note);
+        let untouched = |when: &str| {
+            assert_eq!(std::fs::read(&note).ok().as_ref(), Some(&before), "{when}: the note");
+            assert!(!root.join("restore.json.bad").exists(), "{when}: it isn't damaged");
+            assert_eq!((floor(&gpu).as_str(), governor().as_str()), ("600000000", "performance"), "{when}: nothing is guessed");
+        };
+        assert!(!h700_power(&root, "gba").recover_for_host(true), "nothing was undone");
+        untouched("the clean-up");
+        let mut next = h700_power(&root, "gba");
+        let lease = Lease::take(&root.join("lock"), Duration::ZERO, || false);
+        assert!(lease.is_some() && !next.start_after(lease.as_ref(), &[]));
+        assert!(!next.set_performance_baseos(Performance::Battery), "its originals couldn't be noted");
+        untouched("the next game");
+        assert!(!next.restore(), "not all is back");
+        untouched("its end");
+        super::fake::note_readable(&note);
+        assert!(h700_power(&root, "gba").recover_for_host(true));
+        assert_eq!((floor(&gpu).as_str(), governor().as_str()), ("456000000", "ondemand"));
+        assert!(!note.exists());
+    }
+
     #[test]
     fn a_restore_that_fails_keeps_its_note_for_the_next_try() {
         let f = Fake::new("restore-fails");
@@ -1950,5 +2417,524 @@ mod tests {
             assert_eq!(rate(&root), "40000", "restored ondemand shelf keeps quick sampling");
             assert!(!root.join("port.restore").exists());
         }
+    }
+
+    // ---- the GPU on BaseOS H700
+
+    const H700_TOP: &str = "648000000";
+
+    /// BaseOS H700 as its kernel 4.9.170 shows it: one CPU cluster and the GPU's devfreq, whose limits read 0 (none).
+    fn h700(name: &str) -> (TestDir, PathBuf) {
+        let root = TestDir::new(&format!("power-h700-gpu-{name}"));
+        let cpu = root.join("sys/devices/system/cpu/cpufreq/policy0");
+        std::fs::create_dir_all(&cpu).unwrap();
+        for (file, value) in [
+            ("scaling_governor", "ondemand"),
+            ("scaling_max_freq", "1512000"),
+            ("cpuinfo_max_freq", "1512000"),
+            ("scaling_available_governors", "ondemand performance"),
+            ("scaling_available_frequencies", "480000 1008000 1512000"),
+        ] {
+            std::fs::write(cpu.join(file), format!("{value}\n")).unwrap();
+        }
+        let gpu = root.join("sys/class/devfreq/gpu");
+        std::fs::create_dir_all(&gpu).unwrap();
+        for (file, value) in [
+            ("governor", "simple_ondemand"),
+            ("available_frequencies", "648000000 600000000 552000000 504000000 456000000 420000000"),
+            ("min_freq", "0"),
+            ("max_freq", "0"),
+        ] {
+            std::fs::write(gpu.join(file), format!("{value}\n")).unwrap();
+        }
+        (root, gpu)
+    }
+
+    fn h700_power(root: &Path, system: &str) -> Power {
+        Power::with_root(root, root.join("restore.json")).with_system(system)
+    }
+
+    fn floor(gpu: &Path) -> String {
+        read(&gpu.join("min_freq")).unwrap()
+    }
+
+    #[test]
+    fn h700_heavy_systems_hold_the_gpu_at_its_top_clock_and_give_it_back() {
+        for system in ["psp", "n64", "dc", "dreamcast", "nds", "saturn", "psx"] {
+            let (root, gpu) = h700(system);
+            let mut p = h700_power(&root, system);
+            assert!(p.set_performance_baseos(Performance::Auto));
+            assert_eq!(floor(&gpu), H700_TOP, "{system} Auto");
+            // Again, and Performance, in the same game: the floor to go back to stays the one before the game.
+            assert!(p.set_performance_baseos(Performance::Performance));
+            assert_eq!(floor(&gpu), H700_TOP, "{system} Performance");
+            assert!(p.restore());
+            assert_eq!(floor(&gpu), "0", "{system} after the game");
+            assert_eq!(read(&gpu.join("governor")).unwrap(), "simple_ondemand", "{system}: the governor is never touched");
+            assert!(!root.join("restore.json").exists());
+        }
+    }
+
+    #[test]
+    fn h700_costly_look_on_a_tv_holds_the_gpu_at_its_top_clock_under_auto_and_lets_go() {
+        use crate::video_program::Effect;
+        const PANEL: (u32, u32) = (640, 480);
+        const TV: (u32, u32) = (1280, 720);
+        let (root, gpu) = h700("tv-look");
+        let mut p = h700_power(&root, "gb");
+        assert!(p.set_performance_baseos(Performance::Auto));
+        let as_found = floor(&gpu);
+        // What the game does each turn.
+        let draw = |p: &mut Power, effect: Effect, view: (u32, u32)| {
+            p.set_heavy_picture_for_host(baseos_heavy_picture(effect, view), true);
+            floor(&gpu)
+        };
+        for view in [PANEL, (480, 640)] {
+            assert_eq!(draw(&mut p, Effect::PixelTransparency, view), as_found, "{view:?} is the handheld's own screen");
+        }
+        for effect in [Effect::PixelTransparency, Effect::Trinitron] {
+            assert_eq!(draw(&mut p, effect, TV), H700_TOP, "{effect:?} on a TV");
+            for cheap in [Effect::Grid, Effect::CrtPhosphor] {
+                assert_eq!(draw(&mut p, cheap, TV), as_found, "back with {cheap:?}");
+            }
+        }
+        assert_eq!(draw(&mut p, Effect::Trinitron, TV), H700_TOP);
+        assert_eq!(draw(&mut p, Effect::Trinitron, PANEL), as_found, "the TV is gone");
+        // Battery, chosen by the player, comes first.
+        assert_eq!(draw(&mut p, Effect::PixelTransparency, TV), H700_TOP);
+        assert!(p.set_performance_baseos(Performance::Battery));
+        assert_eq!(floor(&gpu), as_found, "Battery");
+        assert_eq!(draw(&mut p, Effect::Grid, TV), as_found);
+        assert_eq!(draw(&mut p, Effect::PixelTransparency, TV), as_found, "a costly Look under Battery");
+        assert!(p.set_performance_baseos(Performance::Auto));
+        assert_eq!(floor(&gpu), H700_TOP);
+        assert!(p.restore());
+        assert_eq!(floor(&gpu), as_found, "after the game");
+    }
+
+    #[test]
+    fn h700_gpu_floor_left_by_a_crash_is_undone_at_the_next_start() {
+        let (root, gpu) = h700("crash");
+        std::fs::write(gpu.join("min_freq"), "456000000\n").unwrap();
+        let mut p = h700_power(&root, "n64");
+        assert!(p.set_performance_baseos(Performance::Auto));
+        assert_eq!(floor(&gpu), H700_TOP);
+        drop(p); // killed: no restore
+        assert!(h700_power(&root, "gba").recover());
+        assert_eq!(floor(&gpu), "456000000", "the floor found before the game, not a fixed 0");
+        assert!(!root.join("restore.json").exists());
+        // A game's note that can't be read says nothing about the floor: one at the top clock is lifted all the same.
+        std::fs::write(gpu.join("min_freq"), H700_TOP).unwrap();
+        std::fs::write(root.join("restore.json"), b"{\"cpu\": {").unwrap();
+        assert!(h700_power(&root, "gba").recover_for_host(true));
+        assert_eq!(floor(&gpu), "0");
+    }
+
+    #[test]
+    fn h700_gpu_floor_that_cant_be_read_at_the_games_end_goes_back_later() {
+        let (root, gpu) = h700("unreadable");
+        let note = root.join("restore.json");
+        std::fs::write(gpu.join("min_freq"), "456000000\n").unwrap();
+        let mut p = h700_power(&root, "n64");
+        assert!(p.set_performance_baseos(Performance::Auto));
+        unreadable(&gpu);
+        assert!(!p.restore(), "whose value is in there can't be told");
+        assert!(note.exists());
+        let _ = h700_power(&root, "gba").recover();
+        assert!(note.exists(), "still open");
+        readable(&gpu);
+        assert_eq!(floor(&gpu), H700_TOP);
+        assert!(h700_power(&root, "gba").recover());
+        assert_eq!(floor(&gpu), "456000000");
+        assert!(!note.exists());
+    }
+
+    #[test]
+    fn h700_a_floor_left_open_outlives_the_next_games_note() {
+        for system in ["gba", "n64"] {
+            let (root, gpu) = h700(&format!("open-{system}"));
+            std::fs::write(gpu.join("min_freq"), "456000000\n").unwrap();
+            let mut p = h700_power(&root, "n64");
+            assert!(p.set_performance_baseos(Performance::Auto));
+            unreadable(&gpu);
+            p.restore();
+            // The next game starts and notes its own while the floor still can't be read; then it is killed.
+            let mut next = h700_power(&root, system);
+            next.recover();
+            assert!(next.set_performance_baseos(Performance::Auto));
+            drop(next);
+            readable(&gpu);
+            assert!(h700_power(&root, "gba").recover());
+            assert_eq!(floor(&gpu), "456000000", "{system}: the floor before the first game");
+            assert!(!root.join("restore.json").exists());
+            // Readable again when the next game starts: never noted as the system's own.
+            let mut p = h700_power(&root, "n64");
+            assert!(p.set_performance_baseos(Performance::Auto));
+            unreadable(&gpu);
+            p.restore();
+            readable(&gpu);
+            let mut next = h700_power(&root, system);
+            assert!(next.set_performance_baseos(Performance::Auto));
+            assert_eq!(floor(&gpu), if system == "gba" { "456000000" } else { H700_TOP });
+            assert!(next.restore());
+            assert_eq!(floor(&gpu), "456000000", "{system}");
+        }
+    }
+
+    #[test]
+    fn a_note_with_something_open_outlives_a_game_that_changes_nothing() {
+        let (root, gpu) = h700("open-idle");
+        let mut p = h700_power(&root, "n64");
+        assert!(p.set_performance_baseos(Performance::Auto));
+        unreadable(&gpu);
+        p.restore();
+        assert!(!h700_power(&root, "gba").restore());
+        assert!(root.join("restore.json").exists(), "the only record of the floor before");
+        readable(&gpu);
+        assert!(h700_power(&root, "gba").restore());
+        assert_eq!(floor(&gpu), "0");
+        assert!(!root.join("restore.json").exists());
+    }
+
+    #[test]
+    fn h700_a_floor_in_another_note_moves_into_the_one_of_the_game_that_starts() {
+        const FLOOR: &str = "sys/class/devfreq/gpu/min_freq";
+        let ours = |wrote: &str, original: &str| format!(r#"{{"cpu": {{}}, "fan_zone": "", "fan": {{}}, "ours": {{"{FLOOR}": ["{wrote}", "{original}"]}}}}"#);
+        // (this game's note, the other's, what is in there now, what has to be)
+        for (i, (own, other, now, want)) in [
+            (None, ours("648000000", "456000000"), "648000000", "456000000"),
+            // Killed in the middle of the move: in both notes.
+            (Some(ours("648000000", "456000000")), ours("648000000", "456000000"), "648000000", "456000000"),
+            // This one was noted while the other's floor was in there.
+            (Some(ours("648000000", "600000000")), ours("600000000", "456000000"), "648000000", "456000000"),
+            // Damaged: only the other note knows the floor.
+            (Some(r#"{"cpu": {"policy0": ["ondem"#.into()), ours("648000000", "456000000"), "648000000", "456000000"),
+            (None, ours("648000000", "456000000"), "504000000", "504000000"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for later in [false, true] {
+                let (root, gpu) = h700(&format!("move-{i}-{later}"));
+                let (note, theirs) = (root.join("restore.json"), root.join("other.restore"));
+                std::fs::write(gpu.join("min_freq"), now).unwrap();
+                if let Some(own) = &own {
+                    std::fs::write(&note, own).unwrap();
+                }
+                std::fs::write(&theirs, &other).unwrap();
+                let lease = Lease::take(&root.join("lock"), Duration::ZERO, || false);
+                if later {
+                    unreadable(&gpu);
+                    assert!(h700_power(&root, "gba").start_after(lease.as_ref(), &[&theirs]));
+                    assert!(note.exists() && !theirs.exists(), "{i}: one record, in the note of the game that runs");
+                    readable(&gpu);
+                }
+                assert!(h700_power(&root, "gba").start_after(lease.as_ref(), &[&theirs]));
+                assert_eq!(floor(&gpu), want, "{i}, later {later}");
+                assert!(!note.exists() && !theirs.exists(), "{i}: nothing is open");
+            }
+        }
+    }
+
+    #[test]
+    fn h700_only_the_floor_leaves_the_other_note_and_only_with_the_lease() {
+        let (root, gpu) = h700("move-part");
+        let theirs = root.join("other.restore");
+        std::fs::write(gpu.join("min_freq"), "456000000").unwrap();
+        let mut p = Power::with_root(&root, &theirs);
+        assert!(p.set_port_for_host(Performance::Auto, true));
+        let before = std::fs::read(&theirs).unwrap();
+        // It may still run: nothing of it is touched.
+        assert!(!h700_power(&root, "gba").start_after(None, &[&theirs]));
+        assert_eq!((std::fs::read(&theirs).unwrap(), floor(&gpu).as_str()), (before, H700_TOP));
+        drop(p); // killed
+        let lease = Lease::take(&root.join("lock"), Duration::ZERO, || false);
+        assert!(h700_power(&root, "gba").start_after(lease.as_ref(), &[&theirs]));
+        assert_eq!(floor(&gpu), "456000000");
+        let left: Saved = serde_json::from_slice(&std::fs::read(&theirs).unwrap()).unwrap();
+        assert!(left.ours.is_empty() && left.cpu["policy0"].0 == "ondemand", "the CPU's part is still the other's: {left:?}");
+    }
+
+    /// Whatever a game does whose start didn't get the lease, on any system: no clock, no fan trip and no note changes, and the
+    /// same handle works once it has it.
+    #[test]
+    fn without_the_lease_nothing_is_written_until_it_comes() {
+        type Step = fn(&mut Power) -> bool;
+        let steps: [(&str, Step); 9] = [
+            ("BaseOS", |p| p.set_performance_baseos(Performance::Auto)),
+            ("BaseOS fast-forward", |p| p.set_fast_forward_for_host(true, true)),
+            ("H700", |p| p.set_performance_on(Performance::Auto, true)),
+            ("Battery", |p| p.set_performance_on(Performance::Battery, false)),
+            ("TrimUI Brick", |p| p.set_performance_brick(Performance::Auto, true)),
+            ("big emulator", |p| p.set_guest_on(Performance::Performance, false, false)),
+            ("fan", |p| p.set_fan(Fan::Cool)),
+            ("clean-up", |p| p.recover_for_host(true)),
+            ("end", |p| p.restore()),
+        ];
+        let f = Fake::new("no-lease");
+        let gpu = f.0.join("sys/class/devfreq/gpu");
+        std::fs::create_dir_all(&gpu).unwrap();
+        for (file, value) in [("available_frequencies", "648000000 600000000 456000000"), ("min_freq", "456000000"), ("max_freq", "600000000")] {
+            std::fs::write(gpu.join(file), value).unwrap();
+        }
+        let (own, theirs) = (f.0.join("restore.json"), f.0.join("other.restore"));
+        let all = || {
+            let mut v = Vec::new();
+            let mut dirs = vec![f.0.to_path_buf()];
+            while let Some(d) = dirs.pop() {
+                for e in std::fs::read_dir(&d).unwrap().flatten() {
+                    match e.file_type().unwrap().is_dir() {
+                        true => dirs.push(e.path()),
+                        false => v.push((e.path(), std::fs::read(e.path()).unwrap())),
+                    }
+                }
+            }
+            v.sort();
+            v
+        };
+        let mut wrong = Vec::new();
+        // The game before is a port, or one of the same start path: then even the note's file is the same.
+        for note in [&theirs, &own] {
+            let mut before = Power::with_root(&f.0, note).with_system("n64");
+            assert!(before.set_performance_baseos(Performance::Auto));
+            std::fs::write(gpu.join("max_freq"), "0").unwrap();
+            let there = all();
+            for (what, step) in steps {
+                let mut p = f.power().with_system("n64");
+                for (when, did) in [("start", p.start_after(None, &[&theirs])), (what, step(&mut p)), ("end", p.restore())] {
+                    if did || all() != there {
+                        wrong.push(format!("{what}, over {}: {when}", note.display()));
+                    }
+                }
+            }
+            assert!(wrong.is_empty(), "written without the lease:\n{}", wrong.join("\n"));
+            before.restore();
+            assert_eq!(floor(&gpu), "456000000");
+            std::fs::write(gpu.join("max_freq"), "600000000").unwrap();
+        }
+        let mut p = f.power().with_system("n64");
+        p.start_after(None, &[&theirs]);
+        assert!(!p.set_performance_baseos(Performance::Auto));
+        let lease = Lease::take(&f.0.join("lock"), Duration::ZERO, || false);
+        assert!(!p.start_after(lease.as_ref(), &[&theirs]), "nothing was left behind");
+        assert!(p.set_performance_baseos(Performance::Auto));
+        assert_eq!(floor(&gpu), "600000000");
+        assert!(p.restore());
+        assert_eq!(floor(&gpu), "456000000");
+    }
+
+    #[test]
+    fn h700_somebody_elses_floor_stays() {
+        let (root, gpu) = h700("foreign");
+        let mut p = h700_power(&root, "n64");
+        assert!(p.set_performance_baseos(Performance::Auto));
+        unreadable(&gpu);
+        p.restore();
+        readable(&gpu);
+        std::fs::write(gpu.join("min_freq"), "504000000\n").unwrap();
+        assert!(h700_power(&root, "gba").recover());
+        assert_eq!(floor(&gpu), "504000000");
+        assert!(!root.join("restore.json").exists(), "nothing of ours is open");
+    }
+
+    /// `min_freq` reads as `value` and takes no write, for root neither: a sealed memory file.
+    fn sealed(gpu: &Path, value: &str) -> std::fs::File {
+        use std::io::Write as _;
+        use std::os::fd::{AsRawFd, FromRawFd};
+        // SAFETY: memfd_create returns a new descriptor or -1; the File takes ownership of it.
+        let mut f = unsafe {
+            let fd = libc::memfd_create(c"min_freq".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING);
+            assert!(fd >= 0);
+            std::fs::File::from_raw_fd(fd)
+        };
+        f.write_all(value.as_bytes()).unwrap();
+        // SAFETY: fcntl(2) on our own descriptor.
+        assert_eq!(unsafe { libc::fcntl(f.as_raw_fd(), libc::F_ADD_SEALS, libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK) }, 0);
+        let node = gpu.join("min_freq");
+        let _ = std::fs::remove_file(&node);
+        std::os::unix::fs::symlink(format!("/proc/self/fd/{}", f.as_raw_fd()), &node).unwrap();
+        assert_eq!((read(&node).as_deref(), write(&node, "1")), (Some(value), false));
+        f
+    }
+
+    #[test]
+    fn h700_a_floor_refused_after_it_was_read_changes_nothing() {
+        let (root, gpu) = h700("refused");
+        let _node = sealed(&gpu, "456000000");
+        let mut p = h700_power(&root, "n64");
+        assert!(p.set_performance_baseos(Performance::Auto), "the CPU's profile still applies");
+        assert_eq!(floor(&gpu), "456000000");
+        assert!(p.restore(), "the original is in there");
+        assert!(!root.join("restore.json").exists());
+    }
+
+    #[test]
+    fn h700_a_new_limit_during_the_game_leaves_no_floor_behind() {
+        // 600 MHz is ours, then the system allows 648: that write is refused after the note names it, as a crash between the two.
+        let start = |name: &str| {
+            let (root, gpu) = h700(name);
+            std::fs::write(gpu.join("min_freq"), "456000000\n").unwrap();
+            std::fs::write(gpu.join("max_freq"), "600000000\n").unwrap();
+            let mut p = h700_power(&root, "n64");
+            assert!(p.set_performance_baseos(Performance::Auto));
+            assert_eq!(floor(&gpu), "600000000");
+            std::fs::write(gpu.join("max_freq"), "648000000\n").unwrap();
+            (root, gpu, p)
+        };
+        let writable = |gpu: &Path, value: &str| {
+            std::fs::remove_file(gpu.join("min_freq")).unwrap();
+            std::fs::write(gpu.join("min_freq"), value).unwrap();
+        };
+        let (root, gpu, mut p) = start("new-limit-crash");
+        let node = sealed(&gpu, "600000000");
+        assert!(p.set_performance_baseos(Performance::Auto));
+        drop((p, node));
+        writable(&gpu, "600000000");
+        assert!(h700_power(&root, "gba").recover());
+        assert_eq!(floor(&gpu), "456000000", "after a crash");
+        // The game goes on and ends: the floor can't be put back while it takes no write, and is later.
+        let (root, gpu, mut p) = start("new-limit-end");
+        let node = sealed(&gpu, "600000000");
+        assert!(p.set_performance_baseos(Performance::Auto));
+        assert!(!p.restore());
+        drop(node);
+        writable(&gpu, "600000000");
+        assert!(h700_power(&root, "gba").recover());
+        assert_eq!(floor(&gpu), "456000000", "after the game's end");
+        // Once 648 is in, 600 is no longer ours.
+        let (root, gpu, mut p) = start("new-limit-done");
+        assert!(p.set_performance_baseos(Performance::Auto));
+        assert_eq!(floor(&gpu), H700_TOP);
+        drop(p);
+        std::fs::write(gpu.join("min_freq"), "600000000\n").unwrap();
+        assert!(h700_power(&root, "gba").recover());
+        assert_eq!(floor(&gpu), "600000000", "somebody else's by now");
+    }
+
+    #[test]
+    fn a_damaged_note_lifts_the_gpu_floor_only_after_a_baseos_game() {
+        let cut = r#"{"cpu": {"policy0": ["ondem"#;
+        let fan = "{\n  \"cpu\": {},\n  \"fan_zone\": \"thermal_zone6\",\n  \"fan\": {\"trip";
+        let outside = Path::new(OUTSIDE_RESTORE_FILE).file_name().unwrap().to_str().unwrap();
+        for (i, (file, note, baseos, want)) in [
+            ("pocket-core.restore", cut, true, "0"),
+            ("pocket-core.restore", cut, false, H700_TOP),
+            ("pocket-core.restore", fan, true, H700_TOP),
+            (outside, cut, true, H700_TOP),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (root, gpu) = h700(&format!("damaged-{i}"));
+            std::fs::write(gpu.join("min_freq"), H700_TOP).unwrap();
+            std::fs::write(root.join(file), note).unwrap();
+            assert!(Power::with_root(&root, root.join(file)).recover_for_host(baseos));
+            assert_eq!(floor(&gpu), want, "{file}, BaseOS {baseos}: {note}");
+            assert!(root.join(format!("{file}.bad")).exists());
+        }
+    }
+
+    #[test]
+    fn h700_light_systems_raise_the_gpu_only_for_performance_and_fast_forward() {
+        let (root, gpu) = h700("light");
+        let mut p = h700_power(&root, "gba");
+        assert!(p.set_performance_baseos(Performance::Auto));
+        assert_eq!(floor(&gpu), "0", "Auto");
+        assert!(p.set_extra_load_for_host(true, true));
+        assert_eq!(floor(&gpu), "0", "Rewind and Run-Ahead need the CPU, not the GPU");
+        assert!(p.set_fast_forward_for_host(true, true));
+        assert_eq!(floor(&gpu), H700_TOP, "Fast-Forward");
+        assert!(p.set_fast_forward_for_host(false, true));
+        assert_eq!(floor(&gpu), "0", "after Fast-Forward");
+        assert!(p.set_performance_baseos(Performance::Performance));
+        assert_eq!(floor(&gpu), H700_TOP, "Performance");
+        assert!(p.set_performance_baseos(Performance::Auto));
+        assert_eq!(floor(&gpu), "0", "back to Auto");
+        assert!(p.restore());
+        assert_eq!(floor(&gpu), "0");
+    }
+
+    #[test]
+    fn h700_battery_never_raises_the_gpu() {
+        let (root, gpu) = h700("battery");
+        let mut p = h700_power(&root, "psp");
+        assert!(p.set_performance_baseos(Performance::Battery));
+        assert_eq!(floor(&gpu), "0");
+        assert!(p.set_fast_forward_for_host(true, true));
+        assert_eq!(floor(&gpu), "0", "Fast-Forward lifts the CPU only");
+        assert!(p.set_fast_forward_for_host(false, true));
+        // Auto raised it, then Battery in the pause menu: down at once, not at the end of the game.
+        assert!(p.set_performance_baseos(Performance::Auto));
+        assert_eq!(floor(&gpu), H700_TOP);
+        assert!(p.set_performance_baseos(Performance::Battery));
+        assert_eq!(floor(&gpu), "0");
+        assert!(p.restore());
+        assert_eq!(floor(&gpu), "0");
+    }
+
+    #[test]
+    fn h700_native_games_raise_the_gpu_unless_on_battery() {
+        for (mode, want) in [(Performance::Auto, H700_TOP), (Performance::Performance, H700_TOP), (Performance::Battery, "0")] {
+            let (root, gpu) = h700(&format!("port-{}", mode.value()));
+            let mut p = Power::with_root(&root, root.join("port.restore"));
+            assert!(p.set_port_for_host(mode, true));
+            assert_eq!(floor(&gpu), want, "{}", mode.value());
+            assert!(p.restore());
+            assert_eq!(floor(&gpu), "0", "{}", mode.value());
+        }
+    }
+
+    #[test]
+    fn h700_gpu_clock_comes_from_the_kernels_list_within_its_limit() {
+        let (root, gpu) = h700("limit");
+        std::fs::write(gpu.join("max_freq"), "600000000\n").unwrap();
+        let mut p = h700_power(&root, "n64");
+        assert!(p.set_performance_baseos(Performance::Auto));
+        assert_eq!(floor(&gpu), "600000000", "never above the system's own limit");
+        assert!(p.restore());
+        // Without the list nothing is guessed.
+        std::fs::remove_file(gpu.join("available_frequencies")).unwrap();
+        assert!(p.set_performance_baseos(Performance::Auto));
+        assert_eq!(floor(&gpu), "0");
+        assert!(p.restore());
+    }
+
+    #[test]
+    fn h700_without_a_usable_gpu_node_the_cpu_profile_still_applies() {
+        let cpu = |root: &Path| read(&root.join("sys/devices/system/cpu/cpufreq/policy0/scaling_governor")).unwrap();
+        let (root, gpu) = h700("missing");
+        std::fs::remove_dir_all(&gpu).unwrap();
+        let mut p = h700_power(&root, "n64");
+        assert!(p.set_performance_baseos(Performance::Auto));
+        assert_eq!(cpu(&root), "performance");
+        assert!(p.restore());
+        assert!(!gpu.exists());
+        // A floor that doesn't read either (a folder in its place fails for root too).
+        let (root, gpu) = h700("unreadable-node");
+        std::fs::remove_file(gpu.join("min_freq")).unwrap();
+        std::fs::create_dir(gpu.join("min_freq")).unwrap();
+        let mut p = h700_power(&root, "n64");
+        assert!(p.set_performance_baseos(Performance::Auto));
+        assert_eq!(cpu(&root), "performance");
+        assert!(p.restore());
+        assert_eq!(cpu(&root), "ondemand");
+    }
+
+    #[test]
+    fn other_systems_gpu_nodes_are_left_alone_by_the_h700_floor() {
+        // ROCKNIX and PaperPlaneOS name the same GPU `1800000.gpu`; the SM8250's is `3d00000.gpu`.
+        let (root, gpu) = h700("other-names");
+        let other = root.join("sys/class/devfreq/1800000.gpu");
+        std::fs::rename(&gpu, &other).unwrap();
+        let mut p = h700_power(&root, "n64");
+        assert!(p.set_performance_baseos(Performance::Performance));
+        assert_eq!(floor(&other), "0");
+        assert!(p.restore());
+        // The CPU profile of the other H700 systems leaves the GPU alone as well, under either name.
+        let (root, gpu) = h700("not-baseos");
+        let mut p = h700_power(&root, "n64");
+        assert!(p.set_performance_on(Performance::Performance, true));
+        assert_eq!(floor(&gpu), "0");
+        assert!(p.restore());
     }
 }

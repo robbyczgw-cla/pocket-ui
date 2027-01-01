@@ -1,8 +1,14 @@
 //! Talking to the running game: RetroArch network commands and sway window focus.
 
 use std::net::{Ipv4Addr, UdpSocket};
+use std::num::NonZeroU64;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use crate::core_command::{Order, Quit};
+use crate::exit_receipt::ReceiptFor;
+use crate::fast_switch::PocketCoreGroup;
+use crate::quit::Signal;
 
 pub const RETROARCH_APP_ID: &str = "com.libretro.RetroArch";
 pub const OWN_APP_ID: &str = "pocket-ui";
@@ -29,16 +35,92 @@ pub fn quit_retroarch() -> bool {
     sent && swaymsg(&format!(r#"[app_id="{RETROARCH_APP_ID}"] focus"#))
 }
 
-/// pocket-core's command for the pause menu's Quit with Settings > Continue where I quit off: the battery save, no
-/// new auto-resume state.
+/// pocket-core's command, by hand and without a number, for the pause menu's Quit with Settings > Continue where I quit off:
+/// the battery save, no new auto-resume state. It ends the game only once that save is on the card.
 pub const QUIT_WITHOUT_SAVING: &str = "quit nosave";
 
-/// pocket-core's command before the same game starts again with other core options (`core_reload`): the exit save, confirmed,
-/// or the game stays.
-pub const QUIT_TO_RELAUNCH: &str = "quit relaunch";
+/// Asks the running pocket-core to end. The number is registered by the caller before this goes out, so an answer always
+/// finds its question. False: it can't be reached; that says nothing about its saves and allows nothing.
+pub fn ask_to_quit(kind: Quit, token: NonZeroU64) -> bool {
+    pocket_core(&Order::line(kind, token))
+}
+
+/// Why a pocket-core game may be ended by a signal. Time that went by is no reason: each of these says who allowed it, for
+/// one game and one order, and there is no other way to make one.
+///
+/// ```compile_fail,E0308
+/// pocket_ui::control::terminate_game(1234, true);
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Consent {
+    Player(DiscardConfirmed),
+    Saved(ReceiptFor),
+    Forced(ForcedEnd),
+}
+
+impl Consent {
+    fn is_for(&self, group: &PocketCoreGroup) -> bool {
+        match self {
+            Consent::Player(c) => c.group == *group,
+            Consent::Saved(r) => r.is_for(group),
+            Consent::Forced(f) => f.group == *group,
+        }
+    }
+}
+
+/// The player chose "Quit without saving" for this game.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscardConfirmed {
+    group: PocketCoreGroup,
+    token: NonZeroU64,
+}
+
+impl DiscardConfirmed {
+    /// Only where that row was chosen; `token` is the order it sends.
+    pub fn by_player(group: &PocketCoreGroup, token: NonZeroU64) -> DiscardConfirmed {
+        DiscardConfirmed { group: group.clone(), token }
+    }
+
+    pub fn token(&self) -> NonZeroU64 {
+        self.token
+    }
+}
+
+/// What can't wait for a game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Emergency {
+    EmptyBattery,
+    Heat,
+    /// The player was told that the game isn't saved, and switches the device off anyway.
+    OffAnyway,
+    /// The system ends pocket-ui itself.
+    Sigterm,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForcedEnd {
+    group: PocketCoreGroup,
+    why: Emergency,
+}
+
+impl ForcedEnd {
+    pub fn because(group: &PocketCoreGroup, why: Emergency) -> ForcedEnd {
+        ForcedEnd { group: group.clone(), why }
+    }
+}
 
 /// Sends a command line ("save 3", "load 3", "slot 3", "set <key> <value>", "reload", "quit") to the running pocket-core.
 pub fn pocket_core(cmd: &str) -> bool {
+    pocket_core_at(&core_pipe(), cmd)
+}
+
+/// The FIFO pocket-core reads; host test runs (`POCKET_CORE_TEST`) keep theirs in their own temporary folder.
+pub fn core_pipe() -> std::path::PathBuf {
+    if std::env::var_os("POCKET_CORE_TEST").is_some() { std::env::temp_dir().join("pocket-core.cmd") } else { "/tmp/pocket-core.cmd".into() }
+}
+
+/// [`pocket_core`] through the FIFO `pipe`.
+pub fn pocket_core_at(pipe: &std::path::Path, cmd: &str) -> bool {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     // pocket-core holds the FIFO open for as long as it lives, even while frozen. Non-blocking, so
@@ -46,7 +128,7 @@ pub fn pocket_core(cmd: &str) -> bool {
     std::fs::OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open(if std::env::var_os("POCKET_CORE_TEST").is_some() { std::env::temp_dir().join("pocket-core.cmd") } else { std::path::PathBuf::from("/tmp/pocket-core.cmd") })
+        .open(pipe)
         .and_then(|mut f| writeln!(f, "{cmd}"))
         .is_ok()
 }
@@ -271,6 +353,9 @@ pub mod ipc {
         matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused | io::ErrorKind::PermissionDenied)
     }
 
+    /// The error in our own bridge's answer when it refuses only for the moment: it says nothing about the next time.
+    pub const NOT_NOW: &str = "Not now.";
+
     /// `swaymsg`'s exit status for a RUN_COMMAND answer: every command of the line succeeded.
     pub fn all_succeeded(reply: &[u8]) -> bool {
         serde_json::from_slice::<Vec<serde_json::Value>>(reply).is_ok_and(|v| !v.is_empty() && v.iter().all(|r| r["success"].as_bool() == Some(true)))
@@ -312,7 +397,7 @@ pub fn game_on_both_screens(pgid: i32) {
 }
 
 /// pocket-ui's window stops being fullscreen; the game's comes in front.
-const STEP_BACK: &str = r#"[app_id="pocket-ui"] fullscreen disable"#;
+const STEP_BACK: &str = if cfg!(feature = "brick") { r#"[app_id="pocket-ui"] fullscreen disable"# } else { r#"[app_id="^pocket-ui$"] fullscreen disable"# };
 
 fn mark_both_screens(pgid: i32) {
     BOTH_SCREENS.store(pgid, std::sync::atomic::Ordering::SeqCst);
@@ -321,7 +406,7 @@ fn mark_both_screens(pgid: i32) {
 /// The game in `pgid` has ended (a later game's mark stays): pocket-ui is fullscreen again, as after any game.
 pub fn game_off_both_screens(pgid: i32) {
     if unmark_both_screens(pgid) {
-        swaymsg(&format!(r#"[app_id="{OWN_APP_ID}"] fullscreen enable"#));
+        swaymsg(&format!("{OWN_WINDOW} fullscreen enable"));
     }
 }
 
@@ -354,6 +439,11 @@ pub fn rules_in_place() {
     }
 }
 
+/// pocket-ui's main window and no other. An `app_id` criterion is a regular expression in sway, where the plain name
+/// takes the second screen's window (`SECOND_APP_ID`) along. `pocket-fb` compares names as they are, and one left
+/// running from before an update knows the plain form only.
+pub const OWN_WINDOW: &str = if cfg!(feature = "brick") { r#"[app_id="pocket-ui"]"# } else { r#"[app_id="^pocket-ui$"]"# };
+
 /// Puts pocket-ui in front of the game. RetroArch pauses itself when it loses focus (pause_nonactive).
 pub fn show_ui() -> bool {
     show_ui_within(SWAY_TIMEOUT)
@@ -380,16 +470,16 @@ fn games() -> [String; 2] {
 
 fn show_ui_cmd() -> String {
     let [wayland, x] = games();
-    format!(r#"{wayland} fullscreen disable; {x} fullscreen disable; [app_id="{OWN_APP_ID}"] focus; [app_id="{OWN_APP_ID}"] fullscreen enable"#)
+    format!(r#"{wayland} fullscreen disable; {x} fullscreen disable; {OWN_WINDOW} focus; {OWN_WINDOW} fullscreen enable"#)
 }
 
 /// `both_screens`: the game's window lies over both screens and only gets the focus back (`BOTH_SCREENS`).
 fn show_game_cmd(both_screens: bool) -> String {
     let [wayland, x] = games();
     if both_screens {
-        return format!(r#"[app_id="{OWN_APP_ID}"] fullscreen disable; {wayland} focus"#);
+        return format!(r#"{OWN_WINDOW} fullscreen disable; {wayland} focus"#);
     }
-    format!(r#"[app_id="{OWN_APP_ID}"] fullscreen disable; {wayland} focus; {wayland} fullscreen enable; {x} focus; {x} fullscreen enable"#)
+    format!(r#"{OWN_WINDOW} fullscreen disable; {wayland} focus; {wayland} fullscreen enable; {x} focus; {x} fullscreen enable"#)
 }
 
 /// Sway container id of the focused window, if it is not pocket-ui (the running game during play).
@@ -420,6 +510,118 @@ fn focused_in(json: &[u8]) -> Option<i64> {
     (node["app_id"].as_str() != Some(OWN_APP_ID)).then(|| node["id"].as_i64()).flatten()
 }
 
+/// The app id of the window of Pocket Media's film (`pocket_media_host::screen`).
+pub const MEDIA_APP_ID: &str = "pocket-media";
+
+/// How long until sway's windows are looked at again while a film has one.
+const FILM_LOOK: Duration = Duration::from_millis(250);
+/// So long a window is asked for in vain before it is let be: a sway that says nothing isn't asked for ever.
+const FILM_GIVE_UP: Duration = Duration::from_secs(5);
+
+/// Which window belongs in front while Pocket Media shows a film.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Front {
+    Menu,
+    Film,
+}
+
+/// Under sway the film's window and pocket-ui's are two full screens on top of each other. This keeps the right one
+/// in front: pocket-ui's for a menu of its own and after the film, else the film's. It goes by what sway's tree
+/// shows, not by what was asked before: a request can be turned down or answered too late, and the film's window
+/// appears, and appears again, whenever its process gets that far.
+#[derive(Default)]
+pub struct FilmStack {
+    /// A film has had a window since pocket-ui was last seen in front.
+    owed: bool,
+    /// `film` and `menu` at the last look, and when the same look is due again. None: given up.
+    looked: Option<((bool, bool), Option<Instant>)>,
+    /// Since when the wanted window hasn't been seen in front.
+    missing: Option<Instant>,
+}
+
+impl FilmStack {
+    /// `look` at the session's sway.
+    pub fn settle(&mut self, film: bool, menu: bool) -> (bool, Option<Instant>) {
+        self.look(Instant::now, film, menu, || ipc::tree_json(MENU_TREE), |cmd| {
+            swaymsg(cmd);
+        })
+    }
+
+    /// For after every event: `film` whether a film has a window or is about to, `menu` whether pocket-ui has a menu
+    /// of its own up. `tree` is sway's `get_tree`, `run` sends it a command. Returns whether pocket-ui was asked to
+    /// the front, and when to look again.
+    fn look(&mut self, clock: impl Fn() -> Instant, film: bool, menu: bool, tree: impl FnOnce() -> Option<String>, run: impl FnOnce(&str)) -> (bool, Option<Instant>) {
+        let now = clock();
+        let want = match (film, menu) {
+            (true, false) => Front::Film,
+            (true, true) => Front::Menu,
+            (false, _) if self.owed => Front::Menu,
+            (false, _) => {
+                (self.looked, self.missing) = (None, None);
+                return (false, None);
+            }
+        };
+        self.owed |= film;
+        match self.looked {
+            Some((last, due)) if last == (film, menu) => match due {
+                None => return (false, None),
+                Some(due) if now < due => return (false, Some(due)),
+                Some(_) => {}
+            },
+            // Something else is wanted: asked for at once, with all its time.
+            _ => self.missing = None,
+        }
+        let window = match want {
+            Front::Menu => OWN_APP_ID,
+            Front::Film => MEDIA_APP_ID,
+        };
+        let there = tree().and_then(|t| in_front(&t, window));
+        if there == Some(false) {
+            run(&match want {
+                Front::Menu => show_ui_cmd(),
+                // A film never lies over both screens.
+                Front::Film => show_game_cmd(false),
+            });
+        }
+        let raised = there == Some(false) && want == Front::Menu;
+        match there {
+            Some(true) if !film => {
+                *self = FilmStack::default();
+                return (false, None);
+            }
+            Some(true) => self.missing = None,
+            // Behind, or sway doesn't say, or has no such window yet.
+            _ => {
+                if now.duration_since(*self.missing.get_or_insert(now)) >= FILM_GIVE_UP {
+                    eprintln!("pocket media: sway doesn't show {window} in front, not asking any more");
+                    (self.owed, self.looked, self.missing) = (false, Some(((film, menu), None)), None);
+                    return (raised, None);
+                }
+            }
+        }
+        // Counted from here: an answer that took long doesn't make the next question due at once.
+        let again = clock() + FILM_LOOK;
+        self.looked = Some(((film, menu), Some(again)));
+        (raised, Some(again))
+    }
+}
+
+/// Whether the window of `app_id` has the focus and the full screen in sway's tree. None: the tree has no such window.
+fn in_front(tree: &str, app_id: &str) -> Option<bool> {
+    fn find(node: &serde_json::Value, app_id: &str, found: &mut Option<bool>) {
+        if node["app_id"].as_str() == Some(app_id) {
+            let there = node["focused"].as_bool() == Some(true) && node["fullscreen_mode"].as_i64().is_some_and(|m| m != 0);
+            *found = Some(there || *found == Some(true));
+        }
+        for child in node["nodes"].as_array().into_iter().chain(node["floating_nodes"].as_array()).flatten() {
+            find(child, app_id, found);
+        }
+    }
+    let mut found = None;
+    find(&serde_json::from_str(tree).ok()?, app_id, &mut found);
+    found
+}
+
 /// Sends `sig` to the game's whole process group (pocket-ui starts every game in its own group).
 fn signal_group(pgid: i32, sig: i32) -> bool {
     // SAFETY: kill(2) with a negative pid only signals that process group.
@@ -445,10 +647,30 @@ pub fn resume_game(pgid: i32) -> bool {
     signal_group(pgid, libc::SIGCONT)
 }
 
-/// Last resort when a game ignores the close request: SIGTERM (`hard`: SIGKILL) to its emulators, after a
+/// Ends a pocket-core game that was asked to and doesn't, with the reason that allows it. False: not this game's reason, or
+/// nobody is left.
+pub fn terminate_game(group: &PocketCoreGroup, why: &Consent, sig: Signal) -> bool {
+    if !why.is_for(group) || !group.is_there() {
+        eprintln!("no {sig:?} to game {}: {why:?} isn't for it", group.pgid());
+        return false;
+    }
+    end_group(group.pgid(), sig == Signal::Kill)
+}
+
+/// Last resort when an external emulator ignores the close request. pocket-core answers for its saves, so it is never ended by
+/// a deadline ([`terminate_game`]).
+pub fn terminate_emulator(pgid: i32, hard: bool) -> bool {
+    if std::fs::read_to_string(format!("/proc/{pgid}/comm")).is_ok_and(|c| c.trim_end() == "pocket-core") {
+        eprintln!("no signal to game {pgid}: it hasn't answered for its save");
+        return false;
+    }
+    end_group(pgid, hard)
+}
+
+/// SIGTERM (`hard`: SIGKILL) to a game's processes, after a
 /// SIGCONT in case it is frozen. A group led by ROCKNIX's runemu.sh keeps its leader: once its emulator has
 /// ended, runemu.sh puts the CPU governor, GPU level and CPU cores back, which a signal to it would cut short.
-pub fn terminate_game(pgid: i32, hard: bool) -> bool {
+fn end_group(pgid: i32, hard: bool) -> bool {
     resume_game(pgid);
     let sig = if hard { libc::SIGKILL } else { libc::SIGTERM };
     #[cfg(target_os = "linux")]
@@ -503,7 +725,7 @@ pub fn show_ui_over(con: i64) -> bool {
 
 pub fn show_ui_over_within(con: i64, timeout: Duration) -> bool {
     swaymsg_within(
-        &format!(r#"[con_id={con}] fullscreen disable; [app_id="{OWN_APP_ID}"] focus; [app_id="{OWN_APP_ID}"] fullscreen enable"#),
+        &format!(r#"[con_id={con}] fullscreen disable; {OWN_WINDOW} focus; {OWN_WINDOW} fullscreen enable"#),
         timeout,
     )
 }
@@ -516,9 +738,9 @@ pub fn show_window(con: i64) -> bool {
 /// `both_screens` as in `show_game_cmd`.
 fn show_window_cmd(con: i64, both_screens: bool) -> String {
     if both_screens {
-        return format!(r#"[app_id="{OWN_APP_ID}"] fullscreen disable; [con_id={con}] focus"#);
+        return format!(r#"{OWN_WINDOW} fullscreen disable; [con_id={con}] focus"#);
     }
-    format!(r#"[app_id="{OWN_APP_ID}"] fullscreen disable; [con_id={con}] focus; [con_id={con}] fullscreen enable"#)
+    format!(r#"{OWN_WINDOW} fullscreen disable; [con_id={con}] focus; [con_id={con}] fullscreen enable"#)
 }
 
 /// Asks the game window to close, as its own close button would; the emulator saves its config and exits.
@@ -557,11 +779,11 @@ mod tests {
         // After the menu: the focus back, no fullscreen, with or without the window id.
         for cmd in [show_game_cmd(true), show_window_cmd(7, true)] {
             assert!(!cmd.contains("fullscreen enable") && cmd.contains("focus"), "{cmd}");
-            assert!(cmd.starts_with(&format!(r#"[app_id="{OWN_APP_ID}"] fullscreen disable"#)), "pocket-ui steps back: {cmd}");
+            assert!(cmd.starts_with(&format!("{OWN_WINDOW} fullscreen disable")), "pocket-ui steps back: {cmd}");
         }
-        assert_eq!(show_window_cmd(7, false), format!(r#"[app_id="{OWN_APP_ID}"] fullscreen disable; [con_id=7] focus; [con_id=7] fullscreen enable"#));
+        assert_eq!(show_window_cmd(7, false), format!(r#"{OWN_WINDOW} fullscreen disable; [con_id=7] focus; [con_id=7] fullscreen enable"#));
         // The mark belongs to its game: an old game's end leaves a newer one's.
-        assert_eq!(STEP_BACK, format!(r#"[app_id="{OWN_APP_ID}"] fullscreen disable"#), "pocket-ui stops covering it at the start");
+        assert_eq!(STEP_BACK, format!("{OWN_WINDOW} fullscreen disable"), "pocket-ui stops covering it at the start");
         mark_both_screens(41);
         assert!(!unmark_both_screens(40));
         assert!(on_both_screens());
@@ -576,9 +798,215 @@ mod tests {
             assert_eq!(format!("{OWN_APP_ID}-second"), SECOND_APP_ID, "the second screen's window is not a game");
             assert!(cmd.contains(r#"[class=".*"]"#), "XWayland games too: {cmd}");
         }
-        assert!(show_game_cmd(false).contains("fullscreen enable") && show_game_cmd(false).starts_with(&format!(r#"[app_id="{OWN_APP_ID}"] fullscreen disable"#)));
-        assert!(show_ui_cmd().ends_with(&format!(r#"[app_id="{OWN_APP_ID}"] fullscreen enable"#)));
+        assert!(show_game_cmd(false).contains("fullscreen enable") && show_game_cmd(false).starts_with(&format!("{OWN_WINDOW} fullscreen disable")));
+        assert!(show_ui_cmd().ends_with(&format!("{OWN_WINDOW} fullscreen enable")));
         assert!(MENU_TREE >= Duration::from_millis(250), "get_tree under PS2 load took longer than 100 ms");
+    }
+
+    /// A stand-in for sway: pocket-ui's window, the film's when it opens, and the commands applied as sway reads
+    /// them (an `app_id` without anchors matches any name it is part of).
+    #[derive(Default)]
+    struct Sway {
+        /// (app id, focused, full screen, on the second screen)
+        windows: Vec<(&'static str, bool, bool, bool)>,
+        /// So many commands are turned down, so many trees don't come in time.
+        refuses: u32,
+        late: u32,
+        /// So long a question takes.
+        takes: Duration,
+        asked: usize,
+        ran: usize,
+    }
+
+    impl Sway {
+        fn with_pocket_ui() -> std::cell::RefCell<Sway> {
+            std::cell::RefCell::new(Sway { windows: vec![(OWN_APP_ID, true, true, false)], ..Sway::default() })
+        }
+
+        /// A new window, focused and full screen as `games_open_fullscreen`'s rule makes it.
+        fn open(&mut self, app: &'static str) {
+            for w in &mut self.windows {
+                (w.1, w.2) = (false, w.2 && w.3);
+            }
+            self.windows.push((app, true, true, false));
+        }
+
+        /// The focus goes back to pocket-ui's window, which stays as small as the other one left it.
+        fn close(&mut self, app: &str) {
+            self.windows.retain(|w| w.0 != app);
+            self.windows.iter_mut().filter(|w| w.0 == OWN_APP_ID).for_each(|w| w.1 = true);
+        }
+
+        fn front(&self) -> Option<&str> {
+            self.windows.iter().find(|w| w.1 && w.2).map(|w| w.0)
+        }
+
+        fn tree(&mut self) -> Option<String> {
+            self.asked += 1;
+            if self.late > 0 {
+                self.late -= 1;
+                return None;
+            }
+            let nodes: Vec<_> = self.windows.iter().map(|w| serde_json::json!({"type": "con", "app_id": w.0, "focused": w.1, "fullscreen_mode": u8::from(w.2)})).collect();
+            Some(serde_json::json!({"type": "root", "nodes": [{"type": "output", "nodes": nodes}]}).to_string())
+        }
+
+        fn run(&mut self, line: &str) {
+            use crate::sway_ipc_server::{parse_command, split_actions, split_commands, Criteria};
+            self.ran += 1;
+            if self.refuses > 0 {
+                self.refuses -= 1;
+                return;
+            }
+            for command in split_commands(line) {
+                let (criteria, actions) = parse_command(&command);
+                let raw = criteria.expect("every command names its window");
+                let want = raw.strip_prefix("app_id=").map(|w| w.trim_matches('"'));
+                let hits: Vec<usize> = (0..self.windows.len())
+                    .filter(|&i| match want {
+                        Some(w) if !w.starts_with('^') => self.windows[i].0.contains(w),
+                        _ => Criteria::parse(&raw).is_some_and(|c| c.matches(i as i64, None, Some(self.windows[i].0), None)),
+                    })
+                    .collect();
+                for (i, action) in hits.iter().flat_map(|&i| split_actions(&actions).into_iter().map(move |a| (i, a))) {
+                    match action.as_str() {
+                        "focus" => self.windows.iter_mut().enumerate().for_each(|(n, w)| w.1 = n == i),
+                        "fullscreen enable" => {
+                            let second = self.windows[i].3;
+                            self.windows.iter_mut().enumerate().filter(|(_, w)| w.3 == second).for_each(|(n, w)| w.2 = n == i);
+                        }
+                        "fullscreen disable" => self.windows[i].2 = false,
+                        other => panic!("sway wasn't asked for this before: {other}"),
+                    }
+                }
+            }
+        }
+    }
+
+    fn look(stack: &mut FilmStack, sway: &std::cell::RefCell<Sway>, at: Instant, film: bool, menu: bool) -> (bool, Option<Instant>) {
+        let clock = std::cell::Cell::new(at);
+        let tree = || {
+            let tree = sway.borrow_mut().tree();
+            clock.set(clock.get() + sway.borrow().takes);
+            tree
+        };
+        stack.look(|| clock.get(), film, menu, tree, |cmd| sway.borrow_mut().run(cmd))
+    }
+
+    /// A sway that says nothing is let be after about five seconds, and the next switch is asked for as any other.
+    #[test]
+    fn a_silent_sway_is_given_up_and_the_next_switch_works() {
+        let (sway, mut stack, t) = (Sway::with_pocket_ui(), FilmStack::default(), Instant::now());
+        sway.borrow_mut().open(MEDIA_APP_ID);
+        look(&mut stack, &sway, t, true, false);
+        let menu_at = t + Duration::from_secs(1);
+        (sway.borrow_mut().late, sway.borrow_mut().takes) = (u32::MAX, MENU_TREE);
+        let (mut at, before) = (menu_at, sway.borrow().asked);
+        while let (_, Some(again)) = look(&mut stack, &sway, at, true, true) {
+            assert_eq!(again, at + MENU_TREE + FILM_LOOK, "due after the answer didn't come, not at once");
+            assert!(again < menu_at + FILM_GIVE_UP * 2, "still asking");
+            at = again;
+        }
+        assert!(at >= menu_at + FILM_GIVE_UP && sway.borrow().asked - before > 5, "not given up early");
+        let asked = sway.borrow().asked;
+        assert_eq!(look(&mut stack, &sway, at + FILM_GIVE_UP, true, true), (false, None));
+        assert_eq!(sway.borrow().asked, asked, "the same wish isn't asked for again");
+
+        (sway.borrow_mut().late, sway.borrow_mut().takes) = (0, Duration::ZERO);
+        let at = at + FILM_GIVE_UP * 2;
+        look(&mut stack, &sway, at, true, false);
+        assert!(look(&mut stack, &sway, at + FILM_LOOK, true, true).0);
+        assert_eq!(sway.borrow().front(), Some(OWN_APP_ID));
+
+        // Silent after the film as well: given up, and then nothing is owed.
+        sway.borrow_mut().close(MEDIA_APP_ID);
+        sway.borrow_mut().late = u32::MAX;
+        let ended = at + FILM_LOOK * 2;
+        let mut at = ended;
+        while let (_, Some(again)) = look(&mut stack, &sway, at, false, false) {
+            assert!(again < ended + FILM_GIVE_UP * 2, "still asking");
+            at = again;
+        }
+        assert_eq!(look(&mut stack, &sway, at + FILM_GIVE_UP, false, true), (false, None));
+    }
+
+    /// A menu over a film, and the film after it: what sway turns down is asked for again, and only until it shows.
+    #[test]
+    fn a_switch_sway_refuses_is_asked_for_again_until_it_shows() {
+        let (sway, mut stack, t) = (Sway::with_pocket_ui(), FilmStack::default(), Instant::now());
+        sway.borrow_mut().open(MEDIA_APP_ID);
+        assert_eq!(look(&mut stack, &sway, t, true, false), (false, Some(t + FILM_LOOK)));
+        assert_eq!(sway.borrow().ran, 0, "the film is in front already");
+
+        for (menu, front, start) in [(true, OWN_APP_ID, t), (false, MEDIA_APP_ID, t + FILM_LOOK * 8)] {
+            let before = sway.borrow().ran;
+            sway.borrow_mut().refuses = 2;
+            // Wanted anew: asked at once, not when the next look is due.
+            assert_eq!(look(&mut stack, &sway, start + Duration::from_millis(1), true, menu).0, menu);
+            assert_eq!(look(&mut stack, &sway, start + Duration::from_millis(2), true, menu).0, false);
+            assert_eq!(sway.borrow().ran, before + 1, "not asked at every event");
+            assert_ne!(sway.borrow().front(), Some(front), "turned down");
+            for n in 1..6 {
+                look(&mut stack, &sway, start + FILM_LOOK * n + Duration::from_millis(1), true, menu);
+            }
+            assert_eq!(sway.borrow().front(), Some(front));
+            assert_eq!(sway.borrow().ran, before + 3, "twice turned down, once done, then left alone");
+        }
+    }
+
+    /// The film's window comes late, over a menu that is up by then; and so does the one of another process that goes
+    /// on after sound that hung (`Do::Again`).
+    #[test]
+    fn a_film_window_that_appears_over_the_menu_is_put_behind_it_again() {
+        let (sway, mut stack, t) = (Sway::with_pocket_ui(), FilmStack::default(), Instant::now());
+        look(&mut stack, &sway, t, true, false);
+        look(&mut stack, &sway, t + FILM_LOOK, true, false);
+        assert_eq!((sway.borrow().ran, sway.borrow().front()), (0, Some(OWN_APP_ID)), "no window of the film yet, nothing to ask");
+        look(&mut stack, &sway, t + FILM_LOOK * 2, true, true);
+        assert_eq!(sway.borrow().ran, 0, "the menu is in front");
+
+        for round in 1..3 {
+            sway.borrow_mut().open(MEDIA_APP_ID);
+            assert_eq!(sway.borrow().front(), Some(MEDIA_APP_ID));
+            let (raised, again) = look(&mut stack, &sway, t + FILM_LOOK * (round * 4), true, true);
+            assert!(raised && again.is_some(), "round {round}");
+            assert_eq!(sway.borrow().front(), Some(OWN_APP_ID), "round {round}");
+            sway.borrow_mut().close(MEDIA_APP_ID);
+            look(&mut stack, &sway, t + FILM_LOOK * (round * 4 + 1), true, true);
+        }
+    }
+
+    /// The film is over: pocket-ui takes the screen back, also when sway answers too late or says no at first, and
+    /// then sway is left alone.
+    #[test]
+    fn after_the_film_pocket_ui_is_asked_for_until_it_is_back() {
+        let (sway, mut stack, t) = (Sway::with_pocket_ui(), FilmStack::default(), Instant::now());
+        assert_eq!(look(&mut stack, &sway, t, false, true), (false, None), "no film, no window to put anywhere");
+        sway.borrow_mut().open(MEDIA_APP_ID);
+        look(&mut stack, &sway, t, true, false);
+        sway.borrow_mut().close(MEDIA_APP_ID);
+        (sway.borrow_mut().late, sway.borrow_mut().refuses) = (2, 1);
+        let mut at = t + FILM_LOOK;
+        while let (_, Some(again)) = look(&mut stack, &sway, at, false, false) {
+            assert!(at < t + FILM_LOOK * 10, "still asking");
+            at = again;
+        }
+        assert_eq!(sway.borrow().front(), Some(OWN_APP_ID));
+        assert_eq!(sway.borrow().ran, 2, "once turned down, once done");
+        assert_eq!(look(&mut stack, &sway, at + FILM_LOOK, false, false), (false, None));
+    }
+
+    /// `[app_id="pocket-ui"]` is a regular expression to sway and took the second screen's window out of full screen.
+    #[cfg(not(feature = "brick"))]
+    #[test]
+    fn a_command_for_pocket_uis_window_leaves_the_second_screens_alone() {
+        let sway = Sway::with_pocket_ui();
+        sway.borrow_mut().windows.push((SECOND_APP_ID, false, true, true));
+        for cmd in [STEP_BACK.to_string(), show_window_cmd(7, false), show_window_cmd(7, true), format!("{OWN_WINDOW} focus; {OWN_WINDOW} fullscreen enable")] {
+            sway.borrow_mut().run(&cmd.replace("[con_id=7]", r#"[app_id="^no-such-window$"]"#));
+            assert_eq!(sway.borrow().windows[1], (SECOND_APP_ID, false, true, true), "{cmd}");
+        }
+        assert_eq!(sway.borrow().front(), Some(OWN_APP_ID));
     }
 
     #[test]
@@ -828,7 +1256,7 @@ mod linux_tests {
     fn quitting_a_frozen_game_spares_runemu_so_it_cleans_up() {
         let mut game = FakeGame::start("runemu.sh", "exit 0");
         assert!(pause_game(game.pgid));
-        assert!(terminate_game(game.pgid, false));
+        assert!(terminate_emulator(game.pgid, false));
         let status = game.wait(Duration::from_secs(5)).expect("the game didn't end");
         assert_eq!(status.signal(), None, "runemu.sh itself was signalled: {status:?}");
         assert_eq!(game.cleanup().as_deref(), Some("cleanup after exit 0"));
@@ -838,21 +1266,30 @@ mod linux_tests {
     #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
     fn timing_sigkill_reaches_an_emulator_that_ignores_sigterm_but_not_runemu() {
         let mut game = FakeGame::start("runemu.sh", "");
-        terminate_game(game.pgid, false);
+        terminate_emulator(game.pgid, false);
         assert!(game.wait_unscaled(Duration::from_millis(500)).is_none(), "the emulator ignores SIGTERM");
-        terminate_game(game.pgid, true);
+        terminate_emulator(game.pgid, true);
         let status = game.wait(Duration::from_secs(5)).expect("the game didn't end");
         assert_eq!(status.signal(), None, "runemu.sh itself was killed: {status:?}");
         assert_eq!(game.cleanup().as_deref(), Some("cleanup after exit 137"));
     }
 
+    /// pocket-core leads its own group. No deadline ends it, only a reason of its own does.
     #[test]
-    fn a_game_without_runemu_is_signalled_whole() {
-        // pocket-core leads its own group: it is the one to end.
+    fn a_pocket_core_game_is_ended_only_for_a_reason_of_its_own() {
         let mut game = FakeGame::start("pocket-core", "exit 0");
-        terminate_game(game.pgid, false);
+        let other = FakeGame::start("pocket-core", "exit 0");
+        let (group, others) = (PocketCoreGroup::of(game.pgid).unwrap(), PocketCoreGroup::of(other.pgid).unwrap());
+        let token = crate::exit_receipt::new_token();
+        assert!(!terminate_emulator(game.pgid, false) && !terminate_emulator(game.pgid, true));
+        for foreign in [Consent::Player(DiscardConfirmed::by_player(&others, token)), Consent::Forced(ForcedEnd::because(&others, Emergency::EmptyBattery))] {
+            assert!(!terminate_game(&group, &foreign, Signal::Kill), "{foreign:?}");
+        }
+        assert_eq!(game.wait(Duration::from_millis(300)), None, "signalled without a reason");
+        assert!(terminate_game(&group, &Consent::Player(DiscardConfirmed::by_player(&group, token)), Signal::Term));
         let status = game.wait(Duration::from_secs(5)).expect("pocket-core didn't end");
         assert_eq!(status.signal(), Some(libc::SIGTERM));
+        assert!(group_alive(other.pgid));
     }
 
     // This record belongs only to the mapper fixture, never to the game launch path.

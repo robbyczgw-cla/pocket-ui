@@ -29,7 +29,8 @@ if shell:
         print('deploy/test-grub-quiet.sh')
     raise SystemExit(0)
 all_tests = {p.stem for p in pathlib.Path('tests').glob('*.rs')}
-selected = {'first_day', 'user_journeys'} & all_tests
+# library_files holds unit tests of the library: it goes with the unit tests in every quick run.
+selected = {'first_day', 'user_journeys', 'library_files'} & all_tests
 broad = any(p in {'Cargo.toml', 'Cargo.lock', 'build.rs', 'src/lib.rs', 'src/main.rs'} or
             p.startswith(('src/app_', 'assets/', 'testdata/', 'src/text', 'src/gfx', 'src/palette', 'src/settings', 'src/type_scale'))
             or (p.startswith('tests/') and p.count('/') > 1) for p in changed)

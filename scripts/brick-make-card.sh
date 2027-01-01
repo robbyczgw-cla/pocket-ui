@@ -44,14 +44,23 @@ done
 [ "$(cat "$PORTMASTER_PARTS/portmaster-exec.source.sha256")" = "$(printf 'source %s\nbinary %s' "$(sum256 "$ROOT/deploy/brick/portmaster-exec.c")" "$(sum256 "$PORTMASTER_PARTS/bin/portmaster-exec")")" ] \
   || die "$PORTMASTER_PARTS/bin/portmaster-exec is not the one built from this deploy/brick/portmaster-exec.c: rebuild it (scripts/brick-portmaster-parts.sh)"
 [ -s "$CORES/assets/bios/scummvm/extra/sky.cpt" ] && [ -s "$CORES/assets/bios/scummvm/theme/scummmodern.zip" ] || die "ScummVM engine data/theme bundle is missing"
-# PPSSPP's system files (atlas, fonts, VFPU tables, lang/) for Roms/bios/PPSSPP: from the cores folder (brick-build-cores.sh), or made
-# here from the pinned PPSSPP source archive of a cores folder built before they were part of it.
-PSP_DATA=$CORES/assets
-if [ ! -s "$CORES/assets/bios/PPSSPP/ppge_atlas.zim" ]; then
-  PSP_SRC=$(ls "$CORES"/sources/ppsspp-*.tar.gz 2>/dev/null | head -1)
-  [ -n "$PSP_SRC" ] || die "PPSSPP system files are missing (no assets/bios/PPSSPP and no sources/ppsspp-*.tar.gz in $CORES)"
-  PSP_DATA=$(mktemp -d); trap 'rm -rf "$PSP_DATA"' EXIT
-  python3 -I "$HERE/brick-ppsspp-data.py" "$PSP_SRC" "$PSP_DATA" >/dev/null || die "PPSSPP system files: $PSP_SRC has none"
+# PPSSPP's system files (atlas, fonts, lang/, shaders/, compat.ini) for pocket-ui/app/bios-data/PPSSPP:
+# filtered from the core kit's assets/bios/PPSSPP (which may carry the full 170-file upstream set) or from the
+# exact commit-matched sources/ppsspp-<commit>.tar.gz archive. Verified against the pin's manifest when checked in.
+PSP_COMMIT=$(awk '$1 == "ppsspp" {print $2; exit}' "$CORES/CORES.txt")
+[ -n "$PSP_COMMIT" ] || die "CORES.txt has no ppsspp commit"
+PSP_COMMIT_SHORT=${PSP_COMMIT:0:7}
+PSP_DATA=$(mktemp -d); trap 'rm -rf "$PSP_DATA"' EXIT
+if [ -s "$CORES/assets/bios/PPSSPP/ppge_atlas.zim" ]; then
+  python3 -I "$HERE/brick-ppsspp-data.py" "$CORES/assets/bios/PPSSPP" "$PSP_DATA" --pin "$PSP_COMMIT" >/dev/null \
+    || die "PPSSPP system files in $CORES/assets/bios/PPSSPP failed validation for commit $PSP_COMMIT"
+else
+  PSP_SRC=
+  for cand in "$CORES/sources/ppsspp-$PSP_COMMIT.tar.gz" "$CORES/sources/ppsspp-$PSP_COMMIT_SHORT.tar.gz"; do
+    if [ -f "$cand" ]; then PSP_SRC=$cand; break; fi
+  done
+  [ -n "$PSP_SRC" ] || die "PPSSPP system files are missing (no assets/bios/PPSSPP and no commit-matched sources/ppsspp-$PSP_COMMIT_SHORT.tar.gz in $CORES)"
+  python3 -I "$HERE/brick-ppsspp-data.py" "$PSP_SRC" "$PSP_DATA" --pin "$PSP_COMMIT" >/dev/null || die "PPSSPP system files: $PSP_SRC has none"
 fi
 mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 CARD=$OUT/card
@@ -249,11 +258,14 @@ readme nds "Nintendo DS games (.nds). Experimental: Brick speed is unmeasured. G
 readme pc "DOS games (ZIP, DOSZ, EXE, COM or CONF). Keep all files for a game together. Gamepad-friendly games work best with the built-in controls."
 readme scummvm "ScummVM game folders or .scummvm launch files. Supply all original game data. Engine data and themes are included in Roms/bios/scummvm. Mouse controls are limited on the built-in pad."
 readme saturn "Saturn discs (CUE with tracks, CHD, ISO or M3U). Experimental software emulation: expected too slow for many games, Brick speed unmeasured. Put saturn_bios.bin, sega_101.bin or mpr-17933.bin in Roms/bios."
-# Data the cores read from the BIOS folder (ScummVM's engine data and themes) travel in app/ (an update brings them); app/start.sh puts
-# them into Roms/bios once per version. A card from the zip has them there already.
-[ ! -d "$CORES/assets/bios" ] || { mkdir -p "$P/bios-data"; cp -R "$CORES/assets/bios/." "$P/bios-data/"; cp -R "$CORES/assets/bios/." "$CARD/Roms/bios/"; }
-[ -s "$P/bios-data/PPSSPP/ppge_atlas.zim" ] || { mkdir -p "$P/bios-data/PPSSPP" "$CARD/Roms/bios/PPSSPP"; cp -R "$PSP_DATA/bios/PPSSPP/." "$P/bios-data/PPSSPP/"; cp -R "$PSP_DATA/bios/PPSSPP/." "$CARD/Roms/bios/PPSSPP/"; }
-for f in pocket-ui/app/bios-data/PPSSPP/ppge_atlas.zim pocket-ui/app/bios-data/PPSSPP/flash0/font/ltn0.pgf Roms/bios/PPSSPP/ppge_atlas.zim; do [ -s "$CARD/$f" ] || die "no $f"; done
+# Data the cores read from the BIOS folder (ScummVM and PPSSPP) travel ONLY in pocket-ui/app/bios-data/
+# (never under Roms/bios/ in the card ZIP, so unpacking over an existing card never overwrites player files);
+# app/start.sh seeds them into Roms/bios once per release.
+mkdir -p "$P/bios-data"
+cp -R "$CORES/assets/bios/scummvm" "$P/bios-data/scummvm"
+cp -R "$PSP_DATA/bios/PPSSPP" "$P/bios-data/PPSSPP"
+for f in pocket-ui/app/bios-data/PPSSPP/ppge_atlas.zim pocket-ui/app/bios-data/PPSSPP/flash0/font/ltn0.pgf pocket-ui/app/bios-data/scummvm/extra/sky.cpt; do [ -s "$CARD/$f" ] || die "no $f"; done
+for forbidden in Roms/bios/PPSSPP Roms/bios/scummvm Roms/bios/.pocket-ui-data; do [ ! -e "$CARD/$forbidden" ] || die "card must not pre-populate $forbidden"; done
 readme bios "BIOS files, for example the PlayStation BIOS scph5501.bin. Without one, PlayStation games use the built-in replacement. Dreamcast BIOS goes in the dc folder."
 printf '%s\n' "Save states made by pocket-ui go here." >"$CARD/Saves/savestates/README.txt"
 printf '%s\n' "pocket-ui writes its log files here (boot.log tells why the card does not start)." >"$CARD/pocket-ui/logs/README.txt"

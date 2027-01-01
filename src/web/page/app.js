@@ -123,11 +123,11 @@ async function api(path, opts) {
   let body = null;
   const type = r.headers.get("Content-Type") || "";
   if (type.startsWith("application/json")) body = await r.json();
+  // What a refusal says beside its sentence (`code`: web/lens.rs).
+  const more = { status: r.status, code: body && body.code, waiting: Boolean(body && body.waiting), retryAfter: Number(r.headers.get("Retry-After")) || 0 };
   if (r.status === 503 && body && body.playing) {
     setPlaying(true);
-    const error = new Playing(body.error);
-    error.playing = true;
-    throw error;
+    throw Object.assign(new Playing(body.error), more, { playing: true });
   }
   if (r.status === 401) {
     S.csrf = null;
@@ -135,8 +135,7 @@ async function api(path, opts) {
     throw new Error(body ? body.error : t("Pair this browser first."));
   }
   if (!r.ok) {
-    const error = new Error((body && body.error) || t("Something went wrong ({n}).", { n: r.status }));
-    error.status = r.status;
+    const error = Object.assign(new Error((body && body.error) || t("Something went wrong ({n}).", { n: r.status })), more);
     if (body && body.enabled === false) error.disabled = true;
     throw error;
   }
@@ -200,6 +199,7 @@ async function pollStatus() {
   try {
     const st = await api("/api/status");
     renderNow(st.playing, st.gameRunning);
+    if (window.PocketLens) window.PocketLens.status(st.lens, st.gameRunning);
     setPlaying(st.gameRunning);
     if (!st.gameRunning && typeof st.screenscraperEnabled === "boolean") {
       await window.PocketAccounts?.refresh(st.screenscraperEnabled);
@@ -296,7 +296,12 @@ async function route() {
   const parts = hashPath.split("/").map(decode);
   const [where, arg] = parts;
   const filters = listFilters(hashQuery);
+  if (window.PocketLens && where !== "lens") window.PocketLens.leave();
   try {
+    if (where === "lens" && window.PocketLens) {
+      tab("shelves");
+      return await window.PocketLens.open(arg);
+    }
     if (where === "table") {
       tab("");
       return window.PocketTable ? await window.PocketTable.tableView(arg) : libraryView();
@@ -368,6 +373,7 @@ function showPair(s) {
 async function forget() {
   if (!confirm(t("Forget this browser? You will need a new code from the Pocket."))) return history.back();
   await post("/api/logout", {});
+  if (window.PocketLens) window.PocketLens.forget();
   location.hash = "";
   location.reload();
 }
@@ -651,16 +657,18 @@ function shelvesView() {
     if (!confirm(t("Delete “{s}”? Your games stay; only the shelf goes.", { s: what }))) return;
     try { await send(); S.lib = await api("/api/library"); toast(t("Deleted")); shelvesView(); } catch (e) { toast(e.message, true); }
   };
-  const manage = (href, name, side, onRename, onDelete) => h("li", {}, h("div", { class: "row" },
+  const manage = (href, name, side, filters, onRename, onDelete) => h("li", {}, h("div", { class: "row" },
     h("a", { class: "spine", href }, h("span", { class: "name" }, name), h("span", { class: "side" }, side)),
+    h("a", { class: "button", href: filters }, t("Change filters")),
     onRename ? h("button", { onclick: onRename }, t("Rename")) : null, onDelete ? h("button", { onclick: onDelete }, t("Delete")) : null));
   view(
     h("h2", {}, t("Favourites")),
     h("ul", { class: "shelf" }, h("li", {}, h("a", { class: "spine", href: "#/favorites", stripe: "var(--amber)" }, h("span", { class: "name" }, t("Favourites")), h("span", { class: "side" }, String(lib.favorites))))),
     h("h2", {}, t("Smart shelves")),
-    lib.shelves.length ? h("ul", { class: "shelf" }, lib.shelves.map((s) => manage("#/shelf/" + s.index, s.name, s.pinned ? t("On Home") : "",
+    lib.shelves.length ? h("ul", { class: "shelf" }, lib.shelves.map((s) => manage("#/shelf/" + s.index, s.shownName, s.pinned ? t("On Home") : "", "#/lens/" + encodeURIComponent(s.ref),
       () => rename(s.name, s.name, lib.shelfMax, (name) => post("/api/shelves/rename", { index: s.index, was: s.name, name })),
-      () => del(s.name, () => post("/api/shelves/delete", { index: s.index, was: s.name }))))) : h("p", { class: "quiet" }, t("Make smart shelves on the Pocket with Curator's Lens.")),
+      () => del(s.name, () => post("/api/shelves/delete", { index: s.index, was: s.name }))))) : h("p", { class: "quiet" }, t("A smart shelf shows every game that fits its filters, and updates itself.")),
+    h("a", { class: "button", href: "#/lens" }, t("New smart shelf")),
     lib.shelves.length && !lib.shelvesReady ? h("p", { class: "quiet small" }, t("Curator is still reading the library; the shelves' games show in a moment.")) : null);
 }
 

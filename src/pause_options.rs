@@ -17,6 +17,7 @@
 //! The other rows' words are written here (the player has no `options`/`over_game`), and the tests (on Linux) hold them to
 //! Linux's, so a change there fails here until both read the same.
 
+use std::time::{Duration, Instant};
 use std::collections::BTreeMap;
 
 /// A row of the Options page.
@@ -33,13 +34,13 @@ pub enum Entry {
     Extras,
     /// Linux's Speed, rumble, fan › Fast-forward speed (`play_speed`): how fast fast-forward runs the game.
     FastForward,
-    /// Android player: button or chord that triggers fast-forward (`android_hotkeys::FF_TRIGGER_KEY`).
+    /// Linux's Speed, rumble, fan too: button or chord that triggers fast-forward (`android_hotkeys::FF_TRIGGER_KEY`).
     FastForwardButton,
-    /// Android player: Toggle or Hold mode for fast-forward (`android_hotkeys::FF_MODE_KEY`).
+    /// Linux's Speed, rumble, fan too: Toggle or Hold mode for fast-forward (`android_hotkeys::FF_MODE_KEY`).
     FastForwardMode,
     /// Off / On: Linux's Speed, rumble, fan › Rewind, held shortcut plays backwards.
     Rewind,
-    /// Android player: button or chord held to rewind (`android_hotkeys::RW_TRIGGER_KEY`).
+    /// Linux's Speed, rumble, fan too: button or chord held to rewind (`android_hotkeys::RW_TRIGGER_KEY`).
     RewindButton,
     /// Off / On: a state every 5 minutes of play for the pause menu's Earlier (Linux: Speed, rumble, fan › Earlier states).
     Earlier,
@@ -52,6 +53,8 @@ pub enum Entry {
     /// Back to the defaults for the console and the game; asks for a second A (Linux's Restore defaults).
     Restore,
     Screenshot,
+    /// Load → From the start under a name players look for; asks for a second A.
+    RestartGame,
 }
 
 /// What the game has: an emulator with options, control rows, cheats.
@@ -60,11 +63,13 @@ pub struct Has {
     pub emulator: bool,
     pub controls: bool,
     pub cheats: bool,
+    /// The game can start over ([`Entry::RestartGame`]).
+    pub restart: bool,
 }
 
 /// The page's rows in Linux's order (`opt_entries`: the groups, Emulator and Controls after Picture, Cheats after Controls,
 /// Speed, rumble, fan (Shortcuts, Linux's HOME layer, is not on Android), Zoom after the groups (0.5.1: no longer second,
-/// under Picture), Keep for, Restore defaults), Screenshot last.
+/// under Picture), Keep for, Restore defaults), then Screenshot, and Restart game last as on Linux.
 pub fn top(has: Has) -> Vec<Entry> {
     let mut v = vec![Entry::Picture];
     if has.emulator {
@@ -77,6 +82,9 @@ pub fn top(has: Has) -> Vec<Entry> {
         v.push(Entry::Cheats);
     }
     v.extend([Entry::Extras, Entry::Zoom, Entry::Keep, Entry::Restore, Entry::Screenshot]);
+    if has.restart {
+        v.push(Entry::RestartGame);
+    }
     v
 }
 
@@ -101,13 +109,15 @@ pub enum LinuxEntry {
     Keep,
     /// Back to the defaults for the console and the game; asks for a second A.
     Restore,
+    /// Load → From the start under a name players look for; asks for a second A.
+    RestartGame,
 }
 
 /// Linux's Options page (not the Brick's) for a game with `groups` groups, an emulator whose options page has rows or
 /// not (`emulator`: None without pocket-core's snapshot), and cheats or not: the groups with Emulator and Controls after
 /// the first one (Picture), Cheats after Controls, then Bluetooth on a handheld that has it (`bluetooth`), Zoom, Runs on,
-/// Keep for, Restore defaults.
-pub fn linux_entries(groups: usize, emulator: Option<bool>, cheats: bool, bluetooth: bool) -> Vec<LinuxEntry> {
+/// Keep for, Restore defaults, and Restart game last where the game can start over (`restart`).
+pub fn linux_entries(groups: usize, emulator: Option<bool>, cheats: bool, bluetooth: bool, restart: bool) -> Vec<LinuxEntry> {
     let mut v: Vec<LinuxEntry> = (0..groups).map(LinuxEntry::Group).collect();
     if let Some(has_options) = emulator {
         let at = 1.min(v.len());
@@ -128,14 +138,16 @@ pub fn linux_entries(groups: usize, emulator: Option<bool>, cheats: bool, blueto
         v.push(LinuxEntry::Bluetooth);
     }
     v.extend([LinuxEntry::Zoom, LinuxEntry::Table, LinuxEntry::RunsOn, LinuxEntry::Keep, LinuxEntry::Restore]);
+    if restart {
+        v.push(LinuxEntry::RestartGame);
+    }
     v
 }
 
 /// Options › Bluetooth's line in the Options list.
 pub const BLUETOOTH_DESC: &str = "Connect or disconnect paired headphones and controllers without leaving the game.";
 
-/// The rows of Speed, rumble, fan the player has, in Linux's order (`options::GROUPS`), with Android's
-/// configurable fast-forward and rewind hotkey rows placed beside Fast-forward speed and Rewind.
+/// The rows of Speed, rumble, fan the player has, in Linux's order (`options::GROUPS`).
 pub const EXTRAS_ROWS: [Entry; 8] = [
     Entry::FastForward,
     Entry::FastForwardButton,
@@ -172,6 +184,7 @@ impl Entry {
             Entry::Keep => "Keep for",
             Entry::Restore => "Restore defaults",
             Entry::Screenshot => "Screenshot",
+            Entry::RestartGame => RESTART_LABEL,
         }
     }
 
@@ -180,6 +193,9 @@ impl Entry {
     pub fn setting_key(self) -> Option<&'static str> {
         match self {
             Entry::FastForward => Some(crate::play_speed::FF_KEY),
+            Entry::FastForwardButton => Some(crate::android_hotkeys::FF_TRIGGER_KEY),
+            Entry::FastForwardMode => Some(crate::android_hotkeys::FF_MODE_KEY),
+            Entry::RewindButton => Some(crate::android_hotkeys::RW_TRIGGER_KEY),
             Entry::Rewind => Some(crate::play_speed::REWIND_KEY),
             Entry::Earlier => Some(crate::timeline_policy::KEY),
             Entry::OverGame => Some("over_game"),
@@ -214,6 +230,7 @@ impl Entry {
             Entry::Keep => "Changes show at once and stay for every game on this console. Left or right: this game only.",
             Entry::Restore => RESTORE_DESC,
             Entry::Screenshot => "Snap a screenshot right now.",
+            Entry::RestartGame => RESTART_DESC,
         }
     }
 
@@ -267,11 +284,11 @@ pub fn rewind_desc_for(hotkeys: crate::android_hotkeys::HotkeyConfig) -> String 
     };
     format!("Buffers the last minute so you can rewind.\n{second}")
 }
-/// Android player fast-forward button row description.
+/// Fast-forward button's line, on both platforms.
 pub const FF_BUTTON_DESC: &str = "Button or chord for fast-forward.\nA single button is reserved for fast-forward and not sent to the game.";
-/// Android player fast-forward mode row description.
+/// Fast-forward mode's line.
 pub const FF_MODE_DESC: &str = "Toggle switches fast-forward on and off.\nHold fast-forwards only while the button is held.";
-/// Android player rewind button row description.
+/// Rewind button's line.
 pub const RW_BUTTON_DESC: &str = "Button or chord held to rewind.\nA single button is reserved for rewind and not sent to the game.";
 
 /// Earlier states' line, Linux's (`options`' row).
@@ -290,6 +307,30 @@ pub fn earlier_label(on: bool) -> &'static str {
 pub const RESTORE_DESC: &str = "Clears custom settings for this console and game.";
 pub const RESTORE_ASK: &str = "Press A again to reset to defaults. B cancels.";
 pub const RESTORE_DONE: &str = "Back to defaults.";
+
+/// Restart game, on both platforms: its name, its line, and what it says after the first A.
+pub const RESTART_LABEL: &str = "Restart game";
+pub const RESTART_DESC: &str = "Starts the game from the beginning. In-game saves are kept.";
+pub const RESTART_ASK: &str = "Press A again to restart the game. B cancels.";
+
+/// A row that asks "Press A again", on Linux and Android: since when its question waits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Question(Option<Instant>);
+
+impl Question {
+    /// How long a question stands before an A answers it: two quick presses ask, they don't confirm.
+    pub const READ: Duration = Duration::from_millis(400);
+
+    /// Asks at `now`; a question already waiting keeps its time.
+    pub fn ask(&mut self, now: Instant) {
+        self.0.get_or_insert(now);
+    }
+
+    /// Whether an A at `now` is the answer.
+    pub fn answered(&self, now: Instant) -> bool {
+        self.0.is_some_and(|asked| now.saturating_duration_since(asked) >= Self::READ)
+    }
+}
 
 /// Linux's Picture group line names the orientation, which the player hasn't: the page says what it has.
 pub const PICTURE_DESC: &str = "Size, look and frame.";
@@ -574,33 +615,65 @@ mod tests {
 
     /// The page's rows stand in Linux's order and carry Linux's names; the player's extras (Screenshot) come after them.
     #[test]
+    fn a_question_is_answered_only_once_it_could_be_read() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut q = Question::default();
+        assert!(!q.answered(at(0)), "nothing asked yet");
+        q.ask(at(0));
+        assert!(!q.answered(at(100)), "the second of two quick presses");
+        q.ask(at(100)); // an early press asks again and keeps the first time
+        assert!(!q.answered(at(399)));
+        assert!(q.answered(at(400)));
+    }
+
+    #[test]
     fn the_page_is_linux_s_order_with_linux_s_names() {
-        let all = top(Has { emulator: true, controls: true, cheats: true });
+        let all = top(Has { emulator: true, controls: true, cheats: true, restart: true });
         let names: Vec<&str> = all.iter().map(|e| e.label()).collect();
-        assert_eq!(names, ["Picture", "Emulator", "Controls", "Cheats", "Speed & rumble", "Zoom", "Keep for", "Restore defaults", "Screenshot"]);
+        assert_eq!(names, ["Picture", "Emulator", "Controls", "Cheats", "Speed & rumble", "Zoom", "Keep for", "Restore defaults", "Screenshot", "Restart game"]);
         assert_eq!(Entry::Picture.label(), options::GROUPS[0].name);
         // Speed & rumble is Linux's group as a handheld without a fan names it, its rows the ones the player has in Linux's order.
         let extras = options::GROUPS.iter().find(|g| crate::i18n::fanless_text(g.name) == Entry::Extras.label()).unwrap();
         assert!(!Entry::Extras.desc(false).contains("fan") && !Entry::Extras.desc(false).contains("performance"), "Android sets neither");
         let order: Vec<&str> = extras.settings.iter().map(|s| s.key).filter(|k| EXTRAS_ROWS.iter().any(|e| e.setting_key() == Some(*k))).collect();
         assert_eq!(order, EXTRAS_ROWS.iter().filter_map(|e| e.setting_key()).collect::<Vec<_>>());
-        let extras_only: Vec<&str> = EXTRAS_ANDROID_ONLY.iter().map(|(k, _)| *k).collect();
-        let actual_extras_only: Vec<&str> = EXTRAS_ROWS.iter().filter(|e| e.setting_key().is_none()).map(|e| e.label()).collect();
-        assert_eq!(actual_extras_only, extras_only);
-        for &(label, why) in EXTRAS_ANDROID_ONLY {
-            assert!(why.starts_with("Android only"), "{label}: {why}");
+        assert!(EXTRAS_ROWS.iter().all(|e| e.setting_key().is_some()), "every row is one of Linux's");
+        // The button rows: Linux's names, lines and values, in Linux's words for the Menu key.
+        use crate::android_hotkeys::{FfMode, FfTrigger, RwTrigger};
+        let pairs = |key: &str| options::setting(key).unwrap().choices.iter().map(|c| (c.value, c.label.to_string())).collect::<Vec<_>>();
+        let home = |label: &str| label.replace("Menu", "HOME");
+        assert_eq!(pairs(crate::android_hotkeys::FF_TRIGGER_KEY), FfTrigger::ALL.map(|t| (t.value(), home(t.label()))));
+        assert_eq!(pairs(crate::android_hotkeys::FF_MODE_KEY), FfMode::ALL.map(|m| (m.value(), m.label().to_string())));
+        assert_eq!(pairs(crate::android_hotkeys::RW_TRIGGER_KEY), RwTrigger::ALL.map(|t| (t.value(), home(t.label()))));
+        for e in [Entry::FastForwardButton, Entry::FastForwardMode, Entry::RewindButton] {
+            let linux = options::setting(e.setting_key().unwrap()).unwrap();
+            assert_eq!((e.label(), e.desc(false)), (linux.name, linux.desc));
         }
         assert_eq!(Entry::Extras.heading(), "Options \u{203a} Speed & rumble");
         assert_eq!((Entry::Emulator.heading(), Entry::Controls.heading(), Entry::Cheats.heading()), ("Emulator".into(), "Controls".into(), "Cheats".into()));
         assert_eq!(Entry::OverGame.label(), options::setting(crate::over_game::KEY).unwrap().name);
         // Zoom is never first and never the row the page opens on.
-        for has in [Has::default(), Has { emulator: true, ..Has::default() }, Has { emulator: true, controls: true, cheats: false }] {
+        for has in [Has::default(), Has { emulator: true, ..Has::default() }, Has { emulator: true, controls: true, ..Has::default() }] {
             let rows = top(has);
             assert_eq!(rows[0], Entry::Picture);
             assert!(rows.iter().position(|e| *e == Entry::Zoom).unwrap() > 0);
         }
         assert_eq!(Entry::Picture.heading(), "Options \u{203a} Picture");
         assert!(Entry::Picture.opens() && !Entry::OverGame.opens() && !Entry::Keep.opens() && !Entry::Screenshot.opens());
+    }
+
+    /// Restart game is the last row of both pages, and only where the game can start over.
+    #[test]
+    fn restart_game_is_the_last_row_where_the_game_can_start_over() {
+        for restart in [false, true] {
+            let android = top(Has { restart, ..Has::default() });
+            let linux = linux_entries(options::GROUPS.len(), Some(true), false, false, restart);
+            assert_eq!(android.last() == Some(&Entry::RestartGame), restart);
+            assert_eq!(linux.last() == Some(&LinuxEntry::RestartGame), restart);
+            assert_eq!(android.contains(&Entry::RestartGame), restart);
+            assert_eq!(linux.contains(&LinuxEntry::RestartGame), restart);
+        }
     }
 
     /// The Picture page is Linux's rows for the console and the values in use: the frame's finish and the TV's cabinet under
@@ -861,7 +934,7 @@ mod tests {
                 rows.insert(setting.key);
             }
         }
-        rows.extend(["Emulator", "Controls", "Zoom", "Cheats", "Runs on", "Bluetooth", "Keep for", "Restore defaults"]);
+        rows.extend(["Emulator", "Controls", "Zoom", "Cheats", "Runs on", "Bluetooth", "Keep for", "Restore defaults", "Restart game"]);
         rows
     }
 
@@ -869,7 +942,7 @@ mod tests {
     /// Linux has the row as a setting.
     fn android_rows(class: Option<crate::render_scale::Class>, system: &str) -> std::collections::BTreeSet<&'static str> {
         let mut rows = std::collections::BTreeSet::new();
-        for entry in top(Has { emulator: true, controls: true, cheats: true }) {
+        for entry in top(Has { emulator: true, controls: true, cheats: true, restart: true }) {
             match entry {
                 Entry::Picture => {
                     // Every row the page can show for the console, whatever the values (a finish under its frame, LCD colours under the grid).
@@ -936,7 +1009,7 @@ mod tests {
         use crate::pause_page::{paint_options, OptRow, OptionsPage};
         use crate::text_size::TextSize;
         let mut descs: Vec<(String, &str)> = Vec::new(); // (line, the row's value)
-        for e in top(Has { emulator: true, controls: true, cheats: true }).into_iter().chain(EXTRAS_ROWS) {
+        for e in top(Has { emulator: true, controls: true, cheats: true, restart: true }).into_iter().chain(EXTRAS_ROWS) {
             for keep in [true, false] {
                 descs.push((e.desc(keep).to_string(), if e.opens() { ">" } else if matches!(e, Entry::FastForwardButton | Entry::RewindButton) { "Select + R2" } else if matches!(e, Entry::FastForwardMode) { "Toggle" } else if matches!(e, Entry::FastForward | Entry::Rewind | Entry::Earlier | Entry::OverGame | Entry::Rumble | Entry::Keep) { "On" } else { "" }));
             }
@@ -953,6 +1026,7 @@ mod tests {
         descs.push((HOLD_DESC.to_string(), "Off"));
         descs.push((RESTORE_ASK.to_string(), ""));
         descs.push((RESTORE_DONE.to_string(), ""));
+        descs.push((RESTART_ASK.to_string(), ""));
         // An emulator option's own line, as long as the cores' longest ones the player shows, with the restart note.
         descs.push((format!("Renders the 3D picture at a multiple of the console's own resolution. Higher values are sharper but need a faster graphics chip; some games show seams or lines at the edges of their 2D pictures.\n{}", crate::core_options::RESTART_NOTE), "On"));
         // The handhelds' screens Android's player runs on, laid out as Linux lays them out (all landscape: the handhelds'
@@ -1220,13 +1294,6 @@ mod tests {
     /// The Controls page's rows Linux has and the player hasn't.
     const CONTROLS_NOT_ON_ANDROID: &[(&str, &str)] = &[("Controller setup", "Linux only: it opens Linux's Settings → Controls → Controller setup; Android sets its controllers in Android's own settings")];
     const TOP_ANDROID_ONLY: &[(&str, &str)] = &[("Screenshot", "Android only: Linux takes it with HOME + A, which Android hasn't")];
-    /// Rows under Options › Speed & rumble that exist only in Android's player, each with why.
-    const EXTRAS_ANDROID_ONLY: &[(&str, &str)] = &[
-        ("Fast-forward button", "Android only: configurable trigger for fast-forward without Linux's HOME Shortcuts page"),
-        ("Fast-forward mode", "Android only: Toggle or Hold mode for fast-forward"),
-        ("Rewind button", "Android only: configurable trigger for rewind without Linux's HOME Shortcuts page"),
-    ];
-
     /// The class of pages, not one page: the Options page of Android's player is Linux's (`linux_entries`, the very list
     /// `main.rs` shows) for every game the player can have (with or without the emulator's options, with or without
     /// cheats): the same rows in the same order, the same rows open a page, the same lines; only `TOP_NOT_ON_ANDROID` and
@@ -1246,14 +1313,15 @@ mod tests {
             LinuxEntry::Bluetooth => "Bluetooth",
             LinuxEntry::Keep => "Keep for",
             LinuxEntry::Restore => "Restore defaults",
+            LinuxEntry::RestartGame => "Restart game",
         };
-        let opens = |e: LinuxEntry| !matches!(e, LinuxEntry::Keep | LinuxEntry::Restore);
+        let opens = |e: LinuxEntry| !matches!(e, LinuxEntry::Keep | LinuxEntry::Restore | LinuxEntry::RestartGame);
         let out: Vec<&str> = TOP_NOT_ON_ANDROID.iter().map(|(k, _)| *k).collect();
         let only: Vec<&str> = TOP_ANDROID_ONLY.iter().map(|(k, _)| *k).collect();
-        for emulator in [false, true] {
+        for (emulator, restart) in [(false, true), (true, true), (true, false)] {
             for cheats in [false, true] {
-                let linux: Vec<LinuxEntry> = linux_entries(options::GROUPS.len(), Some(emulator), cheats, true).into_iter().filter(|e| !out.contains(&name(*e))).collect();
-                let android: Vec<Entry> = top(Has { emulator, controls: true, cheats }).into_iter().filter(|e| !only.contains(&e.label())).collect();
+                let linux: Vec<LinuxEntry> = linux_entries(options::GROUPS.len(), Some(emulator), cheats, true, restart).into_iter().filter(|e| !out.contains(&name(*e))).collect();
+                let android: Vec<Entry> = top(Has { emulator, controls: true, cheats, restart }).into_iter().filter(|e| !only.contains(&e.label())).collect();
                 let at = format!("emulator {emulator}, cheats {cheats}");
                 assert_eq!(android.iter().map(|e| e.label()).collect::<Vec<_>>(), linux.iter().map(|e| name(*e)).collect::<Vec<_>>(), "{at}");
                 for (a, l) in android.iter().zip(&linux) {
@@ -1267,13 +1335,13 @@ mod tests {
                     }
                 }
                 // Each exception is a real row of its side, with a reason of the agreed kinds.
-                let all_linux: Vec<&str> = linux_entries(options::GROUPS.len(), Some(emulator), cheats, true).into_iter().map(name).collect();
+                let all_linux: Vec<&str> = linux_entries(options::GROUPS.len(), Some(emulator), cheats, true, restart).into_iter().map(name).collect();
                 for (key, why) in TOP_NOT_ON_ANDROID {
                     assert!(all_linux.contains(key), "{key}: not a Linux row");
                     assert!(why.starts_with("Linux only") || why.starts_with("feature missing on Android"), "{key}: {why}");
                 }
                 for (key, why) in TOP_ANDROID_ONLY {
-                    assert!(top(Has { emulator, controls: true, cheats }).iter().any(|e| e.label() == *key), "{key}: not an Android row");
+                    assert!(top(Has { emulator, controls: true, cheats, restart }).iter().any(|e| e.label() == *key), "{key}: not an Android row");
                     assert!(why.starts_with("Android only"), "{key}: {why}");
                 }
             }
@@ -1317,7 +1385,7 @@ mod tests {
         let mut px = vec![0u32; (w * h) as usize];
         let mut text = crate::text::Text::builtin();
         let mut faults = Vec::new();
-        let top_rows = top(Has { emulator: true, controls: true, cheats: true });
+        let top_rows = top(Has { emulator: true, controls: true, cheats: true, restart: true });
         let paint = |c: &mut crate::gfx::Canvas, text: &mut crate::text::Text, heading: &str, rows: &[OptRow], sel: usize| {
             let mut hits = crate::touch::HitMap::default();
             let page = OptionsPage { heading: Some(heading), counts: None, rows, sel, footer: None, description_above_hints: false, explanation: false, accent: 0x808080, corner: &corner, picture: None };

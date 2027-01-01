@@ -33,15 +33,24 @@ def is_binary_licence(p):
     with open(p,'rb')as f:return b'\0'in f.read(8192)
 def load_alignments(binary):
     return [int(m,16)for m in re.findall(r'^\s*LOAD\s.*\s(0x[0-9a-fA-F]+)\s*$',subprocess.check_output([str(tools/'llvm-readelf'),'-lW',str(binary)],text=True),re.M)]
-def archive(src,dest,prefix,dependencies=(),extra_files=()):
-    # Git's tracked list excludes build outputs; recurse into pinned submodules if a future core needs them.
+def tracked(base,nested=()):
+    """Every tracked file of a checkout and its submodules, relative to it (git's list has no build outputs). `nested`: checkouts
+    inside it that submodule_revisions fetched without `git submodule`; git's own list stops at their gitlink."""
+    names=[raw for raw in git(base,'ls-files','--recurse-submodules','-z').split(b'\0') if raw]
+    for sub in nested:
+        link=os.fsencode(sub)
+        if any(name.startswith(link+b'/')for name in names):continue # a submodule git knows: listed already
+        names=[name for name in names if name!=link]+[link+b'/'+name for name in tracked(base/sub)]
+    return names
+def is_left_out(name,left_out):
+    return any(name==rel or name.startswith(rel+'/')for rel in left_out)
+def archive(src,dest,prefix,dependencies=(),extra_files=(),nested=(),left_out=()):
     files=[]
-    seen=set()
+    seen={('',raw)for raw in tracked(src,nested)if is_left_out(os.fsdecode(raw),left_out)}
     for base,namespace in [(src,''),*[(p,'third-party/'+p.name+'/')for p in dependencies]]:
-        for raw in git(base,'ls-files','--recurse-submodules','-z').split(b'\0'):
-            if raw:
-                key=(namespace,raw)
-                if key not in seen:seen.add(key);files.append((base,namespace,raw))
+        for raw in tracked(base,nested if base==src else()):
+            key=(namespace,raw)
+            if key not in seen:seen.add(key);files.append((base,namespace,raw))
     for rel in extra_files:
         raw=os.fsencode(rel)
         if ('',raw)not in seen:seen.add(('',raw));files.append((src,'',raw))
@@ -98,9 +107,15 @@ for core in lock['cores']:
     # Optional pinned submodule revisions (e.g. advancing a wrapper's engine submodule to a vetted commit).
     for sub_rel,sub_spec in core.get('submodule_revisions',{}).items():
         sub=src/sub_rel;sub_rev=sub_spec['revision']
+        # Not fetched above (a relative URL in .gitmodules, `submodules: []`): a checkout of its own. Without it, every git
+        # command below would act on the core's own repository instead.
+        if not(sub/'.git').exists():sub.mkdir(parents=True,exist_ok=True);run(['git','init','-q',sub])
         if subprocess.run(['git','-C',str(sub),'cat-file','-e',sub_rev+'^{commit}'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:
             run(['git','-C',sub,'fetch','--depth','1',sub_spec['source']+'.git',sub_rev])
         run(['git','-C',sub,'checkout','--detach','-q',sub_rev])
+        # What an earlier build left out (below) comes back first, so the checkout is the pinned one.
+        for rel in core.get('left_out',[]):
+            if rel.startswith(sub_rel+'/'):run(['git','-C',sub,'checkout','-q','HEAD','--',rel[len(sub_rel)+1:]])
         assert git(sub,'rev-parse','HEAD').decode().strip()==sub_rev,f'Unpinned submodule revision: {cid}/{sub_rel}'
         assert subprocess.run(['git','-C',str(sub),'diff','--quiet','HEAD','--']).returncode==0,f'Modified core submodule: {cid}/{sub_rel}'
     extra_dests=[]
@@ -113,12 +128,17 @@ for core in lock['cores']:
         extra_dests.append(rel.as_posix())
     assert subprocess.run(['git','-C',str(src),'diff','--quiet','--ignore-submodules=all','HEAD','--']).returncode==0,f'Modified core source: {cid}; refusing to label it as the pinned revision'
     for patch in patches:run(['git','-C',src,'apply',patch])
+    # Files of a submodule that have no licence to pass them on: gone before the build, and not in the source archive.
+    for rel in core.get('left_out',[]):
+        assert any(rel.startswith(s+'/')for s in core.get('submodule_revisions',{}))and'..'not in Path(rel).parts,f'Only a pinned submodule can leave files out: {cid}/{rel}'
+        shutil.rmtree(src/rel)
     for p,(content,stat)in cached_files.items():
         if p.is_file()and p.read_bytes()==content:os.utime(p,ns=(stat.st_atime_ns,stat.st_mtime_ns))
-    # No build folder (the builder's home) in the cores' strings; scripts/check-binary-paths.sh checks the packaged .so files.
-    prefix=f"-ffile-prefix-map={ROOT}=/pocket-ui -ffile-prefix-map={Path.home()}=/home-build"
+    # Order home -> ROOT -> out: in Clang 18 debug prefix maps are last-match-wins (and feed lld --build-id=sha1),
+    # while macro prefix maps rewrite cache paths to /core-cache in both orders.
+    prefix=f"-ffile-prefix-map={Path.home()}=/home-build -ffile-prefix-map={ROOT}=/pocket-ui -ffile-prefix-map={out}=/core-cache"
     os.environ['SOURCE_DATE_EPOCH']=git(src,'show','-s','--format=%ct',rev).decode().strip()
-    fingerprint=b''.join(p.read_bytes()for p in patches)+b''.join((ROOT/e['src']).read_bytes()for e in core.get('extra_files',[]))+json.dumps(core.get('submodule_revisions',{}),sort_keys=True).encode()
+    fingerprint=b''.join(p.read_bytes()for p in patches)+b''.join((ROOT/e['src']).read_bytes()for e in core.get('extra_files',[]))+json.dumps(core.get('submodule_revisions',{}),sort_keys=True).encode()+''.join(core.get('left_out',[])).encode()
     patch_suffix='-'+hashlib.sha256(fingerprint).hexdigest()[:12]if(patches or extra_dests or core.get('submodule_revisions'))else''
     source=out/'corresponding-source'/f'{cid}-{rev}{patch_suffix}.tar.gz'
     notices=[]
@@ -177,7 +197,7 @@ for core in lock['cores']:
     # Preserve all licence files, including embedded dependencies; the source archive preserves inline notices.
     source_files=[]
     for base in [src,*dependencies]:
-        source_files.extend((base,raw)for raw in git(base,'ls-files','--recurse-submodules','-z').split(b'\0')if raw)
+        source_files.extend((base,raw)for raw in tracked(base,core.get('submodule_revisions',{})if base==src else()))
     for rel in extra_dests:
         source_files.append((src,os.fsencode(rel)))
     for base,raw in source_files:
@@ -201,7 +221,7 @@ for core in lock['cores']:
     evidence=[{'path':p,'sha256':sha(src/p)}for p in core['evidence']]
     source_evidence={}
     if os.environ.get('ANDROID_RELEASE_SOURCES')=='1':
-        if not source.exists():archive(src,source,f'{cid}-{rev}',dependencies,extra_dests)
+        if not source.exists():archive(src,source,f'{cid}-{rev}',dependencies,extra_dests,core.get('submodule_revisions',{}),core.get('left_out',[]))
         source_evidence={'corresponding_source':source.name,'source_sha256':sha(source)}
     dest=out/'lib'/f'lib{cid}_libretro.so';shutil.copyfile(binary,dest)
     run([tools/'llvm-strip','--strip-unneeded',dest])

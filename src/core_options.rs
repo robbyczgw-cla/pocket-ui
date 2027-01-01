@@ -270,6 +270,9 @@ pub const SMARTPROS_PPSSPP: &[(&str, &str)] = &[
 /// A curated key keeps the RetroArch value out (`filter_retroarch`), `BINDING` a value saved for a game or console from the
 /// time the row was shown. Hidden: "vulkan" ends in software.
 pub const PPSSPP_GL: (&str, &str) = ("ppsspp_backend", "opengl");
+/// PPSSPP 2's "VR Mode (Vulkan)": it needs a headset's stereo views from the frontend, which no handheld has.
+const PPSSPP_VR: &str = "ppsspp_vr_mode";
+const PPSSPP_HIDDEN: &[&str] = &["ppsspp_backend", PPSSPP_VR];
 
 /// N64 defaults on the Brick card (`curation`).
 pub const BRICK_MUPEN64: &[(&str, &str)] =
@@ -427,22 +430,22 @@ pub(crate) fn curation_for_profile(core: &str, profile: BrickCuration) -> Curati
             hidden: &["mgba_gb_*", "mgba_use_bios", "mgba_skip_bios", "mgba_sgb_borders", "mgba_force_gbp", "mgba_idle_optimization", "mgba_frameskip*"],
             only: &[],
         },
-        // armGBA (the GBA default on Android and the Brick, Runs on elsewhere): Game Boy Advance, Game Boy and Game Boy Color. A small set, as for mGBA: frame skip, the
+        // arqGBA (the GBA default on Android and the Brick, Runs on elsewhere): Game Boy Advance, Game Boy and Game Boy Color. A small set, as for mGBA: frame skip, the
         // colour correction of each screen, the Game Boy's colours and the BIOS. The core shows only those of the game's
         // console. Its intro, boot logo and restart combo are off as on the other cores (Console boot screen brings the
         // intro back, `boot_screen`); L2/R2 and L3 leave fast-forward to pocket-ui's own (pause menu, hotkeys). Its link,
         // netplay, save-folder and backup options stay hidden: the in-game save is the one every core shares.
-        // Checked against `pocket-core --dump-options` of armGBA 2.1.1 (01.12.2026, 111 options).
+        // Checked against `pocket-core --dump-options` of arqGBA 2.6.1 (111 options).
         "armgba" => Curation {
             defaults: &[
-                ("armgba_skip_bios", "enabled"),
-                ("armgba_gb_boot_rom", "disabled"),
-                ("armgba_restart_buttons", "off"),
-                ("armgba_l2_r2", "turbo"),
-                ("armgba_l3_button", "off"),
+                ("arq_gba_skip_bios", "enabled"),
+                ("arq_gba_gb_boot_rom", "disabled"),
+                ("arq_gba_restart_buttons", "off"),
+                ("arq_gba_l2_r2", "turbo"),
+                ("arq_gba_l3_button", "off"),
             ],
             hidden: &[],
-            only: &["armgba_frame_skip", "armgba_color_correction", "armgba_gb_color_correction", "armgba_gb_screen", "armgba_bios"],
+            only: &["arq_gba_frame_skip", "arq_gba_color_correction", "arq_gba_gb_color_correction", "arq_gba_gb_screen", "arq_gba_bios"],
         },
         // GBA DS (optional dual-screen GBA core): pocket-ui splits the packed 480x640 stacked frame across two displays
         // itself rather than using the SET_VIDEO_VIEWS extension, so gbads_views stays off and hidden.
@@ -632,12 +635,12 @@ pub(crate) fn curation_for_profile(core: &str, profile: BrickCuration) -> Curati
         // frameskip=disabled held full 30 real game fps / 60 Hz paced (8.9 ms core p50, 0 missed refreshes in steady
         // state, 0 ALSA xruns, 0 active dropped audio frames). Defaults only: a value chosen in Options › Emulator wins.
         // Auto frameskip stays off: it skips by the wall clock, and the player paces the core itself.
-        "ppsspp" if profile == BrickCuration::PowerVr => Curation { defaults: BRICK_PPSSPP, hidden: &["ppsspp_backend"], only: &[] },
+        "ppsspp" if profile == BrickCuration::PowerVr => Curation { defaults: BRICK_PPSSPP, hidden: PPSSPP_HIDDEN, only: &[] },
         // PSP on the Smart Pro S (Mali-G57 capped at 600 MHz, 1280x720 panel): 2x (960x544), frameskip off, JIT and fast memory.
-        "ppsspp" if profile == BrickCuration::SmartProS => Curation { defaults: SMARTPROS_PPSSPP, hidden: &["ppsspp_backend"], only: &[] },
+        "ppsspp" if profile == BrickCuration::SmartProS => Curation { defaults: SMARTPROS_PPSSPP, hidden: PPSSPP_HIDDEN, only: &[] },
         // PSP on every other Linux handheld, the small chips (H700, RK3566, RK3326) included since 0.8.1: OpenGL (ES) only
         // (`PPSSPP_GL`), the core's own speed defaults otherwise.
-        "ppsspp" => Curation { defaults: &[PPSSPP_GL], hidden: &["ppsspp_backend"], only: &[] },
+        "ppsspp" => Curation { defaults: &[PPSSPP_GL], hidden: PPSSPP_HIDDEN, only: &[] },
         // N64 on the TrimUI Brick and Smart Pro (A133P, PowerVR GE8300). GLideN64 copies every picture back into the N64's memory
         // by default ("Async"): on this GPU that cost about 2.7 ms a frame, and with the picture on the screen directly
         // (`brick_gles`, the direct way) what it copied back showed as old pictures and noise in the black frame around the
@@ -765,7 +768,7 @@ pub fn android_curation(core: &str) -> Curation {
         "yabasanshiro" => Curation { defaults: &[("yabasanshiro_frameskip", "disabled")], ..curation(core) },
         // PSP on Android keeps the core's own choice: Android's player says it prefers GLES 3 (`android_hw_render`), and the
         // pinned core is built for GLES only (cores.lock.json), so "auto" already draws with GLES there.
-        "ppsspp" => Curation::default(),
+        "ppsspp" => Curation { hidden: &[PPSSPP_VR], ..Curation::default() },
         // A locked 30/20-Hz title can emit more than one vblank's sound per retro_run.
         // Let the core report that cadence instead of running its game and PCM at twice speed.
         // An explicit disabled setting still wins for games with an unlocked frame rate.
@@ -957,6 +960,8 @@ pub struct OptionSet {
     curation: Curation,
     /// Layers 5 & 6: explicit pocket-ui rows and user-saved values (`opt.*` of the console/game file), without the prefix.
     saved: HashMap<String, String>,
+    /// Values the core is given for now in place of the player's (`hold`); the menu and the saved ones know nothing of them.
+    held: HashMap<String, String>,
     /// A value changed since the core last asked (`GET_VARIABLE_UPDATE`).
     changed: bool,
     /// The snapshot file is out of date.
@@ -1111,7 +1116,7 @@ impl OptionSet {
     /// The answer to `GET_VARIABLE`: the current value as a C string that stays valid as long as this option
     /// set (until the next `Core::load`), see `handed_out`.
     pub fn get_c(&mut self, key: &str) -> Option<*const c_char> {
-        let value = self.current.get(key)?;
+        let value = self.held.get(key).or_else(|| self.current.get(key))?;
         if let Some(c) = self.handed_out.get(value) {
             return Some(c.as_ptr());
         }
@@ -1135,6 +1140,17 @@ impl OptionSet {
         self.changed = true;
         self.dirty = true;
         true
+    }
+
+    /// Gives the core `value` for `key` until `None` gives it the player's own again. Nothing of it is shown or saved.
+    pub fn hold(&mut self, key: &str, value: Option<&str>) {
+        let given = |o: &Self| o.held.get(key).or_else(|| o.current.get(key)).cloned();
+        let before = given(self);
+        match value.filter(|v| self.def(key).is_some_and(|d| d.has_value(v))) {
+            Some(v) => self.held.insert(key.to_string(), v.to_string()),
+            None => self.held.remove(key),
+        };
+        self.changed |= given(self) != before;
     }
 
     /// The core shows or hides an option (`SET_CORE_OPTIONS_DISPLAY`).
@@ -1416,8 +1432,17 @@ impl CoreOptionsFile {
     }
 }
 
+/// Options that change the pace the player keeps itself, with the value that leaves it alone. `scripts/game-profiles-gen.py`
+/// reads the same table: no tier and no game's profile sets anything else.
+const HOST_PACED: &str = include_str!("../assets/data/host-paced-options.tsv");
+
+/// The key and neutral value of every row of the table.
+pub fn host_paced() -> impl Iterator<Item = (&'static str, &'static str)> {
+    HOST_PACED.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once('\t'))
+}
+
 /// Keys pocket-core must not inherit from RetroArch's option files (`retroarch-core-options.cfg` /
-/// `<Core>.opt`), even when they are not in `curation(core).defaults`.
+/// `<Core>.opt`), even when they are not in `curation(core).defaults`: the ones of `host_paced`.
 ///
 /// ROCKNIX's RK3566 `retroarch-core-options.cfg` sets `ppsspp_frameskip=1`, `ppsspp_auto_frameskip=enabled`,
 /// `ppsspp_frameskip_type="Number of frames"` and `ppsspp_frame_duplication=disabled`. In PPSSPP's libretro core
@@ -1426,15 +1451,7 @@ impl CoreOptionsFile {
 /// 400%) speed at 60 Hz. Deliberate pocket-ui defaults (such as `BRICK_PPSSPP`) and explicit saved `opt.*`
 /// choices still apply.
 pub fn retroarch_ignored(core: &str, key: &str) -> bool {
-    core == "ppsspp"
-        && matches!(
-            key,
-            "ppsspp_frameskip"
-                | "ppsspp_auto_frameskip"
-                | "ppsspp_frameskiptype"
-                | "ppsspp_frameskip_type"
-                | "ppsspp_frame_duplication"
-        )
+    key.strip_prefix(core).is_some_and(|rest| rest.starts_with('_')) && host_paced().any(|(k, _)| k == key)
 }
 
 /// Filters RetroArch options for `core` before placing them beneath saved settings: removes keys covered by
@@ -1466,6 +1483,23 @@ pub fn retroarch_underlay(options: &[FileOption], ra_options: &[(String, String)
         .collect()
 }
 
+/// Saved choices under names a core has since given up, brought to its present ones (`game_settings::Files::read`, before
+/// anything looks at them). arqGBA was armGBA (2.1.1 still is): every option `armgba_*` became `arq_gba_*`, with the same values but
+/// one (Player 1's save folder was named after the core). A choice already under the new name stays; the old one goes, so
+/// setting an option back to its default isn't undone by it.
+pub fn rename_old_choices(values: &mut BTreeMap<String, String>) {
+    const OLD: &str = "opt.armgba_";
+    let old: Vec<String> = values.keys().filter(|k| k.starts_with(OLD)).cloned().collect();
+    for key in old {
+        let Some(mut value) = values.remove(&key) else { continue };
+        let name = &key[OLD.len()..];
+        if name == "player1_saves" && value == "armgba" {
+            value = "arq_gba".into();
+        }
+        values.entry(format!("{KEY_PREFIX}arq_gba_{name}")).or_insert(value);
+    }
+}
+
 /// `opt.<key>` entries of a settings map, as (key, value) pairs.
 pub fn saved_from(values: &BTreeMap<String, String>) -> Vec<(String, String)> {
     values.iter().filter_map(|(k, v)| k.strip_prefix(KEY_PREFIX).map(|k| (k.to_string(), v.clone()))).collect()
@@ -1473,6 +1507,22 @@ pub fn saved_from(values: &BTreeMap<String, String>) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    /// A choice under arqGBA's own option name is the later one: an older name beside it goes, and never replaces it.
+    #[test]
+    fn an_old_arqgba_choice_never_replaces_a_new_one() {
+        let mut values = std::collections::BTreeMap::from([("opt.armgba_frame_skip".to_string(), "auto".to_string()), ("opt.arq_gba_frame_skip".to_string(), "1".to_string())]);
+        super::rename_old_choices(&mut values);
+        assert_eq!(values, std::collections::BTreeMap::from([("opt.arq_gba_frame_skip".to_string(), "1".to_string())]));
+    }
+
+    /// The one value arqGBA 2.6.1 renamed (its save folder's, the core's own name); the same word elsewhere stays.
+    #[test]
+    fn the_arqgba_value_named_after_the_core_is_renamed_with_it() {
+        let mut values = std::collections::BTreeMap::from([("opt.armgba_player1_saves".to_string(), "armgba".to_string()), ("opt.armgba_other".to_string(), "armgba".to_string())]);
+        super::rename_old_choices(&mut values);
+        assert_eq!(values, std::collections::BTreeMap::from([("opt.arq_gba_player1_saves".to_string(), "arq_gba".to_string()), ("opt.arq_gba_other".to_string(), "armgba".to_string())]));
+    }
+
     /// bsnes on Android, as declared at the pinned revision (android/cores.lock.json): every option a player sees has a
     /// plain name, in no emulator's words, and the others are not shown (Odin 2 Mini 13.11.: "PPU Deinterlace" and
     /// "PPU No sprite limit" in the player's Picture section).
@@ -1743,6 +1793,25 @@ mod tests {
         assert!(android_curation("ppsspp").shows("ppsspp_backend"), "Android: unchanged");
     }
 
+    #[test]
+    fn psp_vr_mode_is_offered_nowhere() {
+        let every = [
+            ("Linux", curation_for_profile("ppsspp", BrickCuration::Standard)),
+            ("Brick", curation_for_profile("ppsspp", BrickCuration::PowerVr)),
+            ("Smart Pro S", curation_for_profile("ppsspp", BrickCuration::SmartProS)),
+            ("Android", android_curation("ppsspp")),
+        ];
+        for (name, curation) in every {
+            let mut o = OptionSet::new(curation, &[]);
+            o.declare(vec![], vec![def("ppsspp_vr_mode", &["Off", "Stereoscopic", "Immersive"]), def("ppsspp_backend", &["auto", "opengl", "vulkan"]), def("ppsspp_cpu_core", &["JIT", "IR JIT"])]);
+            let shown: Vec<String> = o.snapshot().1.iter().map(|s| s.key.clone()).collect();
+            assert!(!shown.iter().any(|k| k == "ppsspp_vr_mode"), "{name}: {shown:?}");
+            assert!(shown.iter().any(|k| k == "ppsspp_cpu_core"), "{name}: the other rows stay");
+            assert_eq!(shown.iter().any(|k| k == "ppsspp_backend"), name == "Android", "{name}: GLES or Vulkan is Android's choice");
+            assert_eq!(o.get("ppsspp_vr_mode"), Some("Off"), "{name}");
+        }
+    }
+
     /// Options › Emulator used to show PPSSPP's Backend row, so a game or console can have `ppsspp_backend = vulkan` saved.
     /// On Linux that value must not come back, at the start or on a reload (Restore defaults, a
     /// changed setting): the PSP would draw in software. On Android a saved value still counts as before.
@@ -1907,7 +1976,7 @@ mod tests {
         for (core, prefix) in [
             ("gambatte", "gambatte_"),
             ("mgba", "mgba_"),
-            ("armgba", "armgba_"),
+            ("armgba", "arq_gba_"),
             ("gba_ds", "gbads_"),
             ("nestopia", "nestopia_"),
             ("snes9x", "snes9x_"),

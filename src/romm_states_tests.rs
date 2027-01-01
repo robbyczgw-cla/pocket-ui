@@ -284,7 +284,7 @@ impl Pocket {
     fn quit(&self, core: &str, raw: &[u8], time: u64) {
         let auto = self.auto(core);
         std::fs::create_dir_all(auto.parent().unwrap()).unwrap();
-        crate::state_file::write(&auto, raw).unwrap();
+        crate::state_file::lay_out(&auto, raw).unwrap();
         set_time(&auto, time);
         if self.beside {
             crate::frozen_phone::write_mark(&self.moments(core).base, &self.mark(core));
@@ -320,6 +320,13 @@ impl Pocket {
         crate::state_file::read(&crate::slots::prev_path(&self.auto(core))).ok()
     }
 
+    /// [`Pocket::files`] without the private ones, which hold no moment: the parked mark, and files that were emptied.
+    fn named(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        let (private, named): (Vec<_>, Vec<_>) = self.files().into_iter().partition(|(p, _)| crate::moments::outside::stays_here(p.file_name().unwrap()));
+        assert!(private.iter().all(|(p, b)| b.len() < 32 && !p.ends_with(".held")), "{:?}", private.iter().map(|(p, b)| (p, b.len())).collect::<Vec<_>>());
+        named
+    }
+
     /// Every file in the game's states folder: what a failed sync must leave as it was.
     fn files(&self) -> Vec<(PathBuf, Vec<u8>)> {
         let mut out = Vec::new();
@@ -346,7 +353,7 @@ fn set_time(path: &Path, t: u64) {
 fn encoded(raw: &[u8]) -> Vec<u8> {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("x.pstate.auto.z");
-    crate::state_file::write(&p, raw).unwrap();
+    crate::state_file::lay_out(&p, raw).unwrap();
     std::fs::read(p).unwrap()
 }
 
@@ -882,26 +889,37 @@ fn a_late_0_11_upload_never_buries_newer_play_and_a_misfit_hides_nothing() {
     assert_eq!(crate::state_file::read(&e.auto("mgba")).unwrap(), moment("D, garbled on the way"));
 }
 
-/// The swap of RomM's Continue for the one here fails at its last step (the staged file can't be renamed in place): the
-/// Continue here, Previous quit, their pictures and the mark are as they were, and nothing is left beside them.
+/// RomM's newer Continue can't take the one here's name (the card refuses that one step): the Continue here, Previous
+/// quit, their pictures and the mark are as they were, and nothing is left beside them.
 #[test]
 fn a_swap_that_fails_keeps_the_continue_and_previous_quit() {
+    use crate::fsutil::owned::steps;
+    let romm = Romm::default();
+    let c = Pocket::new(true);
+    c.quit("gpsp", &moment("C, newer"), NOW + 900);
+    assert_eq!(c.after_game(&romm, "gpsp", NOW + 800, SAVE, true), Up::Sent);
     let p = Pocket::new(true);
-    let m = p.moments("gpsp");
-    let auto = m.auto();
+    let auto = p.moments("gpsp").auto();
     p.quit("gpsp", &moment("older"), NOW);
     std::fs::rename(&auto, crate::slots::prev_path(&auto)).unwrap();
     std::fs::write(crate::slots::preview_path(&crate::slots::prev_path(&auto)), b"older picture").unwrap();
     p.quit("gpsp", &moment("here"), NOW + 100);
     std::fs::write(crate::slots::preview_path(&auto), b"picture here").unwrap();
     let before = p.files();
-    let other = Mark::new(EMULATOR, "mgba", &m.rom, None).unwrap();
-    let missing = auto.with_file_name(".pocket-ui-romm-7.part");
-    assert!(install(&auto, &missing, &m.base, Some(&other), crate::slots::prepare_prev_kept(&auto).unwrap()).is_err());
-    assert_eq!(p.files(), before);
+    let (name, mut tries) = (auto.clone(), 0);
+    let refuse = move |step: &'static str, path: &std::path::Path| {
+        if step != "rename" || path != name {
+            return None;
+        }
+        tries += 1;
+        (tries == 1).then_some(libc::EIO)
+    };
+    let (got, steps) = steps::record(refuse, || p.start(&romm, "gpsp", None, SAVE));
+    assert!(matches!(got, Down::Failed(_)), "{got:?}");
+    assert!(steps.iter().any(|e| e.step == "rename" && e.path == auto && e.errno == libc::EIO), "it got as far as that");
+    assert_eq!(p.named(), before);
     assert_eq!(crate::state_file::read(&auto).unwrap(), moment("here"));
     assert_eq!(p.previous_quit("gpsp"), Some(moment("older")));
-    assert_eq!(crate::frozen_phone::read_mark(&m.base), Some(p.mark("gpsp")));
 }
 
 /// Off and On again while a sync runs: the sync that began before the Off still ends there. An upload under way puts no
@@ -964,8 +982,8 @@ fn played_decides_before_romms_time_and_a_gone_one_passes_the_turn() {
     assert_eq!(romm.downloads.load(Ordering::Relaxed), 2);
 }
 
-/// RomM's newer Continue comes, but the one here can be neither linked nor copied aside (a card without links, no room for
-/// the copy): the one here stays the Continue, untouched, and nothing is left beside it.
+/// RomM's newer Continue comes, but something that is no moment lies where Previous quit goes: the one here stays the
+/// Continue, untouched, and nothing is left beside it.
 #[test]
 fn a_continue_here_that_cant_be_kept_aside_is_never_replaced() {
     let romm = Romm::default();
@@ -975,15 +993,21 @@ fn a_continue_here_that_cant_be_kept_aside_is_never_replaced() {
     let b = Pocket::new(true);
     b.quit("gpsp", &moment("B, older but its own"), NOW + 50);
     let auto = b.auto("gpsp");
-    // Something in the way of the second name, where neither a link nor a copy can go.
-    let mut aside = crate::slots::prev_path(&auto).into_os_string();
-    aside.push(".new");
-    std::fs::create_dir_all(std::path::Path::new(&aside).join("in the way")).unwrap();
     let before = b.files();
-    assert!(matches!(b.start(&romm, "gpsp", None, SAVE), Down::Failed(_)));
-    assert_eq!(crate::state_file::read(&auto).unwrap(), moment("B, older but its own"));
-    assert_eq!(b.files(), before, "nothing landed, nothing moved");
-    assert!(b.previous_quit("gpsp").is_none());
+    // The card takes no new name for it.
+    let name = auto.clone();
+    let refuse = move |step: &'static str, path: &Path| (step == "rename" && path != name && !crate::moments::outside::stays_here(path.file_name().unwrap())).then_some(libc::EIO);
+    let (got, steps) = crate::fsutil::owned::steps::record(refuse, || b.start(&romm, "gpsp", None, SAVE));
+    assert!(matches!(got, Down::Failed(_)), "{got:?}");
+    assert!(steps.iter().any(|e| e.step == "rename" && e.errno == libc::EIO), "it got as far as that");
+    assert_eq!(b.named(), before, "nothing landed, nothing moved");
+    // A folder has Previous quit's name: it stays there, and the Continue here gets a kept name.
+    let in_the_way = crate::slots::prev_path(&auto).join("in the way");
+    std::fs::create_dir_all(&in_the_way).unwrap();
+    assert_eq!(b.start(&romm, "gpsp", None, SAVE), Down::Came);
+    assert!(in_the_way.is_dir());
+    let kept = crate::frozen_phone::kept(&b.moments("gpsp").base);
+    assert_eq!(kept.iter().map(|p| crate::state_file::read(p).unwrap()).collect::<Vec<_>>(), [moment("B, older but its own")]);
 }
 
 /// RomM 5.5.2 keeps other programs' states inside `user_channels[default].current.states[core][slot]` (e.g. `"auto"` or
@@ -1561,7 +1585,7 @@ fn rastate(core_bytes: &[u8]) -> Vec<u8> {
 /// load. A Continue an earlier version sent under the core's name gets the new names at its next upload.
 #[test]
 fn a_continue_on_romm_is_only_offered_where_it_loads_and_comes_back_whole_to_pocket_core() {
-    use crate::libretro::{Core, Resume};
+    use crate::libretro::{resume_at, Core, Resume};
     let _globals = crate::libretro::core_test_globals();
     let cores = tempfile::tempdir().unwrap();
     let pocket_core = crate::libretro::build_stub_core(cores.path(), "gambatte_libretro.so", &[]);
@@ -1594,7 +1618,7 @@ fn a_continue_on_romm_is_only_offered_where_it_loads_and_comes_back_whole_to_poc
         // Pocket A plays with pocket-core and quits: its Continue and its in-game save on the card.
         let a = Pocket::new(true);
         let mut core = load(&pocket_core, &a);
-        assert_eq!(core.resume(&a.auto("gambatte")), Resume::NoState);
+        assert_eq!(resume_at(&mut core, &a.auto("gambatte")), Resume::NoState);
         for _ in 0..30 {
             core.run(0);
         }
@@ -1627,7 +1651,7 @@ fn a_continue_on_romm_is_only_offered_where_it_loads_and_comes_back_whole_to_poc
         std::fs::write(saves(&b).join("Golden Sun.srm"), &srm).unwrap();
         assert_eq!(b.start(&romm, "gambatte", None, &srm), Down::Came, "earlier upload: {earlier_upload}");
         let mut core = load(&pocket_core, &b);
-        assert_eq!(core.resume(&b.auto("gambatte")), Resume::Resumed, "earlier upload: {earlier_upload}");
+        assert_eq!(resume_at(&mut core, &b.auto("gambatte")), Resume::Resumed, "earlier upload: {earlier_upload}");
         assert_eq!(core.save_state().unwrap(), kept, "the very moment A kept");
         drop(core);
     }
@@ -1639,7 +1663,7 @@ fn a_continue_on_romm_is_only_offered_where_it_loads_and_comes_back_whole_to_poc
     *romm.rom_detail.lock().unwrap() = Some(bank_detail(None, None, NOW + 9_000, serde_json::json!({ "gambatte": { "auto": entry } })));
     let c = Pocket::new(true);
     let mut core = load(&pocket_core, &c);
-    assert_eq!(core.resume(&c.auto("gambatte")), Resume::NoState);
+    assert_eq!(resume_at(&mut core, &c.auto("gambatte")), Resume::NoState);
     for _ in 0..12 {
         core.run(0);
     }
@@ -1652,8 +1676,183 @@ fn a_continue_on_romm_is_only_offered_where_it_loads_and_comes_back_whole_to_poc
     assert_eq!(rep.foreign_states, 1, "counted as a state Continue can't load");
     assert_eq!(romm.downloads.load(Ordering::Relaxed), 0);
     let mut core = load(&pocket_core, &c);
-    assert_eq!(core.resume(&c.auto("gambatte")), Resume::Resumed, "the start continues from the Pocket's own moment");
+    assert_eq!(resume_at(&mut core, &c.auto("gambatte")), Resume::Resumed, "the start continues from the Pocket's own moment");
     assert_eq!(core.save_state().unwrap(), own);
     // What pocket-core's core does with the browser's state: refuses it (the start would have begun at the title screen).
     assert!(core.load_state(&browser_state).is_err());
+}
+
+/// RomM's Continue goes through every promise of a writer from outside (`moments::tests::from_outside`).
+#[test]
+fn a_continue_from_romm_keeps_what_every_writer_from_outside_promises() {
+    use crate::moments::tests::from_outside::{check, Route, Source};
+    check("RomM", &|set, file| {
+        let (romm, p) = (std::sync::Arc::new(Romm::default()), std::rc::Rc::new(Pocket::new(false)));
+        let labels = vec![format!("{PLAYED}{}", romm_saves::iso_utc(NOW)), format!("{STATE_MD5}{}", crate::md5::hex(file)), format!("{SAVE_MD5}{}", save_word(Some(SAVE)))];
+        romm.rows.lock().unwrap().push(Row { id: 1, rom: ROM, file_name: packed_file_name("gpsp"), emulator: Some("gpsp".into()), bytes: file.to_vec(), updated: NOW, labels, said_size: None });
+        let base = p.moments("gpsp").base;
+        set(&base);
+        let (delivers, played) = (romm.clone(), p.clone());
+        Route {
+            base,
+            data: p.data.clone(),
+            rotates: true,
+            source: Source::Delivers(Box::new(move |change| *delivers.meanwhile.lock().unwrap() = Some(("fetch", change)))),
+            run: Box::new(move || played.start(&romm, "gpsp", Some(&played.mark("gpsp")), SAVE) == Down::Came),
+            keep: Box::new(p),
+        }
+    });
+}
+
+/// The player's own process has the game's lock. The launcher ends and starts again while the game runs: what it only
+/// remembers says that nobody plays, and still RomM's Continue doesn't come. It does once the player is killed.
+#[test]
+fn the_lock_outlives_the_launcher() {
+    const BASE: &str = "POCKETUI_TEST_PLAYS_AT";
+    if let (Some(base), Some(data)) = (std::env::var_os(BASE), std::env::var_os("POCKETUI_DATA")) {
+        let _lock = crate::moments::outside::lock(Path::new(&data), Path::new(&base)).unwrap().expect("nobody plays");
+        std::fs::write(Path::new(&data).join("plays"), b"").unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(600));
+        return;
+    }
+    let romm = Romm::default();
+    let (a, mut b) = (Pocket::new(false), Pocket::new(false));
+    a.quit("gpsp", &moment("A"), NOW + 100);
+    assert_eq!(a.after_game(&romm, "gpsp", NOW, SAVE, true), Up::Sent);
+    b.quit("gpsp", &moment("B"), NOW + 10);
+    let before = b.files();
+    std::fs::create_dir_all(&b.data).unwrap();
+    let mut player = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "romm_states::tests::the_lock_outlives_the_launcher", "--nocapture", "--test-threads=1"])
+        .env(BASE, b.moments("gpsp").base)
+        .env("POCKETUI_DATA", &b.data)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let until = std::time::Instant::now() + crate::testutil::timeout(std::time::Duration::from_secs(30));
+    while !b.data.join("plays").exists() {
+        assert!(std::time::Instant::now() < until && player.try_wait().unwrap().is_none(), "the player never started");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for launcher in ["the one that started the game", "a new one"] {
+        b.gate = Default::default();
+        assert!(b.gate.ticket().is_some(), "{launcher}: its own gate says that nobody plays");
+        assert_eq!(b.start(&romm, "gpsp", Some(&b.mark("gpsp")), SAVE), Down::Late, "{launcher}");
+        assert_eq!(b.files(), before, "{launcher}");
+    }
+    player.kill().unwrap();
+    player.wait().unwrap();
+    assert_eq!(b.start(&romm, "gpsp", Some(&b.mark("gpsp")), SAVE), Down::Came);
+    assert_eq!(crate::state_file::read(&b.auto("gpsp")).unwrap(), moment("A"));
+}
+
+/// Two saves wait for the player's choice: a Continue belongs to one of them, so none goes up or comes down until then.
+#[test]
+fn no_continue_moves_while_the_save_waits_for_a_choice() {
+    use crate::romm_saves::{Base, Conflict, Remote, Why};
+    let romm = Romm::default();
+    let (a, b) = (Pocket::new(true), Pocket::new(true));
+    a.quit("gpsp", &moment("A"), NOW + 100);
+    assert_eq!(a.after_game(&romm, "gpsp", NOW, SAVE, true), Up::Sent);
+    let version = Remote { save_id: 1, md5: save_word(Some(SAVE)), size: 1, updated: NOW, played: None, device: None, snapshot_id: None, channel_id: None, rom_file_id: None };
+    let conflict = Conflict { why: Why::LateUpload, remote: version.clone(), head: version, since: NOW };
+    for data in [&a.data, &b.data] {
+        crate::romm_saves::update_book(data, |book| {
+            book.games.insert(ROM, Base { conflict: Some(Box::new(conflict.clone())), ..Base::default() });
+        });
+    }
+    assert_eq!(b.start(&romm, "gpsp", None, SAVE), Down::Skipped(Skip::OtherSave));
+    assert!(b.continue_bytes("gpsp").is_none());
+    a.quit("gpsp", &moment("A, later"), NOW + 300);
+    assert_eq!(a.after_game(&romm, "gpsp", NOW + 200, SAVE, true), Up::Held);
+    assert_eq!(romm.uploads.load(Ordering::Relaxed), 1);
+
+    for data in [&a.data, &b.data] {
+        crate::romm_saves::update_book(data, |book| book.games.clear());
+    }
+    assert_eq!(a.after_game(&romm, "gpsp", NOW + 200, SAVE, true), Up::Sent, "it waited");
+    assert_eq!(b.start(&romm, "gpsp", None, SAVE), Down::Came);
+    assert_eq!(crate::state_file::read(&b.auto("gpsp")).unwrap(), moment("A, later"));
+}
+
+/// The book that would say whether the save waits for a choice can't be read: no Continue moves on a guess. And a choice
+/// that comes up while a Continue is on its way holds it before the next step.
+#[test]
+fn a_continue_is_held_while_nobody_can_say_or_once_a_choice_comes_up() {
+    use crate::romm_saves::{Base, Conflict, Remote, Why};
+    let romm = Romm::default();
+    let (a, b) = (Pocket::new(true), Pocket::new(true));
+    a.quit("gpsp", &moment("A"), NOW + 100);
+    assert_eq!(a.after_game(&romm, "gpsp", NOW, SAVE, true), Up::Sent);
+    a.quit("gpsp", &moment("A, later"), NOW + 300);
+    let books = [&a, &b].map(|p| crate::romm_saves::Book::path(&p.data));
+    for torn in [true, false] {
+        for book in &books {
+            std::fs::create_dir_all(book.parent().unwrap()).unwrap();
+            if torn { std::fs::write(book, b"{ torn").unwrap() } else { std::fs::create_dir(book).unwrap() }
+        }
+        assert_eq!(b.start(&romm, "gpsp", None, SAVE), Down::Skipped(Skip::OtherSave), "torn: {torn}");
+        assert_eq!(a.after_game(&romm, "gpsp", NOW + 200, SAVE, true), Up::Held, "torn: {torn}");
+        for book in &books {
+            if torn { std::fs::remove_file(book).unwrap() } else { std::fs::remove_dir(book).unwrap() }
+        }
+    }
+    assert_eq!(romm.uploads.load(Ordering::Relaxed), 1);
+
+    let version = Remote { save_id: 1, md5: save_word(Some(SAVE)), size: 1, updated: NOW, played: None, device: None, snapshot_id: None, channel_id: None, rom_file_id: None };
+    let asked = |data: &Path| {
+        let mut book = crate::romm_saves::Book::default();
+        let conflict = Conflict { why: Why::Other, remote: version.clone(), head: version.clone(), since: NOW };
+        book.games.insert(ROM, Base { conflict: Some(Box::new(conflict)), ..Base::default() });
+        book.save(data).unwrap();
+    };
+    // Between the first look and the upload.
+    let yes = || true;
+    let moments = |c: &str| {
+        asked(&a.data);
+        Some(a.moments(c))
+    };
+    assert_eq!(send_pending(&a.ctx(&romm, &yes), ROM, &moments, &save_word(Some(SAVE)), true), Up::Held);
+    assert_eq!(romm.uploads.load(Ordering::Relaxed), 1, "nothing went up");
+    std::fs::remove_file(&books[0]).unwrap();
+
+    // While it goes up: it gets no labels, and no Pocket takes it.
+    let (labels, data) = (romm.labels_put.load(Ordering::Relaxed), a.data.clone());
+    let conflict = Conflict { why: Why::Other, remote: version.clone(), head: version.clone(), since: NOW };
+    *romm.meanwhile.lock().unwrap() = Some(("upload", Box::new(move || {
+        let mut book = crate::romm_saves::Book::default();
+        book.games.insert(ROM, Base { conflict: Some(Box::new(conflict)), ..Base::default() });
+        book.save(&data).unwrap();
+    })));
+    assert_eq!(a.after_game(&romm, "gpsp", NOW + 200, SAVE, true), Up::Held);
+    assert_eq!(romm.labels_put.load(Ordering::Relaxed), labels);
+    assert_ne!(b.start(&romm, "gpsp", None, SAVE), Down::Came);
+    std::fs::remove_file(&books[0]).unwrap();
+    assert_eq!(a.after_game(&romm, "gpsp", NOW + 200, SAVE, true), Up::Sent, "it waited");
+    assert_eq!(b.start(&romm, "gpsp", None, SAVE), Down::Came);
+}
+
+#[test]
+fn a_continue_stays_held_after_the_damaged_save_book_was_laid_aside() {
+    let romm = Romm::default();
+    let (a, b) = (Pocket::new(true), Pocket::new(true));
+    a.quit("gpsp", &moment("A"), NOW + 100);
+    assert_eq!(a.after_game(&romm, "gpsp", NOW, SAVE, true), Up::Sent);
+    a.quit("gpsp", &moment("A, later"), NOW + 300);
+    for p in [&a, &b] {
+        let book = crate::romm_saves::Book::path(&p.data);
+        std::fs::create_dir_all(book.parent().unwrap()).unwrap();
+        std::fs::write(&book, b"{ torn").unwrap();
+        crate::romm_saves::update_book(&p.data, |_| {});
+        assert!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&book).unwrap()).is_ok(), "a new book is there");
+    }
+    assert_eq!(b.start(&romm, "gpsp", None, SAVE), Down::Skipped(Skip::OtherSave));
+    assert_eq!(a.after_game(&romm, "gpsp", NOW + 200, SAVE, true), Up::Held);
+    assert_eq!(romm.uploads.load(Ordering::Relaxed), 1);
+    // The save syncs of both settled the game.
+    for p in [&a, &b] {
+        crate::romm_saves::update_book(&p.data, |book| assert!(book.settled.as_mut().unwrap().insert(ROM)));
+    }
+    assert_eq!(a.after_game(&romm, "gpsp", NOW + 200, SAVE, true), Up::Sent);
+    assert_eq!(b.start(&romm, "gpsp", None, SAVE), Down::Came);
 }

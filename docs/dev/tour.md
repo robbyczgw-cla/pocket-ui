@@ -92,6 +92,8 @@ kept; left out while the Cabinet is on, `App::tour_offers`), Pocket TV as the ro
 note is the platform's own: `features::in_this_build_for` gives `trimui_leds` handhelds the lights, Android TV dock mode and
 every other Linux handheld the library import. An entry whose id is not its Settings row's key names that row in
 `features::row_key`, so it is hidden wherever the row is.
+The 1.1.0 tour is one page of four notes and no choice. `features::card_hidden` also hides RomM's note where the Web companion
+is missing, because its line names both.
 
 **Writing an entry for the tour:** a title a beginner understands, a `line` of one sentence that says what it does (no
 feature names, no emulator names), the place in Settings; a hint-only feature puts its place into `line` if it matters.

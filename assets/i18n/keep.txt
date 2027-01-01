@@ -23,6 +23,8 @@ re:^/
 re:^…/
 re:^v\d
 re:^pocket-ui \d
+# An add-on's version and size, "Version 1.0.0, 11 MB": the same in German and French (src/app_addons.rs)
+re:^Version \d\.\d\.\d, \d MB$
 re:^http://
 re:^https://
 re:^www\.
@@ -360,7 +362,7 @@ Sony Interactive
 The Guardian
 Gambatte
 gpSP
-armGBA
+arqGBA
 GBA DS
 Nestopia
 FCEUmm
@@ -638,6 +640,7 @@ re:^Backup · .*$
 re:^Saves · .*$
 TrimUI Brick
 Some Game (USA).chd
+Pocket Media
 Pocket UI
 Brick motor
 
@@ -940,6 +943,11 @@ Sonic & Tails
 Sonic
 Tails
 Knuckles
+Cream
+Amy
+Sora
+Riku
+Nathan
 Girl
 Sprite
 HUNK

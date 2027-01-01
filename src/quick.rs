@@ -213,6 +213,7 @@ pub(crate) enum TimePage {
 /// The Time page's rows, top to bottom: Time zone, Network time (1), Date and time.
 pub(crate) const TIME_ZONE_ROW: usize = 0;
 pub(crate) const BY_HAND_ROW: usize = 2;
+pub(crate) const TIME_ROWS: usize = 3;
 
 /// The power menu (long press of the power button), over whatever was open.
 pub(crate) struct PowerMenu {
@@ -545,6 +546,12 @@ impl Sys {
         sys
     }
 
+    /// Ends the worker's thread once it has run what it was given, or starts a new one (`--snapshot-batch`, whose copies
+    /// of the process take no thread along).
+    pub fn set_worker_thread(&mut self, on: bool) {
+        self.worker = if on { Worker::new() } else { Worker::without_thread() };
+    }
+
     /// `input_sense` handles Vol+/Vol-, so we only show what it did.
     pub fn set_rocknix_keys(&mut self, on: bool) {
         self.rocknix_keys = on;
@@ -634,6 +641,11 @@ impl Sys {
 
     pub fn quiet_game_controls(&self, ctx: &Ctx) -> bool {
         self.quiet_game_osd && ctx.game != Game::None
+    }
+
+    /// The volume while its display is up, for a film whose window covers it.
+    pub fn volume_shown(&self, now: Instant) -> Option<u8> {
+        self.osd.as_ref().filter(|o| o.data.label == "Volume").and_then(|_| self.volume_now(now))
     }
 
     pub fn has_visible_content(&self) -> bool {
@@ -1716,7 +1728,7 @@ impl Sys {
         (self.profiles.cpufreq, self.profiles.fan) = (cpufreq, fan);
     }
 
-    /// Opens the time page (Settings > Time).
+    /// Opens the time page (Settings > System > Advanced > Time).
     /// Opens at once with what is known (the rows say "…" for the rest); the zone list, the zone and its offset come
     /// from the worker (they were read here, and again in every frame).
     pub fn open_time(&mut self, now: Instant) {
@@ -2703,8 +2715,8 @@ impl Sys {
         let mut ask: Option<Vec<String>> = None;
         match page {
             TimePage::Summary { sel } => match b {
-                Button::Up => *sel = (*sel + 2) % 3,
-                Button::Down => *sel = (*sel + 1) % 3,
+                Button::Up => *sel = (*sel + TIME_ROWS - 1) % TIME_ROWS,
+                Button::Down => *sel = (*sel + 1) % TIME_ROWS,
                 b if b == CANCEL => self.close(),
                 b if b == CONFIRM && *sel == BY_HAND_ROW => {
                     if self.view.ntp == Some(NtpState::Synced) {
@@ -4481,7 +4493,7 @@ mod tests {
         assert_eq!(*spy.on_ui.lock().unwrap(), Vec::<&str>::new(), "looked at the system on the UI thread");
     }
 
-    /// Settings > System > Time listed the zoneinfo tree when it opened, read the zone from
+    /// Settings > System > Advanced > Time listed the zoneinfo tree when it opened, read the zone from
     /// /etc/localtime in every painted frame and in every key press, and read a zone file per listed city on the first
     /// frame of a list. Now the page opens with "…", and the worker reads; this walks every page of it with a spy that
     /// records each look made on the test's thread, before and after the answers are in.
@@ -4841,6 +4853,25 @@ mod tests {
         let mut px = vec![0u32; 1240 * 1080];
         let mut c = crate::gfx::Canvas::new(&mut px, 1240, 1080);
         s.paint(&mut c, &mut text, false);
+    }
+
+    /// Every system lets the player set the clock without Wi-Fi, and both the page's line and the shelf's notice say so.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn the_time_page_offers_a_clock_set_by_hand_on_every_system() {
+        for device in ["rg35xx-sp", "rg28xx"] {
+            crate::paperplane::check_hosts_with(|cmd, host| if host != "brick-card" { cmd.env("POCKETUI_DEVICE", device); }, |host| {
+                let (mut s, _) = offline(DEAD_RTC, Ok(ClockSet::Saved));
+                let now = Instant::now();
+                for _ in 0..2 {
+                    tap(&mut s, Button::Down, &SHELF, now);
+                }
+                assert!(matches!(s.screen, Screen::Time(TimePage::Summary { sel: BY_HAND_ROW })), "{host}");
+                let (line, _) = s.time_note(TIME_ZONE_ROW, DEAD_RTC);
+                assert!(line.contains("Date and time"), "{host}: {line}");
+                paint_page(&mut s);
+            });
+        }
     }
 
     /// The real-user run of 2026-10-26: no Wi-Fi, a dead clock, and the page only said "turn Wi-Fi on". Now the line

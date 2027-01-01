@@ -3,11 +3,14 @@
 //! choices; this turns the chosen values into behaviour.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use crate::android_hotkeys::{self, FfMode, FfTrigger, HotkeyConfig, RwTrigger};
 use crate::hotkeys::{Enabled, Hotkeys};
 use crate::over_game::Level;
-use crate::power::{Fan, Performance, Power};
+use crate::power::{Fan, Lease, Performance, Power};
 use crate::rewind_recorder::Recorder;
 use crate::rumble::Strength;
 
@@ -62,6 +65,8 @@ pub struct Settings {
     pub performance: Performance,
     pub fan: Fan,
     pub shortcuts: Enabled,
+    /// The buttons for fast-forward and rewind (`android_hotkeys`).
+    pub speed: HotkeyConfig,
     /// Frames to run ahead (0: off; `run_ahead`).
     pub run_ahead: u32,
     /// Earlier: a state every 5 minutes of play (`timeline`).
@@ -79,6 +84,7 @@ impl Default for Settings {
             // Games: fan's start value (`perf_fan::games_fan_default`), as in options.rs.
             fan: Fan::Quiet,
             shortcuts: Enabled::default(),
+            speed: HotkeyConfig::default(),
             run_ahead: 0,
             timeline: true,
         }
@@ -108,6 +114,9 @@ impl Settings {
             "hk_save" => self.shortcuts.save = on,
             "hk_load" => self.shortcuts.load = on,
             "hk_slot" => self.shortcuts.slot = on,
+            android_hotkeys::FF_TRIGGER_KEY => self.speed.ff_trigger = FfTrigger::parse(value),
+            android_hotkeys::FF_MODE_KEY => self.speed.ff_mode = FfMode::parse(value),
+            android_hotkeys::RW_TRIGGER_KEY => self.speed.rw_trigger = RwTrigger::parse(value),
             "hk_ff" => self.shortcuts.fast_forward = on,
             "hk_rewind" => self.shortcuts.rewind = on,
             crate::over_game::SHORTCUT_KEY => self.shortcuts.over_game = on,
@@ -142,7 +151,21 @@ pub struct Extras {
     /// pocket-ui drives the fan (Smooth fan, `fan_curve`): the game's fan choice is written here for it to follow,
     /// and the trips are left alone. None: `power.set_fan`, ROCKNIX's trips, as before.
     pub fan_request: Option<std::path::PathBuf>,
+    /// The CPU's lease, from the start or from [`Extras::catch_up`] until [`Extras::let_go`].
+    lease: Option<Lease>,
+    /// The game before still had the lease at this one's start.
+    late: Option<Late>,
 }
+
+/// What [`Extras::catch_up`] needs: the lease's file, the notes for `Power::start_after`, and when to look next.
+struct Late {
+    file: PathBuf,
+    others: Vec<PathBuf>,
+    next: Instant,
+}
+
+/// How often a game that started without the CPU's lease looks for it: one open and one `flock` in a refresh.
+const LEASE_AGAIN: Duration = Duration::from_secs(1);
 
 impl Extras {
     pub fn new(values: &BTreeMap<String, String>, power: Power) -> Self {
@@ -166,28 +189,85 @@ impl Extras {
             ahead: crate::run_ahead::RunAhead::new(),
             over_game: Level::Off,
             fan_request: crate::fan_curve::request_target(),
+            lease: None,
+            late: None,
         };
         let mut ex = ex;
         ex.apply_settings_for_host(cfg, is_baseos);
-        // On the Brick, Auto selects the steady per-system CPU clock tier: apply it once at launch.
-        #[cfg(feature = "brick")]
-        if cfg.performance == Performance::Auto && !is_baseos && crate::device::brick() {
-            ex.power.set_performance(Performance::Auto);
-        }
-        if cfg.performance == Performance::Auto {
-            if is_baseos {
-                if !ex.power.has_saved_cpu() {
-                    ex.power.set_performance_baseos(Performance::Auto);
-                }
-            } else if crate::device::current().model.is_some_and(|m| m.h700_class()) {
-                ex.power.set_performance(Performance::Auto);
-            }
-        }
+        ex.apply_auto(is_baseos);
         // Always, Auto too: pocket-ui otherwise goes by Games: fan, which this game may have overridden.
         if let Some(p) = &ex.fan_request {
             crate::fan_curve::request(p, ex.cfg.fan);
         }
         ex
+    }
+
+    /// Auto is a profile of its own on some systems: applied once at launch, as nothing changed from the default.
+    fn apply_auto(&mut self, is_baseos: bool) {
+        if self.cfg.performance != Performance::Auto {
+            return;
+        }
+        // On the Brick, Auto selects the steady per-system CPU clock tier.
+        #[cfg(feature = "brick")]
+        if !is_baseos && crate::device::brick() {
+            self.power.set_performance(Performance::Auto);
+        }
+        if is_baseos {
+            if !self.power.has_saved_cpu() {
+                self.power.set_performance_baseos(Performance::Auto);
+            }
+        } else if crate::device::current().model.is_some_and(|m| m.h700_class()) {
+            self.power.set_performance(Performance::Auto);
+        }
+    }
+
+    /// The `lease` this game's start got, kept until [`Extras::let_go`]. None: `power` changes nothing (`Power::start_after`), and
+    /// [`Extras::catch_up`] looks for the lease in `file`; `others` as for `Power::start_after`.
+    pub fn keep_lease(&mut self, lease: Option<Lease>, file: &Path, others: &[&Path]) {
+        self.late = lease.is_none().then(|| Late {
+            file: file.to_path_buf(),
+            others: others.iter().map(|o| o.to_path_buf()).collect(),
+            next: Instant::now() + LEASE_AGAIN,
+        });
+        self.lease = lease;
+    }
+
+    /// Each refresh: a game that started before the one before had put the CPU back takes the lease once it is free, and only then
+    /// notes the system's values and gets the profile and fan chosen by now. Nothing to do for any other game.
+    pub fn catch_up(&mut self) {
+        if self.late.is_some() {
+            self.catch_up_for_host(Instant::now(), crate::device::baseos_host());
+        }
+    }
+
+    fn catch_up_for_host(&mut self, now: Instant, is_baseos: bool) {
+        let Some(late) = self.late.as_mut().filter(|l| now >= l.next) else { return };
+        late.next = now + LEASE_AGAIN;
+        let Some(lease) = Lease::take(&late.file, Duration::ZERO, || false) else { return };
+        println!("power: the game before has put the CPU back; this game's settings go in");
+        let others = self.late.take().map(|l| l.others).unwrap_or_default();
+        self.power.start_after(Some(&lease), &others.iter().map(PathBuf::as_path).collect::<Vec<_>>());
+        self.lease = Some(lease);
+        match self.cfg.performance {
+            Performance::Auto => self.apply_auto(is_baseos),
+            mode if is_baseos => {
+                self.power.set_performance_baseos(mode);
+            }
+            mode => {
+                self.power.set_performance(mode);
+            }
+        }
+        // With `fan_request` pocket-ui has had the choice all along.
+        if self.fan_request.is_none() && self.cfg.fan != Fan::Auto {
+            self.power.set_fan(self.cfg.fan);
+        }
+    }
+
+    /// After `power.restore()`: the next game may note the CPU, and this one changes nothing any more.
+    pub fn let_go(&mut self) {
+        self.late = None;
+        self.power.start_after(None, &[]);
+        self.lease = None;
     }
 
     /// The game waits behind a dark screen (`dark`) or plays again: on the TrimUI Brick the CPU goes to its lowest speed meanwhile and
@@ -234,7 +314,16 @@ impl Extras {
             }
         }
         self.rewind.switch(new.rewind);
-        self.hotkeys.lock().unwrap().enabled = allowed_shortcuts(new.shortcuts);
+        {
+            let mut keys = self.hotkeys.lock().unwrap();
+            keys.enabled = allowed_shortcuts(new.shortcuts);
+            keys.speed = new.speed;
+        }
+        // Toggle's fast-forward ends with what could switch it off: its shortcut or button gone, or Hold chosen.
+        let toggles = |s: &Settings| s.shortcuts.fast_forward && s.speed.ff_trigger != FfTrigger::Off;
+        if (toggles(&old) && !toggles(&new)) || (old.speed.ff_mode != FfMode::Hold && new.speed.ff_mode == FfMode::Hold) {
+            self.ff_on = false;
+        }
         self.ahead.configure(new.run_ahead);
         if new.over_game != old.over_game {
             self.over_game = new.over_game;
@@ -261,12 +350,15 @@ impl Extras {
         }
     }
 
-    /// The speed to run at while fast-forward is on (pad hotkey OR hardware FN switch overlay).
+    /// The speed to run at while fast-forward is on (pad hotkey, its button held in Hold mode, or hardware FN switch).
     /// The hardware FN switch follows the fast-forward shortcut policy (off in Kids Mode or when
     /// fast-forward shortcuts are disabled), while never mutating `ff_on` or saved settings.
     pub fn fast_forward(&self) -> Option<FastForward> {
-        let switch_on = self.ff_switch && self.hotkeys.lock().unwrap().enabled.fast_forward;
-        (self.ff_on || switch_on).then_some(self.cfg.fast_forward)
+        let held = {
+            let keys = self.hotkeys.lock().unwrap();
+            keys.ff_held() || (self.ff_switch && keys.enabled.fast_forward)
+        };
+        (self.ff_on || held).then_some(self.cfg.fast_forward)
     }
 }
 
@@ -410,6 +502,46 @@ mod tests {
         assert!(!ex.ahead.needs_admit());
     }
 
+    /// The pause menu's Fast-forward button and mode reach the running game: a held button fast-forwards, and a
+    /// switched-on Toggle doesn't stay behind once Hold is chosen.
+    #[test]
+    fn a_chosen_fast_forward_button_works_in_the_running_game() {
+        use crate::pad::{Button, PadEvent};
+        let dir = TestDir::new("ff-button");
+        let mut ex = Extras::new(&values(&[("ff_speed", "8")]), Power::with_root(dir.to_path_buf(), dir.join("r.json")));
+        let press = |ex: &Extras, pressed| ex.hotkeys.lock().unwrap().feed(&PadEvent::Button { source: 0, button: Button::R2, pressed });
+        ex.ff_on = true;
+        ex.set("android_ff_key", "r2");
+        ex.set("android_ff_mode", "hold");
+        assert_eq!(ex.fast_forward(), None);
+        press(&ex, true);
+        assert_eq!(ex.fast_forward(), Some(FastForward::Times(8)));
+        press(&ex, false);
+        assert_eq!(ex.fast_forward(), None);
+    }
+
+    /// Fast-forward switched off in the pause menu ends a running one, by its shortcut's switch as by its button; a held
+    /// rewind ends with its switch too.
+    #[test]
+    fn switching_a_speed_shortcut_off_ends_what_it_started() {
+        use crate::pad::{Button, PadEvent};
+        let dir = TestDir::new("ff-off");
+        let mut ex = Extras::new(&values(&[("ff_speed", "4")]), Power::with_root(dir.to_path_buf(), dir.join("r.json")));
+        for (key, on) in [("hk_ff", "on"), ("android_ff_key", "menu_r2")] {
+            ex.ff_on = true;
+            ex.set(key, "off");
+            assert_eq!(ex.fast_forward(), None, "{key}");
+            ex.set(key, on);
+            assert_eq!(ex.fast_forward(), None, "{key}: on again waits for a press");
+        }
+        for button in [Button::Mode, Button::L2] {
+            ex.hotkeys.lock().unwrap().feed(&PadEvent::Button { source: 0, button, pressed: true });
+        }
+        assert!(ex.hotkeys.lock().unwrap().rewind_held());
+        ex.set("hk_rewind", "off");
+        assert!(!ex.hotkeys.lock().unwrap().rewind_held());
+    }
+
     #[test]
     fn fast_forward_switch_overlays_independently_of_hotkey_and_respects_shortcuts_policy() {
         let dir = TestDir::new("extras-ff-switch");
@@ -443,6 +575,54 @@ mod tests {
         assert_eq!(ex.fast_forward(), None);
         ex.set("hk_ff", "on");
         assert_eq!(ex.fast_forward(), Some(FastForward::Times(3)));
+    }
+
+    /// The game before held the CPU's lease for longer than this one's start waits: nothing is written meanwhile, whatever is chosen in
+    /// the pause menu, and once it is free the profile and fan chosen by then go in and come back at the end.
+    #[test]
+    fn a_game_that_started_without_the_lease_gets_its_profile_once_it_is_free() {
+        for (chosen, governor, max, fan) in [(None, "performance", "2841600", "52000"), (Some("battery"), "schedutil", "1516800", "40000")] {
+            let f = crate::power::fake::Fake::new(&format!("extras-late-{}", chosen.unwrap_or("auto")));
+            let gpu = f.0.join("sys/class/devfreq/gpu");
+            std::fs::create_dir_all(&gpu).unwrap();
+            for (file, value) in [("available_frequencies", "648000000 456000000"), ("min_freq", "600000000"), ("max_freq", "0")] {
+                std::fs::write(gpu.join(file), value).unwrap();
+            }
+            let now = || {
+                let floor = std::fs::read_to_string(gpu.join("min_freq")).unwrap();
+                (f.cpu("policy7", "scaling_governor"), f.cpu("policy7", "scaling_max_freq"), f.trip(2), floor)
+            };
+            let (lock, note) = (f.0.join("perf.lock"), f.0.join("restore.json"));
+            let other = Lease::take(&lock, Duration::ZERO, || false).unwrap();
+            let there = now();
+            let mut power = f.power().with_system("n64");
+            power.start_after(None, &[]);
+            let mut ex = Extras::new_for_host(&values(&[]), power, true);
+            ex.fan_request = None;
+            ex.keep_lease(None, &lock, &[]);
+            let start = Instant::now();
+            if let Some(mode) = chosen {
+                ex.set_for_host("performance", mode, true);
+                ex.set_for_host("fan", "cool", true);
+            }
+            ex.catch_up_for_host(start + LEASE_AGAIN * 2, true);
+            assert!(now() == there && !note.exists(), "{chosen:?}: the CPU is still the other's");
+            // The one before puts back what it had changed, and lets go.
+            std::fs::write(gpu.join("min_freq"), "456000000").unwrap();
+            drop(other);
+            ex.catch_up_for_host(start + LEASE_AGAIN * 2, true);
+            assert!(!note.exists(), "{chosen:?}: one look a second");
+            ex.catch_up_for_host(start + LEASE_AGAIN * 4, true);
+            let floor = if chosen.is_some() { "456000000" } else { "648000000" };
+            assert_eq!(now(), (governor.into(), max.into(), fan.into(), floor.into()), "{chosen:?}");
+            assert!(Lease::take(&lock, Duration::ZERO, || false).is_none(), "{chosen:?}: held while it plays");
+            assert!(ex.power.restore());
+            ex.let_go();
+            assert_eq!(now(), (there.0, there.1, there.2, "456000000".into()), "{chosen:?}: as the system had it");
+            assert!(Lease::take(&lock, Duration::ZERO, || false).is_some(), "{chosen:?}: the next game's now");
+            ex.set_for_host("performance", "performance", true);
+            assert!(!note.exists() && std::fs::read_to_string(gpu.join("min_freq")).unwrap() == "456000000", "{chosen:?}: over");
+        }
     }
 
     #[test]

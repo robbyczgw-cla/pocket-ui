@@ -221,6 +221,63 @@ SLOWEST
     fi
 }
 
+# Gate tools always stay on the full tier with their self-tests, and lane selection uses the trusted base copy
+# (origin/main when present) so a change to the selector can never approve itself.
+GATE_TOOLS='^scripts/(gate[^/]*|test-gate[^/]*|preflight\.sh|test-preflight\.sh|run-tmp\.sh|test-run-tmp\.sh|check-compile\.sh|check-platforms\.sh|check-leaks\.sh|quick-tests\.py|test-timing\.sh|full-suite[^/]*|test-full-suite[^/]*|source-guards\.py)$|^\.config/'
+trusted_base_ref() {
+    if git rev-parse --verify -q origin/main >/dev/null 2>&1; then
+        echo origin/main
+    else
+        echo "${1:-main}"
+    fi
+}
+run_trusted_selector() {
+    _rts_lbase=$1 _rts_paths=$2
+    if printf '%s\n' "$_rts_paths" | grep -Eq "$GATE_TOOLS"; then
+        echo full
+        return 0
+    fi
+    _rts_tref=$(trusted_base_ref "$_rts_lbase")
+    if git cat-file -e "$_rts_tref:scripts/gate-select.py" 2>/dev/null; then
+        _rts_tmp=$(mktemp "${TMPDIR:-/tmp}/gate-select-base.XXXXXX.py") || { echo full; return 1; }
+        git show "$_rts_tref:scripts/gate-select.py" >"$_rts_tmp" 2>/dev/null || { rm -f "$_rts_tmp"; echo full; return 1; }
+        if grep -q -- '--base' "$_rts_tmp" 2>/dev/null; then
+            _rts_out=$(printf '%s\n' "$_rts_paths" | python3 -I "$_rts_tmp" "$(pwd)" --base "$_rts_lbase") || { rm -f "$_rts_tmp"; return 1; }
+        else
+            _rts_out=$(printf '%s\n' "$_rts_paths" | python3 -I "$_rts_tmp" "$(pwd)") || { rm -f "$_rts_tmp"; return 1; }
+        fi
+        rm -f "$_rts_tmp"
+        printf '%s\n' "$_rts_out"
+        return 0
+    fi
+    if [ -e .git ]; then
+        echo full
+        return 0
+    fi
+    printf '%s\n' "$_rts_paths" | python3 -I scripts/gate-select.py "$(pwd)"
+}
+run_trusted_comments() {
+    _rtc_lbase=$1 _rtc_paths=$2
+    if printf '%s\n' "$_rtc_paths" | grep -Eq "$GATE_TOOLS"; then
+        echo no
+        return 0
+    fi
+    _rtc_tref=$(trusted_base_ref "$_rtc_lbase")
+    if git cat-file -e "$_rtc_tref:scripts/gate-comments.py" 2>/dev/null; then
+        _rtc_tmp=$(mktemp "${TMPDIR:-/tmp}/gate-comments-base.XXXXXX.py") || { echo no; return 0; }
+        git show "$_rtc_tref:scripts/gate-comments.py" >"$_rtc_tmp" 2>/dev/null || { rm -f "$_rtc_tmp"; echo no; return 0; }
+        _rtc_out=$(printf '%s\n' "$_rtc_paths" | python3 -I "$_rtc_tmp" "$(pwd)" "$_rtc_lbase" 2>/dev/null) || _rtc_out=no
+        rm -f "$_rtc_tmp"
+        printf '%s\n' "$_rtc_out"
+        return 0
+    fi
+    if [ -e .git ]; then
+        echo no
+        return 0
+    fi
+    printf '%s\n' "$_rtc_paths" | python3 -I scripts/gate-comments.py "$(pwd)" "$_rtc_lbase" 2>/dev/null || echo no
+}
+
 # Worker nextest partition shard (GATE_SHARD=main2..mainN or fast2..fastN): runs only nextest
 # --partition count:K/N with the exact same targets, filters, profile and host-budget exclusions as
 # main1/fast1. Leaks, fast checks, compile-first, cheap checks, doctests, shells, JVM companion,
@@ -236,18 +293,42 @@ if [ "$is_worker_shard" -eq 1 ]; then
         changed= base=
         if [ -f .gate-changed ]; then changed=$(cat .gate-changed)
         elif base=$(git merge-base "${GATE_BASE:-main}" HEAD 2>/dev/null); then
-            changed=$( { git diff --name-only "$base"; git ls-files -o --exclude-standard; } | sort -u )
+            changed=$( { git diff --no-renames --name-only "$base"; git ls-files -o --exclude-standard; } | sort -u )
         fi
         if [ -n "$changed" ] && [ -f scripts/gate-select.py ]; then
-            mode=$(printf '%s\n' "$changed" | python3 scripts/gate-select.py "$(pwd)") || exit 1
-            [ "$mode" != docs ] || docs_only=1
-        fi
-        if [ "$docs_only" -eq 0 ] && [ -n "$changed" ] && [ -f scripts/gate-comments.py ]; then
-            if [ -f .gate-changed ]; then lane=$(cat .gate-lane 2>/dev/null)
+            mode=full
+            if printf '%s\n' "$changed" | grep -Eq "$GATE_TOOLS"; then
+                mode=full
+            elif [ -f .gate-changed ]; then
+                # Remote/split worker shard: fail closed unless .gate-select explicitly recorded a short/medium lane.
+                if [ -f .gate-select ]; then
+                    remote_mode=$(cat .gate-select 2>/dev/null)
+                    lane_changed=$changed
+                    [ ! -f .gate-lane-changed ] || lane_changed=$(cat .gate-lane-changed)
+                    case $remote_mode in
+                        docs|manual|scripts)
+                            if ! printf '%s\n' "$lane_changed" | grep -Eq "$GATE_TOOLS"; then
+                                local_mode=$(printf '%s\n' "$lane_changed" | python3 -I scripts/gate-select.py "$(pwd)") || exit 1
+                                [ "$local_mode" != "$remote_mode" ] || mode=$remote_mode
+                            fi ;;
+                    esac
+                fi
             else
                 lbase=${GATE_LANE_BASE:-${GATE_BASE:-main}}
-                lane=$( { git diff --name-only "$(git merge-base "$lbase" HEAD)"; git ls-files -o --exclude-standard; } 2>/dev/null | sort -u \
-                        | python3 -I scripts/gate-comments.py "$(pwd)" "$lbase" 2>/dev/null) || lane=
+                if lmb=$(git merge-base "$lbase" HEAD 2>/dev/null); then
+                    lane_changed=$( { git diff --no-renames --name-only "$lmb"; git ls-files -o --exclude-standard; } 2>/dev/null | sort -u )
+                    mode=$(run_trusted_selector "$lbase" "$lane_changed") || exit 1
+                fi
+            fi
+            case $mode in docs|manual|scripts) docs_only=1 ;; esac
+        fi
+        if [ "$docs_only" -eq 0 ] && [ -n "$changed" ] && [ -f scripts/gate-comments.py ]; then
+            if printf '%s\n' "$changed" | grep -Eq "$GATE_TOOLS"; then lane=no
+            elif [ -f .gate-changed ]; then lane=$(cat .gate-lane 2>/dev/null)
+            else
+                lbase=${GATE_LANE_BASE:-${GATE_BASE:-main}}
+                lane_changed=$( { git diff --no-renames --name-only "$(git merge-base "$lbase" HEAD)"; git ls-files -o --exclude-standard; } 2>/dev/null | sort -u )
+                lane=$(run_trusted_comments "$lbase" "$lane_changed") || lane=
             fi
             [ "$lane" != comments ] || comments_only=1
         fi
@@ -354,7 +435,7 @@ if [ "$shard" != brick ] && [ "$shard" != fast-brick ]; then
     changed=
     if [ -f .gate-changed ]; then changed=$(cat .gate-changed)
     elif base=$(git merge-base "${GATE_BASE:-main}" HEAD 2>/dev/null); then
-        changed=$( { git diff --name-only "$base"; git ls-files -o --exclude-standard; } | sort -u )
+        changed=$( { git diff --no-renames --name-only "$base"; git ls-files -o --exclude-standard; } | sort -u )
     fi
     # A tool's own self-test runs when the change touches the tool (25.11.2026, gate false reds): test-check-changelog.py went red
     # beside check-changelog.py for the same CHANGELOG line, and the gate's own fixtures ran in every train. GATE_FULL=1 (nightly,
@@ -368,7 +449,7 @@ if [ "$shard" != brick ] && [ "$shard" != fast-brick ]; then
     # its verdict the same on every gate host (the vetoed list is the maintainer's, the queue client checks it before queueing).
     fast_started=$(date +%s) fast_pids= fast_names=
     for fast_check in i18n-extract.py reader-inventory.py check-changelog.py systems-gen.py devices-gen.py game-profiles-gen.py test-check-changelog.py test-reader-inventory.py \
-        test-i18n-extract.py kern-walk.py; do
+        test-i18n-extract.py kern-walk.py curator-audit.py test-curator-data.py test-build-curatordb.py; do
         [ -f "scripts/$fast_check" ] || continue
         case $fast_check in
         # The Kern walker's own numbers on made-up pictures (no shell suite reads it; gate-parts.py NOT_SHELL).
@@ -376,8 +457,10 @@ if [ "$shard" != brick ] && [ "$shard" != fast-brick ]; then
         test-check-changelog.py) tool_changed '^scripts/(test-)?check-changelog\.py$|^scripts/changelog-published\.txt$' || continue ;;
         test-reader-inventory.py) tool_changed '^scripts/(test-)?reader-inventory\.py$' || continue ;;
         test-i18n-extract.py) tool_changed '^scripts/(test-)?i18n-extract\.py$' || continue ;;
+        # The Lens data: its errors always (under a second), the builders' fixtures when a builder or the data changed.
+        test-curator-data.py|test-build-curatordb.py) tool_changed '^scripts/(test-)?(curator[-_](audit|data)|build-(curatordb|gamedb))\.py$|^assets/(curatordb|gamedb)\.bin$|^assets/data/curator-' || continue ;;
         esac
-        case $fast_check in i18n-extract.py|systems-gen.py|devices-gen.py|game-profiles-gen.py) fast_args=--check ;; check-changelog.py) fast_args=--no-vetoed ;; kern-walk.py) fast_args=--self-test ;; *) fast_args= ;; esac
+        case $fast_check in i18n-extract.py|systems-gen.py|devices-gen.py|game-profiles-gen.py|curator-audit.py) fast_args=--check ;; check-changelog.py) fast_args=--no-vetoed ;; kern-walk.py) fast_args=--self-test ;; *) fast_args= ;; esac
         # shellcheck disable=SC2086
         python3 -I "scripts/$fast_check" $fast_args >"/tmp/gate-fast-$name.$fast_check.log" 2>&1 &
         fast_pids="$fast_pids $!" fast_names="$fast_names $fast_check"
@@ -414,7 +497,7 @@ else
     if [ "$shard" = fast-brick ]; then
         if [ -f .gate-changed ]; then changed=$(cat .gate-changed)
         elif base=$(git merge-base "${GATE_BASE:-main}" HEAD 2>/dev/null); then
-            changed=$( { git diff --name-only "$base"; git ls-files -o --exclude-standard; } | sort -u )
+            changed=$( { git diff --no-renames --name-only "$base"; git ls-files -o --exclude-standard; } | sort -u )
         fi
     fi
     tool_changed() { return 1; }
@@ -448,26 +531,67 @@ fi
 
 start=$(date +%s)
 
-# The short path is a strict allowlist. Embedded manual/translation inputs and
-# every unknown, source, script, image or Cargo change retain the complete gate.
-docs_only=0 shell_tests=1 why_shell=full
+# The short and medium paths are strict allowlists (scripts/gate-select.py):
+#   docs     unembedded Markdown docs and translation audit notes (doc_checks:: + i18n::)
+#   manual   embedded user guide pages under docs/user/ (doc_checks:: + document_check:: + manual:: + i18n::)
+#   scripts  non-critical allowlisted scripts with dedicated suites and no Rust build
+# Every unknown, critical, mixed-lane, non-content, embedded or Rust-read change retains the complete gate.
+docs_only=0 manual_only=0 scripts_only=0 lane_changed= shell_tests=1 why_shell=full
 if [ -n "$changed" ] && [ -z "${GATE_FULL:-}" ] && [ -f scripts/gate-select.py ]; then
-    mode=$(printf '%s\n' "$changed" | python3 scripts/gate-select.py "$(pwd)") || exit 1
-    [ "$mode" != docs ] || docs_only=1
+    mode=full
+    if printf '%s\n' "$changed" | grep -Eq "$GATE_TOOLS"; then
+        mode=full
+    elif [ -f .gate-changed ]; then
+        if [ -f .gate-select ]; then
+            remote_mode=$(cat .gate-select 2>/dev/null)
+            if [ -f .gate-lane-changed ]; then lane_changed=$(cat .gate-lane-changed)
+            else lane_changed=$changed; fi
+            case $remote_mode in
+                docs|manual|scripts)
+                    if ! printf '%s\n' "$lane_changed" | grep -Eq "$GATE_TOOLS"; then
+                        local_mode=$(printf '%s\n' "$lane_changed" | python3 -I scripts/gate-select.py "$(pwd)") || exit 1
+                        [ "$local_mode" != "$remote_mode" ] || mode=$remote_mode
+                    fi ;;
+            esac
+        elif [ "$shard" = all ]; then
+            lane_changed=$changed
+            mode=$(printf '%s\n' "$changed" | python3 -I scripts/gate-select.py "$(pwd)") || exit 1
+        fi
+    else
+        lbase=${GATE_LANE_BASE:-${GATE_BASE:-main}}
+        if lmb=$(git merge-base "$lbase" HEAD 2>/dev/null); then
+            lane_changed=$( { git diff --no-renames --name-only "$lmb"; git ls-files -o --exclude-standard; } 2>/dev/null | sort -u )
+            mode=$(run_trusted_selector "$lbase" "$lane_changed") || exit 1
+        else
+            lane_changed=$changed
+            mode=$(printf '%s\n' "$changed" | python3 -I scripts/gate-select.py "$(pwd)") || exit 1
+        fi
+    fi
+    case $mode in
+        docs)    docs_only=1 ;;
+        manual)  manual_only=1 ;;
+        scripts) scripts_only=1 ;;
+    esac
+fi
+if [ -n "${GATE_FULL:-}" ] || [ -z "$changed" ] || printf '%s\n' "$changed" | grep -Eq '^deploy/paperplane/frontend/|^scripts/test-paperplane\.py$'; then
+    export GATE_RUN_PAPERPLANE=1
+else
+    export GATE_RUN_PAPERPLANE=0
 fi
 # The comment-only lane (13.11.): a change whose every file differs from main only in plain comments (Rust, shell, Python) and
 # unembedded documents needs no suites - the compile stage, the cheap checks and the gate's own self-tests are the whole gate.
 # scripts/gate-comments.py proves it against the base versions. A remote gate has no .git: tools/remote-gate.sh runs the proof
 # where .git is and writes .gate-lane next to .gate-changed. Anything but "comments" keeps the normal tiers.
 comments_only=0
-if [ "$docs_only" -eq 0 ] && [ -n "$changed" ] && [ -z "${GATE_FULL:-}" ] && [ -f scripts/gate-comments.py ]; then
-    if [ -f .gate-changed ]; then lane=$(cat .gate-lane 2>/dev/null)
+if [ "$docs_only" -eq 0 ] && [ "$manual_only" -eq 0 ] && [ "$scripts_only" -eq 0 ] && [ -n "$changed" ] && [ -z "${GATE_FULL:-}" ] && [ -f scripts/gate-comments.py ]; then
+    if printf '%s\n' "$changed" | grep -Eq "$GATE_TOOLS"; then lane=no
+    elif [ -f .gate-changed ]; then lane=$(cat .gate-lane 2>/dev/null)
     else
         # Proved against the tree this train was built on (GATE_LANE_BASE): a train behind another one in flight carries that
         # one's changes, which its own gate tests. Without it: the same base as the change list.
         lbase=${GATE_LANE_BASE:-${GATE_BASE:-main}}
-        lane=$( { git diff --name-only "$(git merge-base "$lbase" HEAD)"; git ls-files -o --exclude-standard; } 2>/dev/null | sort -u \
-                | python3 -I scripts/gate-comments.py "$(pwd)" "$lbase" 2>/dev/null) || lane=
+        lane_changed=$( { git diff --no-renames --name-only "$(git merge-base "$lbase" HEAD)"; git ls-files -o --exclude-standard; } 2>/dev/null | sort -u )
+        lane=$(run_trusted_comments "$lbase" "$lane_changed") || lane=
     fi
     [ "$lane" != comments ] || comments_only=1
 fi
@@ -477,7 +601,7 @@ fi
 # tier, the German/Spanish matrix and the other slow suites run when the change touches them, every night on
 # main (tools/nightly-gate.sh) and before a release (scripts/release-check.sh): GATE_FULL=1 runs all of it.
 tier=full heavy= skip= nightly_tests= parts_ran=0 brick_full=1 brick_text=1 i18n_matrix=1 android=1 android_skip= text_lane=0 why_text= text_suites= text_tests= nav_android=0 why_nav= nav_test=
-if [ "$docs_only" -eq 0 ] && [ "$comments_only" -eq 0 ] && [ -n "$changed" ] && [ -z "${GATE_FULL:-}" ] && [ -f scripts/gate-parts.py ]; then
+if [ "$docs_only" -eq 0 ] && [ "$manual_only" -eq 0 ] && [ "$scripts_only" -eq 0 ] && [ "$comments_only" -eq 0 ] && [ -n "$changed" ] && [ -z "${GATE_FULL:-}" ] && [ -f scripts/gate-parts.py ]; then
     # The English text of the translation lines the change touched: scripts/gate-parts.py sends a translation-only change to
     # the Android page tests only when one of those texts is drawn from a source Android uses. A remote gate gets the file
     # from tools/remote-gate.sh (.gate-i18n-changed); without it, or without git, every translation change counts.
@@ -498,7 +622,7 @@ fi
 # the merge gate: a dozen states, one size, the longest language, plus the states the change adds to tests/i18n-states.txt
 # (a remote gate: .gate-states from tools/remote-gate.sh). Their whole matrix runs nightly and in the release check (GATE_FULL=1).
 unset POCKETUI_TEST_QUICK POCKETUI_TEST_STATES POCKETUI_TEST_ALL_LANGS
-if [ -z "${GATE_FULL:-}" ] && [ "$docs_only" -eq 0 ] && [ "$comments_only" -eq 0 ] && [ -n "$changed" ]; then
+if [ -z "${GATE_FULL:-}" ] && [ "$docs_only" -eq 0 ] && [ "$manual_only" -eq 0 ] && [ "$scripts_only" -eq 0 ] && [ "$comments_only" -eq 0 ] && [ -n "$changed" ]; then
     if [ -f .gate-states ]; then new_states=$(cat .gate-states)
     elif [ -n "${base:-}" ] && [ -f scripts/quick-tests.py ]; then new_states=$(python3 scripts/quick-tests.py --states "$base" 2>/dev/null) || new_states=
     else new_states=; fi
@@ -568,12 +692,53 @@ brick_passed_count() {
         END { print n + 0 }
     ' "$1" 2>/dev/null
 }
+# auto: nextest when it is installed (one process per test, all test binaries side by side, one retry), else cargo test.
+gate_runner() {
+    if [ "${GATE_RUNNER:-auto}" != auto ]; then echo "$GATE_RUNNER"
+    elif cargo nextest --version >/dev/null 2>&1 && [ -f .config/nextest.toml ]; then echo nextest
+    else echo cargo; fi
+}
+brick_feature() { grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml 2>/dev/null; }
+# tests/button_layout.rs carries the captured controllers and the FN slider: two filters, and every test they must find.
+brick_corpus_expr='test(/^input_corpus_tests::/)'
+brick_slider_test=brick_hw::tests::the_saved_slider_choice_reaches_the_card_watcher
+brick_slider_expr="test(=$brick_slider_test)"
+brick_corpus_names="rg35xx_plus retroid_mini_native odin_native retroid_mini_inputplumber odin_inputplumber lite2_d lite2_s
+    r36s_rk3326 r36s_darkos rk3566_rgb30 rg_cubexx rg_rotate android_pad trimui_brick trimui_smart_pro"
+# Each filter alone has to list its tests: a renamed or lost one would otherwise pass unseen (the runners accept a filter
+# that finds fewer tests, and one empty half of a joined filter). Nothing runs here.
+brick_corpus_listed() {
+    _bl_log=$1; shift
+    _bl_corpus= _bl_slider= _bl_missing= _bl_rc=0
+    if [ "$1" = nextest ]; then
+        _bl_corpus=$(run_brick_cmd cargo nextest list --cargo-profile "$profile" --features brick --test button_layout \
+            -E "kind(test) & binary(=button_layout) & $brick_corpus_expr" 2>>"$_bl_log") || _bl_rc=1
+        _bl_slider=$(run_brick_cmd cargo nextest list --cargo-profile "$profile" --features brick --test button_layout \
+            -E "kind(test) & binary(=button_layout) & $brick_slider_expr" 2>>"$_bl_log") || _bl_rc=1
+    else
+        # shellcheck disable=SC2086  # pflag is words
+        _bl_corpus=$(run_brick_cmd cargo test $pflag --features brick --test button_layout -q -- --list input_corpus_tests:: 2>>"$_bl_log") || _bl_rc=1
+        # shellcheck disable=SC2086
+        _bl_slider=$(run_brick_cmd cargo test $pflag --features brick --test button_layout -q -- --list --exact "$brick_slider_test" 2>>"$_bl_log") || _bl_rc=1
+    fi
+    for _bl_name in $brick_corpus_names; do
+        printf '%s\n' "$_bl_corpus" | grep -Eq "(^|[[:space:]])input_corpus_tests::$_bl_name(: test)?\$" || _bl_missing="$_bl_missing input_corpus_tests::$_bl_name"
+    done
+    printf '%s\n' "$_bl_slider" | grep -Eq "(^|[[:space:]])$brick_slider_test(: test)?\$" || _bl_missing="$_bl_missing $brick_slider_test"
+    [ "$_bl_rc" -ne 0 ] || [ -n "$_bl_missing" ] || return 0
+    printf '%s\n' "error: Brick stage: tests/button_layout.rs does not list:${_bl_missing:- (listing its tests failed)}" >>"$_bl_log"
+    return 1
+}
 brick_stage() {
 out_log=${1:-$T}
 b_rc=0
 has_brick=0
-if [ -f src/input_corpus_tests.rs ] && grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml; then has_brick=1; fi
+if brick_feature; then has_brick=1; fi
 if [ "$docs_only" -ne 0 ] || [ "$has_brick" -eq 0 ]; then return 0; fi
+if [ "$brick_full" -eq 1 ] && [ ! -f tests/button_layout.rs ]; then
+    echo "error: Brick stage: no tests/button_layout.rs (the captured controllers and the FN slider)" >>"$out_log"
+    return 1
+fi
 brick_targets= brick_expr=
 # Settings visibility crosses shared Linux and Brick code, so the ordered Brick
 # profiles run even when the diff does not mention Brick.
@@ -585,8 +750,8 @@ fi
 # corpus, slider, navigation and title search wait for the nightly run (gate-parts.py).
 if [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; then
     if [ "$brick_full" -eq 1 ]; then
-        brick_targets="${brick_targets:+$brick_targets }--lib"
-        brick_expr="${brick_expr:+$brick_expr | }(kind(lib) & (test(input_corpus_tests) | test(the_saved_slider_choice_reaches_the_card_watcher)))"
+        brick_targets="${brick_targets:+$brick_targets }--test button_layout"
+        brick_expr="${brick_expr:+$brick_expr | }(kind(test) & binary(=button_layout) & ($brick_corpus_expr | $brick_slider_expr))"
     fi
     for suite in brick_settings_walk text_size long_titles search_titles nav_explorer data_sources; do
         [ -f "tests/$suite.rs" ] || continue
@@ -602,26 +767,11 @@ if [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; then
     done
 fi
 [ -n "$brick_targets" ] || return 0
-b_runner=${GATE_RUNNER:-auto}
-if [ "$b_runner" = auto ]; then
-    if cargo nextest --version >/dev/null 2>&1 && [ -f .config/nextest.toml ]; then b_runner=nextest; else b_runner=cargo; fi
-fi
-if [ "$b_runner" = nextest ]; then
-    # Optional serial --lib prebuild (only when --lib is selected) keeps peak compile RAM bounded
-    # inside tight container memory caps without wasting time compiling --lib when brick_full=0.
-    if [ "${GATE_BRICK_SERIAL_LIB_PREBUILD:-0}" = 1 ]; then
-        case " $brick_targets " in
-            *" --lib "*)
-                run_brick_cmd cargo test --no-run $pflag --features brick --lib >>"$out_log" 2>&1 || b_rc=1
-                ;;
-        esac
-    fi
+if [ "$(gate_runner)" = nextest ]; then
     # One batched compile (respects jobs=2 while parallel with runner, unthrottles after runner.done)
     # followed by one cargo nextest run across all selected Brick binaries and filters.
-    if [ "$b_rc" -eq 0 ]; then
-        # shellcheck disable=SC2086
-        run_brick_cmd cargo test --no-run $pflag --features brick $brick_targets >>"$out_log" 2>&1 || b_rc=1
-    fi
+    # shellcheck disable=SC2086
+    run_brick_cmd cargo test --no-run $pflag --features brick $brick_targets >>"$out_log" 2>&1 || b_rc=1
     # When running alongside the main runner, wait for runner.done before executing Brick tests so
     # cargo nextest run launches immediately on unthrottled threads instead of crawling at 2 threads.
     if [ "$b_rc" -eq 0 ] && [ "$brick_parallel" -eq 1 ] && [ -n "${RCD:-}" ]; then
@@ -632,6 +782,7 @@ if [ "$b_runner" = nextest ]; then
             return 143
         fi
     fi
+    if [ "$b_rc" -eq 0 ] && [ "$brick_full" -eq 1 ]; then brick_corpus_listed "$out_log" nextest || b_rc=1; fi
     if [ "$b_rc" -eq 0 ]; then
         _bnt_default=$gate_cores; [ "$_bnt_default" -le 8 ] || _bnt_default=8
         _bnt=${GATE_TEST_THREADS:-${NEXTEST_TEST_THREADS:-$_bnt_default}}
@@ -647,10 +798,13 @@ if [ -f src/settings_visibility_snapshot.rs ]; then
 fi
 if [ "$b_rc" -eq 0 ] && { [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; }; then
     if [ "$brick_full" -eq 1 ]; then
-        run_brick_cmd cargo test $pflag --features brick --lib input_corpus_tests -q >>"$out_log" 2>&1 || b_rc=1
+        brick_corpus_listed "$out_log" cargo || b_rc=1
     fi
     if [ "$b_rc" -eq 0 ] && [ "$brick_full" -eq 1 ]; then
-        run_brick_cmd cargo test $pflag --features brick --lib the_saved_slider_choice_reaches_the_card_watcher -q >>"$out_log" 2>&1 || b_rc=1
+        run_brick_cmd cargo test $pflag --features brick --test button_layout input_corpus_tests:: -q >>"$out_log" 2>&1 || b_rc=1
+    fi
+    if [ "$b_rc" -eq 0 ] && [ "$brick_full" -eq 1 ]; then
+        run_brick_cmd cargo test $pflag --features brick --test button_layout -q -- --exact "$brick_slider_test" >>"$out_log" 2>&1 || b_rc=1
     fi
     for suite in brick_settings_walk text_size long_titles search_titles nav_explorer data_sources; do
         [ "$b_rc" -eq 0 ] || break
@@ -680,25 +834,27 @@ if [ "$shard" = brick ]; then
     brick_stage "$T" || trc=$?
     brick_done=$(date +%s)
     rm -rf "$RCD"
-    [ "$has_brick" -eq 1 ] || { echo "GATE: shard brick: this tree has no Brick feature (Cargo.toml) or no src/input_corpus_tests.rs"; exit 1; }
+    [ "$has_brick" -eq 1 ] || { echo "GATE: shard brick: this tree has no Brick feature (Cargo.toml)"; exit 1; }
     echo "gate: tier $tier; shard brick"
     echo "gate: shard brick; profile $profile; brick corpus+UI $((brick_done - brick_started)) s"
     if [ "$trc" -ne 0 ]; then
         echo "GATE: tests FAILED ($T)"; grep -E "FAILED|panicked|^error|^ *(TRY 2 )?FAIL " "$T" | head -10; exit 1
     fi
-    echo "GATE: ok ($(brick_passed_count "$T") passed)"
+    b_passed=$(brick_passed_count "$T")
+    case $b_passed in ''|*[!0-9]*|0) echo "GATE: Brick tests FAILED (ran 0 tests; $T)"; exit 1 ;; esac
+    echo "GATE: ok ($b_passed passed)"
     exit 0
 fi
 # GATE_SHARD=fast-brick: merge-tier diff-selected Brick stage only (paired with GATE_SHARD=fast1 GATE_SKIP_BRICK=1).
 # Keeps Brick failure output in /tmp/gate-brick-<name>.log so non-Brick probes never parse Brick-only test names.
 if [ "$shard" = fast-brick ]; then
-    if [ "$docs_only" -eq 1 ] || [ "$comments_only" -eq 1 ]; then
-        echo "gate: tier fast; shard fast-brick (skipped: docs/comment-only)"
+    if [ "$docs_only" -eq 1 ] || [ "$manual_only" -eq 1 ] || [ "$scripts_only" -eq 1 ] || [ "$comments_only" -eq 1 ]; then
+        echo "gate: tier fast; shard fast-brick (skipped: short/medium lane)"
         echo "GATE: ok (0 passed)"
         exit 0
     fi
     has_brick=0
-    if [ -f src/input_corpus_tests.rs ] && grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml; then has_brick=1; fi
+    if brick_feature; then has_brick=1; fi
     fb_needed=0
     if [ "$has_brick" -eq 1 ] && { [ -f src/settings_visibility_snapshot.rs ] || [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; }; then
         fb_needed=1
@@ -730,7 +886,66 @@ if [ "$shard" = fast-brick ]; then
         grep -E "FAILED|panicked|^error|^ *(TRY 2 )?FAIL " "$BRICK_LOG" | head -10
         exit 1
     fi
-    echo "GATE: ok ($(brick_passed_count "$BRICK_LOG") passed)"
+    fb_passed=$(brick_passed_count "$BRICK_LOG")
+    case $fb_passed in ''|*[!0-9]*|0) echo "GATE: Brick tests FAILED (ran 0 tests; $BRICK_LOG)"; exit 1 ;; esac
+    echo "GATE: ok ($fb_passed passed)"
+    exit 0
+fi
+if [ "$scripts_only" -eq 1 ]; then
+    scripts_list=${lane_changed:-$changed}
+    if ! printf '%s\n' "$scripts_list" | python3 -I scripts/gate-select.py "$(pwd)" --run-scripts >"$T" 2>&1; then
+        echo "GATE: script checks FAILED ($(( $(date +%s) - start )) s; $T)"
+        tail -30 "$T"
+        exit 1
+    fi
+    cat "$T"
+    scripts_passed=$(sed -n 's/^gate-scripts: ok (\([0-9][0-9]*\) passed.*/\1/p' "$T" | tail -1)
+    case $scripts_passed in
+        ''|*[!0-9]*|0)
+            echo "GATE: script checks ran 0 tests ($T)"
+            exit 1 ;;
+    esac
+    echo "gate: scripts-only; script/shell checks $(( $(date +%s) - start )) s; leak scan and fast checks ran before"
+    echo "gate: SKIPPED Rust compile, player, Brick, timing, platform and unrelated shell tiers: allowlisted non-critical scripts only"
+    echo "GATE: ok ($scripts_passed passed)"
+    exit 0
+fi
+if [ "$manual_only" -eq 1 ]; then
+    # Embedded user-guide pages: rebuild --lib and --bin pocket-ui and run doc_checks, document_check, manual, notice
+    # and i18n unit tests (plus systems/report unit checks when those pages change) without compiling integration suites.
+    manual_list=${lane_changed:-$changed}
+    manual_filters="doc_checks:: document_check:: manual:: notice:: i18n::"
+    if printf '%s\n' "$manual_list" | grep -qx 'docs/user/systems\.md'; then
+        manual_filters="$manual_filters systems::"
+    fi
+    if printf '%s\n' "$manual_list" | grep -qx 'docs/user/troubleshooting\.md'; then
+        manual_filters="$manual_filters report::tests::contact_address_is_the_same_everywhere"
+    fi
+    : >"$T"
+    for filter in $manual_filters; do
+        part=$(mktemp "${TMPDIR:-/tmp}/gate-manual-part.XXXXXX") || exit 1
+        if [ "$filter" = "doc_checks::" ]; then
+            nice -n "$nice_increment" cargo test $pflag --lib "$filter" -q >"$part" 2>&1 &&
+                nice -n "$nice_increment" cargo test $pflag --bin pocket-ui "$filter" -q >>"$part" 2>&1
+        else
+            nice -n "$nice_increment" cargo test $pflag --lib --bin pocket-ui "$filter" -q >"$part" 2>&1
+        fi
+        if [ "$?" -eq 0 ] &&
+            awk '/^test result: ok\./ { passed += $4 } END { exit !(passed > 0) }' "$part"; then
+            cat "$part" >>"$T"
+            rm -f "$part"
+        else
+            cat "$part" >>"$T"
+            rm -f "$part"
+            echo "GATE: manual/documentation/i18n checks FAILED ($filter; $T; empty checks also fail)"
+            tail -20 "$T"
+            exit 1
+        fi
+    done
+    manual_passed=$(awk '/^test result: ok\./ { passed += $4 } END { print passed + 0 }' "$T") || exit 1
+    echo "gate: manual-only; doc/manual/i18n checks $(( $(date +%s) - start )) s; leak scan and fast checks ran before"
+    echo "gate: SKIPPED integration, Brick, timing, platform and shell tiers: embedded user-guide text only"
+    echo "GATE: ok ($manual_passed passed)"
     exit 0
 fi
 # Check every Rust configuration before any test or lane can start. In particular,
@@ -753,7 +968,6 @@ compile_check_done=$(date +%s)
 # right after compile-first. The Python audits already ran in parallel in fast checks above; skip repeating them
 # serially here. Independent gate self-tests use isolated temporary folders (no shared target lock) and overlap
 # the cheap checks when host memory allows.
-GATE_TOOLS='^scripts/(gate[^/]*|test-gate[^/]*|preflight\.sh|test-preflight\.sh|run-tmp\.sh|test-run-tmp\.sh|check-compile\.sh|check-platforms\.sh|check-leaks\.sh|quick-tests\.py|test-timing\.sh|full-suite[^/]*|test-full-suite[^/]*)$|^\.config/'
 gate_selftests=0
 if tool_changed "$GATE_TOOLS"; then gate_selftests=1; else echo "gate: the gate's own self-tests skipped (no gate script changed; GATE_FULL=1 runs them)"; fi
 cheap_mem_ok=1
@@ -844,8 +1058,15 @@ if [ "$docs_only" -eq 0 ] && [ -f scripts/preflight.sh ]; then
     cheap_total=0 cheap_rc=0
     for filter in doc_checks:: document_check:: manual:: i18n::; do
         part=$(mktemp "${TMPDIR:-/tmp}/gate-cheap-part.XXXXXX") || { kill_selftests; exit 1; }
+        # Compile and run --lib before --bins on the first filter so Cargo never links both huge test binaries at once.
+        if [ "$filter" = "doc_checks::" ]; then
+            nice -n "$nice_increment" cargo test $pflag --lib "$filter" -q >"$part" 2>&1 &&
+                nice -n "$nice_increment" cargo test $pflag --bins "$filter" -q >>"$part" 2>&1
+        else
+            nice -n "$nice_increment" cargo test $pflag --lib --bins "$filter" -q >"$part" 2>&1
+        fi
         # An empty filter (a renamed module) must not pass silently: at least one test has to run.
-        if nice -n "$nice_increment" cargo test $pflag --lib --bins "$filter" -q >"$part" 2>&1 &&
+        if [ "$?" -eq 0 ] &&
             awk '/^test result: ok\./ { passed += $4 } END { exit !(passed > 0) }' "$part"; then
             cheap_total=$(( cheap_total + $(awk '/^test result: ok\./ { passed += $4 } END { print passed + 0 }' "$part") ))
             cat "$part" >>"$cheap_log"
@@ -917,12 +1138,18 @@ if [ "$comments_only" -eq 1 ]; then
     exit 0
 fi
 if [ "$docs_only" -eq 1 ]; then
-    # These are the same active document, link/index and translation contracts
+    # These are the same active document, link/index, community/contact and translation contracts
     # as the full gate. No player test is ignored or moved to another tier.
     : >"$T"
-    for filter in doc_checks:: i18n::; do
+    for filter in doc_checks:: i18n:: app_community:: report::tests::contact_address_is_the_same_everywhere; do
         part=$(mktemp) || exit 1
-        if nice -n "$nice_increment" cargo test $pflag --lib --bins "$filter" -q >"$part" 2>&1 &&
+        if [ "$filter" = "doc_checks::" ]; then
+            nice -n "$nice_increment" cargo test $pflag --lib "$filter" -q >"$part" 2>&1 &&
+                nice -n "$nice_increment" cargo test $pflag --bin pocket-ui "$filter" -q >>"$part" 2>&1
+        else
+            nice -n "$nice_increment" cargo test $pflag --lib --bin pocket-ui "$filter" -q >"$part" 2>&1
+        fi
+        if [ "$?" -eq 0 ] &&
             awk '/^test result: ok\./ { passed += $4 } END { exit !(passed > 0) }' "$part"; then
             cat "$part" >>"$T"
             rm -f "$part"
@@ -947,7 +1174,23 @@ RCD=$(mktemp -d "${TMPDIR:-/tmp}/gate-rc.XXXXXX") || { echo "GATE: cannot create
 export POCKETUI_SNAPSHOT_CACHE_DIR="$RCD/snapshots"
 brick_pid= post_pids=
 gate_main_pid=$$
-trap 'rc=$?; [ -z "${brick_pid:-}" ] || kill "$brick_pid" 2>/dev/null || true; for _pp in ${post_pids:-}; do kill "$_pp" 2>/dev/null || true; done; rm -rf "$RCD"; if command -v run_tmp_end >/dev/null 2>&1; then run_tmp_end "$rc"; fi' EXIT
+freeze_tree() {
+    kill -STOP "$1" 2>/dev/null || true
+    for _c in $(ps -o pid= --ppid "$1" 2>/dev/null); do freeze_tree "$_c"; done
+}
+_term_tree() {
+    for _c in $(ps -o pid= --ppid "$1" 2>/dev/null); do _term_tree "$_c"; done
+    kill -TERM "$1" 2>/dev/null || true
+    kill -CONT "$1" 2>/dev/null || true
+}
+# Freeze top-down before scanning so a fast parent cannot fork a child past ps, then terminate bottom-up.
+stop_tree() {
+    freeze_tree "$1"
+    freeze_tree "$1"
+    _term_tree "$1"
+}
+# The Brick lane with its children: a compiler left alone would build on beside the next gate.
+trap 'rc=$?; [ -z "${brick_pid:-}" ] || stop_tree "$brick_pid"; for _pp in ${post_pids:-}; do kill "$_pp" 2>/dev/null || true; done; rm -rf "$RCD"; if command -v run_tmp_end >/dev/null 2>&1; then run_tmp_end "$rc"; fi' EXIT
 trap 'exit 143' HUP INT TERM
 shell_tests_run() {
     sh scripts/gate-shell.sh launcher "$name" "$RCD"
@@ -973,7 +1216,7 @@ shell_rc() {
 # run the Brick build and tests in an isolated target directory alongside nextest and the shell lanes
 # after default test compilation finishes, keeping peak RAM bounded under ~15 GB hosts.
 brick_needed=0
-if [ "$skip_brick" -eq 0 ] && { [ "$shard" = all ] || [ "$shard" = fast1 ]; } && [ "$docs_only" -eq 0 ] && [ -f src/input_corpus_tests.rs ] && grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml; then
+if [ "$skip_brick" -eq 0 ] && { [ "$shard" = all ] || [ "$shard" = fast1 ]; } && [ "$docs_only" -eq 0 ] && brick_feature; then
     if [ -f src/settings_visibility_snapshot.rs ] || [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; then
         brick_needed=1
     fi
@@ -983,7 +1226,12 @@ if [ -r /proc/meminfo ]; then
     mem_kb=$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo 2>/dev/null)
     case $mem_kb in ''|*[!0-9]*) ;; *) [ "$mem_kb" -ge 12582912 ] || brick_mem_ok=0 ;; esac
 fi
-if [ "$gate_parallel" -eq 1 ] && [ "$brick_needed" -eq 1 ] && { [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; }; then
+# brick_small: only the settings-visibility check is selected (one program, two tests of a fraction of a second). Its build
+# overlaps the runner too, its tests wait for runner.done. Only with nextest: the cargo fallback runs its tests at once,
+# beside the runner, so there the small check stays after it.
+brick_small=0
+[ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ] || brick_small=1
+if [ "$gate_parallel" -eq 1 ] && [ "$brick_needed" -eq 1 ] && { [ "$brick_small" -eq 0 ] || [ "$(gate_runner)" = nextest ]; }; then
     case ${GATE_BRICK_PARALLEL:-auto} in
         0) brick_parallel=0 ;;
         1) brick_parallel=1 ;;
@@ -1074,11 +1322,7 @@ apply_host_budgets
 cargo_flaky=
 for skipped in $flaky_skip; do cargo_flaky="$cargo_flaky --skip $skipped"; done
 # shellcheck disable=SC2086  # pflag is one or two words
-runner=${GATE_RUNNER:-auto}
-# auto: nextest when it is installed (one process per test, all test binaries side by side, one retry), else cargo test.
-if [ "$runner" = auto ]; then
-    if cargo nextest --version >/dev/null 2>&1 && [ -f .config/nextest.toml ]; then runner=nextest; else runner=cargo; fi
-fi
+runner=$(gate_runner)
 if [ -n "$nextest_part" ]; then
     if [ "$runner" != nextest ]; then
         echo "GATE: shard $shard (partition count:$nextest_part) requires cargo nextest (got runner=$runner)"
@@ -1109,7 +1353,8 @@ case $runner in
         # green. A test that fails twice makes the gate red. The test threads come from GATE_TEST_THREADS (default: the cores, at most 8).
         nthreads=$cores; [ "$nthreads" -le 8 ] || nthreads=8   # a shared computer: remote-gate.sh passes GATE_TEST_THREADS
         nt=${GATE_TEST_THREADS:-${NEXTEST_TEST_THREADS:-$nthreads}}
-        if [ "$brick_parallel" -eq 1 ]; then
+        # Beside the small check, one build and nothing else, the runner keeps all its threads.
+        if [ "$brick_parallel" -eq 1 ] && [ "$brick_small" -eq 0 ]; then
             case $nt in ''|*[!0-9]*) ;; *) [ "$nt" -le 4 ] || nt=$((nt - 2)) ;; esac
         fi
         export NEXTEST_TEST_THREADS=$nt
@@ -1144,10 +1389,6 @@ case $runner in
     *) echo "GATE: unknown GATE_RUNNER (use auto, cargo or nextest)"; exit 2 ;;
 esac
 runner_done=$(date +%s)
-stop_tree() {
-    for _c in $(ps -o pid= --ppid "$1" 2>/dev/null); do stop_tree "$_c"; done
-    kill -TERM "$1" 2>/dev/null || true
-}
 if [ "$nextest_ff" = --fail-fast ] && [ "$trc" -ne 0 ]; then
     : >"$RCD/runner.abort"
     for _bg in "${brick_pid:-}" "${launcher_pid:-}" "${small_pid:-}"; do
@@ -1334,7 +1575,7 @@ BOUNDS
 ) || exit 1
 eval "$shell_bounds"
 if [ "$shell_bounds_ok" -ne 1 ] && [ "$shell_run_rc" -eq 0 ] && [ "$shell_tests" -eq 1 ]; then shell_run_rc=125; fi
-lrc=$(shell_rc l) vrc=$(shell_rc v) crc=$(shell_rc c) prc=$(shell_rc p) qrc=$(shell_rc q) grc=$(shell_rc g) frc=$(shell_rc f) brc=$(shell_rc b)
+lrc=$(shell_rc l) vrc=$(shell_rc v) crc=$(shell_rc c) prc=$(shell_rc p) qrc=$(shell_rc q) grc=$(shell_rc g) frc=$(shell_rc f) brc=$(shell_rc b) pprc=$(shell_rc pp)
 cache_rc=0
 if [ -f "$RCD/snapshots/stats.jsonl" ]; then
     cp "$RCD/snapshots/stats.jsonl" "/tmp/gate-snapshots-$name.jsonl" || cache_rc=1
@@ -1443,6 +1684,11 @@ fi
 if [ $brc -ne 0 ]; then
   echo "GATE: Brick card tests FAILED (/tmp/gate-brick-card-$name.log)"
   grep -E "^FAIL|stopped early" "/tmp/gate-brick-card-$name.log" | head -5
+  fail=1
+fi
+if [ $pprc -ne 0 ]; then
+  echo "GATE: PaperPlane tests FAILED (/tmp/gate-paperplane-$name.log)"
+  tail -15 "/tmp/gate-paperplane-$name.log"
   fail=1
 fi
 # Tests that failed once and passed on the retry (nextest runner): green, but listed, so they get fixed.

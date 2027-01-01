@@ -903,6 +903,109 @@ fn pixel_transparency_strength_subtle_authentic_strong_shader_matches_cpu_and_pr
     );
 }
 
+/// Pixel Transparency's two passes (the part per game pixel, then the screen) draw what its one pass draws. They are
+/// used with Sharp at 2x and up only: every other way filters between game pixels before the look's maths.
+#[test]
+fn pixel_transparency_per_game_pixel_pass_draws_the_same_picture_as_one_pass() {
+    let Some((mut r, _h)) = renderer() else { return };
+    // Black and white checks, random colours and gradients; `seed` makes each frame of one size differ.
+    let busy = |w: u32, h: u32, seed: u32| {
+        frame(w, h, move |x, y| {
+            let v = (x + seed).wrapping_mul(0x9e37_79b9) ^ y.wrapping_mul(0x85eb_ca6b);
+            match (x / 16 + y / 16 + seed) % 3 {
+                0 if (x + y) % 2 == 0 => 0xffffff,
+                0 => 0x000000,
+                1 => (v ^ (v >> 13)) & 0xff_ffff,
+                _ => (x * 255 / w) << 16 | (y * 255 / h) << 8 | ((x + y) & 0xff),
+            }
+        })
+    };
+    let cases = [("gb", 160, 144, "off"), ("gbc", 160, 144, "off"), ("gba", 240, 160, "off"), ("gba", 240, 160, "on")];
+    for (seed, (system, w, h, lcd)) in cases.into_iter().enumerate() {
+        r.set_frame_source(system, &[]);
+        r.upload(&busy(w, h, seed as u32));
+        let aspect = w as f32 / h as f32;
+        for (vw, vh) in [(640, 480), (1280, 720)] {
+            for (scaling, orientation) in [("aspect", "normal"), ("native", "normal"), ("fullscreen", "normal"), ("aspect", "right")] {
+                for strength in ["subtle", "authentic", "strong"] {
+                    let case = format!("{system} lcd={lcd} {vw}x{vh} {scaling} {orientation} {strength}");
+                    let s = settings(&[
+                        ("scaling", scaling),
+                        ("sharpness", "sharp"),
+                        ("orientation", orientation),
+                        ("effect", "pixeltrans"),
+                        ("pt_strength", strength),
+                        ("lcd_colour", lcd),
+                        ("frame", "none"),
+                    ]);
+                    r.set_split(false);
+                    let whole = r.render_offscreen(vw, vh, aspect, &s);
+                    assert!(!r.drew_split(), "{case}");
+                    r.set_split(true);
+                    let split = r.render_offscreen(vw, vh, aspect, &s);
+                    assert!(r.drew_split(), "{case}: drawn in one pass");
+                    let worst = whole.iter().zip(&split).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                    assert!(worst <= 2, "{case}: the two passes differ from one by {worst}");
+                }
+            }
+        }
+    }
+    // Below 2x (the GBA at "Integer (smaller)" on 640×480 is 1x) one pass is all there is to do.
+    r.set_frame_source("gba", &[]);
+    r.upload(&busy(240, 160, 0));
+    let s = settings(&[("scaling", "integer-smaller"), ("sharpness", "sharp"), ("effect", "pixeltrans"), ("frame", "none")]);
+    r.render_offscreen(640, 480, 1.5, &s);
+    assert!(!r.drew_split(), "1x");
+    // Crisp and Soft filter between game pixels: one pass, at whole scales too.
+    r.set_frame_source("gb", &[]);
+    r.upload(&busy(160, 144, 0));
+    for (sharpness, scaling) in [("soft", "aspect"), ("crisp", "aspect"), ("crisp", "native")] {
+        let s = settings(&[("scaling", scaling), ("sharpness", sharpness), ("effect", "pixeltrans"), ("frame", "none")]);
+        r.render_offscreen(640, 480, 160.0 / 144.0, &s);
+        assert!(!r.drew_split(), "{sharpness} {scaling}");
+    }
+}
+
+/// A core's GL picture may be drawn on the core's own context (`brick_gles`), where the texture units the two parts
+/// are read from hold the core's textures: it is drawn in one pass.
+#[test]
+fn a_gl_cores_picture_is_drawn_whole_and_leaves_the_cores_textures_bound() {
+    use glow::HasContext;
+    let (mut r, _h) = required_renderer();
+    r.set_frame_source("n64", &[]);
+    let src = make_hw_quadrant_texture(r.gl(), 160, 120, 256, 128);
+    let core = [3, 4, 5].map(|unit| unsafe {
+        r.gl().active_texture(glow::TEXTURE0 + unit);
+        let texture = r.gl().create_texture().expect("a core's texture");
+        r.gl().bind_texture(glow::TEXTURE_2D, Some(texture));
+        (unit, texture)
+    });
+    unsafe { r.gl().active_texture(glow::TEXTURE0) };
+    let s = settings(&[("scaling", "aspect"), ("sharpness", "sharp"), ("effect", "pixeltrans"), ("frame", "none")]);
+    // Bound directly, then copied into the renderer's own texture: the two ways such a picture arrives.
+    for copied in [false, true] {
+        r.bind_hw_texture(src, 160, 120, (256, 128), true);
+        if copied {
+            r.materialize_hw_texture();
+        }
+        r.render_offscreen(640, 480, 4.0 / 3.0, &s);
+        assert!(!r.drew_split(), "copied: {copied}");
+        for (unit, texture) in core {
+            let bound = unsafe {
+                r.gl().active_texture(glow::TEXTURE0 + unit);
+                let bound = r.gl().get_parameter_i32(glow::TEXTURE_BINDING_2D);
+                r.gl().active_texture(glow::TEXTURE0);
+                bound
+            };
+            assert_eq!(bound, texture.0.get() as i32, "unit {unit}, copied: {copied}");
+        }
+    }
+    // The same size from the CPU is drawn in two parts.
+    r.upload(&frame(160, 120, |x, y| x << 8 | y));
+    r.render_offscreen(640, 480, 4.0 / 3.0, &s);
+    assert!(r.drew_split());
+}
+
 /// Generates 4-way visual comparison sheets (Clean vs LCD grid vs SimpleTex vs Pixel Transparency)
 /// and prints Host (Mesa/llvmpipe) render times when `POCKET_PT_SHOTS_DIR` is set.
 #[test]

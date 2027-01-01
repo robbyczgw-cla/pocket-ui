@@ -43,9 +43,13 @@ impl Redactor {
         for g in games {
             let stem = g.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| g.name.clone());
             let code = game_code(&g.system, &stem);
+            let own_system = g.system.trim();
             for n in [stem.as_str(), g.name.as_str()] {
                 let n = n.trim();
-                if n.len() < MIN_NAME {
+                // A BIOS or helper file named after its own system (such as `neogeo.zip` in `neogeo/` or
+                // `mame.zip` in `mame/`) must not register that system id as a redacted game word, while real
+                // games named after another system (e.g. `Moonlight`, `Genesis`, `Saturn`) still redact.
+                if n.len() < MIN_NAME || (!own_system.is_empty() && n.eq_ignore_ascii_case(own_system)) {
                     continue;
                 }
                 let key = key3(n.as_bytes());
@@ -66,16 +70,32 @@ impl Redactor {
         self.clean_for(text, false)
     }
 
-    /// [`clean`](Self::clean) for a text of ours that holds `own` as a line: the first such line stays as it is (a commit's digits
-    /// read like an address without its colons), everything else in the text is cleaned like any other.
-    pub fn clean_around(&self, text: &str, own: &str) -> String {
-        let at = text.match_indices(own).map(|(i, _)| (i, i + own.len())).find(|&(i, end)| {
-            !own.is_empty() && line_start(text, i) == i && (end == text.len() || text.as_bytes()[end] == b'\n')
-        });
-        match at {
-            Some((i, end)) => format!("{}{own}{}", self.clean(&text[..i]), self.clean(&text[end..])),
-            None => self.clean(text),
+    /// [`clean`](Self::clean) for a text of ours that holds the lines `own`, in this order: the first line that is exactly one
+    /// of them stays as it is (a commit's digits read like an address without its colons, a test build's four numbers like one
+    /// with its dots). Everything else is cleaned like any other text, the same line a second time too. This is the only way
+    /// such a number stays: nothing in a log says who wrote it.
+    pub fn clean_around(&self, text: &str, own: &[String]) -> String {
+        self.clean_around_for(text, own, false)
+    }
+
+    /// [`clean_around`](Self::clean_around) with [`clean_phone`](Self::clean_phone).
+    pub fn clean_phone_around(&self, text: &str, own: &[String]) -> String {
+        self.clean_around_for(text, own, true)
+    }
+
+    fn clean_around_for(&self, mut text: &str, own: &[String], phone: bool) -> String {
+        let mut out = String::with_capacity(text.len());
+        for own in own.iter().filter(|o| !o.is_empty()) {
+            let whole = |&(i, end): &(usize, usize)| (i == 0 || text.as_bytes()[i - 1] == b'\n') && (end == text.len() || text.as_bytes()[end] == b'\n');
+            if let Some((i, end)) = text.match_indices(own.as_str()).map(|(i, _)| (i, i + own.len())).find(whole) {
+                out.push_str(&self.clean_for(&text[..i], phone));
+                out.push_str(own);
+                // From the line's end on: the next own line begins after a line break that is still there.
+                text = &text[end..];
+            }
         }
+        out.push_str(&self.clean_for(text, phone));
+        out
     }
 
     /// [`clean`](Self::clean) for a phone's log: also the folder names inside Android's storage paths and the
@@ -97,8 +117,9 @@ impl Redactor {
         let t = scan(&t, tailscale_at);
         let t = scan(&t, syncthing_at);
         let t = scan(&t, mac_at);
-        let t = scan(&t, ipv6_at);
+        // IPv4 first: the start of `::ffff:192.0.2.1` reads like an IPv6 address and would leave the rest.
         let t = scan(&t, ipv4_at);
+        let t = scan(&t, ipv6_at);
         scan(&t, assignment_at)
     }
 
@@ -432,10 +453,9 @@ fn mac_at(t: &str, i: usize) -> Option<(usize, String)> {
     if edge(prev(t, i)) || !b.get(i).is_some_and(u8::is_ascii_hexdigit) {
         return None;
     }
-    // Twelve hex digits in a row. Kept only as pocket-ui's own commit (`rev-parse --short=12`) in system.txt's version
-    // line, `pocket_ui = 0.11.0 (commit 13a8fc1cd5b2)`, closed by its bracket: "commit" alone in any other line can
-    // stand before an address as well.
-    if !own_commit(t, i) && i + 12 <= b.len() && b[i..i + 12].iter().all(u8::is_ascii_hexdigit) && !edge(at_byte(t, i + 12)) {
+    // Twelve hex digits in a row, also after "commit": pocket-ui's own commit stays only in the line `report` wrote
+    // (`Redactor::clean_around`).
+    if i + 12 <= b.len() && b[i..i + 12].iter().all(u8::is_ascii_hexdigit) && !edge(at_byte(t, i + 12)) {
         return Some((i + 12, "[mac]".into()));
     }
     // Six groups of two hex digits, separated by `:`, `-` or their percent encoding.
@@ -463,34 +483,20 @@ fn mac_at(t: &str, i: usize) -> Option<(usize, String)> {
     (!edge(at_byte(t, j))).then(|| (j, "[mac]".into()))
 }
 
-/// Whether the twelve hex digits at `i` are the commit in system.txt's own version line, exactly as `report` writes
-/// it: `pocket_ui = <own_version_text> (commit <12hex>)` ending the line or the text, with nothing after `)`.
-fn own_commit(t: &str, i: usize) -> bool {
-    let version = t[line_start(t, i)..i].strip_prefix("pocket_ui = ").and_then(|v| v.strip_suffix(" (commit "));
-    version.is_some_and(own_version_text)
-        && at_byte(t, i + 12) == b')'
-        && t.as_bytes().get(i + 13).map_or(true, |b| matches!(b, b'\n' | b'\r'))
-}
-
-/// A pocket-ui version as `update::app_version` gives it: `0` and two or three more numbers (`0.11.0`, a test build's
-/// `0.11.0.1`), then after a dash an optional prerelease of letters, digits and dots starting with a letter
-/// (`0.12.0-beta.1`, `0.11.0.1-rc.1`, `0.12.0-dev`, `0.1.14-brick.6`). No other word passes for one.
-fn own_version_text(v: &str) -> bool {
+/// Whether `v` is a version as pocket-ui and BaseOS number theirs, for a line the report itself writes (`1.7.2.1`, `1.1.0.1-rc.1`,
+/// `1.0.2-android.1`): three or four numbers, the first with one digit, then after a dash an optional prerelease of letters,
+/// digits and dots starting with a letter. The shape alone proves nothing; the caller knows where the value comes from.
+pub fn own_version_shape(v: &str) -> bool {
     let (numbers, pre) = v.split_once('-').map_or((v, None), |(n, p)| (n, Some(p)));
     let parts: Vec<&str> = numbers.split('.').collect();
-    let numbers_ok = parts[0] == "0"
-        && (3..=4).contains(&parts.len())
+    let numbers_ok = (3..=4).contains(&parts.len())
+        && parts[0].len() == 1
         && parts.iter().all(|p| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()));
-    let pre_ok = pre.map_or(true, |p| {
+    let pre_ok = pre.is_none_or(|p| {
         p.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
             && p.split('.').all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
     });
     numbers_ok && pre_ok
-}
-
-/// Where the line holding byte `i` starts.
-fn line_start(t: &str, i: usize) -> usize {
-    t[..i].rfind('\n').map_or(0, |n| n + 1)
 }
 
 /// An IPv6 address: hex groups with "::" in them or eight groups. Times ("10:00:00") and Rust paths (`a::b`) are not.
@@ -517,26 +523,24 @@ fn ipv6_at(t: &str, i: usize) -> Option<(usize, String)> {
     valid.then(|| (j, "[ip]".into()))
 }
 
-/// An IPv4 address; the loopback and 0.0.0.0 stay, they say nothing about anyone. So does a version with four
-/// numbers ([`version_like`]): "easyrpg = version 0.8.1.1", "EasyRPG-0.8.1.1", "0.8.1.1-rc2".
+/// An IPv4 address, whatever touches it: a letter (`peer192.0.2.1`, `192.0.2.1up`), a dash, a port. The loopback stays, it says
+/// nothing about anyone, and so does everything in 0.0.0.0/8: no host has an address there, versions before 1.0 do
+/// ("EasyRPG-0.8.1.1", "0.8.1.1-rc2"). From 1.0 on four numbers go wherever they stand, also after the word "version" or at the
+/// end of a longer row (`0.203.0.113.9`): `version 8.8.8.8` is an address as well as a version, and a lost version is better than
+/// a kept address. The versions that are known to be ours stay in the lines the report itself wrote ([`Redactor::clean_around`]).
 fn ipv4_at(t: &str, i: usize) -> Option<(usize, String)> {
     let b = t.as_bytes();
-    let p = prev(t, i);
-    if !b[i].is_ascii_digit() || p.is_ascii_alphanumeric() || p == b'.' {
+    if !b[i].is_ascii_digit() || prev(t, i).is_ascii_digit() {
         return None;
     }
     let mut j = i;
-    let mut octets = Vec::new();
-    for k in 0..4 {
+    let mut octets = [0u32; 4];
+    for (k, octet) in octets.iter_mut().enumerate() {
         let from = j;
         while j < b.len() && b[j].is_ascii_digit() && j - from < 3 {
             j += 1;
         }
-        let v: u32 = t[from..j].parse().ok()?;
-        if j == from || v > 255 {
-            return None;
-        }
-        octets.push(v);
+        *octet = t[from..j].parse().ok().filter(|v| *v <= 255)?;
         if k < 3 {
             if at_byte(t, j) != b'.' {
                 return None;
@@ -544,62 +548,11 @@ fn ipv4_at(t: &str, i: usize) -> Option<(usize, String)> {
             j += 1;
         }
     }
-    let n = at_byte(t, j);
-    if n.is_ascii_alphanumeric() || (n == b'.' && at_byte(t, j + 1).is_ascii_digit()) {
+    if at_byte(t, j).is_ascii_digit() || matches!(octets[0], 0 | 127) {
         return None;
     }
-    let harmless = octets[0] == 127 || octets == [0, 0, 0, 0] || version_like(t, i, j);
-    (!harmless).then(|| (j, "[ip]".into()))
+    Some((j, "[ip]".into()))
 }
-
-/// What follows a version after a dash: `0.8.1.1-rc2`, `1.2.3.4-beta`.
-const VERSION_SUFFIXES: &[&str] = &["rc", "alpha", "beta", "dev", "git", "pre", "snapshot", "release"];
-
-/// Whether the four numbers at `i..j` are a version, not an address, by what stands around them; deliberately
-/// narrow, a real address in an ordinary line stays an address:
-/// - right after the word "version", "ver" or "v" (`version 0.8.1.1`, `"version": "1.2.3.4"`, `ver=1.2.3.4`;
-///   `v1.2.3.4` never counts as an address, the letter touches it);
-/// - glued to a name by a dash (`easyrpg-0.8.1.1`; a dash after a space, ` -1.2.3.4`, is no name);
-/// - followed by a version's suffix: `-rc2`, `-beta`, `-git…` (a dash and one of [`VERSION_SUFFIXES`]; not
-///   `-wlan0`), or `+git`, `~pre` (a plus or tilde, then a letter).
-fn version_like(t: &str, i: usize, j: usize) -> bool {
-    let b = t.as_bytes();
-    // On our own version lines (`pocket-ui …`), only `0.…` is a version; any other quad (even with `-rc1`) is an IP.
-    if OWN_VERSION_LINES.contains(&&t[line_start(t, i)..i]) {
-        return own_version(t, i);
-    }
-    if i >= 2 && b[i - 1] == b'-' && b[i - 2].is_ascii_alphanumeric() {
-        return true;
-    }
-    let after = &b[(j + 1).min(b.len())..];
-    let suffix = |v: &&str| after.len() >= v.len() && after[..v.len()].eq_ignore_ascii_case(v.as_bytes());
-    if (b"+~".contains(&at_byte(t, j)) && at_byte(t, j + 1).is_ascii_alphabetic()) || (at_byte(t, j) == b'-' && VERSION_SUFFIXES.iter().any(suffix)) {
-        return true;
-    }
-    // The word before, over spaces, quotes, "=" and ":" (at most a few of them: "version": "…).
-    let mut k = i;
-    while k > 0 && i - k < 4 && b" \t\"'=:".contains(&b[k - 1]) {
-        k -= 1;
-    }
-    let end = k;
-    while k > 0 && (b[k - 1].is_ascii_alphanumeric() || b[k - 1] == b'_') {
-        k -= 1;
-    }
-    let word = t[k..end].to_ascii_lowercase();
-    end < i && (word == "v" || word == "ver" || word == "version" || word.ends_with("_version") || own_version(t, i))
-}
-
-/// pocket-ui's and pocket-core's own version lines with a test build's four numbers: system.txt's `pocket_ui = 0.11.0.1`
-/// and `pocket_core = pocket-core 0.11.0.1`, the log's `pocket-ui 0.11.0.1`. Kept only when the line starts with one of
-/// these exactly and the version starts with `0.`: no host has an address in 0.0.0.0/8, so `pocket-ui 198.51.100.50`
-/// (a peer's address after the name) is an address whatever stands before it. From 1.0 on a four-number version in
-/// these lines is taken for an address: a lost version, never a kept address.
-fn own_version(t: &str, i: usize) -> bool {
-    t.as_bytes()[i] == b'0' && at_byte(t, i + 1) == b'.' && OWN_VERSION_LINES.contains(&&t[line_start(t, i)..i])
-}
-
-/// How pocket-ui's and pocket-core's version lines start, up to the version (`own_version`).
-const OWN_VERSION_LINES: &[&str] = &["pocket_ui = ", "pocket_core = pocket-core ", "pocket-ui ", "pocket-core "];
 
 /// Keys whose values are private, at the end of a key (`wifi.key`, `ra_token`, `"password"`).
 const PRIVATE_KEYS: &[&str] = &[
@@ -696,5 +649,55 @@ mod tests {
         // Cleaned twice, the same; the bare scheme alone says nothing.
         assert_eq!(r.clean("ROM=saf://[path]"), "ROM=saf://[path]");
         assert_eq!(r.clean("saf:// and on"), "saf:// and on");
+    }
+
+    /// Files named after their own system (such as FBNeo's `neogeo.zip` in `neogeo/`, or `mame.zip` in `mame/`)
+    /// must not register that system id as a redacted game word, while real games named after another system (such as
+    /// `Moonlight`, `Genesis`, `Saturn`, `Dreamcast`) still redact to their game codes.
+    #[test]
+    fn system_named_files_do_not_redact_system_names_while_real_games_still_redact() {
+        let games = vec![
+            GameName { system: "neogeo".into(), name: "neogeo".into(), path: PathBuf::from("neogeo/neogeo.zip") },
+            GameName { system: "mame".into(), name: "mame".into(), path: PathBuf::from("mame/mame.zip") },
+            GameName { system: "arcade".into(), name: "arcade".into(), path: PathBuf::from("arcade/arcade.zip") },
+            GameName { system: "snes".into(), name: "snes".into(), path: PathBuf::from("snes/snes.smc") },
+            GameName { system: "gba".into(), name: "gba".into(), path: PathBuf::from("gba/gba.gba") },
+            GameName { system: "psx".into(), name: "psx".into(), path: PathBuf::from("psx/psx.bin") },
+            GameName { system: "customsys".into(), name: "customsys".into(), path: PathBuf::from("customsys/customsys.rom") },
+            GameName { system: "snes".into(), name: "Chrono Trigger".into(), path: PathBuf::from("snes/Chrono Trigger (USA).sfc") },
+            GameName { system: "neogeo".into(), name: "Metal Slug".into(), path: PathBuf::from("neogeo/Metal Slug.zip") },
+            GameName { system: "snes".into(), name: "Moonlight".into(), path: PathBuf::from("snes/Moonlight.sfc") },
+            GameName { system: "nes".into(), name: "Genesis".into(), path: PathBuf::from("nes/Genesis.nes") },
+            GameName { system: "psx".into(), name: "Saturn".into(), path: PathBuf::from("psx/Saturn.bin") },
+            GameName { system: "gba".into(), name: "Dreamcast".into(), path: PathBuf::from("gba/Dreamcast.gba") },
+        ];
+        let r = Redactor::new(Vec::new(), &games);
+        for kept in [
+            "neogeo: 152 games, FBNeo",
+            "mame: 40 games, MAME",
+            "arcade: 20 games, MAME",
+            "snes: 12 games, Snes9x",
+            "gba: 5 games, mGBA",
+            "psx: 8 games, PCSX-ReARMed",
+            "customsys: 1 game, custom",
+        ] {
+            assert_eq!(r.clean(kept), kept, "system name redacted in clean(): {kept}");
+            assert_eq!(r.clean_phone(kept), kept, "system name redacted in clean_phone(): {kept}");
+        }
+        let snes_line = r.clean_phone("launch Chrono Trigger on snes");
+        assert!(snes_line.contains("[game snes ") && snes_line.ends_with(" on snes") && !snes_line.contains("Chrono"), "{snes_line}");
+        let ng_line = r.clean_phone("launch Metal Slug on neogeo");
+        assert!(ng_line.contains("[game neogeo ") && ng_line.ends_with(" on neogeo") && !ng_line.contains("Metal Slug"), "{ng_line}");
+        for (sys, title) in [("snes", "Moonlight"), ("nes", "Genesis"), ("psx", "Saturn"), ("gba", "Dreamcast")] {
+            let line = format!("launch {title} on {sys}");
+            let want_code = game_code(sys, title);
+            for out in [r.clean(&line), r.clean_phone(&line)] {
+                assert!(out.contains(&want_code) && !out.contains(title), "{title} not redacted: {out}");
+            }
+        }
+        // Full storage and ROM paths still redact even when the file is named after the system.
+        assert_eq!(r.clean_phone("opened /storage/emulated/0/Alex Games/neogeo/neogeo.zip"), "opened /storage/emulated/0/[removed]");
+        let rom_path = r.clean("roms/neogeo/neogeo.zip");
+        assert!(rom_path.starts_with("roms/neogeo/[game neogeo ") && rom_path.ends_with("].zip"), "{rom_path}");
     }
 }

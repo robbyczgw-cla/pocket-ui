@@ -187,7 +187,7 @@ pub fn seed(source: &str, d: &Path) -> Vec<u8> {
         "run-ahead-info" => b"display_name = \"Reader Rule Core\"\nsavestate_features = \"deterministic\"\n".to_vec(),
         "core-resume-raw" | "core-resume-compressed" => {
             let _=memory_core(d);let mut raw=vec![0;8256];raw[..9].copy_from_slice(b"STUBSTATE");raw[16..20].copy_from_slice(&37u32.to_ne_bytes());
-            if source=="core-resume-compressed" {pocket_ui::state_file::write(&path,&raw).unwrap();std::fs::read(path).unwrap()} else {raw}
+            if source=="core-resume-compressed" {pocket_ui::state_file::lay_out(&path,&raw).unwrap();std::fs::read(path).unwrap()} else {raw}
         }
         source if source.starts_with("report-") => {
             let core=d.join("report-storage/cores/reader_libretro.so");std::fs::create_dir_all(core.parent().unwrap()).unwrap();std::fs::write(core,b"reader rule core").unwrap();
@@ -322,7 +322,10 @@ pub fn probe(source: &str, d: &Path, file: &Path, bytes: Option<&[u8]>, valid: b
         "run-ahead-info" => {let got=pocket_ui::run_ahead::core_info_deterministic(&d.join("cores/reader_libretro.so"));if valid {assert_eq!(got,Some(true));}}
         "core-resume-raw" | "core-resume-compressed" => {
             let shared=memory_core(d);let mut core=pocket_ui::libretro::Core::load(&shared,&d.join("gb/Reader Rule Game.gb"),&data,&d.join("saves"),&[]).unwrap();
-            let got=core.resume(file);if valid {assert_eq!(got,pocket_ui::libretro::Resume::Resumed);let raw=core.save_state().unwrap();assert_eq!(&raw[16..20],&37u32.to_ne_bytes());}
+            let name=file.to_str().unwrap();let base=PathBuf::from(name.strip_suffix(".pstate.auto.z").or_else(||name.strip_suffix(".pstate.auto")).unwrap());
+            let mut session=pocket_ui::moments::open(&base,&data,pocket_ui::moments::Rotates::No).begin(std::time::Duration::ZERO);
+            let boot=pocket_ui::resume_gate::Loaded::new(session.epochs());
+            let got=core.resume(&mut session,&boot);if valid {assert_eq!(got,pocket_ui::libretro::Resume::Resumed);let raw=core.save_state().unwrap();assert_eq!(&raw[16..20],&37u32.to_ne_bytes());}
             let (picture,sound,..)=core.run(0);assert!(picture.is_some() && sound.iter().any(|&s|s!=0));
         }
         source if source.starts_with("report-") => {
@@ -385,7 +388,9 @@ pub fn probe(source: &str, d: &Path, file: &Path, bytes: Option<&[u8]>, valid: b
                 let marker=std::fs::read(dest.join(".pocket-ui-data")).unwrap(); assert_eq!(marker.strip_suffix(b"\n").unwrap_or(&marker),b"9.9.9");
             } else {
                 update::seed_brick_data(&source_dir,&dest).unwrap();
-                if source=="brick-seed-target" || valid {assert_eq!(std::fs::read(dest.join("rule.bin")).unwrap(),b"reader rule seed");}
+                // A missing file is added; one that is there stays, whatever it holds.
+                if source=="brick-seed-target" {assert!(std::fs::read(dest.join("rule.bin")).unwrap()==bytes.unwrap_or(b"reader rule seed"),"the seed must add a missing file and leave one that is there as it is");}
+                else if valid {assert_eq!(std::fs::read(dest.join("rule.bin")).unwrap(),b"reader rule seed");}
             }
         }
         #[cfg(feature="brick")]

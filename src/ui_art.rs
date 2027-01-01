@@ -48,6 +48,8 @@ pub enum Emblem {
     Curator,
     /// A monitor with a game pad in front of it: PC streaming.
     Streaming,
+    /// Pocket Media: the player's own films and music.
+    Media,
     /// Round stickers on a peeled sheet: a sticker's shelf.
     Sticker,
     /// A game cartridge with a play triangle on its label and two dice in front: Just Play.
@@ -151,6 +153,7 @@ const FILES: &[(Art, &[u8])] = &[
     (Art::Sticker(Sticker::Rosette), include_bytes!("../assets/ui-art/sticker-rosette.png")),
     (Art::Emblem(Emblem::Curator), include_bytes!("../assets/ui-art/emblem-curator.png")),
     (Art::Emblem(Emblem::Streaming), include_bytes!("../assets/ui-art/emblem-streaming.png")),
+    (Art::Emblem(Emblem::Media), include_bytes!("../assets/ui-art/emblem-media.png")),
     (Art::Emblem(Emblem::Sticker), include_bytes!("../assets/ui-art/emblem-sticker.png")),
     (Art::Emblem(Emblem::JustPlay), include_bytes!("../assets/ui-art/emblem-justplay.png")),
 ];
@@ -390,7 +393,7 @@ mod tests {
         // Play's case as a plain grey card again.
         let (w, h) = size(Art::Emblem(Emblem::JustPlay), 1);
         assert!(w >= 80 && h >= 70, "{w}x{h}");
-        for e in [Emblem::Curator, Emblem::Streaming, Emblem::Sticker] {
+        for e in [Emblem::Curator, Emblem::Streaming, Emblem::Media, Emblem::Sticker] {
             let (ow, oh) = size(Art::Emblem(e), 1);
             assert!(w * h * 10 >= ow * oh * 7, "{e:?} {ow}x{oh} against {w}x{h}");
         }

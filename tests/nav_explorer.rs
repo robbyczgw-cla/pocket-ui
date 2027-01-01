@@ -2700,10 +2700,13 @@ fn setup_welcome_and_first_look_by_touch() {
         let cozy = tap_hint(&mut ui, &look, "A");
         assert_eq!(cozy.at, "setup:how cozy");
         let cozy = touch_rows(&mut ui, cozy);
-        let buttons = tap_hint(&mut ui, &cozy, "A");
-        assert_eq!(buttons.at, "setup:your 4 buttons");
-        assert!(buttons.touch_gaps().is_empty(), "{:?}", buttons.touch_gaps());
-        assert_eq!(tap_hint(&mut ui, &buttons, "B").at, cozy.at);
+        // The last page: its A ends the first start, its B goes back to the look.
+        assert!(cozy.touch_gaps().is_empty(), "{:?}", cozy.touch_gaps());
+        let look = tap_hint(&mut ui, &cozy, "B");
+        assert_eq!(look.at, "setup:look");
+        let cozy = tap_hint(&mut ui, &look, "A");
+        let after = tap_hint(&mut ui, &cozy, "A");
+        assert!(!after.at.starts_with("setup:"), "A on the last page leaves the first start: {}", after.at);
     }
 }
 

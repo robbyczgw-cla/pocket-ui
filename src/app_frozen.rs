@@ -23,7 +23,7 @@ fn wanted() -> bool {
 }
 
 impl App {
-    fn frozen_game(&self, r: &pocket_ui::recents::Recent) -> Option<frozen::Game> {
+    pub(crate) fn frozen_game(&self, r: &pocket_ui::recents::Recent) -> Option<frozen::Game> {
         let sys = self.systems.iter().find(|s| pocket_ui::region_pairs::same_shelf(&s.name, &r.system))?;
         let (emulator, core) = self.route(sys, Some(&r.path), Path::new(host_bin()).exists());
         let patches = pocket_ui::softpatch::active_patches(&self.data_dir, &r.path);
@@ -108,14 +108,9 @@ impl App {
         }
         self.moment_reads.shelf_started(true);
         let games: Vec<frozen::Game> = self.recents.list.iter().filter(|r| self.recent_visible(r)).filter_map(|r| self.frozen_game(r)).filter(|g| !self.shared_moment_not_own(&g.system, &g.path, &g.emulator)).collect();
-        let (proxy, data_dir) = (self.proxy.clone(), self.data_dir.clone());
+        let proxy = self.proxy.clone();
         let gen = FROZEN_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         std::thread::spawn(move || {
-            for g in &games {
-                if g.emulator == "pocket-core" {
-                    pocket_ui::softpatch::migrate_legacy_for_game(&data_dir, &g.system, &g.path, &g.core, g.mark.as_ref());
-                }
-            }
             let _ = proxy.send_event(UserEvent::Frozen(gen, frozen::scan_timed(&games)));
         });
     }

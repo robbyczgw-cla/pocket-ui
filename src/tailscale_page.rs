@@ -32,6 +32,11 @@ const LOG_OUT_NEEDS_NETWORK: &str = "Connect to Wi-Fi first to log out.";
 
 pub const ROWS: [Row; 4] = [Row::Switch, Row::Account, Row::AuthKey, Row::Hostname];
 
+/// The rows this device shows. PaperPlane names the device itself at every start, so there is no name to choose.
+pub fn rows() -> &'static [Row] {
+    if crate::paperplane::host() { &ROWS[..3] } else { &ROWS }
+}
+
 /// What the keyboard is typing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Typing {
@@ -142,7 +147,7 @@ impl TailscalePage {
     }
 
     pub fn row(&self) -> Row {
-        ROWS[self.sel.min(ROWS.len() - 1)]
+        rows()[self.sel.min(rows().len() - 1)]
     }
 
     /// The name shown: the one Tailscale reports, else the one chosen, else the suggestion.
@@ -196,7 +201,7 @@ impl TailscalePage {
             }
             return Action::Nothing;
         }
-        let n = ROWS.len();
+        let n = rows().len();
         if b != confirm {
             self.confirm_logout = false;
         }

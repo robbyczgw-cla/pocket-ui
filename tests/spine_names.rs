@@ -301,3 +301,56 @@ fn every_spine_on_the_brick_is_whole_or_tells_itself_apart() {
     let wrong = run(jobs);
     assert!(wrong.is_empty(), "{} faults:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// The Lens by itself on Home, on the smallest screen in Retro and Large text, in the Cabinet and the Shelf look: its spine says
+/// "Find a game" on one line, in letters as large as the spines beside it may have, and its front "Lens" on one line. The
+/// whole "Find a game · Lens" broke at the dot on the front, and was too small on the spine.
+#[test]
+fn the_lens_on_home_has_a_short_name_on_its_spine_and_on_its_front() {
+    let guard = tempfile::tempdir().unwrap();
+    let tmp = guard.path();
+    let stub = wayland(tmp);
+    let lib = library(tmp);
+    for look in ["cabinet", "shelf"] {
+        let data = tmp.join(format!("data-lens-{look}"));
+        assert!(Command::new("cp").args(["-r", lib.join("data").to_str().unwrap(), data.to_str().unwrap()]).status().unwrap().success());
+        let (png, spines, fronts) = (tmp.join(format!("{look}.png")), tmp.join(format!("{look}.spines")), tmp.join(format!("{look}.fronts")));
+        let mut cmd = Command::new(std::env::var_os("POCKETUI_TEST_BIN").map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui")), PathBuf::from));
+        if let Some(s) = &stub {
+            cmd.env("WAYLAND_DISPLAY", &s.1);
+        }
+        let out = cmd
+            .args(["--snapshot", &format!("curator:home:{look}:lens"), png.to_str().unwrap()])
+            .env("POCKETUI_MOCK", "1")
+            .env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+            .env("POCKETUI_LANG", "en")
+            .env("POCKETUI_TEXT_SIZE", "large")
+            .env("POCKETUI_SNAPSHOT_SIZE", "640x480")
+            .env("POCKETUI_RETRO", "cocoa")
+            .env("POCKETUI_FONT", "retro")
+            .env("POCKETUI_SPINE_LINES", &spines)
+            .env("POCKETUI_FRONT_LINES", &fronts)
+            .env("POCKETUI_ES_SYSTEMS", lib.join("es_systems.cfg"))
+            .env("POCKETUI_DATA", &data)
+            .output()
+            .expect("run pocket-ui");
+        assert!(out.status.success() && png.exists(), "{look}: {}", String::from_utf8_lossy(&out.stderr));
+        // (title, size, lines) of what was printed for the Lens, whatever its words.
+        let of_the_lens = |file: &Path| -> Vec<(String, u32, String)> {
+            let all = std::fs::read_to_string(file).unwrap_or_default();
+            all.lines()
+                .map(|l| l.split('\t').collect::<Vec<_>>())
+                .filter(|p| p[0].contains("Lens") || p[0].contains("Find a game"))
+                .map(|p| (p[0].to_string(), p[1].parse().unwrap(), p[2].to_string()))
+                .collect()
+        };
+        let (spine, front) = (of_the_lens(&spines), of_the_lens(&fronts));
+        assert!(!spine.is_empty() && !front.is_empty(), "{look}: both are on the picture: {spine:?} {front:?}");
+        for (title, px, lines) in spine {
+            assert!(lines == "Find a game" && px >= 21, "{look}, the spine: \"{lines}\" at {px} px for \"{title}\"");
+        }
+        for (title, _, lines) in front {
+            assert_eq!(lines, "Lens", "{look}, the front, for \"{title}\"");
+        }
+    }
+}

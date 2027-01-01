@@ -24,13 +24,15 @@ const EVERY: Duration = Duration::from_secs(60);
 const AFTER_GAME_AGAIN: Duration = Duration::from_secs(30);
 /// A result the UI never took (it can't happen, but the thread must not wait for ever): done again after this.
 const GIVE_UP: Duration = Duration::from_secs(120);
+/// Changes the card refused, or that met an edit of the player's not saved yet: looked at again after this.
+const AGAIN: Duration = Duration::from_secs(300);
 
 enum Msg {
     /// Look (again) in `after`, with these choices; `history`: Settings → Curator → Play history is on.
     Look { prefs: Prefs, history: bool, after: Duration },
     /// A game started (true) or ended: no pass while one runs.
     Playing(bool),
-    /// The UI applied the result of this pass: its files may be written.
+    /// The UI is done with the result of this pass, whatever the card took of it: the own folder may be written.
     Applied(u64),
 }
 
@@ -38,7 +40,7 @@ static WATCH: Watch<Msg> = Watch::new();
 
 /// What a pass looks at: this device's files and every file of the folder. Unchanged since the last pass: no pass.
 fn stamps(data_dir: &Path, root: &Path) -> Vec<(PathBuf, Option<Stamp>)> {
-    let mut files: Vec<PathBuf> = ["library.json", "favorites.json", "curator.json", pocket_ui::play_log::FILE]
+    let mut files: Vec<PathBuf> = ["library.json", "favorites.json", "curator.json", pocket_ui::curator::store::FILE, pocket_ui::play_log::FILE]
         .iter()
         .map(|f| data_dir.join(f))
         .collect();
@@ -76,6 +78,22 @@ fn me() -> Option<String> {
     sync::Config::read().ok().and_then(|c| ls::device_folder(&c.device_id))
 }
 
+/// Writes this device's folder after a pass; whether something is not on the card yet, or the card didn't say how old a list is, so
+/// another pass is due.
+fn store(data_dir: &Path, root: &Path, me: &str, out: &Outcome) -> bool {
+    match ls::store(data_dir, root, me, out) {
+        Ok(0) => false,
+        Ok(open) => {
+            println!("library sync: {open} changes or lists are not settled with the card yet; tried again");
+            true
+        }
+        Err(e) => {
+            println!("library sync: {}: {e}", root.join(me).display());
+            true
+        }
+    }
+}
+
 /// The thread: a pass when asked and when something changed, never while a game runs; a result with changes waits
 /// for the UI before this device's folder is written.
 /// `playing`: a game runs already.
@@ -107,8 +125,8 @@ fn watch(rx: mpsc::Receiver<Msg>, data_dir: PathBuf, es_systems: PathBuf, mut pl
             }
             Ok(Msg::Applied(n)) => {
                 if let Some((out, me, _)) = waiting.take_if(|(o, _, _)| o.number == n) {
-                    if let Err(e) = ls::store(&root, &me, &out) {
-                        println!("library sync: {}: {e}", root.join(&me).display());
+                    if store(&data_dir, &root, &me, &out) {
+                        due.push(Instant::now() + AGAIN);
                     }
                 }
                 continue;
@@ -170,9 +188,9 @@ fn watch(rx: mpsc::Receiver<Msg>, data_dir: PathBuf, es_systems: PathBuf, mut pl
             out.changes.len(),
             t.elapsed()
         );
-        if out.changes.is_empty() {
-            if let Err(e) = ls::store(&root, &me, &out) {
-                println!("library sync: {}: {e}", root.join(&me).display());
+        if !out.to_apply() {
+            if store(&data_dir, &root, &me, &out) {
+                due.push(Instant::now() + AGAIN);
             }
             continue;
         }
@@ -184,6 +202,9 @@ fn watch(rx: mpsc::Receiver<Msg>, data_dir: PathBuf, es_systems: PathBuf, mut pl
             history: out.history.clone(),
             state_changed: out.state_changed,
             history_changed: out.history_changed,
+            stamped: std::mem::take(&mut out.stamped),
+            partial: out.partial,
+            unclear: out.unclear,
             ..Outcome::default()
         };
         waiting = Some((keep, me, Instant::now()));
@@ -241,20 +262,24 @@ impl App {
         WATCH.playing(true, Msg::Playing(true));
     }
 
-    /// A pass found changes from the other devices: applied like the Pocket's own edits (kept for after the game when
-    /// one runs), then the thread may write this device's folder.
+    /// A pass found changes from the other devices: applied and saved like the Pocket's own edits (kept for after the game
+    /// when one runs), then the thread may write this device's folder.
     pub(crate) fn library_merged(&mut self, out: Box<Outcome>) {
         if self.running.is_some() {
             self.sync.get_mut().library_waiting = Some(out);
             return;
         }
-        let (applied, saved) = ls::apply(&out.changes, &mut self.library, &mut self.favorites, &mut self.curator.prefs);
-        println!("library sync: {} applied, {} changed here meanwhile", applied.applied, applied.skipped);
-        let mut ok = saved.map_err(|e| eprintln!("library sync: not saved: {e}")).is_ok();
+        let shelves = self.curator.prefs.shelves.clone();
+        let (applied, saved) = ls::apply(&out.changes, &mut self.library, &mut self.favorites, &mut self.curator.prefs, &self.data_dir);
+        println!("library sync: {} applied, {} changed here meanwhile, {} refused by the card", applied.applied, applied.skipped, applied.refused);
+        if let Err(e) = saved {
+            eprintln!("library sync: not saved: {e}");
+        }
         if applied.applied > 0 {
             self.curator.touch();
             if applied.shelves {
-                ok &= self.curator_prefs_changed().is_ok();
+                // Saved already; what holds a shelf by its place goes on with the same one.
+                self.curator_follow_shelves(&shelves);
             }
             if applied.hidden {
                 // Hidden or shown on another device: the lists are read again on a thread.
@@ -264,10 +289,8 @@ impl App {
             self.rebuild();
             self.request_redraw();
         }
-        // Not saved: this device's folder stays as it was, and the next pass finds the same changes.
-        if ok {
-            WATCH.send(Msg::Applied(out.number));
-        }
+        // Also when the card refused something: the thread looks at the files themselves, and writes only what they hold.
+        WATCH.send(Msg::Applied(out.number));
     }
 
     /// A game ended: a result that came while it ran is applied now.
@@ -275,5 +298,27 @@ impl App {
         if let Some(out) = self.sync.get_mut().library_waiting.take() {
             self.library_merged(out);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An edit of a smart shelf that excludes something changes no other file: without a look at its own it would reach the other
+    /// devices only with the next change of something else.
+    #[test]
+    fn a_change_of_a_shelf_with_exclusions_is_noticed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (data, root) = (tmp.path().join("data"), tmp.path().join("library-sync"));
+        std::fs::create_dir_all(&data).unwrap();
+        let mut prefs = pocket_ui::curator::prefs::Prefs::default();
+        let lens = serde_json::from_str(r#"{"picks":{},"exclude":{"family":["sports"]}}"#).unwrap();
+        prefs.edit(&data, |p| p.add_shelf("No sports", lens)).unwrap();
+        let before = stamps(&data, &root);
+        let curator = std::fs::read(data.join("curator.json")).unwrap();
+        prefs.edit(&data, |p| p.shelves[0].name = "Nothing with a ball".into()).unwrap();
+        assert_eq!(std::fs::read(data.join("curator.json")).unwrap(), curator);
+        assert_ne!(stamps(&data, &root), before);
     }
 }

@@ -94,6 +94,199 @@ fn nothing_on_the_shelf_looks_row_floats_or_stands_inside_another() {
     assert!(wrong.is_empty(), "{} faults:\n{}", wrong.len(), wrong.iter().take(60).cloned().collect::<Vec<_>>().join("\n"));
 }
 
+/// Settings › Games › Favourites first: an empty wooden gap (no bookend) parts a console's favourites from its other
+/// games, in the Shelf look (straight and Lived-in, where cases lean and lie next to it) and in the Cabinet, whether
+/// Decorations are on or off. On a shelf of favourites alone, or with Favourites first off, there is no gap.
+#[test]
+fn a_gap_parts_the_favourites_from_the_other_games() {
+    let _guard = tempfile::tempdir().unwrap();
+    let tmp = _guard.path().to_path_buf();
+    let stub = wayland(&tmp);
+    let (first, plain, bare) = (r#"{"favourites_first":true}"#, "{}", r#"{"favourites_first":true,"extras":{"decorations":false}}"#);
+    // (look, system, Lived-in shelf, size, settings, whether the gap is there). Every N64 game is a favourite.
+    let jobs = [
+        ("shelf", "snes", false, "640x480", first, true),
+        ("shelf", "snes", true, "640x480", first, true),
+        ("shelf", "snes", true, "720x720", first, true),
+        ("shelf", "snes", true, "1024x768", first, true),
+        ("shelf", "n64", false, "640x480", first, false),
+        ("shelf", "snes", false, "640x480", plain, false),
+        ("shelf", "snes", false, "640x480", bare, true),
+        ("cabinet", "snes", false, "640x480", first, true),
+        ("cabinet", "snes", false, "1024x768", first, true),
+        ("cabinet", "snes", false, "640x480", bare, true),
+        ("cabinet", "snes", false, "640x480", plain, false),
+        ("cabinet", "n64", false, "640x480", first, false),
+    ];
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let wrong = std::sync::Mutex::new(Vec::new());
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(&(look, system, lived, size, settings, there)) = jobs.get(i) else { break };
+                let what = format!("{look} {system} at {size}, lived_in {lived}, {settings}");
+                let how = if look == "cabinet" { "rests-cabinet" } else { "rests" };
+                let out = with_settings(&tmp.join(format!("fav-gap-{i}")), &stub, (look, lived, settings), size, &format!("bench-playful:{system}:{how}"));
+                let seen = out.lines().find_map(|l| l.strip_prefix("rests seen: ")).unwrap_or_else(|| panic!("{what}: nothing recorded\n{out}"));
+                let gap: i32 = out
+                    .lines()
+                    .find_map(|l| l.strip_prefix("rests fav-gap="))
+                    .unwrap_or_else(|| panic!("{what}: no fav-gap line\n{out}"))
+                    .parse()
+                    .unwrap();
+                let mut wrong = wrong.lock().unwrap();
+                if seen.split(" | ").any(|k| k.contains("bookend between")) {
+                    wrong.push(format!("{what}: no bookend should stand between the groups; seen: {seen}"));
+                }
+                if (gap > 0) != there {
+                    wrong.push(format!("{what}: a favourites gap should be there: {there}; got width {gap}"));
+                }
+                wrong.extend(out.lines().filter_map(|l| l.strip_prefix("rests fault: ")).map(|f| format!("{what}: {f}")));
+            });
+        }
+    });
+    drop(stub);
+    let wrong = wrong.into_inner().unwrap();
+    assert!(wrong.is_empty(), "{} faults:\n{}", wrong.len(), wrong.iter().take(60).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+/// The favourites gap parting a lying stack (every Super Nintendo game but the last starred): what lies after it is a
+/// stack of its own, with the room its selected case slides out into. Without that room the case slid over the previous
+/// stack.
+#[test]
+fn a_stack_parted_by_the_favourites_gap_slides_out_clear_of_it() {
+    use pocket_ui::lived_in::{plan, seed, Pose};
+    let _guard = tempfile::tempdir().unwrap();
+    let tmp = _guard.path().to_path_buf();
+    let stub = wayland(&tmp);
+    for size in ["640x480", "720x720"] {
+        let lib = library_in(&tmp.join(size), Some(true), "shelf");
+        let mut games: Vec<PathBuf> = std::fs::read_dir(lib.join("roms/snes")).unwrap().map(|e| e.unwrap().path()).collect();
+        games.sort_by_key(|p| p.file_name().unwrap().to_string_lossy().to_lowercase());
+        let last = games.pop().unwrap();
+        // The row's order is the favourites', then the last game: it lies on the one before it, so the gap parts the two.
+        let seeds: Vec<u64> = games.iter().chain([&last]).map(|p| seed(&p.file_name().unwrap().to_string_lossy())).collect();
+        let pose = plan(&seeds, &vec![false; seeds.len()]).last().unwrap().pose;
+        assert!(matches!(pose, Pose::Flat { level, .. } if level > 0), "the library's last game tops a stack: {pose:?}");
+        let stars: Vec<serde_json::Value> = games.iter().map(|p| serde_json::json!({"system": "snes", "name": p.file_stem().unwrap().to_string_lossy(), "path": p})).collect();
+        std::fs::write(lib.join("data/favorites.json"), serde_json::Value::Array(stars).to_string()).unwrap();
+        std::fs::write(lib.join("data/recents.json"), "[]").unwrap();
+        // Without letter tabs nothing else stands between the gap and the stack.
+        let settings = serde_json::json!({"onboarded": true, "theme": "shelf", "lived_in": true, "favourites_first": true, "extras": {"letter_tabs": false}});
+        std::fs::write(lib.join("data/settings.json"), settings.to_string()).unwrap();
+        let out = snapshot_of(&lib, &stub, size, "bench-playful:snes:rests", &tmp.join("out.png"));
+        let gap: i32 = out.lines().find_map(|l| l.strip_prefix("rests fav-gap=")).unwrap_or("0").parse().unwrap();
+        assert!(gap > 0, "{size}: no favourites gap\n{out}");
+        assert!(!out.contains("bookend between"), "{size}: unexpected bookend between groups\n{out}");
+        let faults: Vec<&str> = out.lines().filter(|l| l.starts_with("rests fault: ")).collect();
+        assert!(faults.is_empty(), "{size}:\n{}", faults.join("\n"));
+    }
+    drop(stub);
+}
+
+/// A finger in the Cabinet's empty gap between the two groups (low or high) does nothing: it neither starts the selected
+/// game nor moves the selection, with Decorations on or off. The cases beside it are taken as ever.
+#[test]
+fn a_tap_in_the_cabinets_favourites_gap_starts_no_game() {
+    let _guard = tempfile::tempdir().unwrap();
+    let tmp = _guard.path().to_path_buf();
+    let stub = wayland(&tmp);
+    let want = ["gap: Some(false) moved=false", "over it: Some(false) moved=false", "left case: Some(false) moved=true", "right case: Some(false) moved=true"];
+    for (tag, settings) in [("deco-on", r#"{"favourites_first":true}"#), ("deco-off", r#"{"favourites_first":true,"extras":{"decorations":false}}"#)] {
+        for size in ["640x480", "1024x768"] {
+            let out = with_settings(&tmp.join(format!("{tag}-{size}")), &stub, ("cabinet", false, settings), size, "bench-playful:snes:fav-gap-tap");
+            let taps: Vec<&str> = out.lines().filter_map(|l| l.strip_prefix("tap ")).collect();
+            assert_eq!(taps, want, "{tag} {size}:\n{out}");
+        }
+    }
+    drop(stub);
+}
+
+/// A Mystery Box try whose start is cancelled is over: the same game started from the shelf and played for minutes is no
+/// try (no exit sheet, not put on the Shelf space shelf). A try that starts and lasts five minutes is one.
+#[test]
+fn a_cancelled_mystery_box_start_leaves_no_try_behind() {
+    let _guard = tempfile::tempdir().unwrap();
+    let tmp = _guard.path().to_path_buf();
+    let stub = wayland(&tmp);
+    let lib = library_in(&tmp.join("lib"), Some(false), "shelf");
+    let kept = lib.join("roms/snes/Made-up Quest 30 (USA).sfc");
+    std::fs::write(lib.join("data/shelf_space.json"), serde_json::json!({"limit": 5, "shelf": [&kept]}).to_string()).unwrap();
+    let out = snapshot_of(&lib, &stub, "640x480", "mystery-box:tries", &tmp.join("out.png"));
+    let tries: Vec<&str> = out.lines().filter_map(|l| l.strip_prefix("mystery try ")).collect();
+    let want = [
+        "cancelled: started=false on=false sheet=false shelved=false",
+        "from the shelf: started=true on=false sheet=false shelved=false",
+        "played: started=true on=true sheet=true shelved=true",
+    ];
+    assert_eq!(tries, want, "{out}");
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(lib.join("data/shelf_space.json")).unwrap()).unwrap();
+    let shelf = saved["shelf"].as_array().unwrap();
+    assert!(shelf.len() == 2 && shelf[0] == serde_json::json!(kept), "saved at the end, the other game where it was: {saved}");
+    drop(stub);
+}
+
+/// Pictures of the favourites gap for a look by hand:
+/// `SCENE_SHOTS=<dir> cargo test --test scene_rests -- --ignored fav_gap_pictures`.
+#[test]
+#[ignore = "pictures by hand"]
+fn fav_gap_pictures() {
+    let _guard = tempfile::tempdir().unwrap();
+    let tmp = _guard.path().to_path_buf();
+    let stub = wayland(&tmp);
+    let dir = std::env::var("SCENE_SHOTS").expect("SCENE_SHOTS");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::env::set_var("LIVED_SHOTS", &dir);
+    // The last favourite, the first other game and one further along (the row scrolls).
+    for (look, lived, size) in [("shelf", false, "640x480"), ("shelf", true, "640x480"), ("shelf", true, "1024x768"), ("cabinet", false, "640x480"), ("cabinet", false, "1024x768")] {
+        for k in [3, 4, 9] {
+            let lib = tmp.join(format!("{look}-{lived}-{size}-{k}"));
+            with_settings(&lib, &stub, (look, lived, r#"{"favourites_first":true}"#), size, &format!("shelf:snes:{look}:games:{k}"));
+        }
+    }
+    drop(stub);
+}
+
+/// The output of `--snapshot <state>` on the made-up library in `dir`, `settings` added to its settings.json. With
+/// `LIVED_SHOTS=<dir>` a state that makes a picture leaves it there.
+fn with_settings(dir: &Path, stub: &Option<Stub>, (look, lived, settings): (&str, bool, &str), size: &str, state: &str) -> String {
+    let lib = library_in(dir, Some(lived), look);
+    let file = lib.join("data/settings.json");
+    let mut all: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let more: serde_json::Value = serde_json::from_str(settings).unwrap();
+    all.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    std::fs::write(&file, all.to_string()).unwrap();
+    let png = match std::env::var_os("LIVED_SHOTS") {
+        Some(shots) => Path::new(&shots).join(format!("{look}-{lived}-{size}-{}.png", state.replace(':', "_"))),
+        None => dir.join("out.png"),
+    };
+    snapshot_of(&lib, stub, size, state, &png)
+}
+
+/// What pocket-ui prints for `--snapshot <state>` on the library `lib`; no recent game's case is open.
+fn snapshot_of(lib: &Path, stub: &Option<Stub>, size: &str, state: &str, png: &Path) -> String {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+    if let Some(s) = stub {
+        cmd.env("WAYLAND_DISPLAY", &s.1);
+    }
+    let out = cmd
+        .args(["--snapshot", state, png.to_str().unwrap()])
+        .env_remove("POCKETUI_SNAPSHOT_FROZEN")
+        .env("POCKETUI_MOCK", "1")
+        .env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+        .env("POCKETUI_LANG", "en")
+        .env("POCKETUI_TEXT_SIZE", "normal")
+        .env("POCKETUI_SNAPSHOT_SIZE", size)
+        .env("POCKETUI_ES_SYSTEMS", lib.join("es_systems.cfg"))
+        .env("POCKETUI_DATA", lib.join("data"))
+        .output()
+        .expect("run pocket-ui");
+    assert!(out.status.success(), "{state} at {size}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
 /// The Cabinet look: every case of every shelf selected, each at eight moments of its way out into the showcase: the
 /// cases on the shelves, the props beside them, the TV (or the handheld in its place) and the console beside it on the
 /// top board, and the case out in the showcase once it is there.

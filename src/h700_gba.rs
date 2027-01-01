@@ -359,18 +359,18 @@ mod tests {
         std::fs::create_dir_all(d.join("gba")).unwrap();
         let auto = d.join("gba/Game.pstate.auto.z");
         let key = ("gba".into(), "Game".into());
-        crate::state_file::write(&auto, &gpsp_state()).unwrap();
+        crate::state_file::lay_out(&auto, &gpsp_state()).unwrap();
         assert_eq!(scan(&d, "gpsp").get(&key), Some(&"gpsp"));
         let mut bytes = std::fs::read(&auto).unwrap();
         bytes[24] ^= 1; // Payload still inflates, but its recorded raw checksum is damaged.
         std::fs::write(&auto, &bytes).unwrap();
         assert_eq!(scan(&d, "gpsp").get(&key), Some(&"mgba"), "a damaged header cannot claim gpSP ownership");
         assert_eq!(std::fs::read(&auto).unwrap(), bytes, "the Continue moment is retained for recovery");
-        crate::state_file::write(&auto, b"existing mGBA moment").unwrap();
+        crate::state_file::lay_out(&auto, b"existing mGBA moment").unwrap();
         let taken = crate::slots::taken_auto_path(&auto);
         std::fs::rename(&auto, &taken).unwrap();
         assert_eq!(scan(&d, "gpsp").get(&key), Some(&"mgba"), "compressed crash recovery keeps mGBA too");
-        crate::state_file::write(&auto, &gpsp_state()).unwrap();
+        crate::state_file::lay_out(&auto, &gpsp_state()).unwrap();
         assert_eq!(scan(&d, "gpsp").get(&key), Some(&"gpsp"), "a new quit wins over the old taken moment");
     }
 
@@ -380,7 +380,7 @@ mod tests {
         let d = crate::testutil::TestDir::new("gba-damaged-newest");
         std::fs::create_dir_all(d.join("gba")).unwrap();
         let auto = d.join("gba/Game.pstate.auto.z");
-        crate::state_file::write(&crate::slots::taken_auto_path(&auto), &gpsp_state()).unwrap();
+        crate::state_file::lay_out(&crate::slots::taken_auto_path(&auto), &gpsp_state()).unwrap();
         std::fs::write(&auto, b"PCKSTZ\x01\0 cut off").unwrap();
         assert_eq!(scan(&d, "gpsp").get(&("gba".into(), "Game".into())), Some(&"gpsp"));
         // Nothing readable behind it: the slots decide, as without a Continue moment; with none either, mGBA.
@@ -397,7 +397,7 @@ mod tests {
         let raw = d.join("gba/Tied.pstate.auto");
         let packed = d.join("gba/Tied.pstate.auto.z");
         std::fs::write(&raw, b"existing mGBA moment").unwrap();
-        crate::state_file::write(&packed, &gpsp_state()).unwrap();
+        crate::state_file::lay_out(&packed, &gpsp_state()).unwrap();
         let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         for p in [&raw, &packed] {
             std::fs::File::options().write(true).open(p).unwrap().set_modified(at).unwrap();
@@ -433,7 +433,7 @@ mod tests {
         // mGBA's moment is 397,888 bytes (review 0.3); a few bytes would be a damaged file that gives way.
         std::fs::write(gba.join("Emerald.pstate.auto"), vec![7u8; 397_888]).unwrap();
         std::fs::write(gba.join("Minish Cap.pstate3"), b"an mGBA slot").unwrap();
-        crate::state_file::write(&gba.join("Boktai.pstate.auto.z"), &gpsp_state()).unwrap();
+        crate::state_file::lay_out(&gba.join("Boktai.pstate.auto.z"), &gpsp_state()).unwrap();
         assert_eq!(owner("Golden Sun"), "gpsp");
         assert_eq!(owner("Emerald"), "mgba");
         assert_eq!(owner("Minish Cap"), "mgba", "slots saved on mGBA still load");
@@ -462,8 +462,8 @@ mod tests {
         assert_eq!(owner("Golden Sun"), "gpsp", "a cut-off armGBA moment");
                 // A newer armGBA Continue that doesn't read back whole gives way to the shared one that does (the shelf would else say
         // Continue and armGBA start fresh); without a shared Continue it stays armGBA's game. A folder of that name is no moment.
-        crate::state_file::write(&gba.join("Ruby.pstate.auto.z"), &gpsp_state()).unwrap();
-        crate::state_file::write(&own.join("Ruby.pstate.auto.z"), b"an armGBA moment").unwrap();
+        crate::state_file::lay_out(&gba.join("Ruby.pstate.auto.z"), &gpsp_state()).unwrap();
+        crate::state_file::lay_out(&own.join("Ruby.pstate.auto.z"), b"an armGBA moment").unwrap();
         at(&gba.join("Ruby.pstate.auto.z"), 1_700_000_000);
         at(&own.join("Ruby.pstate.auto.z"), 1_700_000_100);
         assert_eq!(owner("Ruby"), "armgba");
@@ -487,7 +487,7 @@ mod tests {
     fn file_source_rule_gba_state_headers() {
         let d = crate::testutil::TestDir::new("gba-state-file-rule");
         let compressed = d.join("Game.pstate.auto.z");
-        crate::state_file::write(&compressed, &gpsp_state()).unwrap();
+        crate::state_file::lay_out(&compressed, &gpsp_state()).unwrap();
         let packed = std::fs::read(&compressed).unwrap();
         for (is_packed, seed) in [(false, gpsp_state()), (true, packed)] {
             let file = if is_packed { d.join("mutant.pstate.auto.z") } else { d.join("mutant") };

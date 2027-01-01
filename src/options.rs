@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::android_hotkeys::{HotkeyConfig, FF_MODE_KEY, FF_TRIGGER_KEY, RW_TRIGGER_KEY};
 use crate::look;
 
 pub use crate::option_table::*;
@@ -123,9 +124,33 @@ pub fn describe_in(setting: &Setting, values: Option<&GameSettings>, android: bo
     if setting.key == "rumble" && !android && !crate::rumble::games_rumble() {
         return RUMBLE_OFF_EVERYWHERE.to_string();
     }
+    if let Some(text) = values.filter(|_| !android).and_then(|v| speed_desc(setting.key, v.speed_keys())) {
+        return text;
+    }
     let table = value_descs(setting.key);
     let current = values.map_or(setting.choices[setting.default].value, |v| setting.choices[v.index(setting)].value);
     table.iter().find(|(value, _)| *value == current).map_or(setting.desc, |(_, d)| d).to_string()
+}
+
+/// The lines that name fast-forward's and rewind's buttons, as chosen.
+fn speed_desc(key: &str, keys: HotkeyConfig) -> Option<String> {
+    match key {
+        crate::play_speed::FF_KEY => Some(crate::pause_options::ff_desc_for(keys)),
+        crate::play_speed::REWIND_KEY => Some(crate::pause_options::rewind_desc_for(keys)),
+        "hk_ff" => {
+            let desc = crate::pause_options::ff_desc_for(keys);
+            let toggles = desc.lines().nth(1).unwrap_or_default();
+            Some(format!("{toggles}\nThe speed is set under Speed, rumble, fan."))
+        }
+        "hk_rewind" => {
+            let first = match keys.effective_rw_trigger().shortcut_key("HOME") {
+                Some(button) => format!("Hold {button} to rewind."),
+                None => "Rewind button is off.".to_string(),
+            };
+            Some(format!("{first}\nEnable Rewind under Speed, rumble, fan."))
+        }
+        _ => None,
+    }
 }
 
 /// The Picture page's line for a row beside the preview: what its value does (`option_table::picture_help`).
@@ -166,7 +191,10 @@ pub struct GameSettings {
 /// The rows Hardcore has no use for: state shortcuts, rewind and Earlier (the pause menu leaves them out
 /// while it holds; their values stay for the games without it).
 /// Fast-forward and its shortcut stay: RetroAchievements allows speeding up in Hardcore (RetroArch does too).
-pub const HARDCORE_OUT: &[&str] = &["hk_save", "hk_load", "hk_slot", "hk_rewind", "rewind", crate::timeline::KEY];
+pub const HARDCORE_OUT: &[&str] = &["hk_save", "hk_load", "hk_slot", "hk_rewind", "rewind", RW_TRIGGER_KEY, crate::timeline::KEY];
+
+/// A shortcut's switch under Shortcuts, its button row, and the button the switch gives back after Off.
+const SWITCHED: [(&str, &str, &str); 2] = [("hk_ff", FF_TRIGGER_KEY, "menu_r2"), ("hk_rewind", RW_TRIGGER_KEY, "menu_l2")];
 
 impl GameSettings {
     pub fn load(data_dir: &Path, system: &str, rom: &Path) -> Self {
@@ -222,6 +250,11 @@ impl GameSettings {
         }
         let android = crate::device::android_profile();
         let find = |v: &str| setting.choices.iter().position(|c| c.value == if android { android_reading(setting.key, v) } else { v });
+        // A shortcut switched off and its button Off are one thing: either row says Off.
+        let off = |key: &str| self.values.get(key).is_some_and(|v| v == "off");
+        if SWITCHED.iter().any(|&(switch, button, _)| (setting.key == switch && off(button)) || (setting.key == button && off(switch))) {
+            return find("off").unwrap_or(setting.default);
+        }
         self.values
             .get(setting.key)
             .and_then(|v| find(current_value(setting.key, v)))
@@ -298,11 +331,13 @@ impl GameSettings {
             }
         }
         let value = setting.choices[i as usize].value;
-        // A frame switched on or off can change the start value of Screen scaling and Sharpness (`smart_scale`): the
-        // running game is told those too, without saving them as a choice.
-        let start_before = (self.value_of("scaling"), self.value_of("sharpness"));
+        // A frame switched on or off can change the start value of Screen scaling and Sharpness (`smart_scale`), and a
+        // shortcut's switch and its button row read each other's Off: the running game is told those too, without saving
+        // them as a choice.
+        let follow = ["scaling", "sharpness", "hk_ff", FF_TRIGGER_KEY, "hk_rewind", RW_TRIGGER_KEY];
+        let start_before = follow.map(|key| self.value_of(key));
         let mut changed = self.step_to(setting, value);
-        for (key, before) in [("scaling", start_before.0), ("sharpness", start_before.1)] {
+        for (key, before) in follow.into_iter().zip(start_before) {
             let now = self.value_of(key);
             if now != before && !changed.iter().any(|(k, _)| *k == key) {
                 changed.push((key, now.to_string()));
@@ -330,7 +365,39 @@ impl GameSettings {
             return changed;
         }
         self.values.insert(setting.key.to_string(), value.to_string());
-        vec![(setting.key, value.to_string())]
+        let mut changed = vec![(setting.key, value.to_string())];
+        // The switch and the button row go together: Off in one is Off in both (RetroArch reads the switch only), a
+        // button chosen switches its shortcut on, and a shortcut switched on gets a button.
+        for (switch, button, first) in SWITCHED {
+            let is_off = |key: &str| self.values.get(key).is_some_and(|v| v == "off");
+            let also = if setting.key == button && (value == "off") != is_off(switch) {
+                Some((switch, if value == "off" { "off" } else { "on" }))
+            } else if setting.key == switch && value == "on" && is_off(button) {
+                Some((button, first))
+            } else {
+                None
+            };
+            if let Some((k, v)) = also {
+                self.values.insert(k.to_string(), v.to_string());
+                changed.push((k, v.to_string()));
+            }
+        }
+        changed
+    }
+
+    /// The fast-forward and rewind buttons in use.
+    pub fn speed_keys(&self) -> HotkeyConfig {
+        HotkeyConfig::from_lookup(|k| Some(self.value_of(k)))
+    }
+
+    /// The label of the value in use. Shortcuts' Fast-forward and Rewind name the button chosen for them.
+    pub fn label(&self, setting: &Setting) -> &'static str {
+        let choice = &setting.choices[self.index(setting)];
+        let button = SWITCHED.iter().find(|(switch, ..)| *switch == setting.key).and_then(|&(_, button, _)| crate::options::setting(button));
+        match button {
+            Some(button) if choice.value == "on" => button.choices[self.index(button)].label,
+            _ => choice.label,
+        }
     }
 
     /// Makes the current values the console's settings; drops this game's own file.
@@ -427,6 +494,58 @@ impl Session {
 mod tests {
     use super::*;
     use crate::testutil::TestDir;
+
+    /// Shortcuts' Fast-forward and Rewind switches and the button rows under Speed, rumble, fan are one choice: they never
+    /// say different things, and the lines name the button in use.
+    #[test]
+    fn a_shortcut_switch_and_its_button_row_agree() {
+        let dir = TestDir::new("opt-speed-keys");
+        let mut s = GameSettings::load(&dir, "psx", Path::new("x.rom"));
+        let (switch, button, speed) = (setting("hk_ff").unwrap(), setting("android_ff_key").unwrap(), setting("ff_speed").unwrap());
+        assert_eq!((s.label(switch), s.label(button)), ("HOME + R2", "HOME + R2"), "the standard, as before");
+        assert_eq!(describe_in(speed, Some(&s), false), speed.desc);
+
+        assert_eq!(s.step_in(button, 1, false), [("android_ff_key", "r2".to_string())]);
+        assert_eq!((s.label(switch), s.label(button)), ("R2", "R2"));
+        assert!(describe_in(speed, Some(&s), false).contains("\nR2 turns fast-forward on and off."));
+        assert!(describe_in(switch, Some(&s), false).starts_with("R2 turns"));
+
+        s.step_in(switch, 1, false);
+        assert_eq!((s.label(switch), s.label(button)), ("Off", "Off"));
+        s.step_in(switch, 1, false);
+        assert_eq!((s.label(switch), s.label(button)), ("R2", "R2"), "switched on again: the button chosen before");
+
+        assert_eq!(s.step_in(button, -2, false).last(), Some(&("hk_ff", "off".to_string())), "RetroArch reads the switch");
+        assert_eq!((s.label(switch), s.label(button)), ("Off", "Off"));
+        assert_eq!(s.step_in(switch, 1, false).last(), Some(&("android_ff_key", "menu_r2".to_string())), "on: the standard again");
+
+        // A shortcut switched off before there was a button row: the row says Off, and choosing a button switches it on.
+        s.values.clear();
+        s.values.insert("hk_rewind".into(), "off".into());
+        let rewind = setting("android_rw_key").unwrap();
+        assert_eq!(s.label(rewind), "Off");
+        assert_eq!(s.step_in(rewind, 1, false), [("android_rw_key", "menu_l2".to_string()), ("hk_rewind", "on".to_string())]);
+        assert_eq!(s.label(setting("hk_rewind").unwrap()), "HOME + L2");
+    }
+
+    /// A settings file with only the switch or only the button row Off (the switch alone is what was there before the button
+    /// rows): switching it on tells the running game what a new start would read.
+    #[test]
+    fn switching_a_shortcut_on_reaches_the_running_game_at_once() {
+        use crate::extras::Settings;
+        let dir = TestDir::new("opt-speed-legacy");
+        for (stored, row) in [("hk_ff", "hk_ff"), ("hk_rewind", "hk_rewind"), ("hk_ff", "android_ff_key"),
+            ("android_ff_key", "hk_ff"), ("android_ff_key", "android_ff_key"), ("android_rw_key", "hk_rewind")] {
+            let mut s = GameSettings::load(&dir, "psx", Path::new("x.rom"));
+            s.values.insert(stored.into(), "off".into());
+            let mut running = Settings::from_values(&s.effective());
+            for (key, value) in s.step_in(setting(row).unwrap(), 1, false) {
+                running.set(key, &value);
+            }
+            let fresh = Settings::from_values(&s.effective());
+            assert_eq!((running.shortcuts, running.speed), (fresh.shortcuts, fresh.speed), "{stored} off, {row} switched on");
+        }
+    }
 
     /// A held Left/Right on a pause menu Options group repeats a setting only where three steps pass three values or
     /// more (`step`'s walk): a two-value setting is a switch and would flicker. Every visible row, for several systems.

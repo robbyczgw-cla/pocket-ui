@@ -503,7 +503,7 @@ H700 scaled-layout measurements record JPEG inspection and performance limits.
  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀        ← the shelf board (walnut dark, oak light)
  (A) Play   (B) Back                                  ← hints, bottom left, Dust
 ```
-- **Home:** Curator and Search, the recent games (the last one is "Continue"), Favourites and the pinned rows,
+- **Home:** Curator and Search, or Search, the Lens and Just Play on a new Pocket, the recent games (the last one is "Continue"), Favourites and the pinned rows,
   PC streaming, then the systems; a wider gap on the shelf where one group ends. Systems lead to that system's game
   shelf (same component). Home opens on Continue.
 - **One visual language** (after the trailer showed lists of bars with a small
@@ -939,7 +939,7 @@ Shelf look (`Medium::of`):
   cover's colour darkened. No cover: the print in the cover's colour with the title above the hole (a UMD: on its
   label), none where it would be under 14 px. The disc is composed at the size it is shown, not scaled up from the template's pixels: a disc's hub rings and rim come from the template's colours by distance from its middle (`DiscTemplate::profile`), a UMD's shell is sampled between its pixels, and the rim, the hole, the print's edges and the ring are anti-aliased circles, so it is as smooth as the case beside it; the launch scales it smoothly (`Pic::scaled_smooth`). It is made once per case and size (`App::box_game`, warmed with the
   box; the launch's first frame) from the cover already on the case's front, so nothing is decoded on the UI thread;
-  the templates are decoded on the cabinet's reader thread (`media::warm`). The launch scales the made disc on its way
+  the templates are decoded on the cabinet's reader thread (`media::warm_one`) once the first picture is there. The launch scales the made disc on its way
   to the drive, as a cartridge's picture; over the drive a GameCube disc and a UMD keep their size to a 12 cm one.
 - **Real sizes, one scale**: every case is drawn from the real thing's millimetres at 0.63 template
   pixels a millimetre (a DVD case's 190 mm is 120 px; `Medium::mm`, `Game::mm`), so a GBA box stands lower than a Game
@@ -1057,10 +1057,12 @@ Three rows of Settings → Look → Cozy extras, all on from the start, Shelf lo
   bottom, fading into the hints' ground (at least 72 lines, else the plinth closes the cabinet); on the last shelf the
   plinth sits at the bottom. On a screen under 900 lines that has no scaled
   layout (1024x768, 1280x800) the shelf is drawn at 1.7 screen pixels a template pixel instead of 2.5
-  (`media::shelf_scale_for`, one runtime scale every shelf size is measured from) and the title block moves up 18 lines
-  (`lift`), so the showcase gets at least 20 % of the height (`SHOW_MIN_SHARE`) for the case and the TV, and the spines
+  (`media::shelf_scale_for`, one runtime scale every shelf size is measured from) and the scene moves up 33 lines
+  (`lift`; 18 on the 960 lines of the 640x480 panels, the title a little less, `title_lift`), so the showcase gets at least 20 % of the height (`SHOW_MIN_SHARE`) for the case and the TV, and the spines
   keep their whole titles (a unit test checks it for the tallest shelf of every kind of case). Should a shelf still not
-  fit, it sinks behind the top board (`showcase`'s `sink`, at most 45 % of it) rather than the case giving way. The board glides with the cabinet when the room changes (`show_top`).
+  fit, it sinks behind the top board (`showcase`'s `sink`, at most 45 % of it) rather than the case giving way.
+  Under 1000 lines the tallest shelf's empty headroom goes behind the top board as well and a case is shown at 1.35 times
+  its shelf size at least (`show_floor`; 1.2 on taller screens), so on the 4:3 panels it is 26 to 29 % of the height. The board glides with the cabinet when the room changes (`show_top`).
 - **Selecting** pulls the case out and turns it to show its cover (240 ms; the last one goes back in 160 ms
   from wherever it had got to, so holding a direction never waits). Out, it stands in the showcase on the top
   board, above its own slot as far as the screen lets it: nothing of the shelves is under it. It is never taller

@@ -25,26 +25,42 @@ public final class SystemAssetsTest {
         }
     }
     static void require(boolean yes,String why){if(!yes)throw new AssertionError(why);}
+    static byte[] read(File folder,String name)throws IOException{return Files.readAllBytes(folder.toPath().resolve(name));}
     public static void main(String[] args)throws Exception{
         Path root=Files.createTempDirectory("ppsspp-assets-");
         try{
-            Assets assets=new Assets();File destination=root.resolve("bios/PPSSPP").toFile();
+            Assets assets=new Assets();File cache=root.resolve("cache").toFile();
+            require(cache.mkdir(),"no cache folder");
+            // What the core reads, with a player's font, lies elsewhere and is not this class's business.
+            Path font=root.resolve("bios/PPSSPP/flash0/font/ltn0.pgf");
+            Files.createDirectories(font.getParent());Files.write(font,new byte[]{42});
+            Path foreign=cache.toPath().resolve("compat.ini.pocket-part");
+            Files.write(foreign,new byte[]{7});
             assets.fail=true;
-            try{SystemAssets.install(assets,"system/PPSSPP",destination);throw new AssertionError("copy should fail");}catch(IOException expected){}
-            require(!destination.toPath().resolve("compat.ini").toFile().exists(),"a partial file became visible to the core");
+            try{SystemAssets.unpack(assets,"system/PPSSPP",cache);throw new AssertionError("copy should fail");}catch(IOException expected){}
+            require(cache.list().length==1,"a broken copy was left behind");
             assets.fail=false;
-            require(SystemAssets.install(assets,"system/PPSSPP",destination)==4,"first start did not complete the system folder");
-            Path font=destination.toPath().resolve("flash0/font/ltn0.pgf");
-            require(Arrays.equals(Files.readAllBytes(font),assets.files.get("system/PPSSPP/flash0/font/ltn0.pgf")),"font not available where PPSSPP reads it");
-            Files.write(font,new byte[]{42});
-            Files.delete(destination.toPath().resolve("ppge_atlas.zim"));
-            require(SystemAssets.install(assets,"system/PPSSPP",destination)==1,"a partial installation was not repaired");
-            require(Arrays.equals(Files.readAllBytes(font),new byte[]{42}),"the player's custom font was replaced");
-            require(SystemAssets.install(assets,"system/PPSSPP",destination)==0,"second start recopied complete files");
-            try(java.util.stream.Stream<Path> paths=Files.walk(root)){
-                require(paths.noneMatch(p->p.toString().endsWith(".pocket-part")),"a partial copy was left behind");
-            }
-            System.out.println("system assets: interrupted copy, retry, fonts, partial-folder repair and existing files ok");
+            File one=SystemAssets.unpack(assets,"system/PPSSPP",cache),two=SystemAssets.unpack(assets,"system/PPSSPP",cache);
+            require(!one.equals(two),"two starts shared one folder");
+            for(File folder:new File[]{one,two})for(Map.Entry<String,byte[]> file:assets.files.entrySet())
+                require(Arrays.equals(read(folder,file.getKey().substring("system/PPSSPP/".length())),file.getValue()),"not whole: "+file.getKey());
+            try{SystemAssets.unpack(assets,"system/none",cache);throw new AssertionError("an APK without the files should be an error");}catch(IOException expected){}
+            require(one.setLastModified(1000),"no time set");
+            SystemAssets.sweep(cache,2000);
+            require(!one.exists()&&two.exists(),"only what is old goes");
+            // Neither a link with our prefix nor one inside an old folder of ours leads out of the cache.
+            Path outside=Files.createDirectories(root.resolve("outside")),kept=Files.write(outside.resolve("save.bin"),new byte[]{9});
+            require(outside.toFile().setLastModified(1000),"no time set");
+            Files.createSymbolicLink(cache.toPath().resolve("system-assets-link"),outside);
+            File old=SystemAssets.unpack(assets,"system/PPSSPP",cache);
+            Files.createSymbolicLink(old.toPath().resolve("flash0/link"),outside);
+            require(old.setLastModified(1000),"no time set");
+            SystemAssets.sweep(cache,2000);
+            require(!old.exists(),"an old folder with a link in it stays");
+            require(Files.exists(kept)&&Arrays.equals(Files.readAllBytes(kept),new byte[]{9}),"deleted through a link");
+            require(Arrays.equals(Files.readAllBytes(foreign),new byte[]{7}),"a foreign file was touched");
+            require(Arrays.equals(Files.readAllBytes(font),new byte[]{42}),"the player's font was touched");
+            System.out.println("system assets: interrupted copy, folders of their own, leftovers, links and foreign files ok");
         }finally{
             try(java.util.stream.Stream<Path> paths=Files.walk(root)){
                 for(Path p:(Iterable<Path>)paths.sorted(Comparator.reverseOrder())::iterator)Files.delete(p);

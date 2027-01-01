@@ -112,6 +112,40 @@ impl Frames {
     }
 }
 
+/// Pocket Media's part of settings.json.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MediaSettings {
+    /// It is installed (Linux) or switched on (Android). Only shows the tile: what plays is checked when it opens.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub on: bool,
+    /// The folder to use where a card has two spellings of it side by side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub videos: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub music: Option<String>,
+}
+
+impl MediaSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn folder(&self, kind: crate::pocket_media::identity::Kind) -> Option<&str> {
+        match kind {
+            crate::pocket_media::identity::Kind::Video => self.videos.as_deref(),
+            crate::pocket_media::identity::Kind::Music => self.music.as_deref(),
+        }
+    }
+
+    pub fn choose(&mut self, kind: crate::pocket_media::identity::Kind, name: String) {
+        match kind {
+            crate::pocket_media::identity::Kind::Video => self.videos = Some(name),
+            crate::pocket_media::identity::Kind::Music => self.music = Some(name),
+        }
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Default, Debug, PartialEq)]
 pub struct Settings {
     #[serde(default, deserialize_with = "lenient")]
@@ -348,6 +382,10 @@ pub struct Settings {
     /// Left out while at defaults so older settings.json files stay byte-compatible.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "crate::dock_mode::DockConfig::is_default")]
     pub dock: crate::dock_mode::DockConfig,
+    /// Pocket Media (`pocket_media`): whether it is there, and which of two folders the player chose. All that Home needs to
+    /// know of it; left out of settings.json until something is set.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "MediaSettings::is_default")]
+    pub pocket_media: MediaSettings,
     /// Pocket TV screensaver (`pocket_tv`): Off by default and omitted from settings.json until changed.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "crate::pocket_tv::PocketTvConfig::is_default")]
     pub pocket_tv: crate::pocket_tv::PocketTvConfig,
@@ -355,7 +393,7 @@ pub struct Settings {
     /// Split. pocket-ui says so once at the start and saves, so the file says "split" from then on (`retired_look`).
     #[serde(skip)]
     pub retired_look: bool,
-    /// Never written: the file is there but neither it nor its backup could be read, so every setting is back at its
+    /// Never written: neither the file nor its backup could be read, so every setting is back at its
     /// start value. pocket-ui says so once at the start (`DAMAGED_NOTE`) instead of looking as if nothing happened.
     #[serde(skip)]
     pub damaged: bool,
@@ -418,10 +456,32 @@ impl Settings {
 
     /// The saved settings. A file that is there but unreadable (0 bytes, cut off) is replaced by its last good
     /// copy (`settings.json.bak`); with none, the setup is still counted as done, because the file is only
-    /// ever written after it ran. Either way it's said on stderr.
+    /// ever written after it ran. Either way it's said on stderr. Something else with the name (`fsutil::never_saved`) is no such
+    /// file: the first start didn't get to its end, and asks again.
+    ///
+    /// When the card gives no answer about the file, what is loaded is only to show: from then on [`save`](Self::save)
+    /// writes nothing in this folder until pocket-ui starts again, whoever reads the settings meanwhile. The app saves all
+    /// its settings at once, so one switch would replace every other choice with a start value. A first start that a folder
+    /// of that name stopped is not held: it can end as soon as the folder is gone.
     pub fn load(data_dir: &Path) -> Self {
         let path = data_dir.join(FILE);
-        fsutil::read_json_or_backup(&path).map(|mut s: Settings| {
+        let first_start_open = fsutil::never_saved(&path);
+        let kept = fsutil::read_kept(&path);
+        let missing = kept == fsutil::Kept::Missing;
+        let saved = match kept {
+            fsutil::Kept::Good(s) | fsutil::Kept::Restored(s) => Some(s),
+            fsutil::Kept::Missing | fsutil::Kept::Damaged => None,
+            fsutil::Kept::Unclear(shown) => {
+                // The welcome had saved a choice, and something that is no file took the name before the first start ended: the
+                // card did answer, and the copy is all there is. While it is in the way each save is refused anyway.
+                let welcome_open = std::fs::metadata(&path).is_ok_and(|m| !m.is_file()) && shown.as_ref().is_some_and(|s: &Settings| !s.onboarded);
+                if !first_start_open && !welcome_open {
+                    hold_saves(data_dir);
+                }
+                shown
+            }
+        };
+        saved.map(|mut s: Settings| {
             if std::mem::take(&mut s.big_shelf) {
                 s.theme = Theme::Big;
             } else {
@@ -433,9 +493,11 @@ impl Settings {
             s
         }).unwrap_or_else(|| {
             let mut s = Settings::default();
-            if path.exists() {
+            if first_start_open {
+                eprintln!("settings: {} is no file, and none was saved before; the first start isn't done", path.display());
+            } else if !missing {
                 eprintln!(
-                    "settings: {} is damaged and has no backup; starting from the defaults, without the first-start setup",
+                    "settings: {} can't be used and has no backup; starting from the defaults, without the first-start setup",
                     path.display()
                 );
                 s.onboarded = true;
@@ -477,11 +539,62 @@ impl Settings {
         Ok(Some(s))
     }
 
-    pub fn save(&self, data_dir: &Path) {
-        if let Err(e) = fsutil::write_json(&data_dir.join(FILE), self) {
-            eprintln!("settings: can't save {FILE}: {e}");
+    /// Whether they are on the card now. Never after a start that couldn't read them ([`load`](Self::load)): the player hears
+    /// of it as of any refused save. A damaged file is kept beside the new one first; while the card gives no answer about what is
+    /// there, nothing is written over it.
+    pub fn save(&self, data_dir: &Path) -> bool {
+        let path = data_dir.join(FILE);
+        if saves_held(data_dir) {
+            fsutil::refuse_unread(&path);
+            return false;
+        }
+        match fsutil::read_kept::<Settings>(&path) {
+            fsutil::Kept::Good(_) | fsutil::Kept::Missing => {}
+            fsutil::Kept::Restored(_) | fsutil::Kept::Damaged => {
+                if fsutil::keep_damaged::<Settings>(&path).is_err() {
+                    return false;
+                }
+            }
+            fsutil::Kept::Unclear(_) => {
+                fsutil::refuse_unread(&path);
+                return false;
+            }
+        }
+        self.replace(data_dir)
+    }
+
+    /// [`save`](Self::save) over whatever is there, for a reset the player asked for (`backup::reset`): its backup and the
+    /// bytes it holds are the way back. The hold on the other saves stays, the app still has the settings it couldn't read.
+    pub(crate) fn replace(&self, data_dir: &Path) -> bool {
+        match fsutil::write_json(&data_dir.join(FILE), self) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("settings: can't save {FILE}: {e}");
+                false
+            }
         }
     }
+}
+
+/// The data folders whose settings.json the card gave no answer about when it was loaded in this run.
+static HELD: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn hold_saves(data_dir: &Path) {
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if !held.iter().any(|d| d == data_dir) {
+        eprintln!("settings: {} can't be read now; nothing is saved over it until the next start", data_dir.join(FILE).display());
+        held.push(data_dir.to_path_buf());
+    }
+}
+
+fn saves_held(data_dir: &Path) -> bool {
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|d| d == data_dir)
+}
+
+/// Tests: what a new start of pocket-ui forgets.
+#[cfg(test)]
+pub(crate) fn next_start(data_dir: &Path) {
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).retain(|d| d != data_dir);
 }
 
 /// Settings → Screen frames as saved, for the Options of a game (`options::GameSettings::load`, in pocket-ui and in
@@ -807,6 +920,7 @@ mod tests {
             year_told: 2026,
             extras: crate::cozy_extras::Extras { cabinet_tv: false, ..Default::default() },
             dock: crate::dock_mode::DockConfig::default(),
+            pocket_media: MediaSettings { on: true, videos: Some("videos".into()), music: None },
             pocket_tv: crate::pocket_tv::PocketTvConfig {
                 mode: crate::pocket_tv::Mode::Always,
                 delay_secs: 300,
@@ -1652,6 +1766,26 @@ mod tests {
         assert!(s.damaged, "and the start says that the settings were lost, not nothing");
     }
 
+    /// A folder with the settings file's name kept the first start from saving: the next start asks again. With a copy beside
+    /// it, good or not, pocket-ui had saved settings before: a Pocket in use.
+    #[test]
+    fn a_folder_in_the_settings_files_place_is_an_unfinished_first_start_unless_a_copy_was_saved() {
+        let d = dir("folder");
+        std::fs::create_dir(d.join(FILE)).unwrap();
+        std::fs::write(d.join(FILE).join("note"), "mine").unwrap();
+        let mut first = Settings { onboarded: true, ..Settings::default() };
+        assert!(!first.save(&d), "the first start can't end");
+        let s = Settings::load(&d);
+        assert!(!s.onboarded && !s.damaged, "nothing was ever saved, so nothing was lost");
+        let copy = d.join(format!("{FILE}.bak"));
+        std::fs::write(&copy, "{").unwrap();
+        let s = Settings::load(&d);
+        assert!(s.onboarded && s.damaged, "a damaged copy: settings were there");
+        first.theme = Theme::Split;
+        std::fs::write(&copy, serde_json::to_vec(&first).unwrap()).unwrap();
+        assert_eq!(Settings::load(&d), first, "a good copy is used");
+    }
+
     #[test]
     fn a_missing_or_restored_settings_file_is_no_damage() {
         let d = dir("not-damaged");
@@ -1863,6 +1997,138 @@ mod tests {
         let _ = std::fs::remove_file(fsutil::backup_path(&d.join(FILE)));
         std::fs::write(d.join(FILE), b"").unwrap();
         assert!(Settings::load_strict(&d).is_err());
+    }
+
+    /// Own settings of an earlier run: a hidden system, a folder for films and a picture option.
+    fn own() -> Settings {
+        Settings {
+            onboarded: true,
+            hidden_systems: vec!["ports".into()],
+            pocket_media: MediaSettings { on: true, videos: Some("Videos".into()), music: None },
+            box_art_only: true,
+            ..Settings::default()
+        }
+    }
+
+    /// The app builds its settings anew for every save, from what it holds. After a start that couldn't read them that is
+    /// mostly start values: no save goes through until the next start, not even once another reader got them, and the player
+    /// hears of it. Then everything is there, and saves work again.
+    #[test]
+    fn a_frame_switched_after_an_unread_start_costs_no_other_setting() {
+        use crate::fsutil::{no_answer, take_write_trouble};
+        type Fault = fn(&[std::path::PathBuf]) -> no_answer::Fault;
+        let (reads, looks): (Fault, Fault) = (no_answer::reads, no_answer::reads_and_looks);
+        for (case, fault, both) in [("unread", reads, true), ("not found out", looks, true), ("only the copy readable", reads, false)] {
+            let d = dir("unread");
+            assert!(own().save(&d));
+            let files = [d.join(FILE), d.join(format!("{FILE}.bak"))];
+            let was = files.each_ref().map(|f| std::fs::read(f).unwrap());
+            let started = {
+                let _fault = fault(if both { &files } else { &files[..1] });
+                Settings::load(&d)
+            };
+            assert!(started.onboarded, "{case}: not a new Pocket");
+            assert_eq!(started.damaged, both, "{case}: said when nothing could be shown");
+            // Another reader gets them now (the start of a game, the web companion).
+            assert_eq!(Settings::load(&d).hidden_systems, ["ports"], "{case}");
+            let switched = Settings { frames: Frames::Every, damaged: false, retired_look: false, ..started };
+            assert!(!switched.save(&d), "{case}");
+            assert_eq!(files.each_ref().map(|f| std::fs::read(f).unwrap()), was, "{case}: both as they were");
+            assert_eq!(take_write_trouble(&d), Some(crate::save_trouble::Trouble::Unwritable), "{case}: told");
+            assert!(switched.save(&d.join("another")), "{case}: only this folder waits");
+            next_start(&d);
+            let again = Settings::load(&d);
+            assert_eq!(again, own(), "{case}: everything is there after a restart");
+            assert!(Settings { frames: Frames::Every, ..again }.save(&d), "{case}");
+            assert_eq!(Settings::load(&d), Settings { frames: Frames::Every, ..own() }, "{case}");
+        }
+    }
+
+    /// A folder took the file's name after the welcome had saved a choice, and pocket-ui was started again: nothing is saved
+    /// while it is there, and the first start ends once it is gone. The settings of a Pocket in use wait for the next start,
+    /// and so does a first start whose file is there and can't be read.
+    #[test]
+    fn a_first_start_stopped_by_a_folder_ends_once_the_folder_is_gone() {
+        use crate::fsutil::no_answer;
+        for onboarded in [false, true] {
+            let d = dir("stopped");
+            let (file, copy) = (d.join(FILE), d.join(format!("{FILE}.bak")));
+            let saved = Settings { onboarded, ..own() };
+            std::fs::write(&copy, serde_json::to_vec(&saved).unwrap()).unwrap();
+            std::fs::create_dir(&file).unwrap();
+            std::fs::write(file.join("note"), "mine").unwrap();
+            let was = std::fs::read(&copy).unwrap();
+            let started = Settings::load(&d);
+            assert_eq!(started, saved);
+            let done = Settings { onboarded: true, frames: Frames::Every, ..started };
+            assert!(!done.save(&d), "in use: {onboarded}: the folder is in the way");
+            assert_eq!(std::fs::read_to_string(file.join("note")).unwrap(), "mine");
+            assert_eq!(std::fs::read(&copy).unwrap(), was, "in use: {onboarded}");
+            std::fs::remove_dir_all(&file).unwrap();
+            assert_eq!(done.save(&d), !onboarded, "in use: {onboarded}");
+            if onboarded {
+                assert!(!file.exists() && std::fs::read(&copy).unwrap() == was, "held until the next start");
+            } else {
+                assert_eq!(Settings::load(&d), done, "with what the welcome had saved");
+            }
+        }
+        let d = dir("stopped-unread");
+        let welcome = Settings { onboarded: false, ..own() };
+        assert!(welcome.save(&d));
+        {
+            let _fault = no_answer::reads(&[d.join(FILE)]);
+            assert_eq!(Settings::load(&d), welcome);
+        }
+        assert!(!welcome.save(&d), "a file is there, and it may say more than its copy");
+    }
+
+    /// Cut off: the next save goes on from the good copy, or from the start values when there is none, and keeps what was
+    /// damaged beside it.
+    #[test]
+    fn a_damaged_settings_file_is_kept_when_the_next_choice_is_saved() {
+        for good_copy in [true, false] {
+            let d = dir("cut");
+            assert!(own().save(&d));
+            std::fs::write(d.join(FILE), "{\"hidden").unwrap();
+            if !good_copy {
+                std::fs::remove_file(d.join(format!("{FILE}.bak"))).unwrap();
+            }
+            let started = Settings::load(&d);
+            assert!(Settings { frames: Frames::Every, damaged: false, ..started }.save(&d));
+            let now = Settings::load(&d);
+            assert_eq!((now.frames, now.hidden_systems.len()), (Frames::Every, usize::from(good_copy)), "good copy: {good_copy}");
+            assert_eq!(std::fs::read_to_string(d.join(format!("{FILE}.damaged"))).unwrap(), "{\"hidden");
+        }
+    }
+
+    /// Damaged at the start, and no answer from the card when the next choice is saved: it can't be kept beside the new one
+    /// then, so neither copy is written over. Once the card answers the choice is saved and the damaged file is kept.
+    #[test]
+    fn a_damaged_file_that_cannot_be_read_again_is_not_written_over() {
+        use crate::fsutil::{no_answer, take_write_trouble};
+        for good_copy in [true, false] {
+            for looks in [false, true] {
+                let what = format!("good copy: {good_copy}, not found out: {looks}");
+                let d = dir("damaged-unread");
+                assert!(own().save(&d));
+                let files = [d.join(FILE), d.join(format!("{FILE}.bak"))];
+                std::fs::write(&files[0], "{\"hidden").unwrap();
+                if !good_copy {
+                    std::fs::write(&files[1], "{\"box").unwrap();
+                }
+                let was = files.each_ref().map(|f| std::fs::read(f).unwrap());
+                let started = Settings::load(&d);
+                let next = Settings { frames: Frames::Every, damaged: false, ..started };
+                {
+                    let _fault = if looks { no_answer::reads_and_looks(&files[..1]) } else { no_answer::reads(&files[..1]) };
+                    assert!(!next.save(&d), "{what}");
+                }
+                assert_eq!(files.each_ref().map(|f| std::fs::read(f).unwrap()), was, "{what}: both as they were");
+                assert!(take_write_trouble(&d).is_some(), "{what}: told");
+                assert!(next.save(&d), "{what}");
+                assert_eq!(std::fs::read_to_string(d.join(format!("{FILE}.damaged"))).unwrap(), "{\"hidden", "{what}");
+            }
+        }
     }
 }
 

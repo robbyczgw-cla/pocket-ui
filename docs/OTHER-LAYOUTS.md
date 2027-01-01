@@ -69,7 +69,13 @@ Picture folders are listed once, on the gamelist thread after the first frame (`
   folder names (`library::system_for_folder`, `card_save_import`, `layouts::art_dirs`); it never replaces a file and writes a
   receipt (docs/user/bring-your-games.md, "Move from another card").
 - **Saves.** They stay next to the game / in pocket-ui's own folders as before (an ArkOS card's included: they are next to its games); a minimal launcher's `Saves/<TAG>/` or a muOS save folder is not read here
-  (the Brick card does that itself).
+  (the Brick card does that itself). On a card read in place through `games-card-root`, pocket-ui asks before a game
+  whose only save is there would start as new (`src/foreign_save.rs`). On yes, pocket-core copies that save next to the
+  game, where it is read from then on, when it is plainly the game's: the only one, exactly as large as the core asks for before the first frame (GB, GBC,
+  GBA, NES, SNES, Mega Drive, Master System, Game Gear, PlayStation; not compressed, no cartridge clock, no patch).
+  genesis_plus_gx writes a save without its unused end, so there a shorter one counts too. gpSP, mGBA and arqGBA ask for 128 KB
+  whatever the cartridge holds, so there the GBA cartridge sizes 512 B, 8, 32 and 64 KB count too. A file that is there is
+  never replaced, the original is only read. Otherwise the game starts without it and says so.
 - **Names from `map.txt`, muOS `MUOS/info/name`, the minimal launchers' collections, Anbernic stock's `*.db` lists.** Not read.
 - **Systems the device has no emulator for** (`Pico-8 (P8)` on a device without PICO-8, `Commodore PET`): the folder is left alone.
 - **Recalbox, OnionOS, spruce, Knulli's Batocera `.media` videos:** not researched in detail; Onion keeps `Roms/<SHORT>/Imgs/` like

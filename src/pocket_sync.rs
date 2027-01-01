@@ -851,6 +851,15 @@ impl Layout {
         (key.len() == 16 && key.bytes().all(|b| b.is_ascii_hexdigit())).then(|| k.saves.join(key))
     }
 
+    /// The start of the state names of the game that `rel` is a save of, which is what the game's lock is made of.
+    pub fn states_base(&self, rel: &str) -> Option<PathBuf> {
+        #[cfg(test)]
+        let states = self.save_root().join("savestates");
+        #[cfg(not(test))]
+        let states = crate::slots::states_dir();
+        crate::moments::outside::base_of_save(&states, self.save_root(), &self.file(rel)?)
+    }
+
     /// The file of a save (see [`dir_of`](Layout::dir_of)).
     pub fn file(&self, rel: &str) -> Option<PathBuf> {
         Some(self.dir_of(rel)?.join(Path::new(rel).file_name()?))

@@ -51,6 +51,12 @@ struct Job {
     want: &'static [(&'static str, &'static str)],
 }
 
+impl Job {
+    fn name(&self) -> String {
+        format!("{} / {} / {} / {} / {} / {}x{}", self.state, self.text, self.look, if self.retro { "retro" } else { "plain" }, self.lang, self.size.0, self.size.1)
+    }
+}
+
 struct Seen {
     bar: (i32, i32, i32, i32),
     hints: Vec<((i32, i32, i32, i32), String, String)>,
@@ -58,26 +64,114 @@ struct Seen {
     faults: String,
 }
 
-fn read_record(nav: &Path, boxes: &Path) -> Seen {
+/// The frame's records. A missing, empty or torn navigation record is a fault: it would pass as a page without a bar, which some
+/// pages are. The record of the text faults has to be there too; it is empty when there are none.
+fn read_record(nav: &Path, boxes: &Path) -> Result<Seen, String> {
     let mut bar = None;
     let mut hints = Vec::new();
     let mut strings = Vec::new();
-    for line in std::fs::read_to_string(nav).unwrap_or_default().lines() {
+    let text = std::fs::read_to_string(nav).map_err(|e| format!("no navigation record: {e}"))?;
+    if text.trim().is_empty() {
+        return Err("the navigation record is empty".into());
+    }
+    for line in text.lines() {
         let f: Vec<&str> = line.splitn(5, '\t').collect();
-        if f.len() < 5 {
-            continue;
-        }
-        let r = (f[0].parse().unwrap(), f[1].parse().unwrap(), f[2].parse().unwrap(), f[3].parse().unwrap());
-        if f[4] == "‹hints›" {
+        let at: Vec<i32> = f.iter().take(4).filter_map(|n| n.parse().ok()).collect();
+        let (&[x0, y0, x1, y1], Some(s)) = (&at[..], f.get(4)) else {
+            return Err(format!("a torn line in the navigation record: {line:?}"));
+        };
+        let r = (x0, y0, x1, y1);
+        if *s == "‹hints›" {
             bar = Some(r);
-        } else if let Some(h) = f[4].strip_prefix("‹nav:hint›") {
+        } else if let Some(h) = s.strip_prefix("‹nav:hint›") {
             let (k, l) = h.split_once('\t').unwrap_or((h, ""));
             hints.push((r, k.to_string(), l.to_string()));
-        } else if !f[4].starts_with("‹") {
-            strings.push((r, f[4].to_string()));
+        } else if !s.starts_with("‹") {
+            strings.push((r, s.to_string()));
         }
     }
-    Seen { bar: bar.unwrap_or((0, 0, 0, 0)), hints, strings, faults: std::fs::read_to_string(boxes).unwrap_or_default() }
+    let faults = std::fs::read_to_string(boxes).map_err(|e| format!("no record of the text's faults: {e}"))?;
+    Ok(Seen { bar: bar.unwrap_or((0, 0, 0, 0)), hints, strings, faults })
+}
+
+/// The pictures of a red run. The checks read only the painter's records, so a snapshot encodes no picture
+/// (`POCKETUI_SNAPSHOT_PNG=0`); each one with a fault is taken exactly once more with it, into a folder that outlives the
+/// test. The fault stays, whatever the second take shows.
+struct Pictures {
+    dir: std::sync::OnceLock<std::path::PathBuf>,
+    taken: std::sync::atomic::AtomicUsize,
+}
+
+static PICTURES: Pictures = Pictures { dir: std::sync::OnceLock::new(), taken: std::sync::atomic::AtomicUsize::new(0) };
+
+impl Pictures {
+    /// `take` renders the faulty page again into the path it gets; the words for the fault's message.
+    fn of(&self, name: &str, take: impl FnOnce(&Path) -> Result<(), String>) -> String {
+        let n = self.taken.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = self.dir.get_or_init(|| {
+            tempfile::Builder::new().prefix("pui-hint-bar-red-").tempdir().unwrap().keep() // test-tmp-ok: a red run's pictures
+        });
+        let name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let png = dir.join(format!("{n:02}-{name}.png"));
+        let taken = take(&png);
+        match (pocket_ui::image::load_image(&png), taken) {
+            (Some(_), Ok(())) => format!(" [picture: {}]", png.display()),
+            (Some(_), Err(e)) => format!(" [picture: {}; again: {e}]", png.display()),
+            (None, taken) => format!(" [no picture: {}]", taken.err().unwrap_or_else(|| "none was written".into())),
+        }
+    }
+}
+
+/// Where `run` renders its jobs.
+struct Desk {
+    tmp: PathBuf,
+    bin: PathBuf,
+    socket: PathBuf,
+}
+
+impl Desk {
+    /// Job `i`'s records, from a data folder of its own made afresh each time, so a second take has the same page.
+    /// `picture`: where its PNG goes, None: painted and recorded the same, no PNG.
+    fn render(&self, i: usize, job: &Job, picture: Option<&Path>) -> Result<Seen, String> {
+        let tmp = &self.tmp;
+        let data = tmp.join(format!("data-{i}"));
+        copy_dir(&tmp.join("data"), &data);
+        let mut settings = serde_json::json!({"theme": job.look, "onboarded": true, "motion": "off"});
+        if job.retro {
+            settings["font"] = "retro".into();
+            settings["retro_letters"] = "departure".into();
+        }
+        std::fs::write(data.join("settings.json"), settings.to_string()).unwrap();
+        let (nav, boxes) = (tmp.join(format!("{i}.nav")), tmp.join(format!("{i}.boxes")));
+        for old in [&nav, &boxes] {
+            let _ = std::fs::remove_file(old);
+        }
+        let png = picture.map_or_else(|| tmp.join(format!("{i}.png")), Path::to_path_buf);
+        let mut cmd = Command::new(&self.bin);
+        if self.socket.exists() {
+            cmd.env("WAYLAND_DISPLAY", &self.socket);
+        }
+        let out = cmd.args(["--snapshot", &job.state, png.to_str().unwrap()])
+            .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW).env("POCKETUI_LANG", job.lang)
+            .env("POCKETUI_TEXT_SIZE", job.text).env("POCKETUI_SNAPSHOT_SIZE", format!("{}x{}", job.size.0, job.size.1))
+            .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg")).env("POCKETUI_DATA", &data)
+            .env("POCKETUI_NAV_PROBE", &nav).env("POCKETUI_TEXT_BOXES", &boxes)
+            .env("POCKETUI_SNAPSHOT_PNG", if picture.is_some() { "1" } else { "0" })
+            .output().expect("run pocket-ui");
+        let _ = std::fs::remove_dir_all(&data);
+        if !out.status.success() {
+            return Err(format!("did not render: {}", String::from_utf8_lossy(&out.stderr)));
+        }
+        if picture.is_none() && png.exists() {
+            return Err("wrote a picture nobody reads".into());
+        }
+        read_record(&nav, &boxes)
+    }
+
+    /// Job `i` once more, with its picture for the red run.
+    fn picture(&self, i: usize, job: &Job) -> String {
+        PICTURES.of(&job.name(), |png| self.render(i, job, Some(png)).map(|_| ()))
+    }
 }
 
 fn jobs() -> Vec<Job> {
@@ -207,42 +301,31 @@ fn run(jobs: Vec<Job>, bar_everywhere: bool) {
         test_clock::wait_for(|| socket.exists(), std::time::Duration::from_secs(2), "Wayland stub listening");
         Stub { child }
     });
-    let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
-    let work: Arc<Mutex<Vec<(usize, Job)>>> = Arc::new(Mutex::new(jobs.into_iter().enumerate().collect()));
+    let desk = Arc::new(Desk { tmp, bin: PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui")), socket });
+    let jobs = Arc::new(jobs);
+    let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let failed = Arc::new(Mutex::new(Vec::<String>::new()));
-    // The bar's heights seen on each text size and panel: one, whatever the page, look, style or language.
-    let heights = Arc::new(Mutex::new(std::collections::BTreeMap::<String, std::collections::BTreeSet<i32>>::new()));
+    // The jobs taken again for their picture: a page with a fault of its own can also be the one that shows an odd height.
+    let pictures = Arc::new(Mutex::new(std::collections::BTreeMap::<usize, String>::new()));
+    // The bar's heights seen on each text size and panel, each with the first job that had it: one, whatever the page, look,
+    // style or language.
+    let heights = Arc::new(Mutex::new(std::collections::BTreeMap::<String, std::collections::BTreeMap<i32, usize>>::new()));
     let threads: Vec<_> = (0..std::thread::available_parallelism().map_or(4, |n| n.get().min(6)))
         .map(|_| {
-            let (work, failed, tmp, bin, socket, heights) = (work.clone(), failed.clone(), tmp.clone(), bin.clone(), socket.clone(), heights.clone());
+            let (desk, jobs, next, failed, pictures, heights) = (desk.clone(), jobs.clone(), next.clone(), failed.clone(), pictures.clone(), heights.clone());
             std::thread::spawn(move || loop {
-                let Some((i, job)) = work.lock().unwrap().pop() else { break };
-                let name = format!("{} / {} / {} / {} / {} / {}x{}", job.state, job.text, job.look, if job.retro { "retro" } else { "plain" }, job.lang, job.size.0, job.size.1);
-                let data = tmp.join(format!("data-{i}"));
-                copy_dir(&tmp.join("data"), &data);
-                let mut settings = serde_json::json!({"theme": job.look, "onboarded": true, "motion": "off"});
-                if job.retro {
-                    settings["font"] = "retro".into();
-                    settings["retro_letters"] = "departure".into();
-                }
-                std::fs::write(data.join("settings.json"), settings.to_string()).unwrap();
-                let (png, nav, boxes) = (tmp.join(format!("{i}.png")), tmp.join(format!("{i}.nav")), tmp.join(format!("{i}.boxes")));
-                let mut cmd = Command::new(&bin);
-                if socket.exists() {
-                    cmd.env("WAYLAND_DISPLAY", &socket);
-                }
-                let out = cmd.args(["--snapshot", &job.state, png.to_str().unwrap()])
-                    .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW).env("POCKETUI_LANG", job.lang)
-                    .env("POCKETUI_TEXT_SIZE", job.text).env("POCKETUI_SNAPSHOT_SIZE", format!("{}x{}", job.size.0, job.size.1))
-                    .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg")).env("POCKETUI_DATA", &data)
-                    .env("POCKETUI_NAV_PROBE", &nav).env("POCKETUI_TEXT_BOXES", &boxes)
-                    .output().expect("run pocket-ui");
-                let _ = std::fs::remove_dir_all(&data);
-                if !out.status.success() {
-                    failed.lock().unwrap().push(format!("{name}: did not render: {}", String::from_utf8_lossy(&out.stderr)));
-                    continue;
-                }
-                let seen = read_record(&nav, &boxes);
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(job) = jobs.get(i) else { break };
+                let name = job.name();
+                let seen = match desk.render(i, job, None) {
+                    Ok(seen) => seen,
+                    Err(e) => {
+                        let picture = desk.picture(i, job);
+                        failed.lock().unwrap().push(format!("{name}: {e}{picture}"));
+                        pictures.lock().unwrap().insert(i, picture);
+                        continue;
+                    }
+                };
                 let (rights, lh) = page_edges(job.size);
                 // Flat since 18.11.2026 (flatter hints): `HINT_GAP` over the bottom edge, at least `HINT_H` high
                 // and flatter than the old bar (`PILL`); the one height of a panel and text size is checked after the run.
@@ -263,7 +346,7 @@ fn run(jobs: Vec<Job>, bar_everywhere: bool) {
                     // Per handheld too: a state that names one (`about:device=flip2`) paints its type at that handheld's millimetres
                     // (`type_scale::density_for`), a taller bar than no handheld's design.
                     let device = job.state.split_once(":device=").map_or("", |(_, d)| d);
-                    heights.lock().unwrap().entry(format!("{} {}x{} {device}", job.text, job.size.0, job.size.1)).or_default().insert(y1 - y0);
+                    heights.lock().unwrap().entry(format!("{} {}x{} {device}", job.text, job.size.0, job.size.1)).or_default().entry(y1 - y0).or_insert(i);
                     // (A chip elsewhere on the page, like the first start's "L2 Aa" at the top, is not a key of the bar.)
                     for ((hx0, hy0, hx1, hy1), key, label) in seen.hints.iter().filter(|((_, hy0, _, hy1), ..)| *hy1 > y0 && *hy0 < y1) {
                         if label.trim().is_empty() || key.trim().is_empty() {
@@ -301,7 +384,9 @@ fn run(jobs: Vec<Job>, bar_everywhere: bool) {
                     bad.push(format!("text runs into the hints:\n{}", seen.faults));
                 }
                 if !bad.is_empty() {
-                    failed.lock().unwrap().push(format!("{name}: {}", bad.join("; ")));
+                    let picture = desk.picture(i, job);
+                    failed.lock().unwrap().push(format!("{name}: {}{picture}", bad.join("; ")));
+                    pictures.lock().unwrap().insert(i, picture);
                 }
             })
         })
@@ -310,8 +395,10 @@ fn run(jobs: Vec<Job>, bar_everywhere: bool) {
         t.join().unwrap();
     }
     let mut failed = failed.lock().unwrap().clone();
+    let mut pictures = pictures.lock().unwrap();
     for (key, seen) in heights.lock().unwrap().iter().filter(|(_, h)| h.len() > 1) {
-        failed.push(format!("{key}: the bar has more than one height: {seen:?}"));
+        let each: Vec<String> = seen.iter().map(|(h, &i)| format!("{h} on {}{}", jobs[i].name(), pictures.entry(i).or_insert_with(|| desk.picture(i, &jobs[i])))).collect();
+        failed.push(format!("{key}: the bar has more than one height: {}", each.join(", ")));
     }
     failed.sort();
     assert!(failed.is_empty(), "{} page(s) with a different or a broken hint bar:\n{}", failed.len(), failed.join("\n"));
@@ -360,7 +447,7 @@ fn the_shelf_s_toast_never_cuts_a_hint_key_in_half() {
             return Err(format!("did not render: {}", String::from_utf8_lossy(&out.stderr)));
         }
         let picture = pocket_ui::image::load_image(&png).ok_or("no picture")?;
-        Ok((read_record(&nav, &boxes), picture))
+        Ok((read_record(&nav, &boxes)?, picture))
     };
     let mut failed = Vec::new();
     let mut cut_before = 0;
@@ -461,7 +548,10 @@ fn a_toast_over_a_notice_never_covers_the_notice_s_keys() {
                         failed.push(format!("{name}: {state} did not render: {}", String::from_utf8_lossy(&out.stderr)));
                         continue;
                     }
-                    seen_pair.push(read_record(&nav, &boxes));
+                    match read_record(&nav, &boxes) {
+                        Ok(seen) => seen_pair.push(seen),
+                        Err(e) => failed.push(format!("{name}: {state}: {e}")),
+                    }
                 }
                 let [plain, toasted] = &seen_pair[..] else { continue };
                 let Some(((tx0, ty0, tx1, ty1), _)) = toasted.strings.iter().find(|(_, s)| s.contains(said)) else {

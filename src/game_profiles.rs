@@ -516,6 +516,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         for rel in [
             "scripts/game-profiles-gen.py",
+            "assets/data/host-paced-options.tsv",
             "assets/data/game-profiles/n64.toml",
             "assets/data/game-profiles/psp.toml",
             "assets/data/game-profiles/dreamcast.toml",
@@ -596,7 +597,15 @@ mod tests {
                 &psp_path,
                 &clean_psp,
                 "\n[[profile]]\nid = \"bad-skip\"\ntitle = \"Bad Skip\"\ntitles = [\"bad skip\"]\nsummary = \"Keeps racing smooth.\"\nwhy = \"Test.\"\nsource = \"Test\"\n[[profile.rule]]\ncore = \"ppsspp\"\ntiers = [\"mid\"]\noptions = { \"ppsspp_frameskip\" = \"1\" }\n",
-                "must stay \"disabled\"",
+                "may not set 'ppsspp_frameskip'",
+            ),
+            (
+                // Neither version of the core offers "Off" here: it would fall back to its own default without a word.
+                "psp effect resolution under a value the core does not have",
+                &psp_path,
+                &clean_psp,
+                "\n[[tier_default]]\ncore = \"ppsspp\"\ntiers = [\"ultra\"]\noptions = { \"ppsspp_lower_resolution_for_effects\" = \"Off\" }\n",
+                "invalid for core",
             ),
             (
                 "invalid armsx2 option key",
@@ -613,6 +622,22 @@ mod tests {
             std::fs::write(target, clean).unwrap();
             assert!(!out.status.success(), "{label}: must fail");
             assert!(err.contains(expect_err), "{label}: expected {expect_err:?} in stderr, got: {err}");
+        }
+
+        // Nothing changes the pace of a PSP game, under either spelling: a tier may name only the neutral value, a game's
+        // profile not even that.
+        let mid = "[[tier_default]]\ncore = \"ppsspp\"\ntiers = [\"mid\"]\noptions = { ";
+        assert_eq!(clean_psp.matches(mid).count(), 1, "Mid has one default");
+        for (key, neutral, other) in PSP_PACE {
+            let tier = |value: &str| clean_psp.replacen(mid, &format!("{mid}\"{key}\" = \"{value}\", "), 1);
+            let game = format!("{clean_psp}\n[[profile]]\nid = \"pace\"\ntitle = \"Pace\"\ntitles = [\"pace\"]\nsummary = \"Keeps racing smooth.\"\nwhy = \"Test.\"\nsource = \"Test\"\n[[profile.rule]]\ncore = \"ppsspp\"\ntiers = [\"mid\"]\noptions = {{ \"{key}\" = \"{neutral}\" }}\n");
+            for (text, says) in [(tier(other), format!("'{key}' must stay '{neutral}'")), (game, format!("may not set '{key}'")), (tier(neutral), "differs from".into())] {
+                std::fs::write(&psp_path, text).unwrap();
+                let out = run_gen_check(&script);
+                std::fs::write(&psp_path, &clean_psp).unwrap();
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert!(!out.status.success() && err.contains(&says), "{key}: expected {says:?} in stderr, got: {err}");
+            }
         }
 
         // Left out, framebuffer emulation is whatever a RetroArch file beneath the profiles says: Low has to name it.
@@ -735,6 +760,7 @@ mod tests {
         let gow_high = resolve("psp", "ppsspp", &gow_id, DeviceTier::High, caps);
         assert!(gow_high.game_options.is_empty(), "High tier stays unthrottled");
         assert!(gow_high.tier_options.contains(&("ppsspp_spline_quality", "High")));
+        assert!(gow_high.tier_options.contains(&("ppsspp_lower_resolution_for_effects", "disabled")));
 
         // 3. N64 Low tier (F-Zero X) keeps the RDRAM copies off while High keeps the standard Async tier default
         // (its resolution: `every_low_tier_n64_game_draws_at_the_consoles_own_resolution`).
@@ -909,20 +935,48 @@ mod tests {
         assert_eq!(n64_drawn(&set).as_deref(), Some("960x720"));
     }
 
+    /// What changes the pace of a PSP game: the option, the value that leaves it alone and another one. The kind of frameskip
+    /// has two spellings, one the core's and one RetroArch files use.
+    const PSP_PACE: [(&str, &str, &str); 5] = [
+        ("ppsspp_frameskip", "disabled", "1"),
+        ("ppsspp_auto_frameskip", "disabled", "enabled"),
+        ("ppsspp_frameskiptype", "Number of frames", "Percent of FPS"),
+        ("ppsspp_frameskip_type", "Number of frames", "Percent of FPS"),
+        ("ppsspp_frame_duplication", "enabled", "disabled"),
+    ];
+
     /// Frameskip makes 30 fps PSP games run too fast in the libretro core and halved the Brick's visible frame rate
-    /// (`core_options::retroarch_ignored`): no tier default and no game profile turns it on.
+    /// (`core_options::host_paced`): no tier default and no game profile turns it on, and neither does RetroArch's own file
+    /// (ROCKNIX's RK3566 one does), under either spelling of the option. Only the player's own choice counts.
     #[test]
     fn no_psp_game_starts_with_frameskip() {
+        use crate::core_options::{android_curation, curation, filter_retroarch, OptionLayers, OptionSet};
+        let declared = || PSP_PACE.iter().map(|(key, neutral, other)| option(key, &[neutral, other], neutral)).collect::<Vec<_>>();
+        let others: Vec<(String, String)> = PSP_PACE.iter().map(|(key, _, other)| (key.to_string(), other.to_string())).collect();
+        assert_eq!(filter_retroarch("ppsspp", others.clone()), [], "nothing of RetroArch's");
         for (what, r) in every_start("psp", "ppsspp") {
-            let set = started("ppsspp", &r, &[], vec![
-                option("ppsspp_frameskip", &["disabled", "1", "2", "3"], "disabled"),
-                option("ppsspp_auto_frameskip", &["disabled", "enabled"], "disabled"),
-            ]);
-            for key in ["ppsspp_frameskip", "ppsspp_auto_frameskip"] {
-                assert_eq!(set.get(key), Some("disabled"), "{what}: {key}");
+            let start = |android: bool, saved: Vec<(String, String)>| {
+                let layers = if android {
+                    OptionLayers::for_android("ppsspp", r.tier_owned_pairs(), r.game_owned_pairs(), saved)
+                } else {
+                    OptionLayers { underlay: filter_retroarch("ppsspp", others.clone()), recommended: r.tier_owned_pairs(), game_profile: r.game_owned_pairs(), saved }
+                };
+                let mut set = OptionSet::with_layers(if android { android_curation("ppsspp") } else { curation("ppsspp") }, &layers);
+                set.declare(vec![], declared());
+                set
+            };
+            for android in [false, true] {
+                let (set, own) = (start(android, Vec::new()), start(android, others.clone()));
+                for (key, neutral, other) in PSP_PACE {
+                    assert_eq!(set.get(key), Some(neutral), "{what}, Android {android}: {key}");
+                    assert_eq!(own.get(key), Some(other), "{what}, Android {android}: the player's own {key}");
+                }
             }
-            let other: Vec<_> = r.options.iter().filter(|(k, v)| crate::core_options::retroarch_ignored("ppsspp", k) && *v != "disabled").collect();
-            assert!(other.is_empty(), "{what}: {other:?}");
+            for (key, value) in &r.options {
+                if let Some((_, neutral, _)) = PSP_PACE.iter().find(|(k, ..)| k == key) {
+                    assert_eq!(value, neutral, "{what}: {key}");
+                }
+            }
         }
     }
 

@@ -140,6 +140,8 @@ pub struct Shelf {
     pub height: i32,
     /// What stands there instead of each case's spine, (width, height), when not the spines (the Trophies shelf's cups).
     sizes: Vec<(i32, i32)>,
+    /// The case the gap between two groups stands before (`part_before`).
+    gap_before: Option<usize>,
 }
 
 impl Shelf {
@@ -152,7 +154,7 @@ impl Shelf {
         }
         let width = if cases.is_empty() { 2 * INSET } else { x - GAP + INSET };
         let height = cases.iter().map(|c| c.medium.size().h).max().unwrap_or(0) + HEADROOM;
-        Shelf { key, cases, xs, width, height, sizes: Vec::new() }
+        Shelf { key, cases, xs, width, height, sizes: Vec::new(), gap_before: None }
     }
 
     /// A shelf whose cases stand as something else `sizes` wide and tall (the Trophies shelf's cups), `gap` apart.
@@ -165,7 +167,23 @@ impl Shelf {
         }
         let width = if cases.is_empty() { 2 * INSET } else { x + tail + INSET };
         let height = sizes.iter().map(|(_, h)| *h).max().unwrap_or(0) + HEADROOM + above;
-        Shelf { key, cases, xs, width, height, sizes }
+        Shelf { key, cases, xs, width, height, sizes, gap_before: None }
+    }
+
+    /// An empty gap `extra` pixels wide put between the cases before `i` and those from `i` on, which move along to make
+    /// room for it. Nothing changes without a case on both sides or a positive width.
+    pub fn part_before(&mut self, i: usize, extra: i32) {
+        if self.gap_before.is_some() || i == 0 || i >= self.xs.len() || extra <= 0 {
+            return;
+        }
+        self.gap_before = Some(i);
+        self.xs[i..].iter_mut().for_each(|x| *x += extra);
+        self.width += extra;
+    }
+
+    /// The gap between two groups, from the last case before it to the first after it, from the shelf's start.
+    pub fn group_gap(&self) -> Option<(i32, i32)> {
+        self.gap_before.map(|i| (self.xs[i - 1] + self.spine(i - 1), self.xs[i]))
     }
 
     /// What stands at `i` (width, height) when the shelf isn't spines.
@@ -327,7 +345,10 @@ pub fn step(cab: &Cabinet, at: (usize, usize), b: Button, scroll: &dyn Fn(usize)
             // The first recent game on the shelf is the newest one shown (a hidden system's game leaves Recent(0) out).
             let last_played = (target.key == ShelfKey::Continue).then(|| target.cases.iter().position(|c| matches!(c.item, Item::Recent(_)))).flatten();
             let on_screen = shelf.x(i) + shelf.spine(i) / 2 - scroll(s).round() as i32;
-            (t, last_played.unwrap_or_else(|| target.nearest(on_screen + scroll(t).round() as i32)))
+            let to = last_played.unwrap_or_else(|| target.nearest(on_screen + scroll(t).round() as i32));
+            // Nothing played yet: the Lens at the shelf's end leaves the way up to Just Play as it is without it.
+            let lens = target.key == ShelfKey::Continue && target.cases[to].item == Item::Lens;
+            (t, if lens { target.cases.iter().position(|c| c.item == Item::JustPlay).unwrap_or(to) } else { to })
         }
         Button::R1 if i < last => {
             let here = letter(i);
@@ -872,6 +893,36 @@ mod tests {
         assert_eq!(cab.find(ShelfKey::Favorites, Item::Game(1, 0)), None);
     }
 
+    /// An empty gap between two groups: the cases after it move along by its room, nothing overlaps, a tap in it finds no
+    /// case and the shelf is longer by that room. At the shelf's ends (one group alone) or with a non-positive width there
+    /// is none; short cases (handheld boxes) get the gap too.
+    #[test]
+    fn a_gap_between_two_groups_takes_its_own_place() {
+        let plain = shelf_of(FormFactor::ConsoleCart, 6);
+        let mut s = shelf_of(FormFactor::ConsoleCart, 6);
+        let extra = 40;
+        s.part_before(2, extra);
+        let (from, to) = s.group_gap().expect("two favourites before four others");
+        assert_eq!((from, to - from), (s.x(1) + s.spine(1), GAP + extra), "clean room between the groups");
+        assert_eq!((s.x(0), s.x(1), s.height), (plain.x(0), plain.x(1), plain.height));
+        assert_eq!(s.width - plain.width, extra);
+        assert!((2..6).all(|i| s.x(i) == plain.x(i) + extra), "the second group moved along as one");
+        assert!((from..to).all(|at| s.at(at).is_none()), "a tap in the gap");
+        assert_eq!((s.at(s.x(1)), s.at(s.x(2))), (Some(1), Some(2)));
+        assert_eq!((s.nearest(from), s.nearest(to - 1)), (1, 2));
+        for i in [0, 6] {
+            let mut one = shelf_of(FormFactor::ConsoleCart, 6);
+            one.part_before(i, extra);
+            assert_eq!((one.group_gap(), one.width), (None, plain.width), "nothing to part before {i}");
+        }
+        let mut zero = shelf_of(FormFactor::ConsoleCart, 6);
+        zero.part_before(2, 0);
+        assert_eq!((zero.group_gap(), zero.width), (None, plain.width), "zero width changes nothing");
+        let mut short = shelf_of(FormFactor::HandheldCart, 4);
+        short.part_before(2, extra);
+        assert!(short.group_gap().is_some(), "short handheld cases also get the favourites gap");
+    }
+
     #[test]
     fn a_tap_finds_the_case_under_the_finger() {
         let s = shelf_of(FormFactor::DvdCase, 4);
@@ -973,6 +1024,16 @@ mod tests {
         // The newest game's system hidden: the newest one shown.
         let hidden = Cabinet::build(vec![Case { item: Item::JustPlay, ff: DvdCase, medium: DvdCase.typical() }, Case { item: Item::Recent(1), ff: JewelCase, medium: JewelCase.typical() }], Vec::new(), Vec::new(), vec![(0, (0..3).map(|g| case(0, g, HandheldCart)).collect())]);
         assert_eq!(step(&hidden, (1, 0), Button::Up, &|_| 0.0, &a), Some((0, 1)));
+        // The Lens by itself stands before Just Play: still the game played last.
+        let boxes = vec![Case { item: Item::Lens, ff: DvdCase, medium: DvdCase.typical() }, Case { item: Item::JustPlay, ff: DvdCase, medium: DvdCase.typical() }, Case { item: Item::Recent(0), ff: JewelCase, medium: JewelCase.typical() }];
+        let lens = Cabinet::build(boxes, Vec::new(), Vec::new(), vec![(0, (0..3).map(|g| case(0, g, HandheldCart)).collect())]);
+        assert_eq!(step(&lens, (1, 0), Button::Up, &|_| 0.0, &a), Some((0, 2)));
+        // No game played yet either: Just Play, and the Lens one step left of it; the Lens only without Just Play.
+        let boxes = vec![Case { item: Item::Lens, ff: DvdCase, medium: DvdCase.typical() }, Case { item: Item::JustPlay, ff: DvdCase, medium: DvdCase.typical() }];
+        for (n, want) in [(2, 1), (1, 0)] {
+            let lens = Cabinet::build(boxes[..n].to_vec(), Vec::new(), Vec::new(), vec![(0, (0..3).map(|g| case(0, g, HandheldCart)).collect())]);
+            assert_eq!(step(&lens, (1, 0), Button::Up, &|_| 0.0, &a), Some((0, want)), "{n} boxes");
+        }
         // No game played yet: the nearest case, as on every other shelf.
         let fresh = Cabinet::build(vec![Case { item: Item::JustPlay, ff: DvdCase, medium: DvdCase.typical() }], Vec::new(), Vec::new(), vec![(0, (0..3).map(|g| case(0, g, HandheldCart)).collect())]);
         assert_eq!(step(&fresh, (1, 2), Button::Up, &|_| 0.0, &a), Some((0, 0)));

@@ -111,6 +111,9 @@ static void stub_sound(void) {
 }
 
 void retro_run(void) {
+    /* The PSP boot guard waits for both sound and a running core asking about its options. */
+    bool changed = false;
+    if (env) env(17, &changed); /* GET_VARIABLE_UPDATE */
     if (poll) poll();
     int16_t pressed = 0;
     if (input)
@@ -124,7 +127,13 @@ void retro_run(void) {
     if (video) video(fb, WIDTH, HEIGHT, WIDTH * 4);
     stub_sound();
 }
-size_t retro_serialize_size(void) { return 64 + sizeof sram; }
+size_t retro_serialize_size(void) {
+    size_t size = 64 + sizeof sram;
+#ifdef STUB_STATE_MIN
+    if (size < STUB_STATE_MIN) size = STUB_STATE_MIN;
+#endif
+    return size;
+}
 bool retro_serialize(void *d, size_t s) {
     if (s < retro_serialize_size()) return false;
     memset(d, 0, s);

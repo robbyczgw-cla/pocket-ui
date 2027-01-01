@@ -47,6 +47,10 @@ impl App {
         if self.about_report_writing() {
             out += "@busy\treport\n";
         }
+        #[cfg(target_os = "linux")]
+        if self.settings_page == Some(super::SettingsPage::Addons) && self.addons.busy_since().is_some() {
+            out += "@busy\taddons\n";
+        }
         if self.settings_page == Some(super::SettingsPage::CardImport) && self.card_import_busy() {
             out += "@busy\tcard_import\n";
         }

@@ -85,7 +85,7 @@ pocket-ui cannot launch at all.
 
 ## 3. First start
 
-On first launch, pocket-ui walks you through six quick screens: language, Wi-Fi, games, layout, coziness and your 4 buttons. Progress
+On first launch, pocket-ui walks you through five quick screens: language, Wi-Fi, games, layout and coziness. Progress
 dots sit at the top right. Navigation matches Settings everywhere: **Up/Down** moves between rows, **Left/Right**
 changes values, **A** confirms and advances, **B** or **L1** goes back, and **START** skips the rest (inside a keyboard
 or list, B, L1 and START belong to that screen). Hit **L2** on any step to switch **Text size** between Normal and Large immediately (marked **L2
@@ -117,6 +117,10 @@ Aa** at top right, **Aa Large** while it is Large). You can re-run setup later i
    ([ScreenScraper](extras.md#screenscraper)). Pressing **A** on the row while it is on turns it off. Nothing downloads
    until you leave this screen. Both rows are hidden on handhelds without Wi-Fi.
 
+   On **pocket-ui for Android**, **Read your games** opens right after the welcome when the app can't read your files yet.
+   Press **A** to allow it in Android's settings, **X** to pick a single folder, or **B** (Later) to look around first. Both
+   ways stay on this page and under Add games.
+
    **pocket-ui for Android** follows this with **Your handheld** on the same step (no extra progress dot): **Start on the
    shelf** sets pocket-ui as your Home app so your handheld boots straight to the shelf and HOME in a game opens the pause menu.
    It starts **Off**, and Android asks you to confirm once if you enable it. A note below points to
@@ -129,7 +133,7 @@ Aa** at top right, **Aa Large** while it is Large). You can re-run setup later i
    [Shelves by series](playing.md#shelves-by-series)). Further down, adjust **Style** (Barlow or [Retro](theme.md#style)), **Theme** (eleven colour themes or the 80s, 90s, 2000s and Firefly rooms, shared across both styles) and
    **Appearance** (Dark, Light or Automatic), seeing every change live. Press **A** ("Next") from any row to keep
    your pick and continue, or B to go back to your games.
-   On Linux, press **X** for **Easy + Quick** to skip the next question. You get one large game at a time,
+   On Linux, press **X** for **Easy + Quick** to skip the next question and go straight to your shelf. You get one large game at a time,
    quick starts and [Last game](settings-playing.md#on-start) on power-up. **Continue where I quit** turns on too,
    so games that support it resume where you left off. Hold **B** at startup to open the shelf instead.
    A short note below reminds you that layouts can change anytime in
@@ -137,15 +141,18 @@ Aa** at top right, **Aa Large** while it is Large). You can re-run setup later i
 5. **How cozy should it be?** Pick a preset instead of toggling effects one by one: **Plain** (quick starts, no case
    sounds or extras), **Cozy** (the default: opening cases, console start animations and sounds, time-of-day lighting,
    evening TV glow, old-TV switch-on/off, stickers, printed discs and sealed new games) or **Everything** (Cozy plus
-   live attract-mode demos on the Cabinet TV for unplayed games, which uses extra battery). Press **A** ("Next") to
-   continue, B to go back, or START to finish unchanged. If you re-run setup after customising individual toggles,
+   live attract-mode demos on the Cabinet TV for unplayed games, which uses extra battery). Press **A** ("Finish") to
+   go straight to your shelf, B to go back, or START to finish unchanged. If you re-run setup after customising individual toggles,
    a fourth row called **As now** is selected by default so pressing **A** keeps your exact mix. Below the presets sits one
    more row, **Seasons in your room** (where supported), set to **Off** on a new handheld. Press Down to highlight it and
    Left/Right to pick Off, Lights only or On, with a live preview beside it. Pressing **A** on this row keeps your current
    cozy settings; to apply a preset instead, highlight that preset and press A. Every effect remains individually toggleable in
    Settings › Look › [Cozy extras](settings.md#cozy-extras) and Game start animation; **Lived-in shelf** is always
    opt-in there.
-6. **Your 4 buttons.** One calm card right before the shelf showing the four keys that run everything: **A** (open, pick, or start a game), **B** (go back or close a menu), **START** (open Settings from the shelf) and the pause key, which pauses a game or opens quick settings on the shelf. The card names it as your handheld prints it, such as **MENU** on TrimUI Brick and Anbernic H700, **FN** on R36S, or **F** or **R3** on RK3566 handhelds. On Android, Back pauses a game too. More shortcuts live in Settings → Help & tools → **Shortcuts**. Press **A** ("Go to your games") to enter your shelf, or **B** to step back.
+   The line at the bottom names the button that opens the menu during a game, where you save, load and quit.
+
+That's it: your games are next. The hints at the bottom of every page say what each button does there, and Settings → Help & tools →
+**Shortcuts** lists the rest by the names printed on your handheld.
 
 If you turned on **For a child**, Kids Mode setup (PIN, allowed games, colour, time limit and max volume) takes the
 place of the remaining steps and finishes on the child's shelf ([Kids mode](kids-mode.md)). Pressing B on its first
@@ -183,13 +190,13 @@ It never contacts any web service for this, so no location data leaves your hand
 
 When prompted, choose between two options below the card: **Looks right** (or **Keep UTC**) keeps the suggested zone, while
 **Choose another…** (or X) opens the full region list with a search bar at the top (the same list as Settings → System →
-[Time](settings-system.md#time); press L1 to clear search). Country city lists end with **Other places…**, and **B** returns
+Advanced → [Time](settings-system.md#time); press L1 to clear search). Country city lists end with **Other places…**, and **B** returns
 to the Wi-Fi screen. Setup only asks once: after you confirm, returning to Wi-Fi later won't trigger the prompt again. You
 can also press A on the **Time zone** row of the Wi-Fi screen anytime to pick a zone manually.
 
 Your Wi-Fi region is only a hint: a handheld bought abroad may still carry another country's code, so double-check the
 city shown. The clock syncs automatically from the internet whenever Wi-Fi is connected (toggleable in Settings → System →
-Time). Without Wi-Fi, you can set the date and time by hand there ([Date and time](settings-system.md#time)).
+Advanced → Time). Without Wi-Fi, you can set the date and time by hand there ([Date and time](settings-system.md#time)).
 
 ## 4. Connect to Wi-Fi
 
@@ -265,10 +272,13 @@ A card with no games shows **No games yet** on Home, with **Get the starter pack
 a handful of small games that their authors share for anyone to play, from Game Boy to Super Nintendo, Mega Drive and GBA. You can
 also open it from Settings → Games → Box art & downloads → **Starter pack**.
 
-1. If you're offline, Home shows **Connect to Wi-Fi** (press A to open Wi-Fi settings, and B to return).
+1. If you're offline, Home shows **Connect to Wi-Fi** (press A to open Wi-Fi settings, and B to return). On Android, connect
+   in Android's own settings. There, and on a handheld without Wi-Fi, **Add games** comes first while the pack can't be
+   downloaded.
 2. Press A on **Get the starter pack**. Choose **Get all** to download every game, or press A on a single title to grab just
    that one (Up/Down move through the list). Each file is verified and placed into its console's folder (for example
-   `roms/gb`). You can press B to leave the page while downloads finish, and the games appear on your shelf automatically.
+   `roms/gb`), and the games appear on your shelf automatically. Pressing B during a download cancels it; games that
+   already finished stay.
 
 **Add games** works online or offline and shows all the ways to copy your own files. **Look around** (B) hides the prompt
 and lets you browse the empty shelf; press A to bring it back or START to open Settings. The prompt reappears on your next

@@ -15,11 +15,13 @@ switches to read-only or starts failing:
 - Existing saves on the card stay untouched: a failed write never corrupts them.
 - The pause menu repeats the warning below the game title, and **Save & quit** says "Saving fails right now. A asks
   before quitting." instead of promising to continue from this moment.
-- **Quit** prompts first ("Couldn't save. Quit anyway?"): pick **Keep playing** to return to the game, B to stay in the
-  menu, or **Quit anyway** (retries once more on exit; unsaved progress since the last good write is lost). Free up
-  space first if possible ("The SD card is full" in [Troubleshooting](troubleshooting.md#questions)).
-- Sleep, low-battery auto-shutdown and switching via Recent games attempt one save and continue so the handheld never
-  hangs on a full card, showing a notice on the shelf if the save failed.
+- **Quit** asks first ("Couldn't save. Quit anyway?"). **Keep playing** goes back to the game and B stays in the menu.
+  **Quit without saving** tries your in-game save once more and closes the game; progress since the last good save can be
+  lost. Free up space first if possible ("The SD card is full" in [Troubleshooting](troubleshooting.md#questions)).
+- Switching via Recent games waits for the save. If it fails, your current game stays open with the same question, and
+  the other game doesn't start.
+- Sleep tries to save once and then sleeps, so the handheld never hangs on a full card. At 2% battery the game gets one
+  last try before the handheld switches off. A notice on the shelf tells you if a save failed.
 - If the Continue moment saved even though the in-game save didn't, next launch resumes that moment and writes the
   in-game save once space is free.
 - If the Continue moment itself doesn't fit on a nearly full card, pocket-ui warns you and falls back to the previous
@@ -27,9 +29,24 @@ switches to read-only or starts failing:
 - Moments set aside after switching emulators stay safe even on a full card, moving into a free Load slot once space
   opens up.
 
+The same question comes up when a game was fine until you chose Quit, and its save then couldn't be confirmed. The game
+stays open and paused. The line under **Quit without saving** says what is at stake: the save couldn't be confirmed, the
+game looked frozen, or it doesn't answer at all. Nothing closes until you decide.
+
+### When another save arrives while you play
+
+A sync, a computer or another program can put a different save for the same game on the card while you play. pocket-ui
+never writes over it. The save that arrived is the game's save from then on, and yours goes into a file beside it, for
+example `Game Name.srm.conflict`. The game tells you when it happens, and the shelf says it again after Quit. To go on
+with yours, quit the game and swap the two files on a computer. Keep both until you know which one you want. A saves
+[backup](settings-system.md#backup--reset) takes the copies too.
+
+If the card is too full for a copy, the save that arrived still stays, and the game starts from it next time. The menu tells
+you before you quit. Make room on the card while the game is open, and your save gets its file after all.
+
 If an existing save can't be read at launch (an early sign of a failing SD card), the game boots cleanly without it and
 warns "Couldn't read this game's save. It stays as it was." Nothing overwrites your original file, and that session
-isn't saved. Back up your card right away ([Troubleshooting](troubleshooting.md#questions)).
+isn't saved. Quit asks before it closes the game, because what you played isn't in the save file. Back up your card right away ([Troubleshooting](troubleshooting.md#questions)).
 
 ### Games with a clock
 
@@ -37,7 +54,7 @@ Some cartridges have a clock: Pokémon Gold, Silver and Crystal, for example. On
 in `<game>.rtc` beside the in-game save, the file RetroArch uses too, so the time in the game goes on after you quit and
 start again, even without the moment saved by Quit. [Sync](sync.md) shares it with the save. Game Boy Advance games
 with a clock (Pokémon Ruby, Sapphire and Emerald) read the Pocket's own time instead; if theirs is off, check the time
-zone in [Settings → System → Time](settings-system.md#system). Loading an old gpSP moment follows that time too.
+zone in [Settings → System → Advanced → Time](settings-system.md#system). Loading an old gpSP moment follows that time too.
 **From the start** keeps the cartridge clock, just as resetting a console does.
 
 When the Pocket's own clock isn't set (after a flat battery, before Wi-Fi has set it), pocket-ui asks before a game
@@ -73,8 +90,8 @@ when there is one.
   A Load by the shortcut **HOME + L1** (one button from Save's HOME + R1) says this way back on the screen.
   A Quit after a Load saves the game as it is then (Where I quit); Before load is not kept after that.
 - **From the start** (pocket-ui's own host and pocket-ui for Android) begins the game again and does nothing else. Its own saves stay, and so does the
-  moment on the card until the next Save & quit replaces it (the line beside it says so); Before load, Earlier and the other
-  slots work as always.
+  moment on the card until the next Save & quit replaces it (the line beside it says so; [one exception](options.md#restart-game)); Before load, Earlier and the other
+  slots work as always. The same is under **Options** as [Restart game](options.md#restart-game).
 
 On the right you see:
 

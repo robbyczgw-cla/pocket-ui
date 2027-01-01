@@ -1,0 +1,4 @@
+• Behoben: Nach „Zugriff auf alle Dateien“ bleibt das Regal nicht mehr bei „Noch keine Spiele“ stehen, und das Update holt deine Spiele auch nachträglich zurück.
+• Behoben: pocket-ui startet jetzt auf Android 8, 9 und 10 und findet deine Spiele.
+• In YabaSanshiro gibt es jetzt Saturn-Cheats, die von Anfang an vollständig wirken.
+• Im Player von pocket-ui setzt du ein Spiel über Pausenmenü → Optionen → Spiel neu starten zurück, und dein Spielspeicher bleibt erhalten.

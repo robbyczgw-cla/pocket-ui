@@ -174,6 +174,7 @@ pub const DESKTOP_ONLY: &[&str] = &[
     "device-retroid",
     "device-odin-2",
     "device-anbernic-h700",
+    "device-paperplane",
     "device-r36s",
     "device-rk3566",
     "device-android",
@@ -637,6 +638,10 @@ pub fn parse(md: &str) -> Vec<Block> {
         if t.is_empty() {
             flush_text(&mut cur, &mut out);
             levels.clear();
+            continue;
+        }
+        // A second link target for the heading below it, a line of its own: nothing to show.
+        if t.starts_with("<a id=\"") && t.ends_with("\"></a>") {
             continue;
         }
         if let Some(h) = t.strip_prefix('#') {
@@ -2072,6 +2077,12 @@ mod tests {
         assert_eq!(b[1], Block::Paragraph(vec![plain("Next paragraph.")]));
     }
 
+    /// A heading that was renamed keeps its old link target on the line above it; the page shows only the heading.
+    #[test]
+    fn a_link_target_on_its_own_line_is_not_shown() {
+        assert_eq!(parse("Before.\n\n<a id=\"old-name\"></a>\n### New name\n\nAfter.\n"), parse("Before.\n\n### New name\n\nAfter.\n"));
+    }
+
     #[test]
     fn html_comments_vanish_even_across_lines_and_inside_text() {
         let md = "<!-- Product name:\n     second line -->\n\n# Title\n\nText <!-- note --> goes on.\n\n<!-- TODO: x -->\nAfter.\n";
@@ -2336,7 +2347,7 @@ mod tests {
                 }
             }
             for t in all {
-                for bad in ["**", "](", "<!--", "-->", "|---"] {
+                for bad in ["**", "](", "<!--", "-->", "<a ", "|---"] {
                     assert!(!t.contains(bad), "{name}: {bad:?} left in {t:?}");
                 }
                 assert!(!t.contains('`'), "{name}: backtick left in {t:?}");

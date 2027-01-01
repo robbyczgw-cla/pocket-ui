@@ -581,7 +581,7 @@ mod tests {
         std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
         let phone = Phone { cores: ["mgba".to_string(), "armgba".into()].into(), ..Default::default() };
         assert_eq!(phone.way_at("gba", None, None, Some(&shared)), Way::Own { core: "armgba".into() }, "nothing saved");
-        crate::state_file::write(&crate::slots::auto_path(&shared), b"an mGBA moment").unwrap();
+        crate::state_file::lay_out(&crate::slots::auto_path(&shared), b"an mGBA moment").unwrap();
         assert_eq!(phone.way_at("gba", None, None, Some(&shared)), Way::Own { core: "mgba".into() }, "mGBA's Continue");
         assert_eq!(selected_own_core_at("gba", false, None, None, Some(&shared)), Some("mgba"));
         assert_eq!(phone.way_at("gba", Some(OWN), None, Some(&shared)), Way::Own { core: "mgba".into() }, "our player, no core named");
@@ -590,7 +590,7 @@ mod tests {
         // armGBA's own newer Continue: armGBA again.
         let own = crate::armgba::state_base(&shared, crate::armgba::CORE);
         std::fs::create_dir_all(own.parent().unwrap()).unwrap();
-        crate::state_file::write(&crate::slots::auto_path(&own), b"an armGBA moment").unwrap();
+        crate::state_file::lay_out(&crate::slots::auto_path(&own), b"an armGBA moment").unwrap();
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
         std::fs::File::options().write(true).open(crate::slots::auto_path(&own)).unwrap().set_modified(later).unwrap();
         assert_eq!(phone.way_at("gba", None, None, Some(&shared)), Way::Own { core: "armgba".into() });

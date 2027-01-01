@@ -106,6 +106,26 @@ thread_local! {
     static START_YIELDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LEAD: std::cell::Cell<Option<&'static [&'static str]>> = const { std::cell::Cell::new(None) };
     static AT_MOST: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    static ROOM_FOR: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_HINTS) };
+}
+
+/// Until the guard is dropped, the bars painted get room for `n` hints instead of `MAX_HINTS`, in Large text too: a page all of whose
+/// keys are needed takes smaller letters before it loses one of them (`pill_layout`).
+pub fn room_for(n: usize) -> RoomFor {
+    RoomFor(ROOM_FOR.with(|r| r.replace(n)))
+}
+
+pub struct RoomFor(usize);
+
+impl Drop for RoomFor {
+    fn drop(&mut self) {
+        ROOM_FOR.with(|r| r.set(self.0));
+    }
+}
+
+/// How many hints choose the bar's type (`core_hints`).
+fn core_count() -> usize {
+    ROOM_FOR.with(|r| r.get())
 }
 
 /// Until the guard is dropped, the bars painted show at most `n` hints (Easy's three), however many fit. The page still
@@ -177,7 +197,7 @@ fn hints_kept(hints: &[(&str, &str)], widths: &[i32], room: i32) -> Vec<bool> {
     let ranks = hint_ranks(hints);
     let core = core_hints(hints);
     let core_widths: Vec<i32> = widths.iter().zip(&core).map(|(w, k)| if *k { *w } else { 0 }).collect();
-    let mut keep = type_scale::hints_that_fit(&core_widths, &ranks, room, MAX_HINTS);
+    let mut keep = type_scale::hints_that_fit(&core_widths, &ranks, room, core_count());
     keep.iter_mut().zip(&core).for_each(|(k, c)| *k &= *c);
     if keep != core {
         return keep;
@@ -203,7 +223,7 @@ fn hints_kept(hints: &[(&str, &str)], widths: &[i32], room: i32) -> Vec<bool> {
 /// The hints that choose the bar's type and always stay where they fit: the `MAX_HINTS` most needed (fewer under
 /// `at_most`).
 fn core_hints(hints: &[(&str, &str)]) -> Vec<bool> {
-    type_scale::hints_that_fit(&vec![0; hints.len()], &hint_ranks(hints), 0, MAX_HINTS.min(AT_MOST.with(|m| m.get())))
+    type_scale::hints_that_fit(&vec![0; hints.len()], &hint_ranks(hints), 0, core_count().min(AT_MOST.with(|m| m.get())))
 }
 
 /// The hints the bar shows on a screen `screen` (w, h) big, in the order it paints them (B first, A last): every hint that fits
@@ -312,14 +332,14 @@ pub(crate) fn fit_game_tip(text: &mut Text, screen: (i32, i32), hints: &mut Vec<
         "Y" => "Status",
         _ => "Options",
     };
-    if hints.last().is_some_and(|h| h.0 == "< >") && !fits(text, hints) {
+    if hints.last().is_some_and(|h| matches!(h.0, "< >" | "Up/Down")) && !fits(text, hints) {
         hints.pop();
     }
 }
 
 /// The same touch targets, type sizing and key symbols, with one action picked out.
-pub fn first_game_hints(c: &mut Canvas, text: &mut Text, tip: crate::shelf::FirstGameTip, boxed: bool, play: &'static str) -> Vec<(Area, Button)> {
-    let mut hints = tip.hints(boxed, play);
+pub fn first_game_hints(c: &mut Canvas, text: &mut Text, tip: crate::shelf::FirstGameTip, boxed: bool, play: &'static str, shelves: Option<&'static str>) -> Vec<(Area, Button)> {
+    let mut hints = tip.hints(boxed, play, shelves);
     fit_game_tip(text, (c.w, c.h), &mut hints);
     paint_bar(c, text, &hints, Some(hints[0].0)).1
 }
@@ -558,13 +578,13 @@ fn pill_layout<'a>(text: &mut Text, (screen_w, screen_h): (i32, i32), hints: &[(
     // then try slightly smaller letters. In Large text a bar keeps its larger letters and lets the least needed hint go
     // instead (smaller letters would read as Normal, or collapse Retro back to its Normal pixel step), except on a view
     // whose own keys outrank START (`start_yields`: the 3D case, the details grid, a game below Home): those keys are how
-    // the view is used, so they all stay, on smaller letters if they must. Only the last layout may drop one by
+    // the view is used, so they all stay, on smaller letters if they must. So do a page's own keys under `room_for`. Only the last layout may drop one by
     // priority. The page's further hints never shrink the type: they join at the size chosen while there is room
     // (`hints_kept`).
     let core = core_hints(hints);
     let top = hint_bar_px();
     let mut layouts = vec![(top, 15), (top, 10), (top, 6)];
-    if !type_scale::is_large_scaled() || START_YIELDS.with(|y| y.get()) {
+    if !type_scale::is_large_scaled() || START_YIELDS.with(|y| y.get()) || core_count() > MAX_HINTS {
         if top > SMALL {
             layouts.push((SMALL, 6));
         }
@@ -1032,6 +1052,13 @@ pub fn panel(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
         return;
     }
     c.round_rect(x, y, w, h, PANEL_R, pal().pill);
+}
+
+/// A state panel's label ("Status", `label` as shown) has its baseline 30 px under the panel's top and its last line
+/// `under` px over the panel's bottom: how far everything in the panel moves down so that both ends have the same air
+/// (the capitals stood on the top edge in Large). The panel keeps its height, so nothing under it moves.
+pub fn state_panel_shift(text: &mut Text, label: &str, under: i32) -> i32 {
+    ((under - (30 - text.ink_top(Face::Body, 24, label))) / 2).max(0)
 }
 
 /// A sheet over a dimmed page (a dialog, a picker): the page colour with a hairline round it, and on paper the

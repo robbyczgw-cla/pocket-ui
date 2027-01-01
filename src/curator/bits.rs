@@ -76,6 +76,11 @@ impl Bitset {
         self.words.iter().zip(&other.words).map(|(a, b)| (a & b).count_ones()).sum()
     }
 
+    /// Whether the two have a bit in common (stops at the first).
+    pub fn intersects(&self, other: &Bitset) -> bool {
+        self.words.iter().zip(&other.words).any(|(a, b)| a & b != 0)
+    }
+
     /// The set bits, lowest first.
     pub fn ones(&self) -> impl Iterator<Item = usize> + '_ {
         self.words.iter().enumerate().flat_map(|(wi, &w)| {
@@ -108,6 +113,10 @@ mod tests {
         let full = Bitset::full(130);
         assert_eq!(full.count(), 130, "no bits past the end");
         assert_eq!(full.and_count(&b), 4);
+        let (mut last, mut other) = (Bitset::new(130), Bitset::new(130));
+        last.set(129);
+        other.set(128);
+        assert!(b.intersects(&last) && !b.intersects(&other) && !b.intersects(&Bitset::new(130)));
         let mut x = full.clone();
         x.and_with(&b);
         assert_eq!(x, b);

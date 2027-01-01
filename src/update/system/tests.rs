@@ -139,9 +139,19 @@ impl Rig {
         match self.look() { card::Look::System(o) => o, other => panic!("{other:?}") }
     }
     fn install(&self) {
-        self.host.install(&self.offer(), &Cancel::new(), &|_| {}).unwrap();
+        self.host.install(&self.offer(), &self.data(), &Cancel::new(), &|_| {}).unwrap();
         assert_eq!(fs::read(&self.staged).unwrap(),fs::read(&self.source).unwrap());
         assert!(self.host.root.join("rebooted").is_file());
+    }
+    /// pocket-ui's data folder, in a boot that has not ended yet.
+    fn data(&self) -> PathBuf {
+        let data = self.host.root.join("app-data");
+        if !data.exists() { crate::logs::begin_boot(&data, "boot-1", 1000); }
+        data
+    }
+    /// What the next start says about how this boot ended.
+    fn next_start_is_clean(&self) -> bool {
+        crate::logs::begin_boot(&self.data(), "boot-2", 2000).is_none()
     }
     fn clean(&self) {
         assert!(!self.staged.exists() && !self.host.state("trial").exists());
@@ -271,7 +281,7 @@ fn only_a_single_tf1_mount_allows_offers_and_staging() {
         let offer = rig.offer();
         rig.put("proc/mounts", format!("{MOUNT}\n{mounts}"));
         assert!(matches!(rig.look(), card::Look::Nothing), "{mounts}");
-        assert_eq!(rig.host.install(&offer, &Cancel::new(), &|_| panic!("copy started")), Err(REFUSED.into()));
+        assert_eq!(rig.host.install(&offer, &rig.data(), &Cancel::new(), &|_| panic!("copy started")), Err(REFUSED.into()));
         rig.clean();
         assert!(!rig.host.card.join("pocket-ui").exists());
         assert_eq!(fs::read(&rig.source).unwrap(), package("rg35xxsp",""));
@@ -307,7 +317,7 @@ fn failed_preconditions_leave_both_cards_untouched() {
         let rig = Rig::new();
         let offer = rig.offer();
         rig.put(path,value);
-        assert_eq!(rig.host.install(&offer,&Cancel::new(),&|_|{}),Err(why.into()),"{path} {value}");
+        assert_eq!(rig.host.install(&offer, &rig.data(), &Cancel::new(),&|_|{}),Err(why.into()),"{path} {value}");
         rig.clean();
         assert!(!rig.host.storage().exists());
         assert_eq!(fs::read(&rig.source).unwrap(),package("rg35xxsp",""));
@@ -326,11 +336,24 @@ fn cancellation_changed_file_or_failed_restart_never_arms_the_card() {
             _ => rig.put(change,""),
         }
         let cancel = Cancel::new();
-        let result = rig.host.install(&offer,&cancel,&|_| if change == "cancel" { cancel.cancel(); });
+        let result = rig.host.install(&offer, &rig.data(), &cancel,&|_| if change == "cancel" { cancel.cancel(); });
         assert!(result.is_err(),"{change}");
         if change == "cut" { assert!(!rig.host.part(&offer.release.sha256).exists()); }
         assert!(!rig.host.root.join("rebooted").exists(),"{change}");
         rig.clean();
+        assert!(!rig.next_start_is_clean(),"{change}: the boot goes on, a power cut from now on is unexpected");
+    }
+}
+
+/// The restart into the new system ends this boot on purpose, also when BaseOS stops the helper that asked for it.
+#[test]
+fn the_restart_after_a_system_update_is_no_unexpected_shutdown() {
+    for change in ["", "shutdown"] {
+        let rig = Rig::new();
+        if !change.is_empty() { rig.put(change, ""); }
+        assert_eq!(rig.host.install(&rig.offer(), &rig.data(), &Cancel::new(), &|_| {}), Ok(()));
+        assert!(rig.next_start_is_clean(), "{change}");
+        assert!(!rig.data().join("crash.log").exists(), "{change}: no restart code");
     }
 }
 
@@ -338,7 +361,7 @@ fn cancellation_changed_file_or_failed_restart_never_arms_the_card() {
 fn shutdown_keeps_the_payload_and_trial_if_the_reboot_helper_dies() {
     let rig = Rig::new();
     rig.put("shutdown", "");
-    let result = rig.host.install(&rig.offer(), &Cancel::new(), &|_| {});
+    let result = rig.host.install(&rig.offer(), &rig.data(), &Cancel::new(), &|_| {});
     assert!(rig.host.root.join("run/baseos-shutting-down").exists());
     assert!(rig.staged.is_file() && rig.host.state("trial").is_file());
     assert_eq!(fs::read(&rig.staged).unwrap(), fs::read(&rig.source).unwrap());
@@ -374,7 +397,7 @@ fn same_boot_disarms_before_restart_or_later_and_never_retries_by_itself() {
     fs::remove_file(rig.host.root.join("rebooted")).unwrap();
     assert!(rig.host.conclude(true).unwrap().is_none());
     assert!(!rig.host.root.join("rebooted").exists());
-    rig.host.install(&offer,&Cancel::new(),&|_|{}).unwrap();
+    rig.host.install(&offer, &rig.data(), &Cancel::new(),&|_|{}).unwrap();
     assert!(rig.staged.exists());
 }
 
@@ -430,7 +453,7 @@ fn signed_source_size_sha_identity_and_post_check_substitution() {
             "card-full" => rig.put("mnt/sdcard/free", (offer.size() + (32 << 20) - 1).to_string()),
             _ => unreachable!(),
         }
-        assert!(rig.host.install(&offer,&Cancel::new(),&|_|{}).is_err(),"{case}");
+        assert!(rig.host.install(&offer, &rig.data(), &Cancel::new(),&|_|{}).is_err(),"{case}");
         if case == "short" { assert!(!rig.host.storage().exists(), "size mismatch must stop before copying"); }
         rig.clean();
         assert!(!rig.host.root.join("rebooted").exists());
@@ -445,11 +468,11 @@ fn the_actual_downloader_can_resume_and_cancel_without_publishing() {
     offer.release.url = format!("file://{}",rig.source.display());
     let part = rig.host.part(&offer.release.sha256);
     let cancel = Cancel::new();
-    let result = rig.host.install(&offer,&cancel,&|n| if n > 0 { cancel.cancel(); });
+    let result = rig.host.install(&offer, &rig.data(), &cancel,&|n| if n > 0 { cancel.cancel(); });
     assert!(cancel.is_cancelled() && result.is_err(),"{result:?}");
     rig.clean();
     write(&part,&fs::read(&rig.source).unwrap()[..512]);
-    rig.host.install(&offer,&Cancel::new(),&|_|{}).unwrap();
+    rig.host.install(&offer, &rig.data(), &Cancel::new(),&|_|{}).unwrap();
     assert_eq!(fs::read(&rig.staged).unwrap(),fs::read(&rig.source).unwrap());
     assert!(!part.exists());
 }
@@ -509,12 +532,12 @@ fn read_only_data_or_foreign_root_file_stops_before_copying() {
     let offer = rig.offer();
     let data = rig.host.root.join("data");
     fs::set_permissions(&data,fs::Permissions::from_mode(0o555)).unwrap();
-    let result = rig.host.install(&offer,&Cancel::new(),&|_|{});
+    let result = rig.host.install(&offer, &rig.data(), &Cancel::new(),&|_|{});
     fs::set_permissions(&data,fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(result,Err(DATA.into()));
     assert!(!rig.host.storage().exists());
     write(&rig.staged,b"other");
-    assert_eq!(rig.host.install(&offer,&Cancel::new(),&|_|{}),Err(REFUSED.into()));
+    assert_eq!(rig.host.install(&offer, &rig.data(), &Cancel::new(),&|_|{}),Err(REFUSED.into()));
     assert_eq!(fs::read(&rig.staged).unwrap(),b"other");
     assert!(!rig.host.storage().exists());
 }
@@ -546,7 +569,7 @@ fn failed_file_directory_or_note_sync_never_reboots() {
             "readback" => {}
             _ => unreachable!(),
         }
-        let result = rig.host.install(&offer,&Cancel::new(),&|n| {
+        let result = rig.host.install(&offer, &rig.data(), &Cancel::new(),&|n| {
             if case == "readback" && n == offer.size() { write(&part,package("rg35xxsp","replaced")); }
         });
         assert!(result.is_err(),"{case}");

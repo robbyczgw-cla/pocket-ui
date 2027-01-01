@@ -136,7 +136,9 @@ impl App {
                 }
             }
         }
-        if !*pressed || !self.notice_can_close() || !(*button == CONFIRM || *button == CANCEL) {
+        // The questions about a Continue that can't be protected and about a moment that is gone have a third answer.
+        let without = *button == Button::North && self.notice.as_ref().and_then(Notice::leads_to).is_some_and(|g| matches!(g, Go::Unprotected { .. } | Go::Import { missing: true, .. }));
+        if !*pressed || !self.notice_can_close() || !(*button == CONFIRM || *button == CANCEL || without) {
             return false;
         }
         // Android's installer at work (`app_update_hint`): B stops it, A leaves the card up (it is what is going on).
@@ -178,6 +180,14 @@ impl App {
                     self.notice_later.insert(0, waiting.text().to_string());
                 }
                 self.queue_launch(system, name, path);
+            } else if let Go::Unprotected { system, name, path } = go {
+                if without {
+                    self.launch_without_continue(system, name, path);
+                }
+            } else if let Go::Import { system, name, path, .. } = go {
+                if without {
+                    self.play_without_moment(system, name, path);
+                }
             }
         }
         true
@@ -197,6 +207,12 @@ impl App {
             Go::Backup => self.settings_page = self.open_backup(),
             Go::Updates => self.settings_page = Some(self.open_updates()),
             Go::Web => self.settings_page = self.open_web(),
+            // The same start, asked from the beginning.
+            Go::Unprotected { system, name, path } | Go::Import { system, name, path, .. } => self.queue_launch(system, name, path),
+            Go::ForeignSave { system, name, path } => {
+                self.foreign_save_ok.push(path.clone());
+                self.queue_launch(system, name, path);
+            }
         }
         self.request_redraw();
     }

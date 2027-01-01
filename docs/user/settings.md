@@ -25,7 +25,7 @@ Rows ending with **›** open a subpage (**A Open**); rows without **›** switc
 | **Controls** | Buttons, Controller setup, Test buttons, Haptics, Game rumble, LEDs. See [Controls](settings-sound.md#controls) |
 | **Playing** | Emulators, On start, Continue where I quit, Remind me where I was, Screen frames, Photos of big moments, RetroAchievements. See [Playing](settings-playing.md#playing) |
 | **Games** | Shelf space, RomM, Add games, Box art & downloads, Game check, Move from another card, Import saves, Systems on the shelf, Hidden games (Android only), Curator, Screenshots, Ports & apps (Android only). See [Games](settings-playing.md#games) |
-| **System** | Back to EmulationStation (dArkOS only), Updates, Language, Home app (Android only), Android extras (Android only), Sleep & power, Battery, Time, Storage, Save backup (Android only), Artwork storage (Android only), Pocket Sync, Backup & reset, Kids mode, Advanced. See [System](settings-system.md#system) |
+| **System** | Back to EmulationStation (dArkOS only), Updates, Language, Home app (Android only), Android extras (Android only), Sleep & power, Battery, Storage, Save backup (Android only), Artwork storage (Android only), Pocket Media (Android only), Add-ons, Pocket Sync, Backup & reset, Kids mode, Advanced. See [System](settings-system.md#system) |
 | **Help & tools** | Shortcuts, Manual, Tour, How you like to play, First-start setup, Organize multi-disc games, Discord & feedback, Report a problem, Last restart (after an unexpected restart), Licences, About. See [Help & tools](settings-system.md#help--tools) |
 
 On pocket-ui beta for dArkOS, some rows stay out of the way: Bluetooth, Remote access (SSH) and Time are configured in

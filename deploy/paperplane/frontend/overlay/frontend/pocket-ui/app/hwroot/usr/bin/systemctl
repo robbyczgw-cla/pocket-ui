@@ -1,0 +1,32 @@
+#!/bin/sh
+case $1 in
+    suspend) exec paperplane-suspend ;;
+    reboot|poweroff)
+        pid=
+        # read fails on a last line without a newline, but it still sets pid.
+        { read -r pid <"$XDG_RUNTIME_DIR/pocket-ui.pid"; } 2>/dev/null
+        case $pid in ''|*[!0-9]*) exit 1;; esac
+        [ "$pid" -gt 1 ] || exit 1
+        # The system writes its time to rtc0 only, which the H700 doesn't have. pocket-ui goes on from it at the next start.
+        for clock in /dev/rtc0 /dev/rtc1; do
+            [ -e "$clock" ] || continue
+            [ "$(date +%s)" -lt 1767225600 ] || /bin/busybox hwclock -w -u -f "$clock" || :
+            break
+        done
+        printf '%s\n' "$1" >"$PAPERPLANE_REQUEST" || exit 1
+        kill -TERM "$pid" ;;
+    start|stop|is-active)
+        verb=$1 service=$2
+        [ "$service" != --quiet ] || service=$3
+        case $service in
+            bluetooth) exec brick-bluetooth "$verb" ;;
+            sshd)
+                [ "$verb" != is-active ] || verb=status
+                BRICK_APP=${BRICK_HW%/bin/*} BRICK_DATA=$PAPERPLANE_GAMES/pocket-ui exec brick-ssh "$verb" ;;
+        esac
+        exit 1 ;;
+    restart)
+        [ "$2" = systemd-timesyncd ] || exit 1
+        exec timedatectl sync ;;
+    *) exit 1 ;;
+esac

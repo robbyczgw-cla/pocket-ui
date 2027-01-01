@@ -258,15 +258,15 @@ mod tests {
         let rom=Path::new(&root).join("Game.nds");std::fs::write(&rom,b"owned test game identity").unwrap();
         let old=crate::slots::base_for_core("nds","Game","melondsds");
         let new=crate::slots::base_for_core("nds","Game","dsperate");
-        crate::state_file::write(&crate::slots::auto_path(&old),b"legacy moment").unwrap();
+        crate::state_file::lay_out(&crate::slots::auto_path(&old),b"legacy moment").unwrap();
         let old_mark=crate::frozen::Mark::new("pocket-core","melondsds",&rom,None).unwrap();
         retain_legacy_mark(&new,"dsperate",&old_mark);
-        crate::state_file::write(&crate::slots::auto_path(&new),b"new moment").unwrap();
+        crate::state_file::lay_out(&crate::slots::auto_path(&new),b"new moment").unwrap();
         let new_mark=crate::frozen::Mark::new("pocket-core","dsperate",&rom,None).unwrap();
         crate::frozen_phone::write_mark(&new,&new_mark);
         let earlier=crate::timeline::Name::parse("earlier1").unwrap();
-        crate::state_file::write(&crate::timeline::path(&old,earlier),b"old earlier").unwrap();
-        crate::state_file::write(&crate::timeline::path(&new,earlier),b"new earlier").unwrap();
+        crate::state_file::lay_out(&crate::timeline::path(&old,earlier),b"old earlier").unwrap();
+        crate::state_file::lay_out(&crate::timeline::path(&new,earlier),b"new earlier").unwrap();
         for (core,last_mark,base,expected) in [
             ("dsperate",old_mark,&new,&b"new earlier"[..]),
             ("melondsds",new_mark,&old,&b"old earlier"[..]),

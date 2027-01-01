@@ -83,7 +83,7 @@ takes = ["gb", "gbc", "zip", "7z"]
 folders = ["gb", "gbh"]
 core = "gambatte"
 manual_name = "Game Boy"
-manual_core = "Gambatte; [armGBA](#armgba) to choose"
+manual_core = "Gambatte; [arqGBA](#armgba) to choose"
 
 [system.listing]
 name = "Game Boy"
@@ -106,7 +106,7 @@ takes = ["gb", "gbc", "zip", "7z"]
 folders = ["gbc", "gbch"]
 core = "gambatte"
 manual_name = "Game Boy Color"
-manual_core = "Gambatte; [armGBA](#armgba) to choose"
+manual_core = "Gambatte; [arqGBA](#armgba) to choose"
 
 [system.listing]
 name = "Game Boy Color"
@@ -129,7 +129,7 @@ takes = ["gba", "gb", "gbc", "zip", "7z"]
 folders = ["gba", "gbah", "gbav"]
 core = "mgba"
 manual_name = "Game Boy Advance"
-manual_core = "[armGBA](#armgba) on TrimUI Brick/Smart Pro and pocket-ui for Android; gpSP on [H700 and RK3326](#game-boy-advance-on-h700); mGBA elsewhere"
+manual_core = "[arqGBA](#armgba) on TrimUI Brick/Smart Pro and pocket-ui for Android; gpSP on [H700 and RK3326](#game-boy-advance-on-h700); mGBA elsewhere"
 
 [system.listing]
 name = "Game Boy Advance"

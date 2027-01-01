@@ -603,10 +603,8 @@ const FACT_KEY: i32 = 190;
 /// down to `bottom` (the lowest a baseline may be), as many as fit (`consoles::rows_that_fit`), each value at 28 px, or 24 when it doesn't fit,
 /// or shortened. Returns the number of rows drawn.
 #[allow(clippy::too_many_arguments)]
-pub fn paint_facts(c: &mut Canvas, text: &mut Text, rows: &[Row], x: i32, first: i32, w: i32, bottom: i32, label: u32, value: u32) -> usize {
-    // Taller rows and a wider label column with larger text (Settings → Text size, `type_scale`).
+fn fact_step(c: &Canvas, rows: usize, first: i32, bottom: i32) -> (u32, i32) {
     let regular = crate::type_scale::row(FACT_ROW, 28);
-    // The Brick's larger minimum must not cost a fact when one smaller line keeps more whole rows in the same band.
     let compact = crate::type_scale::line(24, 12);
     let regular_rows = ((bottom - first + regular) / regular).max(0) as usize;
     let compact_rows = ((bottom - first + compact) / compact).max(0) as usize;
@@ -614,15 +612,22 @@ pub fn paint_facts(c: &mut Canvas, text: &mut Text, rows: &[Row], x: i32, first:
     let brick = crate::device::brick();
     #[cfg(not(feature = "brick"))]
     let brick = false;
-    // Still a fact short (the Shelf look's spines in the Plus's share, 0.6.1): the same letters a little closer, before
-    // a fact goes.
     let tight = crate::type_scale::line(24, 7);
     let tight_rows = ((bottom - first + tight) / tight).max(0) as usize;
-    let smaller = brick && rows.len() > regular_rows && compact_rows > regular_rows;
-    // Only where the frame is in 960's share (the Brick's 768 lines, `kit::chrome`): the Smart Pro's 720 keeps its facts as they were.
+    let smaller = brick && rows > regular_rows && compact_rows > regular_rows;
     let scaled = crate::kit::chrome(960, c.h) < 960;
-    let closer = brick && scaled && rows.len() > regular_rows.max(compact_rows) && tight_rows > regular_rows.max(compact_rows);
-    let (font, step) = if closer { (24, tight) } else if smaller { (24, compact) } else { (28, regular) };
+    let closer = brick && scaled && rows > regular_rows.max(compact_rows) && tight_rows > regular_rows.max(compact_rows);
+    if closer { (24, tight) } else if smaller { (24, compact) } else { (28, regular) }
+}
+
+/// Which rows `paint_facts` would keep in `[first, bottom]` on `c`.
+pub fn facts_shown(c: &Canvas, rows: &[Row], first: i32, bottom: i32) -> Vec<Row> {
+    let (_, step) = fact_step(c, rows.len(), first, bottom);
+    consoles::rows_that_fit(rows, bottom - first + step, step)
+}
+
+pub fn paint_facts(c: &mut Canvas, text: &mut Text, rows: &[Row], x: i32, first: i32, w: i32, bottom: i32, label: u32, value: u32) -> usize {
+    let (font, step) = fact_step(c, rows.len(), first, bottom);
     let key = crate::type_scale::wide(FACT_KEY, 28);
     let room = bottom - first + step;
     let shown = consoles::rows_that_fit(rows, room, step);

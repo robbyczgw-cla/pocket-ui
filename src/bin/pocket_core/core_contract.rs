@@ -1,7 +1,7 @@
 //! Characterisation of the shipped FIFO before replacing its string dispatch.
 use super::*;
 
-fn command(app: &mut App, line: &str) -> Option<Quit> {
+fn command(app: &mut App, line: &str) -> Option<Order> {
     app.early = Some(line.to_string());
     app.handle_commands()
 }
@@ -73,7 +73,7 @@ fn core_contract_slot_defaults_extra_words_and_exact_named_loads_stay_compatible
         assert_eq!(app.core.save_state().unwrap(), second);
         let current = pocket_ui::state_file::read(&slots::state_path(&app.states, 2)).unwrap();
         app.core.run(0);
-        pocket_ui::state_file::write(&slots::auto_path(&app.states), &app.core.save_state().unwrap()).unwrap();
+        pocket_ui::state_file::lay_out(&slots::auto_path(&app.states), &app.core.save_state().unwrap()).unwrap();
         command(&mut app, "load auto extra");
         assert_eq!(app.core.save_state().unwrap(), current, "named Auto is exact; extra words use current slot");
         for (wire, slot) in [("slot 0", 2), ("slot 2 extra", 1), ("slot 9", 1), ("slot 8", 7)] {
@@ -106,14 +106,18 @@ fn core_contract_only_exact_quit_words_exit_and_nothing_after_quit_runs() {
         for wire in ["quit later", "quit nosave extra", "quit handoff extra", "quit relaunch extra", "quitnosave", "unknown"] {
             assert_eq!(command(&mut app, wire), None, "{wire}");
         }
-        for (wire, expected) in [(" quit ", Quit::Save), ("quit\tnosave", Quit::SkipResume), ("quit handoff", Quit::ForSwitch),
-            (pocket_ui::control::QUIT_TO_RELAUNCH, Quit::Relaunch)] {
-            assert_eq!(command(&mut app, wire), Some(expected), "{wire}");
+        // Without a number no order discards, hands over or ends a game that couldn't save.
+        for (wire, kind) in [(" quit ", Quit::Save), ("quit\tnosave", Quit::SkipResume), ("quit handoff", Quit::Save), ("quit relaunch", Quit::Save)] {
+            assert_eq!(command(&mut app, wire), Some(Order { kind, token: None }), "{wire}");
+        }
+        for kind in [Quit::Save, Quit::SkipResume, Quit::ForSwitch, Quit::Confirm, Quit::Relaunch, Quit::Discard, Quit::Forced] {
+            let order = save_safety::order(kind);
+            assert_eq!(command(&mut app, &Order::line(kind, order.token.unwrap())), Some(order), "{kind:?}");
         }
         let (tx, rx) = std::sync::mpsc::channel();
         app.commands = rx;
         for wire in ["slot 2", "quit nosave", "slot 3"] { tx.send(wire.to_string()).unwrap(); }
-        assert_eq!(app.handle_commands(), Some(Quit::SkipResume));
+        assert_eq!(app.handle_commands(), Some(Order { kind: Quit::SkipResume, token: None }));
         assert_eq!(app.slot, 1, "commands after the terminal quit in that batch never execute");
     });
 }
@@ -160,7 +164,7 @@ fn core_contract_status_failure_never_blocks_commands_or_quitting() {
         assert!(!app.sleeping);
         command(&mut app, "slot 4");
         assert_eq!(app.slot, 3);
-        assert_eq!(command(&mut app, "quit handoff"), Some(Quit::ForSwitch));
+        assert_eq!(command(&mut app, "quit handoff"), Some(Order { kind: Quit::Save, token: None }));
         assert!(!blocked.join("status").is_file(), "the command path really encountered a status write failure");
     });
 }

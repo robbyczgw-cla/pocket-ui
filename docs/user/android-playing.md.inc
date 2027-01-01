@@ -28,10 +28,12 @@ stacked on the left and a preview of your save on the right:
 - **Save** and **Load:** eight save slots per game. Press Left/Right to pick a slot and preview its screenshot.
 - **Earlier:** step back if something went wrong. pocket-ui saves an automatic checkpoint when a game starts and every 5
   minutes of play (with a screenshot when supported). Use Left/Right to pick how far back to go.
-- **Options:** access **Zoom** (magnify small text), **Screenshot**, picture settings (scaling, filters and screen frames),
-  audio and core-specific options. Saved screenshots appear in Settings › Games › **Screenshots** and on the game's card.
+- **Options:** access **Zoom** (magnify small text), **Screenshot**, **Restart game**, picture settings (scaling, filters and
+  screen frames), audio and core-specific options. Saved screenshots appear in Settings › Games › **Screenshots** and on the game's card.
 - **Achievements:** visible when you're signed in to RetroAchievements.
-- **Save & quit:** saves your current spot and returns to the shelf.
+- **Save & quit:** saves your current spot and returns to the shelf. If the save can't be confirmed, the game stays open and
+  the menu says why. The row then reads **Quit without saving** until you go back to the game: choose it only if you can
+  do without the progress since your last good save.
 
 ## Volume and brightness
 
@@ -41,7 +43,9 @@ and press a volume button to adjust brightness instead; the shelf remembers your
 ## Low battery
 
 At 5% battery (while unplugged), a brief warning appears over your game. At 2%, pocket-ui saves your spot and returns to the
-shelf so you can plug in; press **A** on the game afterwards to continue right where you left off. While plugged into a
+shelf so you can plug in; press **A** on the game afterwards to continue right where you left off. If that
+save fails, the game stays open and a message says so: plug in and save by hand. Switching to another app is different: the
+game only pauses and saves, and it is still there when you come back. While plugged into a
 charger, games keep running no matter how low the battery is.
 
 ## Continue

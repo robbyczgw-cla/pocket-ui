@@ -19,6 +19,12 @@
 //!   `overwrite=false`): that is the same case of two played apart. A save that comes down is taken only whole: its
 //!   size and MD5 as RomM says, then [`Place::install`] keeps the save here first and puts the new one in with one
 //!   rename. Nothing is ever deleted on either side.
+//! * **Never half replaced.** A note on the card says what is replaced by what before anything changes ([`op`]), so an end
+//!   at any step is finished or taken back at the game's next start or sync, and the version agreed on is always RomM's
+//!   head of that time. The game's Continue makes way before its save does.
+//! * **Asked, not decided.** An upload without an answer can reach RomM long after another save took its place here
+//!   ([`late`]), and a replacement can end unclear. Then nothing goes up or comes down until the player chooses
+//!   ([`Conflict`], [`choice`]); the save here plays on.
 //! * **Offline.** The game plays with its own save; a save that couldn't go up waits ([`Base::waiting`]) and goes with
 //!   the next sync of that game (after the next game, at start, from the RomM page).
 //! * **Never while a game runs.** [`Gate`]: closed while a game runs or is about to start, so a sync still under way
@@ -26,16 +32,22 @@
 //!   off or the Pocket was unpaired does nothing ([`Ctx::wanted`]). A save RomM names no MD5 for is left alone.
 //!
 //! Every function here talks to the server or touches files: a worker's job. [`sync_game`] runs one game's sync at a
-//! time in the whole program.
+//! time. A wake pass releases the lock during HTTP and checks its book entry again before committing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 use serde::{Deserialize, Serialize};
 
 use crate::romm::{Failure, Fetched, Net};
+
+pub mod choice;
+mod late;
+mod op;
+
+pub use op::{Files, Park};
 
 /// Legacy RomM slot for the save that is played on (`autosave`, RomM 5.0 to 5.4).
 pub const SLOT: &str = "autosave";
@@ -82,6 +94,12 @@ pub struct Base {
     /// played). Owed from before the upload; put on RomM's version with those bytes when both sides agree on them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label_due: Option<(String, u64)>,
+    /// Bytes in flight, even when the clock is unset. An interrupted POST can
+    /// be recognised on the next sync without relying on either clock.
+    /// A second launch may send different bytes while the first POST is
+    /// still pending. Keep both hashes until the server confirms its head.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uploading: Vec<String>,
     /// RomM 5.5+ save channel UUID this agreed base belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_id: Option<String>,
@@ -91,6 +109,128 @@ pub struct Base {
     /// RomM 5.5+ snapshot ID of this agreed base (alongside `id`, which is RomM's save row ID).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_id: Option<u64>,
+    /// Every upload without an answer, one by one: the same bytes can be under way twice, and each can still arrive.
+    /// [`Base::uploading`] has their MD5s.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub posts: Vec<Post>,
+    /// RomM's id of the newest version that answered one of them. The same version answers no other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered: Option<u64>,
+    /// The agreed bytes are to go up again: RomM listed the game anew with another save on top, and ours was decided for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_send: Option<String>,
+    /// The save here was chosen over this version of RomM's, and isn't on RomM yet: another version there since is asked
+    /// about, whatever the clocks say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chosen: bool,
+    /// The player has to choose between the save here and RomM's. Until then nothing goes up or comes down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<Box<Conflict>>,
+}
+
+/// One upload that got no answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Post {
+    pub md5: String,
+    /// RomM's id of this Pocket when it was sent; pairing again can give it another. None: not known.
+    #[serde(default)]
+    pub device: Option<String>,
+}
+
+impl Base {
+    /// The uploads without an answer, with those an older version noted by their MD5 alone.
+    fn open_posts(&self) -> Vec<Post> {
+        let mut posts = self.posts.clone();
+        for md5 in &self.uploading {
+            if posts.iter().all(|p| p.md5 != *md5) {
+                posts.push(Post { md5: md5.clone(), device: None });
+            }
+        }
+        posts
+    }
+
+    fn set_posts(&mut self, posts: Vec<Post>) {
+        self.uploading.clear();
+        for p in &posts {
+            if !self.uploading.contains(&p.md5) {
+                self.uploading.push(p.md5.clone());
+            }
+        }
+        self.posts = posts;
+    }
+
+    /// Whether `md5` is to go up although it may be what both sides agreed on.
+    fn owes(&self, md5: &str) -> bool {
+        self.to_send.as_deref() == Some(md5) || self.uploading.iter().any(|m| m == md5)
+    }
+}
+
+/// One version of RomM's, as it was when it was read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remote {
+    pub save_id: u64,
+    pub md5: String,
+    pub size: u64,
+    pub updated: u64,
+    #[serde(default)]
+    pub played: Option<u64>,
+    #[serde(default)]
+    pub device: Option<String>,
+    /// RomM 5.5+: the snapshot, when this version is its channel's current one.
+    #[serde(default)]
+    pub snapshot_id: Option<u64>,
+    #[serde(default)]
+    pub channel_id: Option<String>,
+    #[serde(default)]
+    pub rom_file_id: Option<u64>,
+}
+
+impl Remote {
+    fn of(s: &ServerSave, target: &SyncTarget) -> Remote {
+        let (channel_id, rom_file_id, snapshot_id) = binding(target);
+        Remote {
+            save_id: s.id,
+            md5: s.md5.clone().unwrap_or_default(),
+            size: s.size,
+            updated: s.updated,
+            played: s.played,
+            device: s.device.clone(),
+            snapshot_id,
+            channel_id,
+            rom_file_id,
+        }
+    }
+
+    fn save(&self) -> ServerSave {
+        ServerSave { id: self.save_id, md5: Some(self.md5.clone()), size: self.size, updated: self.updated, device: self.device.clone(), played: self.played }
+    }
+
+    /// The same version at the same place: another snapshot with the same save is a newer word of RomM's.
+    fn is(&self, other: &Remote) -> bool {
+        (self.save_id, &self.md5, self.snapshot_id) == (other.save_id, &other.md5, other.snapshot_id)
+    }
+}
+
+/// Why the player is asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Why {
+    /// RomM's newest is an older upload of this Pocket that arrived late.
+    LateUpload,
+    /// Putting RomM's save in place ended, and what lies there is neither that save nor the one before.
+    Unfinished,
+    /// RomM has another save since the player chose the one here.
+    Other,
+}
+
+/// Two saves of one game, and only the player can say which goes on ([`choice`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conflict {
+    pub why: Why,
+    /// The version of RomM's to choose. Not the newest one when that is only this Pocket's own late upload.
+    pub remote: Remote,
+    /// RomM's newest version when this was asked: whatever is chosen builds on it.
+    pub head: Remote,
+    pub since: u64,
 }
 
 /// Identifies the launched ROM file so RomM 5.5+ save channels bind to that exact file when a ROM has multiple files.
@@ -122,6 +262,10 @@ pub struct Book {
     /// ([`is_romms_file`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub files: BTreeMap<u64, String>,
+    /// Some: the book before this one couldn't be made out, and these are the games a sync settled since. Whether any other
+    /// one had an open choice is not known ([`undecided`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<BTreeSet<u64>>,
 }
 
 impl Book {
@@ -132,13 +276,49 @@ impl Book {
     /// The book; an unreadable one is an empty one (it decides nothing: every save is then "played apart" once and
     /// both are kept).
     pub fn load(data_dir: &Path) -> Book {
-        std::fs::read(Self::path(data_dir)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        crate::romm_pairing::load_book(data_dir, &Self::path(data_dir))
     }
 
+    /// Err: not certainly on the card.
     pub fn save(&self, data_dir: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(crate::romm::dir(data_dir))?;
-        let json = serde_json::to_vec(self).map_err(std::io::Error::other)?;
-        crate::fsutil::write_atomic(&Self::path(data_dir), &json)
+        crate::fsutil::create_dir_all_checked(&crate::romm::dir(data_dir))?;
+        let json = crate::romm_pairing::book_bytes(data_dir, self).map_err(std::io::Error::other)?;
+        crate::fsutil::write_atomic_checked(&Self::path(data_dir), &json)
+    }
+
+    /// The book, to be changed and written back. One of another account or that can't be made out goes first, its open
+    /// uploads noted ([`late`]). Err: the card doesn't answer, and writing an empty book over it would lose everything.
+    fn open(data_dir: &Path) -> Result<Book, String> {
+        let path = Self::path(data_dir);
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::fresh(data_dir)),
+            Err(e) => return Err(e.to_string()),
+        };
+        let read = serde_json::from_slice::<serde_json::Value>(&bytes).ok().filter(|v| !late::is_foreign(data_dir, v)).and_then(|v| serde_json::from_value(v).ok());
+        if let Some(book) = read {
+            return Ok(book);
+        }
+        late::retire_book(data_dir);
+        if path.exists() {
+            return Err("the save book can't be read".into());
+        }
+        Ok(Self::fresh(data_dir))
+    }
+
+    /// The book to begin with when there is none.
+    fn fresh(data_dir: &Path) -> Book {
+        Book { settled: late::has_damaged_book(data_dir).then(BTreeSet::new), ..Book::default() }
+    }
+
+    /// The choice that waits for the player.
+    pub fn conflict(&self, rom_id: u64) -> Option<&Conflict> {
+        self.games.get(&rom_id)?.conflict.as_deref()
+    }
+
+    /// Every game whose save waits for a choice.
+    pub fn conflicts(&self) -> Vec<u64> {
+        self.games.iter().filter(|(_, b)| b.conflict.is_some()).map(|(id, _)| *id).collect()
     }
 
     /// Saves that wait to go up.
@@ -148,7 +328,7 @@ impl Book {
 
     /// Games to sync again when RomM answers: saves that wait, and uploads whose play time label is still owed.
     pub fn to_retry(&self) -> Vec<u64> {
-        self.games.iter().filter(|(_, b)| b.waiting || b.label_due.is_some()).map(|(id, _)| *id).collect()
+        self.games.iter().filter(|(_, b)| b.waiting || !b.uploading.is_empty() || b.label_due.is_some()).map(|(id, _)| *id).collect()
     }
 
     /// Whether RomM has another save kept aside under this Pocket's newer Continue state ([`Outcome::KeptAside`]).
@@ -160,7 +340,7 @@ impl Book {
     /// game has none): agreed, nothing waiting to go up, and no RomM save kept aside under a newer Continue state.
     pub fn save_on_romm(&self, rom_id: u64, save_word: &str) -> bool {
         let entry = self.games.get(&rom_id);
-        if entry.is_some_and(|b| b.aside.is_some()) {
+        if entry.is_some_and(|b| b.aside.is_some() || b.conflict.is_some()) {
             return false;
         }
         save_word == crate::romm_states::NO_SAVE || entry.is_some_and(|b| b.md5 == save_word && !b.waiting)
@@ -332,8 +512,11 @@ fn matches_archive_md5(path: &Path, wanted_exts: &[&str], want: &str) -> bool {
 const PLAYED_DIR: &str = "played";
 
 /// A RomM game starts: marked, so its save is synced at the next chance even when the way out of the game skipped the
-/// sync after it (powered off from the game, Cartridge mode's Quit). A file of its own, no lock: the start never waits.
+/// sync after it (powered off from the game, Cartridge mode's Quit). A file of its own, not the book: the start never
+/// waits for a sync. A replacement of its save that an ended program left is finished or taken back first, so the game
+/// starts on one whole save and never on a Continue of the other.
 pub fn mark_played(data_dir: &Path, rom_id: u64) {
+    op::settle_before_start(data_dir, rom_id);
     let dir = crate::romm::dir(data_dir).join(PLAYED_DIR);
     if std::fs::create_dir_all(&dir).is_ok() {
         let _ = crate::fsutil::write_atomic(&dir.join(rom_id.to_string()), b"");
@@ -364,16 +547,43 @@ pub fn enabled(account: &crate::romm::Account, book: &Book) -> bool {
 /// its book after this would undo it otherwise. The book as it is then.
 pub fn update_book(data_dir: &Path, f: impl FnOnce(&mut Book)) -> Book {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut book = Book::load(data_dir);
+    let opened = Book::open(data_dir);
+    let sure = opened.is_ok();
+    let mut book = opened.unwrap_or_default();
     f(&mut book);
-    let _ = book.save(data_dir);
+    if sure {
+        let _ = book.save(data_dir);
+    }
     book
 }
 
-/// Unpaired: the book goes with the account (another server's versions mean nothing).
+/// Whether the save of game `rom_id` waits for the player's choice, or its replacement isn't finished: no Continue goes
+/// up or comes down for it then. A book that can't be read may say so: that is a yes, also once it was laid aside, until a
+/// sync of this game has settled it.
+pub(crate) fn undecided(data_dir: &Path, rom_id: u64) -> bool {
+    if op::is_open(data_dir, rom_id) {
+        return true;
+    }
+    let bytes = match std::fs::read(Book::path(data_dir)) {
+        Ok(bytes) => bytes,
+        Err(e) => return e.kind() != std::io::ErrorKind::NotFound || late::has_damaged_book(data_dir),
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return true };
+    if late::is_foreign(data_dir, &value) {
+        return false;
+    }
+    serde_json::from_value::<Book>(value).map_or(true, |book| book.conflict(rom_id).is_some() || book.settled.is_some_and(|s| !s.contains(&rom_id)))
+}
+
+/// Unpaired: the book goes with the account (another server's versions mean nothing). Uploads without an answer stay
+/// noted: they can still arrive when the same account is paired again.
 pub fn forget(data_dir: &Path) {
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = std::fs::remove_file(Book::path(data_dir));
+    let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    forget_locked(data_dir, &one);
+}
+
+pub(crate) fn forget_locked(data_dir: &Path, _one: &std::sync::MutexGuard<'_, ()>) {
+    late::retire_book(data_dir);
     let _ = std::fs::remove_dir_all(crate::romm::dir(data_dir).join(WORK_DIR));
     let _ = std::fs::remove_dir_all(crate::romm::dir(data_dir).join(PLAYED_DIR));
 }
@@ -607,7 +817,7 @@ fn query_rom_detail(
     contradicts_legacy: bool,
 ) -> Result<RomDetailState, Failure> {
     let a = net.call("GET", &api(server, &format!("/api/roms/{rom_id}")), Some(token), None);
-    if let Some(f) = Failure::of_status(a.status) {
+    if let Some(f) = a.failure() {
         return Err(f);
     }
     if a.status != 200 {
@@ -688,7 +898,7 @@ fn query_current_user_id(net: &dyn Net, server: &str, token: &str) -> Result<Opt
     if matches!(a.status, 403 | 404) {
         return Ok(None);
     }
-    if let Some(f) = Failure::of_status(a.status) {
+    if let Some(f) = a.failure() {
         return Err(f);
     }
     if a.status != 200 {
@@ -1110,6 +1320,11 @@ fn same_save_line(base: &Base, target: &SyncTarget) -> bool {
     }
 }
 
+/// Discard the last agreement only when switching to another save line.
+fn needs_new_base(base: &Base, target: &SyncTarget) -> bool {
+    !base_matches_target(base, target) && !same_save_line(base, target)
+}
+
 fn base_matches_target(base: &Base, target: &SyncTarget) -> bool {
     match target {
         SyncTarget::Channel { channel_id, rom_file_id, .. } => {
@@ -1220,11 +1435,12 @@ fn api(server: &str, path: &str) -> String {
 
 /// RomM's newest active save of game `rom_id` across `default`, `autosave`, and RomM 5.5's `default` channel.
 pub fn newest(net: &dyn Net, server: &str, token: &str, rom_id: u64) -> Result<Option<ServerSave>, Failure> {
-    read_slot_state(net, server, token, rom_id, None, None, false).map(|s| s.save)
+    read_slot_state(net, server, token, rom_id, None, None, false, &AtomicBool::new(false)).map(|s| s.save)
 }
 
 /// Reads RomM's active save state across legacy playthrough slots (`autosave`, `default`) and RomM 5.5+ `default`
 /// save channels, distinguishing confirmed channel responses, confirmed legacy servers, and transient/ambiguous errors.
+#[allow(clippy::too_many_arguments)]
 fn read_slot_state(
     net: &dyn Net,
     server: &str,
@@ -1233,9 +1449,11 @@ fn read_slot_state(
     rom_file: Option<&RomFileHint>,
     expected_channel_id: Option<&str>,
     base_has_channel: bool,
+    stop: &AtomicBool,
 ) -> Result<SlotState, Failure> {
+    if stop.load(Ordering::Acquire) { return Err(Failure::Stopped); }
     let a = net.call("GET", &api(server, &format!("/api/saves?rom_id={rom_id}")), Some(token), None);
-    if let Some(f) = Failure::of_status(a.status) {
+    if let Some(f) = a.failure() {
         return Err(f);
     }
     // Row by row: one odd old row (a field null) never hides the good ones, while raw channel hints stay visible.
@@ -1252,6 +1470,7 @@ fn read_slot_state(
     let list: Vec<SaveJson> = rows.into_iter().filter_map(|r| serde_json::from_value(r).ok()).collect();
 
     // Always query `GET /api/roms/{rom_id}` (even when `/api/saves` is empty) so RomM 5.5+ channels are never missed.
+    if stop.load(Ordering::Acquire) { return Err(Failure::Stopped); }
     let detail = match query_rom_detail(net, server, token, rom_id, contradicts_legacy)? {
         RomDetailState::Legacy => {
             let refs: Vec<&SaveJson> = list.iter().collect();
@@ -1546,7 +1765,9 @@ pub fn decide(local: Option<&str>, base: Option<&Base>, server: Option<&ServerSa
         return Step::Nothing;
     }
     let Some(base) = base else { return Step::Apart };
-    let ours_changed = local != base.md5;
+    // Bytes whose upload has no answer yet are ours to send, also when they are the ones once agreed on: RomM listed the
+    // game anew, and an older save there was decided against.
+    let ours_changed = local != base.md5 || base.owes(local);
     // A server that names no MD5: its version is its id.
     let theirs_changed = match &server.md5 {
         Some(m) => *m != base.md5,
@@ -1567,6 +1788,42 @@ pub fn ours_newer(local_time: u64, server_time: u64) -> bool {
 
 // ---- this Pocket's side -------------------------------------------------------------------------------------------
 
+/// Why a save wasn't put in place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlaceError {
+    /// The save changed, or the game or an import has it: nothing was changed, the next sync decides anew.
+    Changed,
+    /// Nothing was changed.
+    Failed(String),
+    /// The save may be in place and may not be, or its Continue couldn't be put back: the card didn't confirm it. The note
+    /// stays ([`op`]).
+    Unsure(String),
+}
+
+impl PlaceError {
+    fn words(self) -> String {
+        match self {
+            PlaceError::Changed => CHANGED.into(),
+            PlaceError::Failed(why) | PlaceError::Unsure(why) => why,
+        }
+    }
+}
+
+impl From<String> for PlaceError {
+    fn from(why: String) -> PlaceError {
+        if why == CHANGED { PlaceError::Changed } else { PlaceError::Failed(why) }
+    }
+}
+
+impl From<std::io::Error> for PlaceError {
+    fn from(e: std::io::Error) -> PlaceError {
+        PlaceError::Failed(e.to_string())
+    }
+}
+
+/// Writes down what is about to change, with the moments that make way.
+pub type Note<'a> = &'a mut dyn FnMut(Vec<Park>) -> Result<(), String>;
+
 /// Where a game's save is on this Pocket, and how a save is put there.
 pub trait Place {
     /// The save now and its file time (seconds since 1970); None when the game has none yet. A file larger than
@@ -1574,8 +1831,20 @@ pub trait Place {
     fn read(&self) -> std::io::Result<Option<(Vec<u8>, u64)>>;
     /// Puts `bytes` in the save's place, keeping the save there now first (in the game's save history, or a backup).
     /// `still` is asked right before anything is written (after Syncthing holds still): Err from it stops the install.
+    /// The save gets the time `at` it was played, unless that is from a clock never set. All of it happens under the game's
+    /// lock: while the game plays, or an import isn't finished with it, `CHANGED` says that the next sync decides again.
     /// Err: nothing was changed.
-    fn install(&self, bytes: &[u8], still: &dyn Fn() -> Result<(), String>) -> Result<(), String>;
+    fn install(&self, bytes: &[u8], at: u64, still: &dyn Fn() -> Result<(), String>) -> Result<(), String>;
+    /// [`Place::install`] with `note` called once under the game's lock, after everything that can refuse and before the
+    /// first change. Err from it stops the install.
+    fn install_noted(&self, bytes: &[u8], at: u64, still: &dyn Fn() -> Result<(), String>, note: Note) -> Result<(), PlaceError> {
+        note(Vec::new())?;
+        Ok(self.install(bytes, at, still)?)
+    }
+    /// Where the save lies, so that its replacement can be finished at the game's start. None: only at its next sync.
+    fn files(&self) -> Option<Files> {
+        None
+    }
     /// Keeps `bytes` beside the save as an older version (the save history, or a backup), the save itself untouched:
     /// RomM's save that ours replaces there is kept here too, whatever RomM keeps.
     fn keep(&self, bytes: &[u8]) -> Result<(), String>;
@@ -1588,8 +1857,6 @@ pub trait Place {
     fn continue_time(&self) -> Option<u64> {
         None
     }
-    /// Gives the save the time it was played (a save that came from RomM). A time from a clock never set is left alone.
-    fn set_time(&self, _t: u64) {}
 }
 
 /// Whether saves may be written now: closed while a game runs or is about to start (the start that stopped waiting for
@@ -1599,21 +1866,64 @@ pub trait Place {
 /// A sync takes a ticket when it starts ([`Gate::ticket`]); it may write only while the gate is open *and* no game
 /// started since: a sync that began before a game never writes after it, even once that game ended (its view of the
 /// save is old by then).
-pub struct Gate(Mutex<(bool, u64)>);
+pub struct Gate(Mutex<(bool, u64)>, Mutex<Weak<Wake>>);
+
+/// One pass from the route check through the last save. The gate holds a
+/// weak reference so dropping a queued event also releases the slot.
+#[derive(Debug)]
+pub struct Wake {
+    cancelled: AtomicBool,
+    waiter: std::sync::OnceLock<std::thread::Thread>,
+}
+
+impl Wake {
+    pub fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    /// A launch or suspend wakes the route probe immediately, including
+    /// when the next offline check is several seconds away.
+    pub fn pause(&self, delay: std::time::Duration) {
+        self.waiter.get_or_init(std::thread::current);
+        if !self.cancelled() {
+            std::thread::park_timeout(delay);
+        }
+    }
+}
 
 impl Default for Gate {
     fn default() -> Self {
-        Gate(Mutex::new((true, 0)))
+        Gate(Mutex::new((true, 0)), Mutex::default())
     }
 }
 
 impl Gate {
+    pub fn romm_woke(&self) -> Option<Arc<Wake>> {
+        let mut slot = self.1.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.upgrade().is_some_and(|pass| !pass.cancelled()) || self.ticket().is_none() {
+            return None;
+        }
+        let pass = Arc::new(Wake { cancelled: AtomicBool::new(false), waiter: Default::default() });
+        *slot = Arc::downgrade(&pass);
+        Some(pass)
+    }
+
+    pub fn cancel_wake(&self) {
+        if let Some(pass) = self.1.lock().unwrap_or_else(|e| e.into_inner()).upgrade() {
+            pass.cancelled.store(true, Ordering::Release);
+            if let Some(thread) = pass.waiter.get() {
+                thread.unpark();
+            }
+        }
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, (bool, u64)> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// No write after this, and none of any sync that began before; waits for one under way.
     pub fn close(&self) {
+        self.cancel_wake();
         let mut s = self.state();
         s.0 = false;
         s.1 += 1;
@@ -1686,6 +1996,8 @@ pub struct Ctx<'a> {
 
 /// Why an install stopped: the save changed, or the sync is no longer wanted, since the sync decided.
 const CHANGED: &str = "the save changed meanwhile";
+/// The player has to choose first ([`Conflict`]).
+pub const TWO_SAVES: &str = "RomM and this Pocket have different saves of this game, and one has to be chosen";
 /// RomM took the bytes but keeps another version on top.
 const NOT_ON_TOP: &str = "RomM keeps another version of this save on top";
 
@@ -1694,11 +2006,21 @@ pub(crate) fn is_blank(b: &[u8]) -> bool {
     b.is_empty() || (b.iter().all(|x| *x == b[0]) && (b[0] == 0 || b[0] == 0xff))
 }
 
+/// Serializes regular syncs and local commits. A wake request alone can
+/// overlap a launch. It loses its right to commit before the launch reads.
 /// One sync at a time in the whole program: the after-game sync of one game and the start of the next never cross.
-static ONE: Mutex<()> = Mutex::new(());
+pub(crate) static ONE: Mutex<()> = Mutex::new(());
 
 fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// A small file that is on the card for good, or an error.
+fn write_sure(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(d) = path.parent() {
+        crate::fsutil::create_dir_all_checked(d).map_err(|e| e.to_string())?;
+    }
+    crate::fsutil::write_atomic_checked(path, bytes).map_err(|e| e.to_string())
 }
 
 fn work_dir(data_dir: &Path) -> PathBuf {
@@ -1731,21 +2053,21 @@ fn device_deleted(ctx: &Ctx) -> bool {
 
 /// The save of version `s` from RomM, whole and as RomM describes it, or why not. Only a version with RomM's MD5 is
 /// taken ([`sync_game`] asks for none without).
-fn download(ctx: &Ctx, s: &ServerSave) -> Result<Vec<u8>, Outcome> {
+fn download(ctx: &Ctx, s: &ServerSave, stop: &AtomicBool) -> Result<Vec<u8>, Outcome> {
     let Some(md5) = &s.md5 else { return Err(Outcome::Failed("RomM gives no checksum for this save".into())) };
     if s.size > MAX_SAVE {
         return Err(Outcome::Failed(format!("RomM's save is {} bytes, not a battery save", s.size)));
     }
     let dir = work_dir(ctx.data_dir);
     std::fs::create_dir_all(&dir).map_err(|e| Outcome::Failed(e.to_string()))?;
-    let part = dir.join(format!("down-{}", s.id));
+    let part = dir.join(format!("down-{}-{:?}", s.id, std::thread::current().id()));
     let _ = std::fs::remove_file(&part);
     let mut url = api(ctx.server, &format!("/api/saves/{}/content", s.id));
     if let Some(d) = ctx.device_id {
         url.push_str(&format!("?device_id={}", crate::romm::encode_segment(d)));
     }
-    let stop = AtomicBool::new(false);
-    let got = ctx.net.fetch(&url, ctx.token, &part, if s.size > 0 { s.size } else { MAX_SAVE }, &stop, &|_| {});
+    if stop.load(Ordering::Acquire) { return Err(Outcome::Late); }
+    let got = ctx.net.fetch(&url, ctx.token, &part, if s.size > 0 { s.size } else { MAX_SAVE }, stop, &|_| {});
     // Never more than the save RomM described (or a battery save's most) is read back.
     let bytes = match std::fs::metadata(&part) {
         Ok(m) if (s.size > 0 && m.len() == s.size) || (s.size == 0 && m.len() > 0 && m.len() <= MAX_SAVE) => std::fs::read(&part),
@@ -1755,9 +2077,10 @@ fn download(ctx: &Ctx, s: &ServerSave) -> Result<Vec<u8>, Outcome> {
     let _ = std::fs::remove_file(&part);
     match got {
         Fetched::Done => {}
-        Fetched::Status(404) if device_deleted(ctx) => return Err(Outcome::Waiting(Failure::SignedOut)),
+        Fetched::Status(404) if !stop.load(Ordering::Acquire) && device_deleted(ctx) => return Err(Outcome::Waiting(Failure::SignedOut)),
         Fetched::Status(code) => return Err(Outcome::Waiting(Failure::of_status(code).unwrap_or(Failure::Server(code)))),
         Fetched::Unreachable => return Err(Outcome::Waiting(Failure::Unreachable)),
+        Fetched::Unanswered(why) => return Err(Outcome::Waiting(why)),
         Fetched::NoSpace | Fetched::CantWrite => return Err(Outcome::Failed("the save couldn't be written to the card".into())),
         _ => return Err(Outcome::Waiting(Failure::Broke)),
     }
@@ -1822,7 +2145,7 @@ fn stage_and_send(
         return Err(Sent::Failed(Failure::CantWrite));
     }
     // The bytes that were hashed go, not the file again (it can't change meanwhile, but this says so).
-    let file = dir.join(format!("up-{rom_id}"));
+    let file = dir.join(format!("up-{rom_id}-{:?}", std::thread::current().id()));
     if crate::fsutil::write_atomic(&file, bytes).is_err() {
         return Err(Sent::Failed(Failure::CantWrite));
     }
@@ -1853,12 +2176,12 @@ fn upload_legacy(ctx: &Ctx, rom_id: u64, slot: &str, name: &str, bytes: &[u8], m
     };
     match a.status {
         409 => Sent::Behind,
-        404 if ctx.device_id.is_some_and(|d| is_device_not_found(&a.body, d) || device_deleted(ctx)) => Sent::Failed(Failure::SignedOut),
+        404 if ctx.device_id.is_some_and(|d| is_device_not_found(&a.body, d) || (ready() && device_deleted(ctx))) => Sent::Failed(Failure::SignedOut),
         200..=299 => match serde_json::from_slice::<IdJson>(&a.body) {
             Ok(j) => Sent::Kept(j.id),
             Err(_) => Sent::Failed(Failure::NotRomm),
         },
-        s => Sent::Failed(Failure::of_status(s).unwrap_or(Failure::Server(s))),
+        s => Sent::Failed(a.failure().unwrap_or(Failure::Server(s))),
     }
 }
 
@@ -1928,7 +2251,7 @@ fn upload_snapshot(
     match a.status {
         409 if is_hardcore_downgrade(&a.body) => Err(Sent::HardcoreProtected),
         409 => Err(Sent::Behind),
-        404 if ctx.device_id.is_some_and(|d| is_device_not_found(&a.body, d) || device_deleted(ctx)) => Err(Sent::Failed(Failure::SignedOut)),
+        404 if ctx.device_id.is_some_and(|d| is_device_not_found(&a.body, d) || (ready() && device_deleted(ctx))) => Err(Sent::Failed(Failure::SignedOut)),
         200..=299 => match serde_json::from_slice::<SnapshotPushReply>(&a.body) {
             Ok(r) if r.id > 0 => {
                 let Some(returned_cid) = r.channel_id.filter(|c| !c.trim().is_empty()) else {
@@ -1944,7 +2267,7 @@ fn upload_snapshot(
             }
             _ => Err(Sent::Failed(Failure::NotRomm)),
         },
-        s => Err(Sent::Failed(Failure::of_status(s).unwrap_or(Failure::Server(s)))),
+        s => Err(Sent::Failed(a.failure().unwrap_or(Failure::Server(s)))),
     }
 }
 
@@ -1955,6 +2278,11 @@ struct Run<'a> {
     rom_file: Option<&'a RomFileHint>,
     place: &'a dyn Place,
     book: Book,
+    /// Wake requests yield the sync lock during network I/O.
+    wake: bool,
+    expected: Option<Base>,
+    stop: &'a AtomicBool,
+    installed: Option<&'a Mutex<Option<Outcome>>>,
     local: Option<(Vec<u8>, u64, String, u64)>,
     /// The gate's ticket from the sync's start ([`Gate::ticket`]).
     ticket: u64,
@@ -1962,9 +2290,24 @@ struct Run<'a> {
     target: SyncTarget,
     /// Optional human device name from RomM 5.5's channel response for the current server save.
     device_name_hint: Option<String>,
+    /// The account this sync runs for ([`late::owner`]).
+    owner: String,
+    late: late::Late,
+}
+
+/// The channel, file and current snapshot `target` stands for.
+fn binding(target: &SyncTarget) -> (Option<String>, Option<u64>, Option<u64>) {
+    match target {
+        SyncTarget::Channel { channel_id, rom_file_id, expected_current_id, .. } => (channel_id.clone(), *rom_file_id, *expected_current_id),
+        SyncTarget::Legacy { .. } => (None, None, None),
+    }
 }
 
 impl Run<'_> {
+    fn active(&self) -> bool {
+        !self.stop.load(Ordering::Acquire) && (self.ctx.wanted)()
+    }
+
     fn is_channel_target(&self) -> bool {
         matches!(self.target, SyncTarget::Channel { .. })
     }
@@ -1974,23 +2317,90 @@ impl Run<'_> {
     }
 
     fn target_binding(&self) -> (Option<String>, Option<u64>, Option<u64>) {
-        match &self.target {
-            SyncTarget::Channel { channel_id, rom_file_id, expected_current_id, .. } => {
-                (channel_id.clone(), *rom_file_id, *expected_current_id)
+        binding(&self.target)
+    }
+
+    fn local_md5(&self) -> Option<&str> {
+        self.local.as_ref().map(|(_, _, m, _)| m.as_str())
+    }
+
+    /// What the book says of this game, when it is of the save line this sync runs on.
+    fn entry(&self) -> Option<&Base> {
+        self.book.games.get(&self.rom_id).filter(|b| !needs_new_base(b, &self.target))
+    }
+
+    /// Another agreement takes the place of what was sent without an answer: noted for good ([`late`]). What couldn't be
+    /// noted is given back and has to stay in the book.
+    fn hand_over(&mut self) -> Vec<Post> {
+        let Some(b) = self.book.games.get(&self.rom_id) else { return Vec::new() };
+        let open = b.open_posts();
+        match late::add(self.ctx.data_dir, &self.owner, self.rom_id, &open) {
+            Ok(()) => {
+                self.late.take_in(&open);
+                Vec::new()
             }
-            SyncTarget::Legacy { .. } => (None, None, None),
+            Err(why) => {
+                eprintln!("romm: an upload of game {} without an answer couldn't be noted: {why}", self.rom_id);
+                open
+            }
         }
     }
 
+    /// RomM's version `s` is an upload of this Pocket that got no answer: that one arrived. Exactly one, and only when RomM
+    /// names the device it was sent as: another with the same bytes can still be under way. True: the book changed and is to
+    /// be saved, in one write with an agreement on `s` when there is one.
+    fn landed(&mut self, s: &ServerSave) -> bool {
+        let Some(b) = self.book.games.get_mut(&self.rom_id) else { return false };
+        if s.device.is_none() || b.answered.is_some_and(|id| s.id <= id) || (s.md5.as_deref() == Some(b.md5.as_str()) && s.id <= b.id) {
+            return false;
+        }
+        let mut posts = b.open_posts();
+        let Some(i) = posts.iter().position(|p| s.md5.as_deref() == Some(p.md5.as_str()) && p.device == s.device) else { return false };
+        posts.remove(i);
+        b.set_posts(posts);
+        b.answered = Some(s.id);
+        true
+    }
+
     /// The book on the card, unless the sync is no longer wanted (unpaired: its book is gone and stays gone).
-    fn save_book(&mut self) {
-        if (self.ctx.wanted)() {
-            let _ = self.book.save(self.ctx.data_dir);
+    fn save_book(&mut self) -> bool {
+        self.commit_book(false)
+    }
+
+    // Cancellation stops new work. It cannot undo a completed POST or rename.
+    fn commit_book(&mut self, completed: bool) -> bool {
+        let _one = self.wake.then(|| ONE.lock().unwrap_or_else(|e| e.into_inner()));
+        if (!completed && self.stop.load(Ordering::Acquire)) || !(self.ctx.wanted)() {
+            return false;
+        }
+        if self.wake {
+            // File identities and preferences may have changed during the request.
+            let Ok(mut latest) = Book::open(self.ctx.data_dir) else { return false };
+            if latest.games.get(&self.rom_id) != self.expected.as_ref() {
+                return false;
+            }
+            if let Some(base) = self.book.games.get(&self.rom_id) {
+                latest.games.insert(self.rom_id, base.clone());
+            }
+            latest.synced_at = latest.synced_at.max(self.book.synced_at);
+            if latest.save(self.ctx.data_dir).is_err() {
+                return false;
+            }
+            self.expected = latest.games.remove(&self.rom_id);
+            true
+        } else {
+            self.book.save(self.ctx.data_dir).is_ok()
         }
     }
 
     /// Both sides agree on this version now.
     fn agreed(&mut self, md5: String, id: u64) {
+        let posts = self.hand_over();
+        self.agree(md5, id, posts);
+    }
+
+    /// `posts`: what is still under way beside it.
+    fn agree(&mut self, md5: String, id: u64, posts: Vec<Post>) {
         // A label owed for these very bytes goes on this version now (never on another's).
         let owed = self.book.games.get(&self.rom_id).and_then(|b| b.label_due.clone());
         let label_due = match owed {
@@ -1999,12 +2409,12 @@ impl Run<'_> {
             _ => None,
         };
         let (channel_id, rom_file_id, snapshot_id) = self.target_binding();
-        self.book.games.insert(
-            self.rom_id,
-            Base { md5, id, waiting: false, aside: None, installing: None, label_due, channel_id, rom_file_id, snapshot_id },
-        );
+        let answered = self.book.games.get(&self.rom_id).and_then(|b| b.answered);
+        let mut agreed = Base { md5, id, label_due, channel_id, rom_file_id, snapshot_id, answered, ..Base::default() };
+        agreed.set_posts(posts);
+        self.book.games.insert(self.rom_id, agreed);
         self.book.synced_at = now_secs();
-        self.save_book();
+        self.commit_book(true);
     }
 
     /// Nothing changed on either side: the agreement stands as it was (its time too: play kept in a Continue state since
@@ -2012,10 +2422,14 @@ impl Run<'_> {
     fn unchanged_both(&mut self, id: u64) {
         let (channel_id, rom_file_id, snapshot_id) = self.target_binding();
         let mut dirty = false;
+        let posts = self.hand_over();
         if let Some(b) = self.book.games.get_mut(&self.rom_id) {
-            if b.waiting || b.aside.is_some() {
+            if b.waiting || b.aside.is_some() || b.chosen || b.to_send.is_some() || b.open_posts() != posts {
+                b.set_posts(posts);
+                b.to_send = None;
                 b.waiting = false;
                 b.aside = None;
+                b.chosen = false;
                 dirty = true;
             }
             if b.id != id || b.channel_id != channel_id || b.rom_file_id != rom_file_id || b.snapshot_id != snapshot_id {
@@ -2043,6 +2457,9 @@ impl Run<'_> {
     /// Puts the play time label on RomM's version `id`, beside the labels it has (the player's own stay). True when
     /// RomM took it (or keeps no labels: nothing to retry).
     fn send_label(&self, id: u64, time: u64) -> bool {
+        if !self.active() || self.ctx.gate.ticket() != Some(self.ticket) {
+            return false;
+        }
         let url = api(self.ctx.server, &format!("/api/saves?rom_id={}", self.rom_id));
         let a = self.ctx.net.call("GET", &url, Some(self.ctx.token), None);
         if a.status != 200 {
@@ -2054,6 +2471,9 @@ impl Run<'_> {
         let mut labels: Vec<String> = old.iter().filter_map(|l| l.as_str()).filter(|l| !l.starts_with(PLAYED)).map(str::to_string).collect();
         labels.push(format!("{PLAYED}{}", iso_utc(time)));
         let body = serde_json::json!({ "labels": labels }).to_string();
+        if !self.active() || self.ctx.gate.ticket() != Some(self.ticket) {
+            return false;
+        }
         let put = self.ctx.net.call("PUT", &api(self.ctx.server, &format!("/api/saves/{id}/labels")), Some(self.ctx.token), Some(&body));
         (200..300).contains(&put.status) || put.status == 404 || put.status == 405
     }
@@ -2063,13 +2483,15 @@ impl Run<'_> {
     fn wait(&mut self, o: Outcome) -> Outcome {
         if let Some((_, _, m, _)) = &self.local {
             let base = self.book.games.entry(self.rom_id).or_default();
-            base.waiting = *m != base.md5;
+            // Nothing goes up before the player chose.
+            base.waiting = base.conflict.is_none() && (*m != base.md5 || base.owes(m));
             self.save_book();
         }
         o
     }
 
     fn from(&self, s: &ServerSave) -> Option<String> {
+        if self.stop.load(Ordering::Acquire) { return None; }
         if let Some(d) = s.device.as_deref() {
             if Some(d) == self.ctx.device_id {
                 return None;
@@ -2084,7 +2506,8 @@ impl Run<'_> {
     /// Writes on this Pocket go through here: only while no game started since the sync began, and the sync is still
     /// wanted (the switch, the pairing: asked again, a download can take long).
     fn write<T>(&self, f: impl FnOnce() -> T) -> Result<T, Outcome> {
-        if !(self.ctx.wanted)() {
+        let _one = self.wake.then(|| ONE.lock().unwrap_or_else(|e| e.into_inner()));
+        if !self.active() {
             return Err(Outcome::Same);
         }
         self.ctx.gate.write(self.ticket, f).ok_or(Outcome::Late)
@@ -2097,6 +2520,15 @@ impl Run<'_> {
     }
 
     fn fetch_noting(&mut self, s: &ServerSave, apart: bool) -> Result<(), Outcome> {
+        // An upload may be missing in the notes: only what surely comes from elsewhere replaces the save here unasked.
+        if self.local.is_some() && self.late.lost && self.late.can_be_ours(s, self.ctx.device_id) {
+            if let Some(o) = self.ask(s, Why::LateUpload) {
+                return Err(o);
+            }
+        }
+        // Keep the old binding until installation succeeds. A retry must still compare times after a rescan,
+        // even if RomM has the agreed bytes. The aside and install notes follow the save line across the rename.
+
         // This Pocket's Continue state is newer play than both its battery save and RomM's: putting RomM's save in would
         // set that moment aside where Continue doesn't see it. RomM's is kept here instead, said once.
         let battery = self.local.as_ref().map(|(_, _, _, t)| *t);
@@ -2106,7 +2538,7 @@ impl Run<'_> {
                 .book
                 .games
                 .get(&self.rom_id)
-                .filter(|b| base_matches_target(b, &self.target))
+                .filter(|b| !needs_new_base(b, &self.target))
                 .and_then(|b| b.aside.as_ref())
                 == s.md5.as_ref()
             {
@@ -2117,17 +2549,13 @@ impl Run<'_> {
                 }
                 return Err(Outcome::Same);
             }
-            let theirs = download(self.ctx, s)?;
+            let theirs = download(self.ctx, s, self.stop)?;
             let place = self.place;
             self.write(|| place.keep(&theirs))?.map_err(Outcome::Failed)?;
             let (channel_id, rom_file_id, snapshot_id) = self.target_binding();
             let base = self.book.games.entry(self.rom_id).or_default();
-            if !base_matches_target(base, &self.target) {
-                base.md5.clear();
-                base.id = 0;
-                base.channel_id = channel_id;
-                base.rom_file_id = rom_file_id;
-                base.snapshot_id = snapshot_id;
+            if needs_new_base(base, &self.target) {
+                *base = Base { channel_id, rom_file_id, snapshot_id, ..Base::default() };
             }
             base.aside = s.md5.clone();
             // The battery save here is older than RomM's: nothing of it is to go up (the next in-game save will).
@@ -2135,38 +2563,197 @@ impl Run<'_> {
             self.save_book();
             return Err(Outcome::KeptAside);
         }
-        let bytes = download(self.ctx, s)?;
-        let md5 = crate::md5::hex(&bytes);
-        // Noted before the write, cleared when both sides agree (right after it): see `Base::installing`.
-        let (channel_id, rom_file_id, snapshot_id) = self.target_binding();
-        let entry = self.book.games.entry(self.rom_id).or_default();
-        if !base_matches_target(entry, &self.target) {
-            entry.md5.clear();
-            entry.id = 0;
-            entry.channel_id = channel_id;
-            entry.rom_file_id = rom_file_id;
-            entry.snapshot_id = snapshot_id;
+        let head = Remote::of(s, &self.target);
+        self.replace(s, head, apart)
+    }
+
+    /// RomM's version `s` in place of the save here. `head`: RomM's newest, which both sides agree on afterwards, also
+    /// when `s` is an older one.
+    fn replace(&mut self, s: &ServerSave, head: Remote, apart: bool) -> Result<(), Outcome> {
+        let bytes = download(self.ctx, s, self.stop)?;
+        let cant_write = || Outcome::Failed(Failure::CantWrite.words());
+        if !self.hand_over().is_empty() {
+            return Err(cant_write());
         }
-        entry.installing = Some((md5.clone(), apart));
-        self.save_book();
         let place = self.place;
-        let still = || self.unchanged();
-        match self.write(|| place.install(&bytes, &still))? {
-            // The save carries when it was played, not when it came: a file time is how this Pocket later tells which
-            // of two saves is newer.
-            Ok(()) => place.set_time(s.time()),
-            Err(why) if why == CHANGED => return Err(Outcome::Late),
-            Err(why) => return Err(Outcome::Failed(why)),
+        // An older version comes in: RomM's newest is kept here as well, and read last. RomM 5.4 takes that one for the one
+        // this Pocket knows, so what is played on goes over it and over nothing newer.
+        if head.save_id != s.id {
+            let newest = download(self.ctx, &head.save(), self.stop)?;
+            self.write(|| place.keep(&newest))?.map_err(Outcome::Failed)?;
         }
-        self.agreed(md5, s.id);
-        Ok(())
+        let at = op::path(self.ctx.data_dir, self.rom_id, place);
+        let mut op = op::Op {
+            owner: self.owner.clone(),
+            from: self.local_md5().map(str::to_string),
+            to: crate::md5::hex(&bytes),
+            base: head,
+            prior: self.agreement(),
+            apart,
+            at: s.time(),
+            files: place.files(),
+            parks: Vec::new(),
+            placed: false,
+        };
+        let still = || self.unchanged();
+        self.write(|| {
+            let done = place.install_noted(&bytes, s.time(), &still, &mut |parks| {
+                op.parks = parks;
+                op.write(&at)
+            });
+            match &done {
+                Ok(()) => {
+                    // When this doesn't reach the card, the bytes in place say it as well.
+                    op.placed = true;
+                    let _ = op.write(&at);
+                    if let Some(result) = self.installed {
+                        // Publish under the gate, before close() can return to the launcher.
+                        *result.lock().unwrap_or_else(|e| e.into_inner()) = Some(op.said());
+                    }
+                }
+                Err(PlaceError::Unsure(_)) => {}
+                Err(_) => op::done(&at),
+            }
+            done
+        })?
+        .map_err(|e| match e {
+            PlaceError::Changed => Outcome::Late,
+            e => Outcome::Failed(e.words()),
+        })?;
+        if self.finish(&op, &at) || !self.active() { Ok(()) } else { Err(cant_write()) }
+    }
+
+    fn agreement(&self) -> Option<(String, u64)> {
+        self.book.games.get(&self.rom_id).filter(|b| !b.md5.is_empty()).map(|b| (b.md5.clone(), b.id))
+    }
+
+    /// The book's part of a replacement: both sides agree on RomM's head of that time ([`op::Op::base`]). A book that went
+    /// on since, or is another account's, stays as it is. False: not certainly on the card, the note stays.
+    fn finish(&mut self, op: &op::Op, at: &Path) -> bool {
+        if op.owner == self.owner {
+            if self.agreement() == op.prior {
+                let posts = self.hand_over();
+                let answered = self.book.games.get(&self.rom_id).and_then(|b| b.answered);
+                let b = op.base.clone();
+                let mut agreed = Base {
+                    chosen: op.to != b.md5,
+                    md5: b.md5,
+                    id: b.save_id,
+                    channel_id: b.channel_id,
+                    rom_file_id: b.rom_file_id,
+                    snapshot_id: b.snapshot_id,
+                    answered,
+                    ..Base::default()
+                };
+                agreed.set_posts(posts);
+                self.book.games.insert(self.rom_id, agreed);
+                self.book.synced_at = now_secs();
+            }
+            // Also when the book says so already: an earlier write of it may never have been confirmed.
+            if !self.commit_book(true) {
+                return false;
+            }
+        }
+        op::done(at);
+        true
+    }
+
+    /// Why RomM's version `s` isn't decided on without the player. `apart`: the save here changed too.
+    fn why_ask(&self, s: &ServerSave, apart: bool) -> Option<Why> {
+        self.local.as_ref()?;
+        if self.is_late(s) {
+            return Some(Why::LateUpload);
+        }
+        (apart && self.entry().is_some_and(|b| b.chosen)).then_some(Why::Other)
+    }
+
+    /// Whether `s` is an older upload of this Pocket that arrived after another save took its place here.
+    fn is_late(&self, s: &ServerSave) -> bool {
+        self.late.is_one(s, self.ctx.device_id)
+    }
+
+    /// The save here was chosen over a version of RomM's, and `s` isn't that very version any more, whatever its bytes.
+    fn moved_since_choice(&self, s: &ServerSave) -> bool {
+        let snapshot = self.target_binding().2;
+        self.entry().is_some_and(|b| b.chosen && (b.id != s.id || b.snapshot_id != snapshot))
+    }
+
+    /// The version of RomM's the player chooses from: its newest, or the newest from elsewhere below this Pocket's own late
+    /// upload. None: nothing there that isn't here already.
+    fn their_side(&self, head: &ServerSave) -> Result<Option<Remote>, Failure> {
+        let base = self.entry().filter(|b| !b.md5.is_empty());
+        // What a choice was made against is still another save than the one here.
+        let known = |m: &str| base.is_some_and(|b| b.md5 == m && !b.chosen) || self.local_md5() == Some(m);
+        let late = self.is_late(head);
+        if !late && head.md5.as_deref().is_some_and(|m| !known(m)) {
+            return Ok(Some(Remote::of(head, &self.target)));
+        }
+        let a = self.ctx.net.call("GET", &api(self.ctx.server, &format!("/api/saves?rom_id={}", self.rom_id)), Some(self.ctx.token), None);
+        if let Some(f) = a.failure() {
+            return Err(f);
+        }
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&a.body).map_err(|_| Failure::NotRomm)?;
+        let (channel, rom_file_id, _) = self.target_binding();
+        let below = rows
+            .into_iter()
+            .filter_map(|r| serde_json::from_value::<SaveJson>(r).ok())
+            .filter(|r| match &channel {
+                Some(c) => r.channel_id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(c)),
+                None => is_active_slot(r.slot.as_deref()),
+            })
+            .filter(|r| r.missing_from_fs != Some(true) && r.file_size_bytes != Some(0) && base.is_none_or(|b| r.id > b.id))
+            .filter_map(|r| {
+                let updated = r.updated_at.as_deref().and_then(parse_time)?;
+                Some(ServerSave { id: r.id, played: played_label(&r.labels), md5: Some(parse_md5(r.content_hash)?), size: r.file_size_bytes.unwrap_or(0), updated, device: r.origin_device_id })
+            })
+            .filter(|v| v.md5.as_deref().is_some_and(|m| !known(m)) && !self.is_late(v))
+            .max_by_key(|v| (v.updated, v.id));
+        Ok(match below {
+            Some(v) => Some(Remote { snapshot_id: None, channel_id: channel, rom_file_id, ..Remote::of(&v, &self.target) }),
+            None => late.then(|| Remote::of(head, &self.target)),
+        })
+    }
+
+    /// Leaves the choice to the player: noted in the book with RomM's newest as it is now, nothing goes up or comes down.
+    /// None: RomM has nothing to choose any more.
+    fn ask(&mut self, head: &ServerSave, why: Why) -> Option<Outcome> {
+        let remote = match self.their_side(head) {
+            Ok(remote) => remote?,
+            Err(f) => return Some(self.wait(Outcome::Waiting(f))),
+        };
+        let open = self.entry().and_then(|b| b.conflict.as_ref()).map(|c| c.since);
+        // An open choice's own upload keeps its place in the book: its arrival is the answer.
+        if open.is_none() {
+            if !self.hand_over().is_empty() {
+                return Some(Outcome::Failed(Failure::CantWrite.words()));
+            }
+            if let Some(b) = self.book.games.get_mut(&self.rom_id) {
+                b.set_posts(Vec::new());
+                b.label_due = None;
+            }
+        }
+        let (channel_id, rom_file_id, snapshot_id) = self.target_binding();
+        let conflict = Conflict { why, remote, head: Remote::of(head, &self.target), since: open.unwrap_or_else(now_secs) };
+        let b = self.book.games.entry(self.rom_id).or_default();
+        if needs_new_base(b, &self.target) {
+            *b = Base { channel_id, rom_file_id, snapshot_id, ..Base::default() };
+        }
+        b.waiting = false;
+        b.conflict = Some(Box::new(conflict));
+        Some(Outcome::Failed(if self.save_book() { TWO_SAVES.into() } else { Failure::CantWrite.words() }))
+    }
+
+    fn drop_conflict(&mut self) {
+        if self.book.games.get_mut(&self.rom_id).is_some_and(|b| b.conflict.take().is_some()) {
+            self.save_book();
+        }
     }
 
     /// Right before a write: still wanted (the switch can go off while Syncthing is asked to hold still), and the save
     /// is still the one this sync decided on (a restore from Older saves, or Syncthing, may have changed it meanwhile:
     /// then nothing is written, the next sync decides anew).
     fn unchanged(&self) -> Result<(), String> {
-        if !(self.ctx.wanted)() {
+        if !self.active() {
             return Err(CHANGED.into());
         }
         let now = self.place.read().map_err(|e| e.to_string())?.filter(|(b, _)| !is_blank(b)).map(|(b, _)| crate::md5::hex(&b));
@@ -2181,7 +2768,7 @@ impl Run<'_> {
         if self.place.keeps_history() {
             return Ok(());
         }
-        let theirs = download(self.ctx, s)?;
+        let theirs = download(self.ctx, s, self.stop)?;
         let place = self.place;
         match self.write(|| place.keep(&theirs))? {
             Ok(()) => Ok(()),
@@ -2193,7 +2780,7 @@ impl Run<'_> {
     /// top, as 5.0 does for bytes it had already, would otherwise give that one back next time as "changed there").
     /// For RomM 5.5+ channels, pushes atomically to `POST /api/snapshots` and verifies the exact channel UUID's `current`.
     fn send(&mut self) -> Sent {
-        if !(self.ctx.wanted)() {
+        if !self.active() {
             return Sent::Failed(Failure::Stopped);
         }
         // Nothing goes up once a game started since this sync began (it may be saving a newer one right now).
@@ -2207,13 +2794,62 @@ impl Run<'_> {
         let Some((bytes, _, md5, time)) = &self.local else { return Sent::Failed(Failure::Gone) };
         let time = *time;
         let (bytes, md5) = (bytes.clone(), md5.clone());
-        // The label is owed from before the upload: RomM may take the bytes and the answer still get lost.
-        if time >= CLOCK_SET {
-            self.book.games.entry(self.rom_id).or_default().label_due = Some((md5.clone(), time));
-            self.save_book();
+        let (channel_id, rom_file_id, _) = self.target_binding();
+        if self.entry().is_none() && !self.hand_over().is_empty() {
+            return Sent::Failed(Failure::CantWrite);
         }
-        let (gate, ticket, wanted) = (self.ctx.gate, self.ticket, self.ctx.wanted);
-        let ready = || wanted() && gate.ticket() == Some(ticket);
+        let base = self.book.games.entry(self.rom_id).or_default();
+        if needs_new_base(base, &self.target) {
+            *base = Base::default();
+        }
+        base.channel_id = channel_id;
+        base.rom_file_id = rom_file_id;
+        let post = Post { md5: md5.clone(), device: self.ctx.device_id.map(str::to_string) };
+        let mut posts = base.open_posts();
+        posts.push(post.clone());
+        base.set_posts(posts);
+        if base.md5 == md5 {
+            base.to_send = Some(md5.clone());
+        }
+        base.label_due = (time >= CLOCK_SET).then(|| (md5.clone(), time));
+        let (sent, open) = if !self.save_book() {
+            (Sent::Failed(Failure::CantWrite), false)
+        } else if self.stop.load(Ordering::Acquire) {
+            (Sent::Late, false)
+        } else {
+            self.post(&bytes, &md5)
+        };
+        if !open {
+            // Just this one: an earlier upload of the same bytes has no answer by this.
+            if let Some(b) = self.book.games.get_mut(&self.rom_id) {
+                let mut posts = b.open_posts();
+                if let Some(i) = posts.iter().rposition(|p| *p == post) {
+                    posts.remove(i);
+                }
+                b.set_posts(posts);
+                if let Sent::Kept(id) = sent {
+                    b.answered = b.answered.max(Some(id));
+                }
+            }
+            if !matches!(sent, Sent::Kept(_)) {
+                self.save_book();
+            }
+        }
+        sent
+    }
+
+    /// The request of [`Run::send`], and whether it may still arrive: true without a clear answer, and when RomM took it but
+    /// couldn't be asked what is on top.
+    fn post(&mut self, bytes: &[u8], md5: &str) -> (Sent, bool) {
+        let checked = |sent: Sent| {
+            let open = matches!(sent, Sent::Failed(_) | Sent::Behind);
+            (sent, open)
+        };
+        let refused = |sent: Sent| {
+            let open = matches!(&sent, Sent::Failed(f) if *f != Failure::CantWrite);
+            (sent, open)
+        };
+        let ready = || self.active() && self.ctx.gate.ticket() == Some(self.ticket);
         match self.target.clone() {
             SyncTarget::Channel { channel_id, rom_file_id, is_physical, expected_current_id, user_id, existing_channel_ids, .. } => {
                 let (post_cid, creating_channel) = match channel_id.as_deref() {
@@ -2223,7 +2859,7 @@ impl Run<'_> {
                             Some(id) => Some(id),
                             None => match query_current_user_id(self.ctx.net, self.ctx.server, self.ctx.token) {
                                 Ok(u) => u,
-                                Err(f) => return Sent::Failed(f),
+                                Err(f) => return (Sent::Failed(f), false),
                             },
                         };
                         let det = uid
@@ -2241,12 +2877,12 @@ impl Run<'_> {
                     is_physical,
                     expected_current_id,
                     &self.place.name(),
-                    &bytes,
-                    &md5,
+                    bytes,
+                    md5,
                     &ready,
                 ) {
                     Ok((save_id, snapshot_id, returned_cid)) => {
-                        match read_slot_state(
+                        checked(match read_slot_state(
                             self.ctx.net,
                             self.ctx.server,
                             self.ctx.token,
@@ -2254,7 +2890,15 @@ impl Run<'_> {
                             self.rom_file,
                             Some(&returned_cid),
                             true,
+                            self.stop,
                         ) {
+                            Err(_) if self.stop.load(Ordering::Acquire) => {
+                                if let SyncTarget::Channel { channel_id, expected_current_id, .. } = &mut self.target {
+                                    *channel_id = Some(returned_cid);
+                                    *expected_current_id = Some(snapshot_id);
+                                }
+                                Sent::Kept(save_id)
+                            }
                             Ok(st) if creating_channel && st.duplicate_default_channel => {
                                 println!(
                                     "romm: first snapshot push for game {} saw a parallel default channel; waiting to reconcile on next sync",
@@ -2264,7 +2908,7 @@ impl Run<'_> {
                             }
                             Ok(st)
                                 if st.problem.is_none()
-                                    && st.save.as_ref().is_some_and(|n| n.md5.as_deref() == Some(md5.as_str())) =>
+                                    && st.save.as_ref().is_some_and(|n| n.md5.as_deref() == Some(md5)) =>
                             {
                                 let cur_save_id = st.save.as_ref().map_or(save_id, |n| n.id.max(save_id));
                                 let cur_snap_id = match &st.target {
@@ -2279,34 +2923,38 @@ impl Run<'_> {
                             }
                             Ok(_) => Sent::NotOnTop,
                             Err(f) => Sent::Failed(f),
-                        }
+                        })
                     }
-                    Err(other) => other,
+                    Err(other) => refused(other),
                 }
             }
             SyncTarget::Legacy { upload_slot } => {
-                match upload_legacy(self.ctx, self.rom_id, upload_slot, &self.place.name(), &bytes, &md5, &ready) {
-                    Sent::Kept(id) => match read_slot_state(self.ctx.net, self.ctx.server, self.ctx.token, self.rom_id, self.rom_file, None, false) {
+                match upload_legacy(self.ctx, self.rom_id, upload_slot, &self.place.name(), bytes, md5, &ready) {
+                    Sent::Kept(id) => checked(match read_slot_state(self.ctx.net, self.ctx.server, self.ctx.token, self.rom_id, self.rom_file, None, false, self.stop) {
                         Ok(st)
                             if st.problem.is_none()
                                 && matches!(st.target, SyncTarget::Legacy { .. })
-                                && st.save.as_ref().is_some_and(|n| n.md5.as_deref() == Some(md5.as_str())) =>
+                                && st.save.as_ref().is_some_and(|n| n.md5.as_deref() == Some(md5)) =>
                         {
                             Sent::Kept(st.save.unwrap().id.max(id))
                         }
                         Ok(_) => Sent::NotOnTop,
+                        Err(_) if self.stop.load(Ordering::Acquire) => Sent::Kept(id),
                         Err(f) => Sent::Failed(f),
-                    },
-                    other => other,
+                    }),
+                    other => refused(other),
                 }
             }
         }
     }
 
-    /// RomM keeps another version on top: said once as a save that didn't sync, and no longer counted as waiting.
+    /// RomM keeps another version on top: said once as a save that didn't sync, and no longer counted as waiting. That ours
+    /// was decided for stays noted ([`Base::to_send`]), so the version on top never comes down as the only change.
     fn not_on_top(&mut self) -> Outcome {
+        let posts = self.hand_over();
         if let Some(b) = self.book.games.get_mut(&self.rom_id) {
             b.waiting = false;
+            b.set_posts(posts);
             b.label_due = None;
         }
         self.save_book();
@@ -2326,6 +2974,9 @@ impl Run<'_> {
     /// Played apart: the newer save wins on both sides, the other is kept on this Pocket (see the module's words).
     fn apart(&mut self, s: &ServerSave) -> Outcome {
         let Some((_, time, md5, _)) = self.local.clone() else { return Outcome::Same };
+        if let Some(o) = self.why_ask(s, true).and_then(|why| self.ask(s, why)) {
+            return o;
+        }
         // A first meeting (this Pocket never agreed with RomM on this game at all): RomM's save is the one the other
         // Pockets play on, it comes, and the save here is kept (a save made before pairing, or a core's empty memory
         // card from a first start, never goes over it by its newer file time).
@@ -2339,7 +2990,7 @@ impl Run<'_> {
         // disc of a game of several files is another save line: that disc's save never goes over this one's channel.
         let first = match self.book.games.get(&self.rom_id).filter(|b| !b.md5.is_empty()) {
             None => true,
-            Some(b) => !base_matches_target(b, &self.target) && !same_save_line(b, &self.target),
+            Some(b) => needs_new_base(b, &self.target),
         };
         if first || !ours_newer(time, s.time()) {
             let from = self.from(s);
@@ -2354,7 +3005,7 @@ impl Run<'_> {
         }
         // Ours wins. RomM keeps every upload of the slot, but a server can be set to keep fewer: RomM's save is kept
         // here too before ours goes over it.
-        let theirs = match download(self.ctx, s) {
+        let theirs = match download(self.ctx, s, self.stop) {
             Ok(b) => b,
             Err(o @ Outcome::Waiting(_)) => return self.wait(o),
             Err(o) => return o,
@@ -2385,13 +3036,62 @@ pub fn sync_game_for(ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, pla
 /// Like [`sync_game_for`], also returning any unsynced saves seen on RomM outside the active sync head so manual sync
 /// never claims "Up to date" when RomM holds saves that could not be pulled automatically.
 pub fn sync_game_report(ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, place: &dyn Place) -> SyncReport {
-    let plain = |outcome: Outcome| SyncReport { outcome, unsynced: UnsyncedSaves::None };
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    if !(ctx.wanted)() {
-        return plain(Outcome::Same);
+    sync_report(ctx, rom_id, rom_file, place, false, &AtomicBool::new(false), None)
+}
+
+/// Result available as soon as the gate closes, even if the worker has
+/// not yet finished writing the book or sent its message.
+#[derive(Default)]
+pub struct LaunchSave {
+    pub stop: AtomicBool,
+    installed: Mutex<Option<Outcome>>,
+}
+
+impl LaunchSave {
+    pub fn outcome(&self, reply: Option<Outcome>) -> Outcome {
+        reply.or_else(|| self.installed.lock().unwrap_or_else(|e| e.into_inner()).clone()).unwrap_or(Outcome::Late)
+    }
+}
+
+/// The launcher's stop flag never revokes permission to record a completed save.
+pub fn sync_launch(
+    ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, place: &dyn Place,
+    launch: &LaunchSave,
+) -> SyncReport {
+    sync_report(ctx, rom_id, rom_file, place, false, &launch.stop, Some(&launch.installed))
+}
+
+/// A launch may start its own sync while a wake request is still in flight.
+/// Its cancellation survives the end of the game and invalidates late replies.
+pub fn sync_wake(ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, place: &dyn Place, pass: &Wake) -> SyncReport {
+    sync_report(ctx, rom_id, rom_file, place, true, &pass.cancelled, None)
+}
+
+/// What an ended replacement of the save left for this sync.
+enum Left {
+    Nothing,
+    /// Finished now: what came, said unless this sync has more to say.
+    Came(Outcome),
+    /// Only the player can say what goes on; the note that says so.
+    Unclear(PathBuf),
+}
+
+/// The start of a sync or a choice, under the one-sync lock: an earlier replacement of this save finished or taken back,
+/// then the save, the book and the notes of late uploads read. Err: nothing to do now, and why.
+fn begin<'a>(
+    ctx: &'a Ctx<'a>, rom_id: u64, rom_file: Option<&'a RomFileHint>, place: &'a dyn Place, stop: &'a AtomicBool,
+    installed: Option<&'a Mutex<Option<Outcome>>>, _one: &std::sync::MutexGuard<'_, ()>,
+) -> Result<(Run<'a>, Left), Outcome> {
+    if stop.load(Ordering::Acquire) || !(ctx.wanted)() {
+        return Err(Outcome::Same);
     }
     // A game runs (or is starting): nothing now; the save comes or goes with the next sync.
-    let Some(ticket) = ctx.gate.ticket() else { return plain(Outcome::Late) };
+    let Some(ticket) = ctx.gate.ticket() else { return Err(Outcome::Late) };
+    let at = op::path(ctx.data_dir, rom_id, place);
+    let found = match op::settle(&at, &|| place.read()) {
+        op::Found::Open(why) => return Err(if why == CHANGED { Outcome::Late } else { Outcome::Failed(why) }),
+        found => found,
+    };
     let local = match place.read() {
         // An empty file, or one all of one byte (a cartridge's blank memory a core wrote at the first start), is no save.
         Ok(Some((b, _))) if is_blank(&b) => None,
@@ -2400,12 +3100,16 @@ pub fn sync_game_report(ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, 
             Some((b, t, m, t))
         }
         Ok(None) => None,
-        Err(e) => return plain(Outcome::Failed(e.to_string())),
+        Err(e) => return Err(Outcome::Failed(e.to_string())),
     };
-    let book = Book::load(ctx.data_dir);
-    let stored_base = book.games.get(&rom_id).cloned().filter(|b| !b.md5.is_empty());
-    let base_has_channel = stored_base.as_ref().is_some_and(|b| b.channel_id.is_some());
+    let book = Book::open(ctx.data_dir).map_err(Outcome::Failed)?;
+    let owner = late::owner(ctx.data_dir, ctx.server);
+    let late = late::Late::load(ctx.data_dir, &owner, rom_id).map_err(Outcome::Failed)?;
     let mut run = Run {
+        wake: false,
+        expected: None,
+        stop,
+        installed,
         ctx,
         rom_id,
         rom_file,
@@ -2415,11 +3119,85 @@ pub fn sync_game_report(ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, 
         ticket,
         target: SyncTarget::Legacy { upload_slot: SLOT },
         device_name_hint: None,
+        owner,
+        late,
     };
-    let state = match read_slot_state(ctx.net, ctx.server, ctx.token, rom_id, rom_file, None, base_has_channel) {
+    let left = match found {
+        op::Found::Placed(op) => {
+            if !run.finish(&op, &at) {
+                return Err(Outcome::Failed(Failure::CantWrite.words()));
+            }
+            Left::Came(op.said())
+        }
+        op::Found::Unclear => Left::Unclear(at),
+        _ => Left::Nothing,
+    };
+    Ok((run, left))
+}
+
+fn sync_report(
+    ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, place: &dyn Place,
+    wake: bool, stop: &AtomicBool, installed: Option<&Mutex<Option<Outcome>>>,
+) -> SyncReport {
+    let report = sync_pass(ctx, rom_id, rom_file, place, wake, stop, installed);
+    note_settled(ctx, rom_id, &report.outcome, stop);
+    report
+}
+
+/// After a book that couldn't be made out: this game's save is decided again, or its choice is in the book again.
+fn note_settled(ctx: &Ctx, rom_id: u64, outcome: &Outcome, stop: &AtomicBool) {
+    // Asked without the lock first: a start doesn't wait for another game's sync here.
+    let settled = if Book::path(ctx.data_dir).exists() {
+        Book::load(ctx.data_dir).settled.is_none_or(|s| s.contains(&rom_id))
+    } else {
+        !late::has_damaged_book(ctx.data_dir)
+    };
+    if settled {
+        return;
+    }
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    if stop.load(Ordering::Acquire) || !(ctx.wanted)() {
+        return;
+    }
+    let Ok(mut book) = Book::open(ctx.data_dir) else { return };
+    let decided = match outcome {
+        Outcome::Same | Outcome::Fetched { .. } | Outcome::Sent | Outcome::KeptOurs | Outcome::KeptTheirs { .. } | Outcome::KeptAside => true,
+        Outcome::Waiting(_) | Outcome::NotFetched(_) | Outcome::Failed(_) | Outcome::Late => book.conflict(rom_id).is_some(),
+    };
+    if decided && book.settled.as_mut().is_some_and(|s| s.insert(rom_id)) {
+        if let Err(e) = book.save(ctx.data_dir) {
+            eprintln!("romm: the save book couldn't be written: {e}");
+        }
+    }
+}
+
+fn sync_pass(
+    ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, place: &dyn Place,
+    wake: bool, stop: &AtomicBool, installed: Option<&Mutex<Option<Outcome>>>,
+) -> SyncReport {
+    let plain = |outcome: Outcome| SyncReport { outcome, unsynced: UnsyncedSaves::None };
+    let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    if !wake {
+        ctx.gate.cancel_wake();
+    }
+    let (mut run, left) = match begin(ctx, rom_id, rom_file, place, stop, installed, &one) {
+        Ok(begun) => begun,
+        Err(o) => return plain(o),
+    };
+    let stored_base = run.book.games.get(&rom_id).cloned().filter(|b| !b.md5.is_empty());
+    let base_has_channel = stored_base.as_ref().is_some_and(|b| b.channel_id.is_some());
+    // Regular syncs stay serialized. A wake pass takes the same lock again
+    // only for local commits, checking cancellation under the lock each time.
+    run.wake = wake;
+    run.expected = run.book.games.get(&rom_id).cloned();
+    let _one = (!wake).then_some(one);
+    let state = match read_slot_state(ctx.net, ctx.server, ctx.token, rom_id, rom_file, None, base_has_channel, stop) {
         Ok(s) => s,
         Err(f) => return plain(run.wait(Outcome::Waiting(f))),
     };
+    if stop.load(Ordering::Acquire) || (wake && !(ctx.wanted)()) {
+        return plain(Outcome::Late);
+    }
     let unsynced = state.unsynced;
     run.target = state.target;
     run.device_name_hint = state.device_name_hint;
@@ -2433,12 +3211,53 @@ pub fn sync_game_report(ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, 
     }
     // Only adopt the stored base when it belongs to this same channel/file (or was an unbound ROM-wide base).
     let other_disc_base = stored_base.as_ref().is_some_and(|b| b.rom_file_id.is_some() && !base_matches_target(b, &run.target));
-    let base = stored_base.filter(|b| base_matches_target(b, &run.target));
+    // A lost reply (including a concurrent launch that saw 409) can leave
+    // RomM one upload ahead of our book. Compare against that upload even
+    // when the game already saved again and the local clock is behind.
+    let mut base = stored_base.filter(|b| base_matches_target(b, &run.target));
+    if let Some(s) = &server {
+        let pending = run.book.games.get(&rom_id).is_some_and(|b| s.md5.as_ref().is_some_and(|m| b.uploading.contains(m)));
+        let mut unsaved = run.landed(s);
+        if let (Some(b), Some(md5)) = (run.book.games.get(&rom_id), &s.md5) {
+            let pending = pending || b.label_due.as_ref().is_some_and(|(hash, _)| hash == md5);
+            if pending && *md5 != b.md5 && base_matches_target(b, &run.target) {
+                let open = b.open_posts();
+                run.agree(md5.clone(), s.id, open);
+                base = run.book.games.get(&rom_id).cloned();
+                unsaved = false;
+            }
+        }
+        if unsaved {
+            run.save_book();
+        }
+    }
     let local_md5 = run.local.as_ref().map(|(_, _, m, _)| m.clone());
     // Switching to another disc that has no save on RomM yet must never push the previous disc's local save into the
     // new disc's empty channel: leave both untouched until the new disc has its own agreed baseline.
     if other_disc_base && server.is_none() && local_md5.is_some() {
         return plain(Outcome::Same);
+    }
+    // What the last replacement left unclear, and an open choice: with a save on both sides that differ, nothing moves.
+    if let Left::Unclear(at) = &left {
+        let differ = server.as_ref().filter(|s| local_md5.is_some() && s.md5 != local_md5);
+        let asked = differ.and_then(|s| run.ask(s, Why::Unfinished));
+        if asked.as_ref().is_none_or(|o| *o == Outcome::Failed(TWO_SAVES.into())) {
+            op::answered(at);
+        }
+        if let Some(o) = asked {
+            return plain(o);
+        }
+    }
+    if let Some(c) = run.entry().and_then(|b| b.conflict.clone()) {
+        let asked = match server.as_ref().filter(|s| local_md5.is_some() && s.md5 != local_md5) {
+            Some(s) if c.head.is(&Remote::of(s, &run.target)) => Some(Outcome::Failed(TWO_SAVES.into())),
+            Some(s) => run.ask(s, c.why),
+            None => None,
+        };
+        match asked {
+            Some(o) => return plain(o),
+            None => run.drop_conflict(),
+        }
     }
     let o = match (decide(local_md5.as_deref(), base.as_ref(), server.as_ref()), server) {
         (Step::Nothing, Some(s)) => {
@@ -2447,7 +3266,7 @@ pub fn sync_game_report(ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, 
                 .book
                 .games
                 .get(&rom_id)
-                .filter(|b| base_matches_target(b, &run.target))
+                .filter(|b| !needs_new_base(b, &run.target))
                 .and_then(|b| b.installing.clone());
             if let (Some((m, apart)), Some(l)) = (noted, &local_md5) {
                 if *l == m {
@@ -2469,8 +3288,10 @@ pub fn sync_game_report(ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, 
         }
         // Nothing anywhere (a first save that waited, removed since): nothing waits or is kept aside any more.
         (Step::Nothing, None) => {
-            if let Some(b) = run.book.games.get_mut(&rom_id).filter(|b| b.waiting || b.label_due.is_some() || b.aside.is_some()) {
+            let posts = run.hand_over();
+            if let Some(b) = run.book.games.get_mut(&rom_id).filter(|b| b.waiting || !b.uploading.is_empty() || b.label_due.is_some() || b.aside.is_some()) {
                 b.waiting = false;
+                b.set_posts(posts);
                 b.label_due = None;
                 b.aside = None;
                 run.save_book();
@@ -2478,15 +3299,21 @@ pub fn sync_game_report(ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, 
             Outcome::Same
         }
         (Step::Fetch, Some(s)) => {
-            let from = run.from(&s);
-            match run.fetch(&s) {
-                Ok(()) => Outcome::Fetched { from },
-                Err(Outcome::Waiting(f)) => run.wait(Outcome::NotFetched(f)),
-                Err(o) => o,
+            if let Some(o) = run.why_ask(&s, false).and_then(|why| run.ask(&s, why)) {
+                o
+            } else {
+                let from = run.from(&s);
+                match run.fetch(&s) {
+                    Ok(()) => Outcome::Fetched { from },
+                    Err(Outcome::Waiting(f)) => run.wait(Outcome::NotFetched(f)),
+                    Err(o) => o,
+                }
             }
         }
         (Step::Send, s) => {
-            if run.channel_is_hardcore() {
+            if let Some(o) = s.as_ref().filter(|s| run.moved_since_choice(s)).and_then(|s| run.ask(s, Why::Other)) {
+                o
+            } else if run.channel_is_hardcore() {
                 run.wait(Outcome::Failed(HARDCORE_CHANNEL.into()))
             } else {
                 match s.as_ref().filter(|s| base.as_ref().is_some_and(|b| s.md5.as_deref() == Some(b.md5.as_str()))).map(|s| run.keep_theirs(s)) {
@@ -2508,7 +3335,8 @@ pub fn sync_game_report(ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, 
                         // Legacy 409: RomM has a version this Pocket hasn't registered there. Its newest is the one we
                         // agreed on (RomM only doesn't know we have it): fetch it to register this device and retry
                         // without `overwrite=true`. Someone else saved meanwhile: played apart after all.
-                        Sent::Behind => match read_slot_state(ctx.net, ctx.server, ctx.token, rom_id, rom_file, None, base_has_channel) {
+                        Sent::Behind if !run.active() => Outcome::Late,
+                        Sent::Behind => match read_slot_state(ctx.net, ctx.server, ctx.token, rom_id, rom_file, None, base_has_channel, stop) {
                             Ok(st) if st.problem.is_some() => {
                                 let SlotProblem::UnusableCurrent(why) = st.problem.unwrap();
                                 Outcome::Failed(why)
@@ -2520,8 +3348,16 @@ pub fn sync_game_report(ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, 
                             Ok(st) if st.save.as_ref().is_some_and(|s| s.md5.is_some() && s.md5 == local_md5) => {
                                 let s = st.save.unwrap();
                                 run.target = st.target;
+                                run.landed(&s);
                                 run.agreed(local_md5.clone().unwrap_or_default(), s.id);
                                 Outcome::Same
+                            }
+                            // The save here was chosen over exactly one version. RomM refusing it means that there is a newer
+                            // word, also when its bytes are the same: the player has it.
+                            Ok(st) if base.as_ref().is_some_and(|b| b.chosen) && st.save.as_ref().is_some_and(|s| s.md5.is_some()) => {
+                                run.target = st.target;
+                                run.device_name_hint = st.device_name_hint;
+                                run.ask(&st.save.unwrap(), Why::Other).unwrap_or(Outcome::Late)
                             }
                             Ok(st) if st.save.as_ref().is_some_and(|s| base.as_ref().is_some_and(|b| s.md5.as_deref() == Some(b.md5.as_str()))) => {
                                 run.target = st.target;
@@ -2557,7 +3393,10 @@ pub fn sync_game_report(ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, 
         // `decide` gives no other pairs.
         _ => Outcome::Same,
     };
-    let outcome = run.settle(o);
+    let outcome = match (run.settle(o), left) {
+        (Outcome::Same, Left::Came(came)) => came,
+        (o, _) => o,
+    };
     SyncReport {
         unsynced: if outcome == Outcome::Same { unsynced } else { UnsyncedSaves::None },
         outcome,
@@ -2579,9 +3418,10 @@ impl Run<'_> {
                 println!("romm: snapshot push for game {} conflicted (HTTP 409); waiting for next sync", self.rom_id);
                 self.wait(Outcome::Waiting(Failure::Server(409)))
             }
+            Sent::Behind if !self.active() => Outcome::Late,
             Sent::Behind => {
                 if matches!(
-                    read_slot_state(self.ctx.net, self.ctx.server, self.ctx.token, self.rom_id, self.rom_file, None, false),
+                    read_slot_state(self.ctx.net, self.ctx.server, self.ctx.token, self.rom_id, self.rom_file, None, false, self.stop),
                     Ok(SlotState { skipped_on_top: true, .. })
                 ) {
                     println!(
@@ -2604,7 +3444,7 @@ impl Run<'_> {
     /// arrives meanwhile still makes RomM refuse instead of being overwritten.
     fn resend(&mut self, s: &ServerSave) -> Outcome {
         let md5 = self.local.as_ref().map(|(_, _, m, _)| m.clone()).unwrap_or_default();
-        match download(self.ctx, s) {
+        match download(self.ctx, s, self.stop) {
             Ok(_) => self.send_after_seen(md5, Outcome::Sent),
             Err(o @ Outcome::Waiting(_)) => self.wait(o),
             Err(o) => o,
@@ -2616,6 +3456,18 @@ impl Run<'_> {
 
 fn file_time(m: &std::fs::Metadata) -> u64 {
     m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
+}
+
+/// The lock of the game whose names start with `base`, for as long as its save is compared, kept and replaced. The player
+/// holds it while it plays, an import until it is done.
+fn hold_game(base: &Path) -> Result<crate::save_copy::GameLock, String> {
+    use crate::moments::outside;
+    match outside::lock_soon(&outside::data_dir(), base) {
+        Ok(Some(lock)) => Ok(lock),
+        Ok(None) => Err(CHANGED.into()),
+        Err(e) if crate::save_import::ImportPending::of(&e).is_some() => Err(CHANGED.into()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn set_file_time(path: &Path, t: u64) {
@@ -2726,23 +3578,54 @@ impl Place for HistoryPlace {
         read_file(&self.sram_path)
     }
 
-    fn install(&self, bytes: &[u8], still: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+    fn install(&self, bytes: &[u8], at: u64, still: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+        self.install_noted(bytes, at, still, &mut |_| Ok(())).map_err(PlaceError::words)
+    }
+
+    /// The moments that make way are in the history's own journal.
+    fn install_noted(&self, bytes: &[u8], at: u64, still: &dyn Fn() -> Result<(), String>, note: Note) -> Result<(), PlaceError> {
         use crate::save_history as h;
         if let Some(why) = self.refused() {
-            return Err(why);
+            return Err(why.into());
         }
         let _hold = self.hold()?;
+        // A game that plays, or an import that isn't done with it, ends it before the history takes a version for nothing.
+        let base = self.states_dir.join(&self.system).join(&self.rom_stem);
+        drop(hold_game(&base)?);
         still()?;
         // RomM's save becomes a version in the history, then that version is restored. The cartridge clock (`.rtc`)
         // is not part of a RomM save: it stays as it is here.
         let id = self.capture(bytes)?;
         // And once more under the history's lock, where a restore from Older saves can't come in between.
-        h::restore_battery_checked(&self.history_root, &self.save_root, &self.states_dir, &self.system, &self.rom_stem, &self.sram_path, None, &id, h::now_secs(), Self::limits(), still)
-            .map(|_| ())
-            .map_err(|e| match e {
-                h::RestoreError::Io(why) if why == CHANGED => why,
-                e => format!("{e:?}"),
-            })
+        let mut noted = false;
+        let last_word = || {
+            still()?;
+            noted = true;
+            note(Vec::new())
+        };
+        let restored = h::restore_battery_checked(&self.history_root, &self.save_root, &self.states_dir, &self.system, &self.rom_stem, &self.sram_path, None, &id, h::now_secs(), Self::limits(), last_word);
+        if let Err(e) = restored {
+            return Err(match e {
+                h::RestoreError::Io(why) if why == CHANGED || why == crate::save_copy::SAVES_IN_USE => PlaceError::Changed,
+                // The history's journal has it now and finishes it. Nothing Syncthing brings may land before.
+                e @ h::RestoreError::PartialCommit(_) if noted => {
+                    #[cfg(all(target_os = "linux", not(target_os = "emscripten")))]
+                    _hold.finish(true);
+                    PlaceError::Unsure(format!("{e:?}"))
+                }
+                e => PlaceError::Failed(format!("{e:?}")),
+            });
+        }
+        // The restore took the game's lock for itself. What somebody wrote since has its own time.
+        let _game = hold_game(&base);
+        if _game.is_ok() && read_file(&self.sram_path).is_ok_and(|now| now.is_some_and(|(b, _)| b == bytes)) {
+            set_file_time(&self.sram_path, at);
+        }
+        Ok(())
+    }
+
+    fn files(&self) -> Option<Files> {
+        Some(Files { save: self.sram_path.clone(), base: self.states_dir.join(&self.system).join(&self.rom_stem), history: Some(self.history_root.clone()) })
     }
 
     fn keep(&self, bytes: &[u8]) -> Result<(), String> {
@@ -2763,10 +3646,6 @@ impl Place for HistoryPlace {
     fn continue_time(&self) -> Option<u64> {
         crate::save_history::auto_state_time(&self.states_dir, &self.system, &self.rom_stem)
     }
-
-    fn set_time(&self, t: u64) {
-        set_file_time(&self.sram_path, t);
-    }
 }
 
 /// A save in a folder without the save history (pocket-ui for Android's player): the save there is copied to
@@ -2779,12 +3658,42 @@ pub struct BackupPlace {
     pub states: Option<PathBuf>,
 }
 
+/// A file's bytes, never through a link.
+fn read_plain(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    let mut bytes = Vec::new();
+    std::fs::File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path)?.take(MAX_SAVE + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Makes `dir` when it is missing. Err: it can't be made, or something else has its name, a link to a folder included.
+fn plain_dir(dir: &Path) -> Result<(), String> {
+    let look = || std::fs::symlink_metadata(dir);
+    let there = match look() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match std::fs::create_dir(dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
+            _ => look(),
+        },
+        other => other,
+    };
+    match there {
+        Ok(m) if m.is_dir() => Ok(()),
+        Ok(_) => Err(format!("{} is not a plain folder", dir.display())),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Syncs a folder's entry list to the card (a new file in it survives a power cut).
 fn sync_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::File::open(dir)?.sync_all()
 }
 
 impl BackupPlace {
+    /// What the game's lock is made of.
+    fn base(&self) -> PathBuf {
+        self.sram_path.with_file_name(self.sram_path.file_stem().unwrap_or_default())
+    }
+
     /// `bytes` kept in today's backup folder under the save's name (a number added when one is there), on the card
     /// for good before this returns.
     fn back_up(&self, bytes: &[u8]) -> Result<(), String> {
@@ -2792,26 +3701,100 @@ impl BackupPlace {
         let (y, m, d) = crate::civil_date::civil((now_secs() / 86_400) as i64);
         let romm = self.backups.join("romm");
         let dir = romm.join(format!("{y:04}-{m:02}-{d:02}"));
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        if let Some(up) = self.backups.parent() {
+            crate::fsutil::create_dir_all_checked(up).map_err(|e| e.to_string())?;
+        }
+        // A link instead of a folder or file can lead to the very save that is about to be replaced: that is no copy. Each is
+        // looked at before anything is made in it.
+        for d in [&self.backups, &romm, &dir] {
+            plain_dir(d)?;
+        }
         let stem = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s);
         let ext = name.rsplit_once('.').map_or("srm", |(_, e)| e);
-        // The same bytes kept today already: no second copy, but its folders made durable all the same.
-        let have = std::fs::read_dir(&dir).into_iter().flatten().flatten().any(|e| std::fs::read(e.path()).is_ok_and(|b| b == bytes));
+        // The same bytes kept today already under this save's name: no second copy, but its folders made durable all the
+        // same.
         let mut n = 0;
         let keep = loop {
             let p = dir.join(if n == 0 { format!("{stem}.{ext}") } else { format!("{stem} ({n}).{ext}") });
-            if !p.exists() {
-                break p;
+            match std::fs::symlink_metadata(&p) {
+                Ok(m) if m.is_file() && read_plain(&p).is_ok_and(|b| b == bytes) => break p,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    crate::fsutil::write_atomic_checked(&p, bytes).map_err(|e| e.to_string())?;
+                    break p;
+                }
+                _ => n += 1,
             }
-            n += 1;
+            if n > 10_000 {
+                return Err("the backup folder can't be read".into());
+            }
         };
-        if !have {
-            crate::fsutil::write_atomic(&keep, bytes).map_err(|e| e.to_string())?;
-        }
+        crate::fsutil::verify_on_card(&keep, bytes)
+            .and_then(|()| read_plain(&keep).map(|_| ()))
+            .map_err(|e| format!("the backup can't be read back: {e}"))?;
         let mut dirs = vec![dir.as_path(), romm.as_path(), self.backups.as_path()];
         dirs.extend(self.backups.parent());
         for d in dirs {
             sync_dir(d).map_err(|e| format!("the backup folder can't be synced: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// The starts of the names of this game's Continue states: one per core (`frozen_phone::namespace`), some a folder down
+    /// (`.cores/<core>/`, DSperate and armGBA). Those of a patched edition have a name and a Continue of their own.
+    fn bases(&self) -> std::io::Result<Vec<PathBuf>> {
+        let (Some(states), Some(stem)) = (&self.states, self.sram_path.file_stem()) else { return Ok(Vec::new()) };
+        let mut found = vec![states.join(stem)];
+        match std::fs::read_dir(states.join(".cores")) {
+            Ok(cores) => {
+                for core in cores {
+                    found.push(core?.path().join(stem));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        Ok(found)
+    }
+
+    /// Where the Continues here go so that none is resumed over the save that comes: under Load, with their pictures
+    /// (`frozen_phone::kept`).
+    fn parks(&self) -> std::io::Result<Vec<(PathBuf, Park)>> {
+        use crate::{fsutil::with_suffix, slots};
+        let mut out: Vec<(PathBuf, Park)> = Vec::new();
+        for base in self.bases()? {
+            for from in slots::auto_candidates(&slots::auto_path(&base), false) {
+                let root = slots::auto_root(&from);
+                let free = |p: &Path| matches!(std::fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+                let kept = (0..10_000)
+                    .map(|n| with_suffix(&root, &format!(".kept{n}")))
+                    .find(|k| free(k) && free(&slots::preview_path(k)) && out.iter().all(|(_, p)| p.to != *k))
+                    .ok_or_else(|| std::io::Error::other("no free name for the Continue here"))?;
+                let Some(moment) = Park::of(&from, &kept)? else { continue };
+                out.push((base.clone(), moment));
+                for suffix in [".png", ".battery-unsaved"] {
+                    let beside = with_suffix(&root, suffix);
+                    if out.iter().all(|(_, p)| p.from != beside) {
+                        out.extend(Park::of(&beside, &with_suffix(&kept, suffix))?.map(|p| (base.clone(), p)));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn park(parks: &[(PathBuf, Park)], game: &crate::save_copy::GameLock) -> Result<(), String> {
+        use crate::moments::outside;
+        for (base, p) in parks {
+            if crate::slots::auto_candidates(&crate::slots::auto_path(base), false).contains(&p.from) {
+                outside::park_at(base, &p.from, &p.to, &outside::Exclusion::of(game)).map_err(|e| e.to_string())?;
+            } else {
+                crate::fsutil::rename_no_replace(&p.from, &p.to).map_err(|e| e.to_string())?;
+            }
+        }
+        for (base, _) in parks {
+            if let Some(d) = base.parent() {
+                crate::fsutil::sync_dir_checked(d).map_err(|e| e.to_string())?;
+            }
         }
         Ok(())
     }
@@ -2822,15 +3805,40 @@ impl Place for BackupPlace {
         read_file(&self.sram_path)
     }
 
-    fn install(&self, bytes: &[u8], still: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+    fn install(&self, bytes: &[u8], at: u64, still: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+        self.install_noted(bytes, at, still, &mut |_| Ok(())).map_err(PlaceError::words)
+    }
+
+    fn install_noted(&self, bytes: &[u8], at: u64, still: &dyn Fn() -> Result<(), String>, note: Note) -> Result<(), PlaceError> {
+        // From the last look at the save to its time: an import exchanges the whole folder, and what is copied away here
+        // has to be what is replaced.
+        let game = hold_game(&self.base())?;
         still()?;
-        if let Some((old, _)) = read_file(&self.sram_path).map_err(|e| e.to_string())? {
+        if let Some((old, _)) = read_file(&self.sram_path)? {
             self.back_up(&old)?;
         }
-        if let Some(d) = self.sram_path.parent() {
-            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        let folder = self.sram_path.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(folder)?;
+        let parks = self.parks()?;
+        let moments: Vec<Park> = parks.iter().map(|(_, p)| p.clone()).collect();
+        note(moments.clone())?;
+        if let Err(why) = Self::park(&parks, &game) {
+            return Err(op::unpark(&moments).map_or_else(PlaceError::Unsure, |()| why.into()));
         }
-        crate::fsutil::write_atomic(&self.sram_path, bytes).map_err(|e| e.to_string())
+        // A card says only once that it couldn't write a folder: the write itself has to ask, right after its rename.
+        if let Err(e) = still().map_err(PlaceError::from).and_then(|()| Ok(crate::fsutil::write_atomic_checked(&self.sram_path, bytes)?)) {
+            // Its name may be the new save's already: then only the card's word is missing.
+            if read_file(&self.sram_path).map_or(true, |now| now.is_some_and(|(b, _)| b == bytes)) {
+                return Err(PlaceError::Unsure(e.words()));
+            }
+            return Err(op::unpark(&moments).map_or_else(PlaceError::Unsure, |()| e));
+        }
+        set_file_time(&self.sram_path, at);
+        crate::fsutil::verify_on_card(&self.sram_path, bytes).map_err(|e| PlaceError::Unsure(format!("the card didn't confirm the save: {e}")))
+    }
+
+    fn files(&self) -> Option<Files> {
+        Some(Files { save: self.sram_path.clone(), base: self.base(), history: None })
     }
 
     fn keep(&self, bytes: &[u8]) -> Result<(), String> {
@@ -2845,26 +3853,13 @@ impl Place for BackupPlace {
         false
     }
 
-    fn set_time(&self, t: u64) {
-        set_file_time(&self.sram_path, t);
-    }
-
     fn continue_time(&self) -> Option<u64> {
-        // Android's player keeps a Continue state per core (`frozen_phone::namespace`): any `<game>…pstate.auto…`.
-        // Some cores keep theirs a folder down (`.cores/<core>/`, DSperate and armGBA).
-        let stem = self.sram_path.file_stem()?.to_str()?.to_string();
-        let states = self.states.as_ref()?;
-        let mut dirs = vec![states.clone()];
-        if let Ok(cores) = std::fs::read_dir(states.join(".cores")) {
-            dirs.extend(cores.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
-        }
-        dirs.iter()
-            .filter_map(|d| std::fs::read_dir(d).ok())
-            .flat_map(|rd| rd.flatten())
-            // The states Continue loads: `.pstate.auto(.z)` and their `.taken` form; not retired `.retry` ones, nor the
-            // pictures and marks beside them.
-            .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(&stem) && [".pstate.auto", ".pstate.auto.z", ".pstate.auto.taken", ".pstate.auto.z.taken"].iter().any(|end| n.ends_with(end))))
-            .filter_map(|e| e.metadata().ok().filter(|m| m.is_file()).map(|m| file_time(&m)))
+        // The states Continue loads, also taken by a start; not retired `.retry` ones.
+        self.bases()
+            .ok()?
+            .iter()
+            .flat_map(|b| crate::slots::auto_candidates(&crate::slots::auto_path(b), false))
+            .filter_map(|p| std::fs::symlink_metadata(p).ok().filter(|m| m.is_file()).map(|m| file_time(&m)))
             .max()
     }
 }
@@ -2872,3 +3867,27 @@ impl Place for BackupPlace {
 #[cfg(test)]
 #[path = "romm_saves_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn romm_backup_failure_and_cancellation_before_rename_leave_the_original_intact() {
+    use std::fs;
+    let d = tempfile::tempdir().unwrap();
+    let place = BackupPlace { sram_path: d.path().join("Game.srm"), backups: d.path().join("backups"), states: None };
+    let old = b"previous progress";
+    fs::write(&place.sram_path, old).unwrap();
+    fs::write(&place.backups, b"blocked").unwrap();
+    assert!(place.install(b"next", 0, &|| Ok(())).is_err());
+    assert_eq!(fs::read(&place.sram_path).unwrap(), old);
+    fs::remove_file(&place.backups).unwrap();
+    let check = || {
+        if place.backups.exists() { Err(CHANGED.into()) } else { Ok(()) }
+    };
+    assert_eq!(place.install(b"next", 0, &check), Err(CHANGED.into()));
+    let day = fs::read_dir(place.backups.join("romm")).unwrap().next().unwrap().unwrap().path();
+    assert_eq!(fs::read(day.join("Game.srm")).unwrap(), old);
+    assert_eq!(fs::read(&place.sram_path).unwrap(), old);
+    assert_eq!(fs::read_dir(d.path()).unwrap().count(), 2);
+    place.install(b"next", 0, &|| Ok(())).unwrap();
+    assert_eq!(fs::read(&place.sram_path).unwrap(), b"next");
+}

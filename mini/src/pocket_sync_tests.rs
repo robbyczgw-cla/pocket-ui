@@ -34,6 +34,10 @@ struct Full {
 
 impl Full {
     fn start(name: &str) -> Full {
+        // The service takes a game's lock in pocket-ui's own folder. The default one is a handheld's, and nobody may write to it
+        // on a computer.
+        static DATA: std::sync::Once = std::sync::Once::new();
+        DATA.call_once(|| std::env::set_var("POCKETUI_DATA", tmp("pocket-ui-data")));
         let root = tmp(&format!("{name}-full"));
         let roms = root.join("roms");
         std::fs::create_dir_all(roms.join("gba")).unwrap();

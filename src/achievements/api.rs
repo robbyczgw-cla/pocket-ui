@@ -181,10 +181,22 @@ pub fn all_progress(transport: &dyn Transport, account: &Account, console_id: u3
 pub enum Award {
     /// The server has it (or had it already).
     Done,
-    /// No answer: keep it for the next time.
+    /// No answer, or none about this unlock (too many requests, a server in trouble, a hotel's sign-in page): the next one
+    /// would get no better.
     Later,
-    /// The server refused it for good (an achievement that no longer exists, …): drop it.
+    /// The server says no to this one. It isn't confirmed either.
     Refused(String),
+}
+
+/// Whether the server's answer says that it has the unlock of achievement `id`: nothing else lets go of it. An HTTP status of
+/// 200 alone doesn't, an error comes with that too, and neither does an answer that names another achievement.
+pub fn confirms(resp: &Response, id: u32) -> bool {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&resp.body) else { return false };
+    if v.get("AchievementID").is_some_and(|named| named.as_u64() != Some(id.into())) {
+        return false;
+    }
+    let had_it = || v.get("Error").and_then(serde_json::Value::as_str).is_some_and(|e| e.starts_with("User already has"));
+    (resp.status == 200 && v.get("Success") == Some(&serde_json::Value::Bool(true))) || had_it()
 }
 
 /// Sends one unlock that happened `seconds_ago`, as earned: in hardcore (`hardcore`) or softcore. rc_client sends a
@@ -197,7 +209,11 @@ pub fn award(transport: &dyn Transport, account: &Account, achievement_id: u32, 
         return Award::Refused("request".into());
     };
     let resp = transport.call(&req);
-    if resp.failed() {
+    if confirms(&resp, achievement_id) {
+        return Award::Done;
+    }
+    let about_it = serde_json::from_slice::<serde_json::Value>(&resp.body).is_ok_and(|v| v.is_object());
+    if resp.failed() || resp.status == 429 || resp.status >= 500 || !about_it {
         return Award::Later;
     }
     let mut err = [0u8; 256];
@@ -212,11 +228,9 @@ pub fn award(transport: &dyn Transport, account: &Account, achievement_id: u32, 
     };
     let text = error_of(&err);
     match rc {
-        ffi::RC_OK => Award::Done,
-        // rcheevos treats "already unlocked" as a success with a message; anything else from the server is final,
-        // except a refused token, which a new sign-in fixes.
+        // A refused token: a new sign-in fixes that, for every unlock.
         ffi::RC_INVALID_CREDENTIALS | ffi::RC_EXPIRED_TOKEN | ffi::RC_ACCESS_DENIED | ffi::RC_NO_RESPONSE => Award::Later,
-        _ if text.to_lowercase().contains("already") => Award::Done,
+        ffi::RC_OK => Award::Refused(format!("{resp:?}")),
         _ => Award::Refused(text),
     }
 }
@@ -486,6 +500,16 @@ pub(crate) mod tests {
         assert_eq!(award(&Mock::new(vec![]), &account, 5501, "ab", 1, false), Award::Later);
         let gone = Mock::new(vec![("awardachievement", Response::ok(r#"{"Success":false,"Error":"Achievement not found"}"#))]);
         assert!(matches!(award(&gone, &account, 5501, "ab", 1, false), Award::Refused(_)));
+        // Only an answer about this unlock lets go of it: not the status by itself, and not one about another achievement.
+        let answer = |status: i32, body: &str| {
+            let server = Mock::new(vec![("awardachievement", Response { status, body: body.as_bytes().to_vec() })]);
+            award(&server, &account, 5501, "ab", 1, false)
+        };
+        assert_eq!(answer(200, r#"{"Success":false,"Error":"User already has this achievement awarded."}"#), Award::Done);
+        assert_eq!(answer(429, r#"{"Success":false,"Error":"Too many requests, some are already waiting"}"#), Award::Later);
+        assert_eq!(answer(500, r#"{"Success":false,"Error":"Server error"}"#), Award::Later);
+        assert_eq!(answer(200, "<html><title>Hotel Wi-Fi</title></html>"), Award::Later);
+        assert!(matches!(answer(200, r#"{"Success":true,"AchievementID":5502}"#), Award::Refused(_)));
     }
 
     #[test]

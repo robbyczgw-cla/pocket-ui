@@ -10,7 +10,8 @@
 // beam, grid and mask maths run in mediump (FP16) so small mobile GPUs execute at full rate without banding.
 // One pass:
 //   none, sharp/crisp/soft: 1 tap (crisp steers hardware bilinear); LCD: 1 tap; SimpleTex: 1 + 1 grain tile tap;
-//   Pixel Transparency: 2 + 1 grain tile tap; CRT Phosphor: 1 tap (0 mipmaps, 0 divisions/sqrt); scanlines: 1-2 taps;
+//   Pixel Transparency: 2 + 1 grain tile tap (from its per-game-pixel textures: 4 + 1); CRT Phosphor: 1 tap (0 mipmaps,
+//   0 divisions/sqrt); scanlines: 1-2 taps;
 //   CRT: 2-3 taps; soft glow: 2 taps (mip blend); smooth pixels: 5-9 nearest fetches (plus 1 when Crisp/Soft);
 //   Trinitron: 3-4 linear taps (no mipmaps).
 precision mediump float;
@@ -32,7 +33,9 @@ uniform highp vec4 fx_b;       // precomputed per-frame Trinitron / Pixel Transp
 uniform mediump vec4 fx_c;     // precomputed per-frame Pixel Transparency strength constants (base_alpha, white_alpha, bezel_shadow, colour_mix)
 uniform mediump vec3 u_tint;   // Soft look / Night Light / Extra Dim channel multiplier (vec3(1.0) = neutral)
 in highp vec2 v;
+#ifndef PT_TEXELS
 out mediump vec4 o;
+#endif
 
 #ifndef EFFECT
 #define EFFECT 0
@@ -302,14 +305,29 @@ mediump vec3 trinitron() {
 
 #if EFFECT == 8
 // Pixel Transparency: reflective handheld LCD look inspired by PT-SkyWalker541 by SkyWalker541 (MIT).
-// Single pass, branchless FP16 colour math, reuses the baked grain tile on texture unit 1, and reads one
-// upper-left neighbour for subtle down-right optical drop shadows on the reflective backing.
+// Branchless FP16 colour maths, the baked grain tile on texture unit 1, and one upper-left neighbour for subtle
+// down-right optical drop shadows on the reflective backing. The maths is in two parts: what depends on the game's
+// pixel alone (`pt_texel`), and what depends on where the output pixel lies in it (`pt_pixel`: shadow, paper, grid,
+// bezel). Where every output pixel shows exactly one game pixel (`video_program::splits`), the first part runs once
+// per game pixel into three textures (PT_TEXELS) which the picture pass reads (PT_FROM_TEXELS); otherwise both run
+// for every output pixel. Both ways draw the same picture.
 //   fx_a: rgb = system backing tint, w = scale-faded grid opacity
 //   fx_b: x = white threshold, y = bezel edge scale, z = scale-faded grain strength, w = scale-faded shadow opacity
 //   fx_c: x = base alpha, y = white alpha, z = bezel shadow, w = GBA LCD colour mix (0..1)
-mediump vec3 pixel_transparency() {
-    mediump vec3 raw_e = sw(base_raw());
-    mediump float raw_luma = dot(raw_e, vec3(0.2126, 0.7152, 0.0722));
+struct PtTexel {
+    mediump vec3 pix;       // the colour on the screen, the GBA screen's colours mixed in
+    mediump float luma;     // of the game's own colour
+    mediump vec3 backing;   // the reflective backing behind it, without grain and shadow
+    mediump float alpha;    // how much of the backing shows through, before the shadow
+    mediump float reveal;   // what a full shadow lifts that to
+    mediump float bright;   // 0 darkened seams .. 1 backing-filled gaps of the grid
+};
+
+#ifndef PT_FROM_TEXELS
+mediump float pt_luma(mediump vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
+PtTexel pt_texel(mediump vec3 raw_e) {
+    mediump float raw_luma = pt_luma(raw_e);
     mediump float max_ch = max(raw_e.r, max(raw_e.g, raw_e.b));
     mediump float min_ch = min(raw_e.r, min(raw_e.g, raw_e.b));
     mediump float sat = max_ch - min_ch;
@@ -320,19 +338,11 @@ mediump vec3 pixel_transparency() {
     mediump vec3 pix = raw_e;
 #endif
 
-    // Directional optical drop shadow cast down-right from opaque pixels onto the reflective backing.
-    mediump vec3 nb_e = sw(texture(tex, v_shadow).rgb);
-    mediump float nb_luma = dot(nb_e, vec3(0.2126, 0.7152, 0.0722));
-    mediump float shadow_diff = clamp((raw_luma - nb_luma) * PT_SHADOW_CONTRAST, 0.0, 1.0);
-    mediump float shadow_k = shadow_diff * fx_b.w;
-
-    // System-tinted reflective LCD backing preserving custom palettes and saturated colours, with stable paper grain.
+    // System-tinted reflective LCD backing preserving custom palettes and saturated colours.
     // Derive sat_backing branchlessly from fx_c.x (base_alpha: 0.07 -> 0.95, 0.14 -> 0.90 exact, 0.20 -> 0.85).
     mediump float dt = fx_c.x - PT_BASE_ALPHA;
     mediump float sat_backing = PT_SAT_BACKING - min(dt, 0.0) * (0.05 / 0.07) - max(dt, 0.0) * (0.05 / 0.06);
-    mediump float grain = texture(grain_tex, v_grain).r - SIMPLETEX_GRAIN_MID;
-    mediump vec3 backing_base = mix(fx_a.rgb, pix * sat_backing, clamp(sat * PT_SAT_KEEP, 0.0, 0.80));
-    mediump vec3 bg = clamp(backing_base * (1.0 + fx_b.z * grain) * (1.0 - shadow_k), 0.0, 1.0);
+    mediump vec3 backing = mix(fx_a.rgb, pix * sat_backing, clamp(sat * PT_SAT_KEEP, 0.0, 0.80));
 
     // Brightness-dependent transparency: dark outlines/text stay opaque, bright/white pixels reveal backing & shadows.
     mediump float white_th = fx_b.x;
@@ -340,17 +350,27 @@ mediump vec3 pixel_transparency() {
     mediump float bright_t = smoothstep(0.10, 1.0, raw_luma);
     mediump float alpha = fx_c.x * bright_t * bright_t;
     alpha = mix(alpha, max(alpha, fx_c.y), white_mask);
-    alpha = max(alpha, shadow_diff * bright_t * PT_SHADOW_REVEAL);
 
-    mediump vec3 res = mix(pix, bg, alpha);
+    return PtTexel(pix, raw_luma, backing, alpha, bright_t * PT_SHADOW_REVEAL, smoothstep(0.28, 0.62, raw_luma));
+}
+#endif
+
+#ifndef PT_TEXELS
+// `nb_luma`: the upper-left neighbour's, whose shadow falls on this pixel.
+mediump vec3 pt_pixel(PtTexel t, mediump float nb_luma) {
+    // Directional optical drop shadow cast down-right from opaque pixels onto the reflective backing.
+    mediump float shadow_diff = clamp((t.luma - nb_luma) * PT_SHADOW_CONTRAST, 0.0, 1.0);
+    mediump float shadow_k = shadow_diff * fx_b.w;
+    mediump float grain = texture(grain_tex, v_grain).r - SIMPLETEX_GRAIN_MID;
+    mediump vec3 bg = clamp(t.backing * (1.0 + fx_b.z * grain) * (1.0 - shadow_k), 0.0, 1.0);
+    mediump vec3 res = mix(t.pix, bg, max(t.alpha, shadow_diff * t.reveal));
 
     // Analytical Moire-free pixel grid: dark pixels keep a subtle darkened physical seam so dark scenes and
-    // outlines never wash out; mid/bright pixels reveal the reflective backing between cells.
+    // outlines never wash out; mid/bright pixels reveal the reflective backing between cells. A gap is
+    // mix(res * PT_GRID_DARK_SHADE, bg * PT_GRID_SHADE, bright), mixed in by its coverage.
     mediump vec2 cv = gap_cover(v * src, PT_GAP);
-    mediump float cover = cv.x + cv.y - cv.x * cv.y;
-    mediump float grid_bright = smoothstep(0.28, 0.62, raw_luma);
-    mediump vec3 gap_col = mix(res * PT_GRID_DARK_SHADE, bg * PT_GRID_SHADE, grid_bright);
-    res = mix(res, gap_col, cover * fx_a.w);
+    mediump float c = (cv.x + cv.y - cv.x * cv.y) * fx_a.w;
+    res = res * (1.0 - c * (1.0 - PT_GRID_DARK_SHADE + PT_GRID_DARK_SHADE * t.bright)) + bg * (c * PT_GRID_SHADE * t.bright);
 
     // Subtle recessed-bezel edge shadow along the outer screen perimeter.
     mediump vec2 edge_uv = v * 2.0 - 1.0;
@@ -359,6 +379,26 @@ mediump vec3 pixel_transparency() {
 
     return clamp(res, 0.0, 1.0);
 }
+
+#ifdef PT_FROM_TEXELS
+uniform mediump sampler2D pt_pix;      // rgb = pix, a = luma
+uniform mediump sampler2D pt_backing;  // rgb = backing, a = alpha
+uniform mediump sampler2D pt_shade;    // r = reveal, g = bright
+
+mediump vec3 pixel_transparency() {
+    // Sharp only: the textures have the game texture's size and are sampled as it is, nearest.
+    mediump vec4 a = texture(pt_pix, v_tex);
+    mediump vec4 b = texture(pt_backing, v_tex);
+    mediump vec2 k = texture(pt_shade, v_tex).rg;
+    return pt_pixel(PtTexel(a.rgb, a.a, b.rgb, b.a, k.r, k.g), texture(pt_pix, v_shadow).a);
+}
+#else
+mediump vec3 pixel_transparency() {
+    PtTexel t = pt_texel(sw(base_raw()));
+    return pt_pixel(t, pt_luma(sw(texture(tex, v_shadow).rgb)));
+}
+#endif
+#endif
 #endif
 
 #if EFFECT == 9
@@ -398,6 +438,18 @@ mediump vec3 crt_phosphor() {
 }
 #endif
 
+#ifdef PT_TEXELS
+// One fragment per game texel, at the same place in its own textures (`video_program::Texels`).
+layout(location = 0) out mediump vec4 pt_pix_out;
+layout(location = 1) out mediump vec4 pt_backing_out;
+layout(location = 2) out mediump vec4 pt_shade_out;
+void main() {
+    PtTexel t = pt_texel(sw(texelFetch(tex, ivec2(gl_FragCoord.xy), 0).rgb));
+    pt_pix_out = vec4(t.pix, t.luma);
+    pt_backing_out = vec4(t.backing, t.alpha);
+    pt_shade_out = vec4(t.reveal, t.bright, 0.0, 1.0);
+}
+#else
 void main() {
     mediump vec3 out_rgb;
 #if EFFECT == 0
@@ -474,3 +526,4 @@ void main() {
 #endif
     o = vec4(out_rgb * u_tint, 1.0);
 }
+#endif

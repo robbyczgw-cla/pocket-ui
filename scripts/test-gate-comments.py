@@ -116,11 +116,23 @@ class Verdict(unittest.TestCase):
         self.write("scripts/run.sh", "#!/bin/sh\n# say hello (13.11.)\necho hi # greeting\n")
         self.assertEqual(self.verdict("scripts/run.sh"), "comments")
 
-    def test_comments_in_rust_python_and_unembedded_docs_together(self):
+    def test_comments_in_rust_python_and_shell_together(self):
         self.write("src/lib.rs", "// the number\npub fn a() -> u8 {\n    1 // one\n}\n")
         self.write("tools/job.py", "# job\nprint('x')\n")
-        self.write("docs/note.md", "note, reworded\n")
-        self.assertEqual(self.verdict("src/lib.rs", "tools/job.py", "docs/note.md"), "comments")
+        self.write("scripts/run.sh", "#!/bin/sh\n# say hello\necho hi\n")
+        self.assertEqual(self.verdict("src/lib.rs", "tools/job.py", "scripts/run.sh"), "comments")
+
+    def test_mixed_readme_and_source_comment_leaves_comments_lane(self):
+        self.write("README.md", "# Demo\nJoin https://discord.gg/wrong-invite\n")
+        self.write("src/app_community.rs", "// plain comment only\npub fn invite() -> &'static str { \"ok\" }\n")
+        self.git("add", "README.md", "src/app_community.rs")
+        self.git("commit", "-qm", "base readme and community")
+        self.git("checkout", "-qb", "readme-plus-comment")
+        self.write("README.md", "# Demo\nJoin https://discord.gg/changed-invite\n")
+        self.write("src/app_community.rs", "// another plain comment\npub fn invite() -> &'static str { \"ok\" }\n")
+        self.git("add", "README.md", "src/app_community.rs")
+        self.git("commit", "-qm", "readme edit plus rust comment")
+        self.assertEqual(self.verdict("README.md", "src/app_community.rs"), "no")
 
     def test_one_changed_value_leaves_the_lane(self):
         self.write("src/lib.rs", "// the number\npub fn a() -> u8 {\n    2\n}\n")
@@ -170,6 +182,34 @@ class Verdict(unittest.TestCase):
         out = subprocess.run(["python3", str(HERE / "gate-comments.py"), str(self.root), "main"], input="scripts/run.sh\n",
                              stdout=subprocess.PIPE, text=True).stdout.strip()
         self.assertEqual(out, "comments")
+
+    def test_renamed_script_to_md_with_rust_comment_is_not_comments_lane(self):
+        # Renaming a script to retired.md alongside a Rust comment edit must never pass the comment-only lane.
+        self.write("src/a.rs", "pub fn a() -> i32 { 1 }\n")
+        self.write("scripts/start.sh", "#!/bin/sh\necho start\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "base-rename")
+        self.git("checkout", "-qb", "rename-to-md")
+        self.git("mv", "scripts/start.sh", "retired.md")
+        self.write("src/a.rs", "// comment only\npub fn a() -> i32 { 1 }\n")
+        self.git("add", "src/a.rs")
+        self.git("commit", "-qm", "rename script to md + rust comment")
+        # Even if a caller forgot --no-renames and passed only retired.md + src/a.rs, gate-comments.py still refuses.
+        out = subprocess.run(["python3", str(HERE / "gate-comments.py"), str(self.root), "main"],
+                             input="retired.md\nsrc/a.rs\n", stdout=subprocess.PIPE, text=True).stdout.strip()
+        self.assertEqual(out, "no")
+
+    def test_gate_tool_comment_change_is_never_comments_lane(self):
+        self.write("scripts/gate-select.py", "def ok():\n    return 1\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "base-gate-tool")
+        self.git("checkout", "-qb", "gate-tool-comment")
+        self.write("scripts/gate-select.py", "# comment\ndef ok():\n    return 1\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "comment in gate-select.py")
+        out = subprocess.run(["python3", str(HERE / "gate-comments.py"), str(self.root), "main"],
+                             input="scripts/gate-select.py\n", stdout=subprocess.PIPE, text=True).stdout.strip()
+        self.assertEqual(out, "no")
 
 
 if __name__ == "__main__":

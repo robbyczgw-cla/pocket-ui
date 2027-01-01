@@ -1414,5 +1414,27 @@ mod tests {
         let mut minimal_card = make_card(&[RowKind::Stickers]);
         let preview = preview_in_extras(&mut minimal_card, 1280, 720);
         assert!(!preview.contains("Hide") && !preview.contains("Delete"), "minimal: {preview:?}");
+
+        // Crate games show "Put on shelf" via RowKind::Crate: omitted from the compact preview tile, placed after
+        // PickSeveral inside the Cozy extras section with its full label.
+        let mut put_card = Card::new(CardData {
+            title: "Chrono Trigger".into(),
+            system: "SNES".into(),
+            pick_several: true,
+            rows: vec![
+                CuratorRow { kind: RowKind::Stickers, title: "Stickers".into(), line: String::new() },
+                CuratorRow { kind: RowKind::Crate, title: "Put on shelf".into(), line: "Take it out of the crate onto a free spot".into() },
+                CuratorRow { kind: RowKind::Hide, title: "Hide from the shelf".into(), line: String::new() },
+            ],
+            ..Default::default()
+        });
+        put_card.show_details();
+        let preview = preview_in_extras(&mut put_card, 1280, 720);
+        assert!(!preview.contains("Put on shelf"), "Put on shelf must stay out of compact preview: {preview:?}");
+        let extras_actions = Extras.actions(&put_card.data);
+        let pick_at = extras_actions.iter().position(|a| *a == Action::PickSeveral).expect("PickSeveral");
+        let crate_at = extras_actions.iter().position(|a| *a == Action::Row(RowKind::Crate)).expect("Crate row");
+        assert!(pick_at < crate_at, "PickSeveral stays before RowKind::Crate: {extras_actions:?}");
+        assert_eq!(Action::Row(RowKind::Crate).label(&put_card.data), "Put on shelf");
     }
 }

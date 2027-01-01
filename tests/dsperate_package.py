@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 from pathlib import Path
+import tarfile
 import tempfile
 import subprocess
 import xml.etree.ElementTree as ET
@@ -17,7 +18,11 @@ with tempfile.TemporaryDirectory(prefix='pocket-ds-package-') as tmp:
     binary.extend(b'GLIBC_2.17\0')
     (build/'cores/dsperate_libretro.so').write_bytes(binary)
     (build/'CORES.txt').write_text(f'dsperate {package.PIN} dsperate_libretro.so {hashlib.sha256(binary).hexdigest()}\n')
-    source=build/f'sources/dsperate-{package.PIN[:7]}.tar.gz';source.write_bytes(b'corresponding source fixture')
+    source=build/f'sources/dsperate-{package.PIN[:7]}.tar.gz'
+    def archive(*names):
+        with tarfile.open(source,'w:gz') as tar:
+            for name in names:tar.addfile(tarfile.TarInfo(name))
+    archive('src/libretro.cpp')
     for notice in package.NOTICES:
         path=package.notice_path(build/'licences/dsperate',notice);path.parent.mkdir(parents=True,exist_ok=True);path.write_text('notice fixture')
     package.record(build,'2.17');package.stage(build,dest);package.check(dest)
@@ -39,6 +44,11 @@ with tempfile.TemporaryDirectory(prefix='pocket-ds-package-') as tmp:
     try:package.check(dest)
     except AssertionError:pass
     else:raise AssertionError('accepted a manifest without the licence')
+    # The analog stick codes have no licence: a build that still has them is not staged.
+    archive('src/libretro.cpp','DSperate/src/core/cheat/analog_db/usrcheat-analog.dat');package.record(build,'2.17')
+    try:package.stage(build,Path(tmp)/'codes')
+    except AssertionError as e:assert 'licence' in str(e),e
+    else:raise AssertionError('accepted a build with the analog stick codes')
     source.unlink()
     try:package.stage(build,Path(tmp)/'no-source')
     except (AssertionError,FileNotFoundError):pass

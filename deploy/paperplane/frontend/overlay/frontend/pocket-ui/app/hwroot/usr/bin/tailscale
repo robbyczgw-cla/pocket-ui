@@ -1,0 +1,3 @@
+#!/bin/sh
+# The system's Tailscale, over the socket of its service (ppts).
+exec /usr/sbin/tailscale --socket=/run/ppts/tailscaled.sock "$@"

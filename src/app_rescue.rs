@@ -132,7 +132,9 @@ fn paint_dialog_planned(c: &mut Canvas, text: &mut Text, hits: &mut HitMap, d: &
     pocket_ui::kit::sheet(c, x, y, w, p.h);
     let left = x + 48;
     let mut ty = y + g.0 + 46;
-    text.draw(c, Face::Title, 50, left, ty, pal().chalk, d.title());
+    // Whole, in the largest letters the sheet has room for (Large in Retro's wide ones on 1024x768).
+    let (px, title) = text.fit_sizes(Face::Title, &[50, 44, 38, 32], d.title(), inner);
+    text.draw(c, Face::Title, px, left, ty, pal().chalk, &title);
     ty += g.1;
     let warn = matches!(d.kind, DialogKind::Leave | DialogKind::OpenEs);
     for (i, lines) in p.paragraphs.iter().enumerate() {
@@ -152,7 +154,12 @@ fn paint_dialog_planned(c: &mut Canvas, text: &mut Text, hits: &mut HitMap, d: &
     let first = if choices.len() <= p.visible { 0 } else { d.sel.saturating_sub(p.visible / 2).min(choices.len() - p.visible) };
     for (k, choice) in choices.iter().enumerate().skip(first).take(p.visible) {
         let ry = ty + (k - first) as i32 * row;
-        paint_row(c, text, (left, ry, inner, row), font, choice.label(), k == d.sel);
+        let label = d.label(*choice);
+        if d.is_literal_label(*choice) {
+            text.literal(|text| paint_row(c, text, (left, ry, inner, row), font, &label, k == d.sel));
+        } else {
+            paint_row(c, text, (left, ry, inner, row), font, &label, k == d.sel);
+        }
         hits.row(Area::new(left, ry, inner, row), k);
     }
     pocket_ui::kit::scrollbar(c, ty, p.visible as i32 * row, first, p.visible, choices.len());
@@ -335,6 +342,12 @@ impl App {
             DialogOut::Close => {
                 self.leave = None;
                 self.setup_launch = None;
+                self.start_question = None;
+            }
+            DialogOut::Chose(c @ (rescue::Choice::OfOriginal | rescue::Choice::OfPatch | rescue::Choice::PlayOriginal)) => {
+                let kind = d.kind;
+                self.leave = None;
+                self.start_answered(kind, c);
             }
             DialogOut::Chose(rescue::Choice::StartGame) => {
                 // An emulator app's setup card before the first game in it: now the game (`open_setup_card`).
@@ -343,15 +356,16 @@ impl App {
                     self.queue_launch(system, name, path);
                 }
             }
-            DialogOut::Chose(c @ (rescue::Choice::FillRecent | rescue::Choice::FillFavourites)) => {
+            DialogOut::Chose(c) if shelf_space_fill_for(c).is_some() => {
                 // Settings → Games → Shelf space switched on: which games go on the shelf (`app_crate`).
                 let n = match d.kind {
                     rescue::DialogKind::ShelfSpace(n) => n,
                     _ => 0,
                 };
                 self.leave = None;
-                let fill = if c == rescue::Choice::FillRecent { pocket_ui::shelf_space::Fill::Recent } else { pocket_ui::shelf_space::Fill::Favourites };
-                self.shelf_space_fill(n, fill);
+                if let Some(fill) = shelf_space_fill_for(c) {
+                    self.shelf_space_fill(n, fill);
+                }
             }
             DialogOut::Chose(c) => {
                 self.leave = None;
@@ -409,13 +423,15 @@ impl App {
                 let Some(app) = rescue::SetupApp::from_key(key) else { return false };
                 DialogKind::AppSetup { app, start }
             }
+            "old-saves" | "old-states" => DialogKind::OldFiles(if name == "old-saves" { pocket_ui::softpatch::Group::Saves } else { pocket_ui::softpatch::Group::States }),
+            "patch-gone" => DialogKind::PatchGone,
             "about-es" => {
                 self.settings_page = Some(super::SettingsPage::About);
                 DialogKind::OpenEs
             }
             _ => return false,
         };
-        let mut d = Dialog::new(kind);
+        let mut d = Dialog { patch: Some("Seiken Densetsu 3 (Japan).bps".into()), ..Dialog::new(kind) };
         d.sel = row.parse::<usize>().unwrap_or(0).min(d.choices().len() - 1);
         self.leave = Some(d);
         true
@@ -968,5 +984,52 @@ mod tests {
         assert!(app.door_takes(CONFIRM, true), "the press that opens it is the door's");
         assert!(app.kids.is_none());
         assert!(!app.door_takes(Button::Down, true));
+    }
+
+    #[test]
+    fn crate_shelf_space_dialog_choice_maps_to_fill_including_both() {
+        use pocket_ui::shelf_space::Fill;
+        assert_eq!(shelf_space_fill_for(rescue::Choice::FillRecent), Some(Fill::Recent));
+        assert_eq!(shelf_space_fill_for(rescue::Choice::FillFavourites), Some(Fill::Favourites));
+        assert_eq!(shelf_space_fill_for(rescue::Choice::FillBoth), Some(Fill::Both));
+        assert_eq!(shelf_space_fill_for(rescue::Choice::Cancel), None);
+    }
+
+    #[test]
+    fn paint_dialog_translates_ui_choices_once_and_keeps_patch_name_literal() {
+        let _lang = pocket_ui::i18n::for_this_thread(pocket_ui::i18n::Lang::De);
+        let paint = |d: &Dialog| -> (Vec<u32>, Vec<String>, bool) {
+            let mut buf = vec![0u32; 1280 * 800];
+            let mut text = Text::builtin();
+            let mut hits = HitMap::default();
+            paint_dialog(&mut Canvas::new(&mut buf, 1280, 800), &mut text, &mut hits, d);
+            (buf, text.pattern_log(), text.translating())
+        };
+        let cancel_de = pocket_ui::i18n::tr("Cancel");
+        let original_de = pocket_ui::i18n::tr("The original's");
+        assert_ne!(cancel_de, "Cancel");
+        assert_ne!(original_de, "The original's");
+
+        let d_cancel = Dialog { patch: Some("Cancel".into()), ..Dialog::new(DialogKind::OldFiles(pocket_ui::softpatch::Group::Saves)) };
+        let (px_cancel, log_cancel, translating) = paint(&d_cancel);
+        assert!(translating, "literal row must restore translation mode");
+        assert!(!log_cancel.iter().any(|s| s == &cancel_de || s == &original_de || s == "Cancel"), "choice labels must not be translated twice or look up literal patch names: {log_cancel:?}");
+
+        let d_abbrechen = Dialog { patch: Some(cancel_de), ..Dialog::new(DialogKind::OldFiles(pocket_ui::softpatch::Group::Saves)) };
+        let (px_abbrechen, _, _) = paint(&d_abbrechen);
+        assert!(px_cancel != px_abbrechen, "patch named \"Cancel\" must stay literal rather than translating to German");
+
+        let (_, log_es, _) = paint(&Dialog::new(DialogKind::OpenEs));
+        let open_es_de = pocket_ui::i18n::tr("Open EmulationStation");
+        assert!(!log_es.iter().any(|s| s == &open_es_de || s == "Abbrechen"), "OpenEs choices must hit exact translations once: {log_es:?}");
+    }
+}
+
+fn shelf_space_fill_for(c: rescue::Choice) -> Option<pocket_ui::shelf_space::Fill> {
+    match c {
+        rescue::Choice::FillRecent => Some(pocket_ui::shelf_space::Fill::Recent),
+        rescue::Choice::FillFavourites => Some(pocket_ui::shelf_space::Fill::Favourites),
+        rescue::Choice::FillBoth => Some(pocket_ui::shelf_space::Fill::Both),
+        _ => None,
     }
 }

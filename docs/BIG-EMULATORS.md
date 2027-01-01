@@ -41,14 +41,14 @@ undo through the quick slot).
   second name beside Previous quit (`slots::second_name`: a hard link; none on a card without links, exFAT; its picture copied),
   which becomes Previous quit (`states::Target::Prev`: ARMSX2 slot 97, `.pocket-prev`, `<rom>.prev.cst`, pocket-core
   `.pstate.auto.z.prev`) only once the new Auto is on the card; a failed save drops it (`standalone::resume_guarded`,
-  `slots::prepare_prev`/`commit_prev`/`abort_prev`; pocket-core's taken Continue is renamed after the write). This relies
+  `slots::prepare_prev_kept`/`commit_prev`/`abort_prev`). pocket-core has its own way without links (`src/moments.rs`). This relies
   on the emulators replacing a state by rename (ARMSX2: libzip's temporary file, its `.backup` rename; Dolphin and Azahar:
   our `move_file`); hakuX's RetroArch writes in place, so it keeps no Previous quit. Before that, the guard, only when a
   Continue exists: ARMSX2's PerfLog (upstream `PerformanceMetrics.cpp`, every 30 s) at full speed (≥ 45 fps: pocket-ui's
   SIGSTOP pause pulls it down) with GPU 0 % and GS ≤ 5 % for the newest two such reports after the last "Loaded state"
   line, no report after them showing drawing, the pause menu's picture not dark. pocket-core: `freeze_guard::Watch` in
   `step` (30 s still picture of play, 3 presses on 2 buttons with Start, lit; software frames only; rewind, fast-forward,
-  Load and restart reset it). Stuck: no save at all, a Quit renames pocket-core's taken Continue back (`slots::untake`),
+  Load and restart reset it). Stuck: no save at all, a Quit gives pocket-core's Continue its name back (`moments::Session::give_back`),
   the shelf's notice `freeze_guard::KEPT`. Dolphin, Azahar and hakuX are never judged.
 - **A Continue that didn't load** (2026-12-06, after Dolphin never opened a Super Mario Sunshine Continue on the Mini V2,
   the game started fresh and two Quits in a row pushed the good Auto out through Previous quit): every resume load is

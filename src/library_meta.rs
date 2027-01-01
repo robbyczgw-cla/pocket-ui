@@ -129,6 +129,8 @@ pub struct LibraryMeta {
     preferred: BTreeMap<String, String>,
     /// In-memory artwork revision. A fresh load gets a fresh token too, even if the previous instance had edits.
     case_generation: u64,
+    /// How the file was read, and what its first save has to keep.
+    guard: crate::list_guard::Guard,
 }
 
 /// What a migration takes from another card's `library.json` ([`LibraryMeta::read_foreign`]).
@@ -272,8 +274,27 @@ impl LibraryMeta {
 
     pub fn load(data_dir: &Path) -> Self {
         let file = data_dir.join("library.json");
-        let f = crate::fsutil::read_json_or_backup::<File>(&file).unwrap_or_default();
-        Self { file, games: f.games, stickers: f.stickers, preferred: f.preferred, case_generation: next_case_generation() }
+        let (f, guard) = crate::list_guard::read::<File>(&file);
+        Self { file, guard, ..Self::of(f.unwrap_or_default()) }
+    }
+
+    fn of(f: File) -> Self {
+        Self { games: f.games, stickers: f.stickers, preferred: f.preferred, case_generation: next_case_generation(), ..Self::default() }
+    }
+
+    /// The library of a `library.json` that was read elsewhere, in memory only (`library_sync`); None when it is none.
+    pub fn of_json(json: &serde_json::Value) -> Option<Self> {
+        File::deserialize(json).ok().map(Self::of)
+    }
+
+    /// Takes back every change since `before` was cloned from this library (a batch the card refused).
+    pub fn put_back(&mut self, before: Self) {
+        *self = Self { case_generation: next_case_generation(), ..before };
+    }
+
+    /// How `library.json` was read by [`load`](Self::load).
+    pub fn reading(&self) -> crate::list_guard::Reading {
+        self.guard.reading()
     }
 
     /// What is known about the game (all defaults for a game never touched).
@@ -287,41 +308,76 @@ impl LibraryMeta {
 
     /// Sets the status the player chose and saves.
     pub fn set_status(&mut self, path: &Path, status: Status) -> io::Result<()> {
-        let g = self.games.entry(key(path)).or_default();
-        g.status = status;
-        g.status_set = true;
-        self.save()
+        self.edit(path, |g| {
+            g.status = status;
+            g.status_set = true;
+        })
     }
 
     /// Sets the rating (0 takes it away; more than [`RATING_MAX`] counts as the most) and saves.
     pub fn set_rating(&mut self, path: &Path, rating: u8) -> io::Result<()> {
-        self.games.entry(key(path)).or_default().rating = rating.min(RATING_MAX);
-        self.save()
+        self.edit(path, |g| g.rating = rating.min(RATING_MAX))
     }
 
     /// Gives the games in `ratings` (path, 1 to [`RATING_MAX`]) that have no rating of the player's own that rating, with
     /// one save: the import of EmulationStation's stars (`gamelist_page`). Returns how many were given one; a game the
     /// player rated keeps their rating, and nothing is written when there is nothing to give.
     pub fn set_ratings_if_none(&mut self, ratings: &[(PathBuf, u8)]) -> io::Result<usize> {
-        let mut given = 0;
-        for (path, stars) in ratings.iter().filter(|(_, n)| *n > 0) {
-            let g = self.games.entry(key(path)).or_default();
-            if g.rating == 0 {
-                g.rating = (*stars).min(RATING_MAX);
-                given += 1;
+        let open: Vec<_> = ratings.iter().filter(|(path, n)| *n > 0 && self.games.get(&key(path)).is_none_or(|g| g.rating == 0)).collect();
+        if open.is_empty() {
+            return Ok(0);
+        }
+        self.edit_all(|m| {
+            let mut given = 0;
+            for (path, stars) in open {
+                let g = m.games.entry(key(path)).or_default();
+                if g.rating == 0 {
+                    g.rating = (*stars).min(RATING_MAX);
+                    given += 1;
+                }
             }
-        }
-        if given > 0 {
-            self.save()?;
-        }
-        Ok(given)
+            given
+        })
     }
 
     /// Sets the note (trimmed, at most [`NOTE_MAX`] characters; empty removes it) and saves.
     pub fn set_note(&mut self, path: &Path, note: &str) -> io::Result<()> {
         let note: String = note.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(NOTE_MAX).collect();
-        self.games.entry(key(path)).or_default().note = note.trim_end().to_string();
-        self.save()
+        self.edit(path, |g| g.note = note.trim_end().to_string())
+    }
+
+    /// `change` on one game's entry, then a save. A failed one puts the entry back: what the player was told is not saved must
+    /// not go to the card with a later change.
+    fn edit(&mut self, path: &Path, change: impl FnOnce(&mut GameMeta)) -> io::Result<()> {
+        let k = key(path);
+        let before = self.games.get(&k).cloned();
+        change(self.games.entry(k.clone()).or_default());
+        let saved = self.save();
+        if saved.is_err() {
+            self.put_entry(k, before);
+        }
+        saved
+    }
+
+    /// The game's entry as it was `before` (none: there was none).
+    fn put_entry(&mut self, k: String, before: Option<GameMeta>) {
+        match before {
+            Some(g) => self.games.insert(k, g),
+            None => self.games.remove(&k),
+        };
+    }
+
+    /// [`edit`](Self::edit) for a change to more than one game's entry (the stickers, the preferred versions).
+    fn edit_all<T>(&mut self, change: impl FnOnce(&mut Self) -> T) -> io::Result<T> {
+        let before = self.clone();
+        let out = change(self);
+        match self.save() {
+            Ok(()) => Ok(out),
+            Err(e) => {
+                self.put_back(before);
+                Err(e)
+            }
+        }
     }
 
     /// A game ended after `secs`: adds the time, counts a session when it was long enough, and saves.
@@ -365,8 +421,7 @@ impl LibraryMeta {
 
     /// Keeps the player's pick for the game (`None`: back to the automatic match) and saves.
     pub fn set_choice(&mut self, path: &Path, choice: Option<crate::gamedb::Choice>) -> io::Result<()> {
-        self.games.entry(key(path)).or_default().choice = choice;
-        self.save()
+        self.edit(path, |g| g.choice = choice)
     }
 
     /// Whether the player hid the game from the shelf (a look-up, nothing cloned: asked for every recent game).
@@ -381,8 +436,7 @@ impl LibraryMeta {
 
     /// Hides the game from every list, or shows it again, and saves.
     pub fn set_hidden(&mut self, path: &Path, hidden: bool) -> io::Result<()> {
-        self.games.entry(key(path)).or_default().hidden = hidden;
-        self.save()
+        self.edit(path, |g| g.hidden = hidden)
     }
 
     /// Several games at once (picked on the shelf, `app_pick`): each gets `status` as the player chose it, with one save.
@@ -422,10 +476,7 @@ impl LibraryMeta {
         let saved = self.save();
         if saved.is_err() {
             for (k, old) in before {
-                match old {
-                    Some(g) => self.games.insert(k, g),
-                    None => self.games.remove(&k),
-                };
+                self.put_entry(k, old);
             }
         }
         saved
@@ -457,55 +508,57 @@ impl LibraryMeta {
         &self.stickers
     }
 
-    /// Makes a sticker (name trimmed to [`STICKER_MAX`]; an existing name is that sticker) and saves; returns its id.
+    /// Makes a sticker (name trimmed to [`STICKER_MAX`]; an existing name is that sticker) and saves; returns its id. Here and in
+    /// the other changes to the stickers: when the card refuses the write, everything is as it was before.
     pub fn add_sticker(&mut self, name: &str) -> io::Result<u32> {
         let name = clean_name(name);
         if let Some(s) = self.stickers.iter().find(|s| s.name.eq_ignore_ascii_case(&name)) {
             return Ok(s.id);
         }
         let id = self.stickers.iter().map(|s| s.id + 1).max().unwrap_or(1);
-        self.stickers.push(Sticker { id, name, pinned: false });
-        self.save().map(|()| id)
+        self.edit_all(|m| {
+            m.stickers.push(Sticker { id, name, pinned: false });
+            id
+        })
     }
 
     pub fn rename_sticker(&mut self, id: u32, name: &str) -> io::Result<()> {
         let name = clean_name(name);
-        if let Some(s) = self.stickers.iter_mut().find(|s| s.id == id) {
-            s.name = name;
-        }
-        self.save()
+        self.edit_all(|m| {
+            if let Some(s) = m.stickers.iter_mut().find(|s| s.id == id) {
+                s.name = name;
+            }
+        })
     }
 
     pub fn set_sticker_pinned(&mut self, id: u32, pinned: bool) -> io::Result<()> {
-        if let Some(s) = self.stickers.iter_mut().find(|s| s.id == id) {
-            s.pinned = pinned;
-        }
-        self.save()
+        self.edit_all(|m| {
+            if let Some(s) = m.stickers.iter_mut().find(|s| s.id == id) {
+                s.pinned = pinned;
+            }
+        })
     }
 
     /// Deletes a sticker and takes it off every game.
     pub fn delete_sticker(&mut self, id: u32) -> io::Result<()> {
-        self.stickers.retain(|s| s.id != id);
-        for g in self.games.values_mut() {
-            g.stickers.retain(|s| *s != id);
-        }
-        self.save()
+        self.edit_all(|m| {
+            m.stickers.retain(|s| s.id != id);
+            for g in m.games.values_mut() {
+                g.stickers.retain(|s| *s != id);
+            }
+        })
     }
 
     /// Puts the sticker on the game, or takes it off; saves and returns whether it is on now.
     pub fn toggle_sticker(&mut self, path: &Path, id: u32) -> io::Result<bool> {
-        let g = self.games.entry(key(path)).or_default();
-        let on = match g.stickers.iter().position(|s| *s == id) {
+        let on = !self.games.get(&key(path)).is_some_and(|g| g.stickers.contains(&id));
+        self.edit(path, |g| match g.stickers.iter().position(|s| *s == id) {
             Some(i) => {
                 g.stickers.remove(i);
-                false
             }
-            None => {
-                g.stickers.push(id);
-                true
-            }
-        };
-        self.save().map(|()| on)
+            None => g.stickers.push(id),
+        })?;
+        Ok(on)
     }
 
     /// The stickers on the game's case, without copying the rest of its entry (the shelves ask for every case).
@@ -527,6 +580,7 @@ impl LibraryMeta {
         }
         g.unwrapped = true;
         self.case_generation = next_case_generation();
+        self.guard.before_save(&self.file)?;
         crate::fsutil::write_json_checked_soon(&self.file, &self.contents(), done)
     }
 
@@ -535,24 +589,34 @@ impl LibraryMeta {
         self.case_generation
     }
 
-    /// Puts the game's case stickers as they are now and saves.
+    /// Puts the game's case stickers as they are now and saves; an error: they are as they were.
     pub fn set_case_stickers(&mut self, path: &Path, case: crate::case_stickers::CaseStickers) -> io::Result<()> {
-        self.put_case_stickers(path, case);
-        self.save()
+        self.try_case_stickers(path, case, |m| m.save())
     }
 
-    /// Updates the case now and queues its durable save; SD errors are delivered to `done` by the card writer.
+    /// Updates the case now and queues its durable save; SD errors are delivered to `done` by the card writer. An error here:
+    /// nothing was queued, and the case is as it was.
     pub fn set_case_stickers_soon(&mut self, path: &Path, case: crate::case_stickers::CaseStickers, done: impl FnOnce(io::Result<crate::fsutil::WriteStatus>) + Send + 'static) -> io::Result<()> {
-        self.put_case_stickers(path, case);
-        crate::fsutil::write_json_checked_soon(&self.file, &self.contents(), done)
+        self.try_case_stickers(path, case, |m| {
+            m.guard.before_save(&m.file)?;
+            crate::fsutil::write_json_checked_soon(&m.file, &m.contents(), done)
+        })
     }
 
-    fn put_case_stickers(&mut self, path: &Path, case: crate::case_stickers::CaseStickers) {
-        let g = self.games.entry(key(path)).or_default();
+    fn try_case_stickers(&mut self, path: &Path, case: crate::case_stickers::CaseStickers, save: impl FnOnce(&Self) -> io::Result<()>) -> io::Result<()> {
+        let k = key(path);
+        let before = self.games.get(&k).cloned();
+        let g = self.games.entry(k.clone()).or_default();
         if g.case != case {
             g.case = case;
             self.case_generation = next_case_generation();
         }
+        let saved = save(self);
+        if saved.is_err() {
+            self.put_entry(k, before);
+            self.case_generation = next_case_generation();
+        }
+        saved
     }
 
     /// The preferred version of a work, as the path the player chose.
@@ -562,11 +626,13 @@ impl LibraryMeta {
 
     /// Y on the Versions page: this file is the version lists show and start.
     pub fn set_preferred(&mut self, work: &str, path: &Path) -> io::Result<()> {
-        self.preferred.insert(work.to_string(), key(path));
-        self.save()
+        self.edit_all(|m| {
+            m.preferred.insert(work.to_string(), key(path));
+        })
     }
 
     fn save(&self) -> io::Result<()> {
+        self.guard.before_save(&self.file)?;
         crate::fsutil::write_json(&self.file, &self.contents())
     }
 
@@ -591,6 +657,12 @@ impl LibraryMeta {
     /// Writes the file now (after a batch of `game_mut` / `stickers_mut`).
     pub fn save_now(&self) -> io::Result<()> {
         self.save()
+    }
+
+    /// [`save_now`](Self::save_now) with other devices' values in place of `replaced` (`library_sync`).
+    pub fn save_synced(&self, replaced: Vec<crate::list_guard::Replaced>) -> io::Result<()> {
+        self.guard.before_synced_save(&self.file, replaced)?;
+        crate::fsutil::write_json(&self.file, &self.contents())
     }
 
     /// Rewrites matching ROM path keys in `games` and `preferred` atomically (for example when an Android folder upgrades
@@ -646,6 +718,9 @@ impl LibraryMeta {
 
     /// `save_sessions` on the card writer (`fsutil::write_json_soon`): a game's end doesn't wait for the card.
     pub fn save_sessions_soon(&self) {
+        if let Err(e) = self.guard.before_save(&self.file) {
+            return eprintln!("library: {} not saved: {e}", self.file.display());
+        }
         crate::fsutil::write_json_soon(&self.file, &self.contents());
     }
 
@@ -705,7 +780,8 @@ pub fn hidden_paths(data_dir: &Path) -> std::collections::HashSet<PathBuf> {
         #[serde(default)]
         games: BTreeMap<String, Hidden>,
     }
-    crate::fsutil::read_json_or_backup::<Only>(&data_dir.join("library.json"))
+    crate::list_guard::read::<Only>(&data_dir.join("library.json"))
+        .0
         .map(|f| f.games.into_iter().filter(|(_, g)| g.hidden).map(|(k, _)| PathBuf::from(k)).collect())
         .unwrap_or_default()
 }
@@ -813,6 +889,40 @@ mod tests {
         // One file holds it all, with its backup.
         let names: BTreeMap<_, _> = fs::read_dir(&d).unwrap().map(|e| (e.unwrap().file_name().into_string().unwrap(), ())).collect();
         assert_eq!(names.keys().collect::<Vec<_>>(), ["library.json", "library.json.bak"]);
+    }
+
+    /// What the player was told is not saved is gone from memory too: it never reaches the card with a later change.
+    #[test]
+    fn a_refused_change_of_one_game_does_not_go_out_with_the_next_one() {
+        type Change = fn(&mut LibraryMeta, &Path) -> io::Result<()>;
+        let changes: [(&str, Change); 5] = [
+            ("note", |m, p| m.set_note(p, "refused")),
+            ("status", |m, p| m.set_status(p, Status::Dropped)),
+            ("rating", |m, p| m.set_rating(p, 1)),
+            ("choice", |m, p| m.set_choice(p, Some(crate::gamedb::Choice::NoEntry))),
+            ("hidden", |m, p| m.set_hidden(p, true)),
+        ];
+        let (known, new) = (Path::new(ZELDA), Path::new("/storage/roms/gb/New.gb"));
+        for (what, change) in changes {
+            let d = dir("refused-one");
+            fs::create_dir_all(d.join("library-sync")).unwrap();
+            LibraryMeta::load(&d).set_note(known, "water temple").unwrap();
+            let mut m = LibraryMeta::load(&d);
+            let before = m.games();
+            {
+                let _fault = crate::list_guard::faults::no_reads(&[d.join("library.json.partial")]);
+                for game in [known, new] {
+                    assert!(change(&mut m, game).is_err(), "{what}");
+                }
+            }
+            assert_eq!(m.games(), before, "{what}: in memory");
+            m.set_rating(Path::new(TETRIS), 4).unwrap();
+            let read = LibraryMeta::load(&d);
+            assert_eq!((read.get(known), read.get(new)), (before[&key(known)].clone(), GameMeta::default()), "{what}: with the next change");
+            assert_eq!(read.get(Path::new(TETRIS)).rating, 4);
+            change(&mut m, new).unwrap();
+            assert_ne!(LibraryMeta::load(&d).get(new), GameMeta::default(), "{what}: the next try");
+        }
     }
 
     #[test]
@@ -999,6 +1109,60 @@ mod tests {
         m.set_status(Path::new(TETRIS), Status::Completed).unwrap();
         let text = fs::read_to_string(d2.join("library.json")).unwrap();
         assert!(!text.contains("stickers") && !text.contains("preferred"), "{text}");
+    }
+
+    /// Every change to the stickers, the case, the preferred versions and the imported stars, refused by the card: an error, the
+    /// library in memory is as it was, and the next save that goes through (a note on another game) has nothing of it.
+    #[test]
+    fn a_refused_sticker_change_is_taken_back_and_no_later_save_has_it() {
+        type Change = fn(&mut LibraryMeta, u32) -> io::Result<()>;
+        let changes: [(&str, Change); 11] = [
+            ("made", |m, _| m.add_sticker("Before bed").map(|_| ())),
+            ("renamed", |m, id| m.rename_sticker(id, "Two players")),
+            ("on Home", |m, id| m.set_sticker_pinned(id, true)),
+            ("deleted", |m, id| m.delete_sticker(id)),
+            ("put on a game with an entry", |m, id| m.toggle_sticker(Path::new(TETRIS), id).map(|_| ())),
+            ("put on a game without one", |m, id| m.toggle_sticker(Path::new("/r/new.gb"), id).map(|_| ())),
+            ("taken off", |m, id| m.toggle_sticker(Path::new(ZELDA), id).map(|_| ())),
+            ("case", |m, _| m.set_case_stickers(Path::new(ZELDA), crate::case_stickers::CaseStickers { completed: true, ..Default::default() })),
+            ("case, soon", |m, _| {
+                let case = crate::case_stickers::CaseStickers { completed: true, ..Default::default() };
+                m.set_case_stickers_soon(Path::new(ZELDA), case, |_| panic!("nothing was queued"))
+            }),
+            ("preferred version", |m, _| m.set_preferred("zelda", Path::new(ZELDA))),
+            ("imported stars", |m, _| m.set_ratings_if_none(&[(PathBuf::from(TETRIS), 4)]).map(|_| ())),
+        ];
+        let json = |m: &LibraryMeta| serde_json::to_value(m.contents()).unwrap();
+        let mut kept = Vec::new();
+        for (what, change) in changes {
+            let d = dir("refused-sticker");
+            let mut m = LibraryMeta::load(&d);
+            let id = m.add_sticker("Couch co-op").unwrap();
+            m.toggle_sticker(Path::new(ZELDA), id).unwrap();
+            m.set_note(Path::new(TETRIS), "level 9").unwrap();
+            let before = json(&m);
+            // What is noted about the list can't be read: no save may go on.
+            let note = d.join("library.json.partial");
+            fs::create_dir(&note).unwrap();
+            assert!(change(&mut m, id).is_err(), "{what}");
+            if json(&m) != before {
+                kept.push(format!("{what}: in memory"));
+            }
+            assert_eq!(json(&LibraryMeta::load(&d)), before, "{what}: on the card");
+            fs::remove_dir(&note).unwrap();
+            m.set_note(Path::new("/r/other.gb"), "mine").unwrap();
+            let mut want = LibraryMeta::of_json(&before).unwrap();
+            want.game_mut(Path::new("/r/other.gb")).note = "mine".into();
+            if json(&LibraryMeta::load(&d)) != json(&want) {
+                kept.push(format!("{what}: saved later"));
+            }
+            // And the change itself goes through now.
+            if what != "case, soon" {
+                change(&mut m, id).unwrap();
+                assert!(json(&m) != json(&want) && json(&LibraryMeta::load(&d)) == json(&m), "{what}: the second time");
+            }
+        }
+        assert_eq!(kept, Vec::<String>::new());
     }
 
     /// EmulationStation's stars (`gamelist_page`): given only to games without a rating of the player's own, saved once.

@@ -2,6 +2,44 @@
 
 pocket-ui mini for the Miyoo Mini family (Allium). The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.1.0] - 2026-12-30
+
+### Highlights
+
+- Added a **pocket-ui covers only** switch in **Settings > Games & player** (off by default) to show pocket-ui covers instead of the images in `Imgs/`, while leaving `Imgs/` untouched and keeping custom spines in `spines/`; with Wi-Fi and Box art on, games that only had an image in `Imgs/` also fetch a cover.
+- Added console logos on the system books in **Home**, downloaded from ScreenScraper over Wi-Fi and cached on the SD card (directly with your own ScreenScraper account, or during a run that also looks up game art without one).
+- Added save progress on the back of the case for six more Game Boy Advance releases: *Sonic Advance* (USA), *Sonic Advance 2* (USA), *Wario Land 4* (USA, Europe), *Kingdom Hearts: Chain of Memories* (USA), *Castlevania: Circle of the Moon* (USA), and *Pokémon Pinball: Ruby & Sapphire* (USA).
+
+### Fixes & polish
+
+- Fixed: `.gb` games placed in `Roms/GBC/` now appear on the Game Boy Color shelf and launch from there.
+- Fixed: leaving or switching games when memory is too low to write a resume point now prompts instead of silently dropping the last moment, keeping the previous resume point intact.
+- Fixed: a damaged or large interlaced cover image no longer closes the app and shows a placeholder instead.
+- Fixed: on Allium, turning off **Start at power on** now keeps the backed-up start file if reading fails or an Allium update was interrupted.
+- Fixed: the RomM page now shows why a server could not be reached ("Server not found. Try its IP address" or "Untrusted certificate. Check the clock").
+- Fixed: The RomM page tells you how many games have two different saves. It shows the first title it knows, with a count of the rest. You’ll need to check the saves in RomM because the Mini can’t choose between them.
+
+Thanks to **JamesWMW** for suggesting console logos and the cover switch, and to **Dark Angel3** for the `App/` and `Apps/` note on OnionOS.
+
+## [1.0.0] - 2026-12-23
+
+The first stable 1.0 release of pocket-ui mini for the Miyoo Mini family (Allium and OnionOS), matching pocket-ui 1.0.
+
+### Highlights
+
+- Pixel Transparency now offers three strength presets in the pause menu: **Subtle**, **Authentic** and **Strong**. Pick **Strength** when Pixel Transparency is active on Game Boy, Game Boy Color or Game Boy Advance to preview each preset live behind the menu. **Authentic** stays the default and matches 0.12.1.
+- The Home shelf scrolls horizontally when you have 15 or more systems on the card, with left and right margin scroll arrows and a position counter in the header row.
+
+### Added
+
+- Case-back save progress icons now cover more classic save formats from pocket-ui 1.0, including map completion percent, squad size, crystals, gems, dragons, Chaos and Super Emeralds, stages, mana seeds, Triforce pieces and hearts, golden coins, and war room cups.
+- **Strength** preset labels are translated into German, Spanish, French, Italian and Portuguese, and strength choices are saved per system in `player.json` (existing 0.12.1 files load as **Authentic**).
+
+### Changed
+
+- Tuning **Subtle**, **Authentic** and **Strong** adjusts only the precomputed lookup tables and Game Boy Advance colour mix, adding no extra work inside the ARMv7 NEON rendering loop.
+- Updated launcher wrapper comments and documentation to use the **Settings > System & updates > Start at power on** and **Exit to Allium** / **Exit to OnionOS** paths.
+
 ## [0.12.1] - 2026-12-19
 
 ### Highlights

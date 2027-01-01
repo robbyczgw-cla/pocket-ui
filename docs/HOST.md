@@ -270,7 +270,9 @@ good one. `Core::save_trouble` reads that outcome without waiting (one mutex, at
   a state whose battery save differs from the card's wins (it holds the newer one) unless the file on the card is newer
   than the state (written since, by Syncthing or RetroArch). Without it that start would take the older save on the
   card for the newer one and throw the state's away. The note never helps an older moment: when `resume` passes over a
-  damaged one (below), the note goes with it.
+  damaged one (below), the note goes with it. Nor does the exit leave it when the save on the card is somebody else's or
+  couldn't be read (`Core::newer_than_card`). When a full card has no room for the copy beside somebody else's save, an empty
+  `.<save>.save-theirs` says whose it is (`fsutil::mark_theirs`), and the next `resume` lets no moment win over that save.
 - when the exit's or `autosave`'s **moment** doesn't reach the card (a full card: a 4 MB state that no longer fits beside
   an 8 KB battery save), the same note and line follow from that write's error (`App::save_auto`), so a Quit ends with
   the shelf's notice instead of an older moment at the next start without a word.
@@ -284,8 +286,8 @@ another notice.
 
 A battery save that is on the card but can't be read at the start (an input/output error: a failing card reads a worn
 sector wrong and still writes new ones) is never written over: `Core::read_sram` marks it, the flushes and the exit skip
-it, and `save_trouble` says `Unreadable` ("Couldn't read this game's save. It stays as it was."). The game runs without
-it; the exit's moment is written as usual but without the battery note, so it can't win over the save on the card later.
+it, and `save_trouble` says `Unreadable` ("Couldn't read this game's save. It stays as it was."), `write_sram` as well: a
+quit that asks for the save's outcome is told that it isn't on the card. The game runs without it; the exit's moment is written as usual but without the battery note, so it can't win over the save on the card later.
 
 A moment that can't be read at the start (a compressed one whose length or checksum fails) never reaches the core:
 `resume` goes on to the next one in Continue's order, usually the one the session that wrote it had started from
@@ -861,6 +863,15 @@ until `standalone::exited`. The next game takes the lease before it notes the CP
 practice the restore before it takes milliseconds, and the log says `pocket-core: waited N ms for the game before to
 put the CPU back` when it was 5 ms or more), so it never notes the caps of the game before as the system's, and an
 old session can never write over a newer one's settings or note. The kernel drops the lock with a process that dies.
+
+On BaseOS H700 the GPU is held at its top clock (the floor, `min_freq`) under `Auto` for heavy systems, native games,
+Fast-Forward, and a costly Look (Pixel Transparency, Trinitron) on a picture of more than 480 lines, which
+is a TV (`power::baseos_heavy_picture`). It goes back when the Look changes and when the game ends; plugging or pulling
+the TV cable there restarts pocket-ui and the game. `Battery` never holds it.
+
+pocket-core and a port's session keep separate notes, but on BaseOS H700 both raise the floor of the same GPU. A floor that
+one of them couldn't put back moves, with its original, into the note of whoever starts next (`Power::start_after`, under the
+lease, both directions). That game puts it back at its start or, when it still can't be read, at its end, on Battery too.
 
 Only the zone's `active` trips are written (`Power::active_trips` filters on `trip_point_N_type == active`); `hot`,
 `critical` and `passive` trips are never touched (test `hot_critical_and_passive_trips_are_never_written`, the fake
@@ -1601,20 +1612,22 @@ slowed down on the AYN Odin (SD845) and the Retroid Pocket 3+ under Android Retr
 
 ## armGBA (2026-12-01, `src/armgba.rs`)
 
-pocket-ui's own armGBA (`scripts/build-armgba.sh`, `scripts/armgba-files.sh`): armGBA v2.1.1 by MagnominusGit
-(a70182a, GPL-2.0-or-later, with mGBA-derived MPL-2.0 and SameBoy-derived MIT parts) as an optional GBA, Game Boy and Game Boy
-Color core. Built with zig 0.17.0 through `scripts/brick-build-cores.sh` (CMake target `armgba_libretro`,
-`-DARMGBA_JIT=ON -DARMGBA_SDL=OFF`, no Armulators submodule) for glibc 2.17, so one build serves every ROCKNIX package and
+pocket-ui's own arqGBA, armGBA until the project was renamed (`scripts/build-armgba.sh`, `scripts/armgba-files.sh`; the core's id,
+file and folder names stay `armgba`): arqGBA v2.6.1 by Magnominus (06ce1ec with Arqulators ff0bf48, GPL-2.0-or-later, with
+mGBA-derived MPL-2.0 and SameBoy-derived MIT parts) as an optional GBA, Game Boy and Game Boy
+Color core. Built with zig 0.17.0 through `scripts/brick-build-cores.sh` (CMake target `arq_gba_libretro`,
+`-DARQ_GBA_JIT=ON -DARQ_GBA_SDL=OFF`, Arqulators fetched at its own pin) for glibc 2.17, so one build serves every ROCKNIX package and
 image, the Brick's card and dArkOS; zlib 1.3.1 (pinned) is linked in statically. The recompiler's `__builtin___clear_cache`
 is replaced by `scripts/brick-clear-cache.h`, as for PicoDrive and DSperate (zig's does not sync the instruction cache on
-aarch64-linux). 1.45 MB, needs only libc, libm and libpthread, the same bytes from two fresh work folders. It lies in `cores/`
+aarch64-linux). 1.61 MB, needs only libc, libm and libpthread, the same bytes from two fresh work folders. It lies in `cores/`
 beside the programs (`armgba::BUNDLED`, `POCKETUI_ARMGBA_CORE` for tests) in every ROCKNIX package, image and app update
 (`--armgba BUILD_DIR`; the builders refuse a pocket-ui that names the bundled path without it), in `app/cores/` on the Brick's
-card and in `app/bin/cores/` of the dArkOS port (`ARMGBA_DIR`). Not yet started on a handheld.
-armGBA starts any file it is given and draws a white picture forever for a blank one (a copy of zeros, Android device
-check 01.12.2026), where mGBA refuses it: `Core::load` refuses a blank file for armGBA (`armgba::is_blank`: empty, or only
+card and in `app/bin/cores/` of the dArkOS port (`ARMGBA_DIR`). Its options are `arq_gba_*`; choices saved as `armgba_*` are renamed when they are read
+(`core_options::rename_old_choices`).
+arqGBA starts any file it is given and draws a white picture forever for a blank one (a copy of zeros, Android device
+check 01.12.2026), where mGBA refuses it: `Core::load` refuses a blank file for arqGBA (`armgba::is_blank`: empty, or only
 zeros or only 0xFF in its first and last 512 bytes) before the core sees it, so both say the game couldn't start. No
-header rule of ours: armGBA reads more than mGBA (link pair files, Mega Duck, Xploder carts, patches it applies itself).
+header rule of ours: arqGBA reads more than mGBA (link pair files, Mega Duck, Xploder carts, patches it applies itself).
 
 ## Dreamcast widescreen (2026-11-26, `src/dc_widescreen.rs`)
 
@@ -2222,7 +2235,12 @@ log says `audio: Cycle buffer (32 ms)` on headphones.
   `OWN_MAX` (256 KiB), unreadable or without a single cheat/memory entry: `Unusable`, the page's first row says why and
   the database follows (the rows after it shift by one, `CheatMenu::lead`). Works for systems without a database
   folder. On a Brick card without the database the download row (`CheatMenu::get_at`) is the last row below the player's
-  cheats; it is the page's only row (`alone`) when there is nothing of the game's to list. Android's handheld view hands its player the same list as one `.cht` text (`cheats::launch_text`, at most `LAUNCH_MAX`, whole entries) with the downloaded database in `<data>/cheats/cht.pack` (`cheat_data::android_pack`, `android_handheld::launch_cheats`); a settings backup and reset leave that file alone (`backup::downloaded`). The Game check and the library skip `.cht`
+  cheats; it is the page's only row (`alone`) when there is nothing of the game's to list. Android's handheld view hands its player the same list as one `.cht` text (`cheats::launch_text`, at most `LAUNCH_MAX`, whole entries) with the downloaded database in `<data>/cheats/cht.pack` (`cheat_data::android_pack`, `android_handheld::launch_cheats`); a settings backup and reset leave that file alone (`backup::downloaded`).
+  The player has a Cheats page for the cores of `cheats::android_player_core`. A Saturn code the two cores can't run
+  as a whole is counted, not offered (`cheats::saturn_pairs`): a value left open, a type other than the writes `1`
+  and `3`, or a condition `D`, which in them ends the whole cheat list while it doesn't hold. Each cheat's name in the
+  switch store is counted over the whole list, before any are left out. YabaSanshiro and Yabause are handed one pair
+  per call, YabaSanshiro only once its graphics are there (`Core::cheats_due`). The Game check and the library skip `.cht`
   (`game_check::NOT_GAMES`; test `cheat_files_are_no_unknown_games`); fuzzed in `case_knows_fuzz_tests.rs`
   (`a_players_own_cheat_file_never_panics_whatever_it_holds`, part of the crash sweep).
 - **Entries without a code** (`cheats::parse_cht_full`): the newer cht format has `cheatN_address`, `_value`,
@@ -2244,9 +2262,12 @@ log says `audio: Cycle buffer (32 ms)` on headphones.
   the command FIFO. Cheats are deliberately not part of Keep for: they belong to the game.
 - **pocket-core**: at start and on `cheats` it reads that file and calls `retro_cheat_reset`, then
   `retro_cheat_set(i, true, code)` for each switched-on cheat (`Core::set_cheats`); log line `cheats: N on`, and a
-  toast "2 cheats on" / "Cheats off". The code string goes to the core unchanged (`+` joins several), exactly what
-  RetroArch hands over. For Snes9x, groups longer than its 255-byte input limit are split at `+` into individual
-  codes so the core cannot overflow its input buffer (the bundled database contains such groups).
+  toast "2 cheats on" / "Cheats off". The code string (`+` joins several) goes to the core unchanged, exactly what
+  RetroArch hands over, except where the core can't read it like that (`cheats::core_codes`):
+  - Snes9x, Nestopia and PicoDrive copy each call into a 256-byte buffer. A longer group is handed over one member per
+    call, and a member that is too long by itself is left out (the database holds such groups).
+  - bsnes and bsnes-hd read one code per call, lower-case only, and `ADDRESS:VALUE` as `address=value`.
+  - YabaSanshiro and Yabause read one `ADDRESS VALUE` pair per call.
   Cores take cheats while paused; they act after Continue.
   Switching a cheat off stops the core writing; values it already wrote stay until the game changes them.
 - **Checked on the virtual device** (ROCKNIX's real database copied into the container): SNES Contra III, 74 + variant cheats
