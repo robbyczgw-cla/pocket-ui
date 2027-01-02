@@ -61,7 +61,8 @@ p { margin: 8px 0; }
 .shelf > li { min-width: 0; }
 .shelf > li > .row { margin: 0 0 6px; gap: 6px; }
 .shelf > li > .row > .spine { flex: 1 1 100%; min-width: 0; }
-.shelf > li > .row > button { min-height: 34px; padding: 4px 14px; font-size: 15px; }
+.shelf > li > .row > button, .shelf > li > .row > .button { min-height: 34px; padding: 4px 14px; font-size: 15px; }
+.shelf + .button { margin-top: 18px; }
 .spine {
   display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 6px 14px 6px 0;
   background: var(--spine); border-radius: var(--r); overflow: hidden; color: var(--chalk); cursor: pointer;
@@ -231,3 +232,12 @@ label.check { display: block; margin: 6px 0 10px; }
 .account button:not(.primary) { background: var(--keycap); }
 .account .ok { display: flex; align-items: baseline; gap: 8px; }
 .account .ok::before { content: ""; flex: none; width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+.account.romm {
+  grid-column: 1 / -1; display: grid; align-items: center;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: var(--gap);
+}
+.romm > div { display: grid; gap: 8px; min-width: 0; }
+.romm-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.romm-actions button { flex: 1 1 auto; }
+.romm .button { display: grid; place-items: center; min-height: 44px; text-align: center; }
+.romm-code { font: 600 30px "Barlow Condensed", sans-serif; letter-spacing: .14em; text-align: center; }

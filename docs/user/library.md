@@ -114,7 +114,7 @@ Open **3D Box** with **SELECT** in Game details. If the game has original back a
 **Save card**. Otherwise, turn the box over with **A** to see your progress on the back, or press **Y** to read it
 at full width.
 
-- **Progress cards across 70+ games (including 16 new classics):** Pokémon party sprites and earned badges (Gold/Silver/Crystal,
+- **Progress cards across 80 games:** Pokémon party sprites and earned badges (Gold/Silver/Crystal,
   Ruby/Sapphire/Emerald, FireRed/LeafGreen and party icons through DS SoulSilver), **9 PlayStation 1 memory card classics**
   (*Final Fantasy VII*, *VIII*, *IX*, *Tactics*, *Crash Bandicoot 2*, *Spyro the Dragon*, *Metal Gear Solid*, *Castlevania:
   Symphony of the Night* and *Resident Evil 2*), our first Sega Mega Drive (*Sonic the Hedgehog 3 & Knuckles*) and NES (*The
@@ -154,6 +154,8 @@ counter; imported saves from another handheld read "Played: Not here yet" until 
 | NES & SNES classics: The Legend of Zelda (NES), Super Mario World 2: Yoshi's Island | USA |
 | SNES RPGs: Secret of Mana | USA, Europe, Germany |
 | Mother 3 | English fan translation 1.3a (HQ Sound) |
+| Wario Land 4 | USA, Europe |
+| Sonic Advance, Sonic Advance 2, Kingdom Hearts: Chain of Memories, Castlevania: Circle of the Moon, Pokémon Pinball: Ruby & Sapphire | USA |
 
 Games are matched strictly by ROM content and verified with real save checksums. Unrecognised hacks, other revisions or
 corrupt saves show nothing rather than guessing wrong. Multi-slot RPGs (like A Link to the Past or Super Mario
@@ -173,8 +175,8 @@ A handheld on the lower screen shows your game on its display: the picture of wh
 screenshot if you have not played it yet. A DS or 3DS shows it on both of its screens. A game without a picture
 keeps a dark display.
 
-With the 80s, 90s, 2000s or Firefly theme both screens are one room: the lower screen shows that room's wall and desk, with its
-lamp at the back and the lamp's warm light on both. With Seasons on, the lower screen gets the season's touch too.
+With the 80s, 90s, 2000s, Firefly or Night Express theme both screens are one room: the lower screen shows that room's wall and desk, with its
+lamp at the back. Firefly's lantern goes out in Light mode. With Seasons on, the lower screen gets the season's touch too.
 
 Press **A** and the cartridge goes into the console on the lower screen, the slot lights up, and the game starts on the
 upper screen as soon as it is ready; nothing waits for the lower screen. By default the lower screen turns off while you

@@ -33,8 +33,8 @@ name, a one-line summary, a preview image and where to find it in Settings.
 
 Here is every feature card in order, alongside what each first-start profile sets. **The shelf matches pocket-ui's
 out-of-the-box defaults** (the same result as pressing START to skip during first start). Running it again later resets
-those switches, including On start and Screen frames. By default, Lens & smart shelves, Similar games, Versions, Similar games beyond this
-device, Pixel Path, Screen frames and "Continue your last game" start Off.
+those switches, including On start and Screen frames. By default, Similar games, Versions, Similar games beyond this device, Pixel Path, Screen
+frames and "Continue your last game" start Off.
 
 | Card | The shelf | Enthusiast | Changed in |
 |---|---|---|---|
@@ -57,7 +57,7 @@ device, Pixel Path, Screen frames and "Continue your last game" start Off.
 | **Similar games beyond this device** | Off | On | Settings → Games → Curator ("Games not on this device in Similar games") |
 | **Pixel Path** | Off | On | Settings → Games → Curator ("Pixel Path in the pause menu") |
 | **Pixel Path over every game** | As it is | As it is | Settings → System → Advanced → [Over the game](settings-playing.md#over-the-game) set to Pixel Path ([Pixel Path over the game](pause-menu.md#pixel-path-over-the-game)), enabling Pixel Path in the pause menu too; Off clears only the overlay |
-| **Lens & smart shelves** | Off | On | Settings → Games → Curator |
+| **Lens & smart shelves** | On | On | Settings → Games → Curator. The shelf has [Lens](curator.md#lens) next to Just Play on Home, Enthusiast has the whole Curator row |
 | **Trophies on the shelf** | As it is | As it is | Settings → Look → Cozy extras → [Trophies](achievements.md#trophies-on-the-shelf) (Off until you switch it on): your RetroAchievements as bronze, silver and gold cups in the Cabinet and the Shelf look |
 | **Real box pictures** | As it is | As it is | Settings → Games → Box art & downloads → [ScreenScraper](extras.md#screenscraper) (Off until you switch it on). After updating to 0.8.0 this card lists the four kinds of picture with a real example each: A ticks one, START turns ScreenScraper on with the ones ticked, B (Not now) leaves it off |
 | **Shelves by series** | As it is | As it is | Settings → Look → Layout → Order ([Shelves by series](playing.md#shelves-by-series)): On sets By series, Off By console. After updating to 0.8.0 the card starts on Off: A keeps the order, On then A turns it on |
@@ -75,7 +75,7 @@ cozy touches, each toggled individually in Settings → Look → [Cozy extras](s
 **Settings at once** (START jumps straight into settings rows with L1/R1 switching categories; see
 [Open Settings](settings.md#open-settings)), **Your year on pocket-ui** ([Curator](curator.md#your-year-on-pocket-ui)),
 **The TV fits your console**, **Search from the top shelf**, **Game Boy Advance runs lighter** (where Game Boy Advance starts on
-[armGBA](systems.md#armgba): the TrimUI Brick and Smart Pro, Android), **Old computer games start on disk**
+[arqGBA](systems.md#armgba): the TrimUI Brick and Smart Pro, Android), **Old computer games start on disk**
 ([Playing](playing.md#cozy-launch-animations)), **Frames that look like your console**
 ([Screen frame](options-screen.md#screen-frame)) and **SELECT now opens Search** (hold SELECT for Recent games; see
 [Finding a game](playing.md#finding-a-game)), plus **Game Table** ([Manual & notes](pause-menu.md#the-pause-menu-home)),
@@ -101,8 +101,12 @@ cozy touches, each toggled individually in Settings → Look → [Cozy extras](s
 **Mystery Box** ([Just Play](curator.md#just-play)),
 **Pixel Transparency strength** ([Look](options.md#look)),
 **Import existing library** ([Advanced](settings-system.md#advanced)),
-**Lights that match your game** (TrimUI handhelds with lights; see [LEDs](settings-sound.md#leds)) and
-**TV dock mode** (Android; see [Screen & sound](settings-sound.md#screen--sound)).
+**Lights that match your game** (TrimUI handhelds with lights; see [LEDs](settings-sound.md#leds)),
+**TV dock mode** (Android; see [Screen & sound](settings-sound.md#screen--sound)),
+**Lens & smart shelves** ([Lens](curator.md#lens)),
+**More Living Box Backs** ([Where you are in the game](library.md#where-you-are-in-the-game)),
+**Bigger 4:3 box art** ([Looks](playing.md#looks)) and
+**RomM pairing & save choices** ([Pair the Pocket](romm.md#pair-the-pocket)).
 
 **Real box pictures** and **Shelves by series** are not among first start's "Choose for yourself" cards: first start
 already asks for them on its own steps (ScreenScraper under Box art, Order on the look step).
@@ -117,7 +121,7 @@ game (if you boot straight into your last game, it waits until you return to Hom
 every choice starts on your current setting, **A** only goes to the next page, **Left/Right** change the choice in focus
 (at once, as the Settings row would), and **B** or **START** close the tour.
 
-It has at most three pages, and leaves out a page with nothing on it:
+Apart from the news cards of 1.1.0 (below), it has at most three pages, and leaves out a page with nothing on it:
 
 1. **The new choice, large**: its picture (where the screen has room for it), its values as pills and one line on what
    the chosen value does. Where the picture shows the feature switched on while it is still off, it says **Preview: On**,
@@ -136,6 +140,26 @@ until you change them. **Also new** then shows what your handheld has:
 - **Linux handhelds:** **Import existing library**.
 - **TrimUI Brick, Brick Pro and Smart Pro S:** **Lights that match your game**.
 - **Android:** **TV dock mode**.
+
+When you upgrade from 1.0 to 1.1.0, there is nothing new to choose. You get up to six cards instead, one to a page with
+a picture, and only for what your handheld has:
+
+- **Night Express**: a new [theme](theme.md#theme), your window seat on a mountain train.
+- **Pocket Media**: your own films and music, on the systems that can [add it](settings-system.md#add-ons) (built into
+  pocket-ui for Android).
+- **Lens & smart shelves**: press **X** on a value to [leave its games out](curator.md#lens), or build a smart shelf in the
+  [Web companion](web-companion.md#what-you-can-do).
+- **Bigger covers on 4:3**: on 4:3 screens up to 1280x960, covers are bigger in **Cabinet**, **Split** and **Easy**, and
+  in **Shelf** with **Large** text.
+- **Saturn cheats** (Android): download them in **Settings › Games › Box art & downloads › Cheats**, then turn them on
+  in [Options](options-cheats.md#cheats).
+- **Restart game**: [start a game over](options.md#restart-game) from the pause menu.
+- **Fast-forward & rewind** (Linux): [a button of their own](options.md#fast-forward-and-rewind-buttons).
+- **More Living Box Backs**: six more Game Boy Advance games [show your progress](library.md#where-you-are-in-the-game).
+- **RomM pairing & save choices**: [pair](romm.md#pair-the-pocket) RomM 5.0 or newer in the Web companion.
+
+The first six that apply are shown, in this order. If you had a 1.1.0 beta, you only see what came after it: from beta 2,
+that is Night Express.
 
 Coming from an older version, you also see the choices you missed since then, as far as they fit.
 

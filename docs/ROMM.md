@@ -8,6 +8,7 @@ each system's games folder is read only (start.sh's view), so a download has now
 
 | Module | What it does |
 |---|---|
+| `src/romm_pairing.rs` | Shared pairing slot, approval link, profile checks and ownership of the save and Continue books |
 | `src/romm.rs` | The account and token, pairing, the list (`fetch_catalog`, `catalog.json`), the shelf (`shelf_games`, `names_in`), the download (`download`), covers (`fetch_cover`), the player's words for each failure (`Failure::words`) |
 | `src/romm_net.rs` | The requests: `Net::call` (one question, one answer) and `Net::fetch` (one file appended to its part, from its length on). `Curl` on Linux, `AndroidNet` on Android (`RommHttp.java` for `https://`, `Plain` for `http://`) |
 | `src/romm_page.rs` | Settings → Games → RomM's state: rows, keyboard, the pairing view, what a press asks for; the save sync's lines (`saves_line`, `saves_lines`) |
@@ -24,8 +25,8 @@ each system's games folder is read only (start.sh's view), so a download has now
 ## Pairing
 
 RomM 5.0 and newer: RomM's device flow. `POST /api/auth/device/init` (open) gives a `device_code`, an 8-letter
-`user_code` and `verification_path_complete` (`/pair/device?user_code=…`): the Pocket shows the code and a QR code of
-that page on the typed server. The player approves it there, signed in to RomM; meanwhile the Pocket asks
+`user_code` and `verification_path_complete` (`/pair/device?user_code=…`): the Pocket shows the code and builds the QR code
+from the typed server and the short code. It ignores the supplied path. The player approves it there, signed in to RomM; meanwhile the Pocket asks
 `POST /api/auth/device/token` every `interval` seconds (`authorization_pending`, `slow_down`, `access_denied`,
 `expired_token`) until a token comes. RomM registers the Pocket as a device (`client_device_identifier`: a random id made
 once, `<data>/romm/device-id`; name `pocket-ui (<model>)`).
@@ -39,6 +40,16 @@ for BIOS files `firmware.read` (`romm::SCOPES`): the Pocket writes nothing but i
 and the page offers to pair again (by QR code) for saves. The token goes in
 `<data>/romm/token` (0600, `secret::write_private`), the server and user in `account.json`. The token is never logged,
 never in another file, never on a command line: curl reads its whole request from stdin (`-K -`).
+
+The handheld and the web companion share a pairing slot. A pairing worker waits for save and Continue syncs
+before submitting the account change. The app can reject the edit if a game started or the browser cancelled.
+On browser sign-out the app clears the login immediately. A worker holds the slot until both books are gone.
+
+Each book stores its server and username in `owner`. The server comparison ignores default ports, hostname case
+and a trailing DNS dot. A different owner makes the book unreadable to the new account. Legacy books belong to the
+current login. Without a login they are discarded before pairing. Pairing again as the same user keeps the books,
+sync settings and cached catalogue. On the same server, an unknown username blocks pairing only if a save or
+Continue upload is waiting. A download alone never blocks pairing.
 
 ## The list and the shelf
 
@@ -263,6 +274,19 @@ and RomM's own player in the browser all use the slot `autosave` and MD5.
   comes down and ours is kept (below). On legacy slots, a 409 on a plain upload checks whether RomM's newest is still
   the version we agreed on (RomM only didn't know this Pocket has it) before retrying without `overwrite=true`, else
   treats it as played apart. A save without RomM's MD5 is left alone (never downloaded, never passed over).
+- **The player chooses.** Where clocks can't decide (`Why`: a late upload of this Pocket on top, a replacement that ended
+  half way, another save on RomM since a choice) the book keeps a `Conflict` for the game. The game plays on with the save
+  here, and neither save nor Continue goes up or comes down (`romm_saves::undecided`). The card's **Sync saves** row turns
+  into **Two different saves** (`App::romm_sync_card_row`, `romm_page::TWO_SAVES_ROW`); the start's note and the shelf's line
+  after a game point there. A opens the choice (`romm_page::SaveChoice`, painted by `App::paint_romm_choice`): a thread
+  reads both saves (`choice::open`) and shows date and size, for RomM's also the handheld (`device_name`, asked after the
+  page is there). A on one runs `choice::resolve` on a thread, B stops it. `romm_page::choice_end` says what follows:
+  `Done` syncs the game once more, so a Continue that was held goes too; `Changed` and `Unknown` sync first and then open
+  the choice again with the saves of now, or end it when nothing is left to choose; every other end says why and leaves
+  it open. Both saves are kept either way (`Place::keep`, `Place::install`). pocket-ui mini has no such page: a game with an
+  open choice stays unsynced there, and its RomM page names it while the save sync is on, also after a start with no run
+  (`romm::waiting_choices`: the book's conflicts, the names in `romm-two-saves.json`). A choice made on another device
+  doesn't reach the mini's book; it ends once RomM holds nothing newer than what the two agreed on.
 - **Continue states.** Decisions are about battery saves only. One guard right before a save comes down
   (`Run::fetch`): when this Pocket's Continue state (`Place::continue_time`: `save_history::auto_state_time`, every state
   a restore would park; Android: `<files>/states/<key>`) is newer than its battery save (or there is none) and newer play
@@ -282,8 +306,14 @@ and RomM's own player in the browser all use the slot `autosave` and MD5.
   went off or the Pocket was unpaired does nothing (`Ctx::wanted`, asked under the one-sync lock). What came is the
   start's note. After the game (`main.rs`, beside Sync and Pocket Sync) on a
   thread; the shelf's line when it is done. Saves that couldn't go up (`Base::waiting`, the page says how many) go
-  after each read of the list (40 s after a start, Refresh). One sync at a time in the whole program. Without Wi-Fi
-  nothing is asked before the start.
+  after each read of the list (40 s after a start, Refresh).
+- **Wake and launch.** Once a route returns, a wake pass retries pending saves and checks the last game if it came
+  from RomM. During the first 15 s after wake a launch can wait for Wi-Fi within the same 5 s budget (8 s total
+  with Continue). Turning Wi-Fi off skips the route wait. B skips the wait and the game starts with the save in place.
+  Wake requests release the sync lock during HTTP. The next wake can replace a cancelled pass immediately.
+  A completed install or upload still counts after cancellation. A late wake reply can update only its unchanged
+  book entry. Before POST the book records the MD5 even without a valid clock, so a lost reply can be reconciled
+  against the same save channel before comparing newer local progress.
 - **Left out.** Games whose saves pocket-core doesn't write (standalone emulators, `no_states` cores). A game that isn't
   clearly identifiable doesn't sync at all: another game of its system (its own folders, or a folder the library takes
   for it by name; shown or hidden while its file is there) has the same name in any case of letters
@@ -303,6 +333,9 @@ and RomM's own player in the browser all use the slot `autosave` and MD5.
   same bytes RomM has, so nothing goes twice.
 
 ## Continue
+
+While the player has to choose between two saves ("The player chooses" above), the game's Continue is neither sent nor
+taken; it goes on with the sync right after the choice.
 
 The Continue state (the moment Quit keeps, `<base>.pstate.auto.z`) of a RomM game goes to RomM after the game, beside its
 in-game save, and comes down before a start on a Pocket that plays the game with the same core (`romm_states`, wired in
@@ -405,6 +438,26 @@ the switch is On again before its turn), and the in-game saves sync as before (`
 bodies, redirects only within the same host and plain HTTP), and `https://` through `RommHttp.java` (Android's
 certificate store). Binary answers (covers) go through `fetch` into a file, never through the bridge's text.
 
+## No answer
+
+Without an answer the status is 0 and everything goes on as before: a save waits, a download keeps its part. Only the words
+differ (`Answer::failure`, `Fetched::Unanswered`):
+
+| `Failure` | Linux | Android |
+|---|---|---|
+| `NoTool` | curl can't be found | never |
+| `UnknownName` | curl ends with 6 | `UnknownHostException`, and `Plain`'s lookup |
+| `Untrusted` | curl ends with 60 | a certificate error in the cause (`RommHttp.why`) |
+| `Unreachable` | everything else | everything else |
+
+Without a network no name is found, so `UnknownName` needs a route (`romm_net::has_route`); else it is `Unreachable`.
+A name or a certificate is told even when a part of the file is there already or the server sent a redirect first; any other
+end of such a download is `Broke`. A download of a whole shelf ends at the first of these four and says why
+(`romm_download::run_batch`); a single game the server doesn't have (404) is counted, and the next one follows.
+
+Certificates are always checked. curl starts with `-q`, so a `.curlrc` in the home folder can't switch the check off or
+write the token into a trace.
+
 ## Tests
 
 - `cargo test --lib romm`: pairing, the list (pages, mapping, folders, skipped), the shelf and the library scan, the
@@ -432,6 +485,8 @@ certificate store). Binary answers (covers) go through `fetch` into a file, neve
   card kept, a pairing approved without `firmware.read` refused; it removes the file, tokens and devices again.
 - `cargo test --lib romm_saves`: every case of `decide`, a cut or wrong download, 409, a clock never set, offline, the
   gate, a broken book, the save history's way; `pocket_sync::net` tests that a RomM game is left out both ways.
+- `cargo test --lib romm_page`: every line and row of the page, the choice between two saves (what it shows, one choice
+  at a time) and what follows each end of `choice::resolve`.
 - `cargo test --lib romm_states`: a Continue going round two Pockets byte for byte (marks beside and in the recent
   games), another core's left alone on both sides, a Continue another core made here never replaced, Previous quit
   with its picture, newer play here kept, the save that goes with it, a cut, wrong or offline download changing nothing

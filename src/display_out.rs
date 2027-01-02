@@ -743,9 +743,9 @@ mod watch {
     /// One subscription to the sway at `path`: the outputs read once, then again a moment after every burst of
     /// events. A fixed framebuffer needs just the initial snapshot.
     pub(super) fn listen(path: &Path, state: &mut State, send: &impl Fn(Option<Tv>) -> bool) -> io::Result<()> {
-        // BaseOS restarts the UI on each switch. Its launcher owns the mode and ALSA route,
-        // and blanking FB-0 for sleep is not an unplug.
-        if crate::device::baseos_host() {
+        // BaseOS and PaperPlane restart the UI on each switch. The launcher owns the mode and the ALSA route,
+        // and blanking the screen for sleep is not an unplug.
+        if crate::device::launcher_switches_tv() {
             let json = ipc::request_at(path, ipc::GET_OUTPUTS, "", control::SWAY_TIMEOUT)?;
             if let Some(tv) = Screens::from_outputs(parse_outputs(&json)).shown_tv() {
                 send(Some(Tv { sound: (state.sound)(), ..tv }));
@@ -1634,6 +1634,71 @@ mod tests {
                 inputs.feed(PadEvent::Button { source: 1, button: Button::East, pressed: false }, |_| {});
             }
             assert_eq!(Order::load(&dir), saved);
+        }
+
+        #[cfg(feature = "brick")]
+        #[test]
+        fn paperplane_gets_the_tv_profile_from_the_connector_on_show() {
+            use crate::dock_mode::{DisplaySource, DockConfig, DockSession, HandheldSnapshot, TvDisplay};
+            use crate::pad::{Controller, PadEvent, BUILTIN};
+            use crate::players::{EffectiveOrder, EffectiveOrderWriter, Inputs, Order};
+            use crate::settings::{Frames, TextSize, Theme};
+
+            const CHILD: &str = "POCKETUI_TEST_PAPERPLANE_SCREEN";
+            let Ok(screen) = std::env::var(CHILD) else {
+                // FB-0 at a TV's size: pocket-fb fell back to the framebuffer.
+                for screen in ["HDMI-A-1 1280 720", "DPI-1 640 480", "FB-0 1280 720"] {
+                    let out = std::process::Command::new(std::env::current_exe().unwrap())
+                        .args(["--exact", "display_out::tests::watcher::paperplane_gets_the_tv_profile_from_the_connector_on_show"])
+                        .env(CHILD, screen).env("POCKETUI_HOST", "paperplane").env_remove("POCKETUI_TV_OUTPUT")
+                        .output().unwrap();
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    assert!(out.status.success() && stdout.contains("1 passed"), "{screen}: {stdout}{}", String::from_utf8_lossy(&out.stderr));
+                }
+                return;
+            };
+            let [name, w, h] = screen.split(' ').collect::<Vec<_>>()[..] else { panic!("{screen}") };
+            let on_tv = name == "HDMI-A-1";
+            let outputs = format!(r#"[{{"name":"{name}","active":true,"power":true,"modes":[],
+                "current_mode":{{"width":{w},"height":{h},"refresh":60000}}}}]"#);
+            let (dir, path, server) = fake_sway("paperplane", &outputs);
+            let (tx, rx) = channel();
+            // Keeps taking messages, so only the launcher's rule can end the watcher.
+            std::thread::spawn(move || {
+                let mut state = State::new(Duration::ZERO);
+                state.sound = || true;
+                state.on_tv_connect = |_| panic!("the launcher already routed the sound");
+                let told = std::cell::RefCell::new(Vec::new());
+                listen(&path, &mut state, &|tv| {
+                    told.borrow_mut().push(tv);
+                    true
+                }).unwrap();
+                tx.send(told.into_inner()).unwrap();
+            });
+            let told = rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))).expect("the outputs are read once");
+            assert_eq!(told.iter().flatten().map(|t| (t.name.as_str(), t.w, t.h, t.sound)).collect::<Vec<_>>(),
+                if on_tv { vec![("HDMI-A-1", 1280, 720, true)] } else { vec![] });
+            assert_eq!(told.len(), usize::from(on_tv));
+            assert_eq!(server.lock().unwrap().asked, [ipc::GET_OUTPUTS], "no subscription and no repairs");
+
+            let mut session = DockSession::new();
+            let cfg = DockConfig::default();
+            let base = HandheldSnapshot { theme: Theme::Shelf, text_size: TextSize::Normal, frames: Frames::Off };
+            let tv = told.into_iter().flatten().next();
+            let profile = session.update(tv.as_ref().map(|t| TvDisplay::from_linux(t, DisplaySource::Sway)), &cfg, base).effective;
+            assert_eq!((session.is_active(&cfg), profile.couch_mode), (on_tv, on_tv));
+
+            Order { order: vec![BUILTIN.into()] }.save(&dir).unwrap();
+            let file = dir.join("effective-players.json");
+            let writer = EffectiveOrderWriter::for_path(file.clone());
+            writer.submit_dock_auto(dir.to_path_buf(), session.prefer_external_p1(&cfg), None);
+            writer.flush();
+            let eff = EffectiveOrder::load_at(&file, &dir);
+            let inputs = Inputs::new_with_dock(eff.order, eff.dock_prefer_external, None);
+            inputs.feed(PadEvent::Connected { source: 1, controller: Controller::builtin() }, |_| {});
+            let pad = Controller { key: "bt:xbox".into(), name: "Xbox Wireless Controller".into(), gamepad: true, node: String::new() };
+            inputs.feed(PadEvent::Connected { source: 2, controller: pad }, |_| {});
+            assert_eq!(inputs.seats().keys()[0], if on_tv { "bt:xbox" } else { BUILTIN });
         }
 
         /// An Anbernic H700 (RG40XX V) started with the TV plugged in, as ROCKNIX sets it up: the panel disabled, the TV

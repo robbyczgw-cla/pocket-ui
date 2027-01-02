@@ -18,7 +18,9 @@ before the thread is even started, so no save and no ROM is read (a spoiler-free
 - **The release by its ROM's CRC-32**, as libretro-database's No-Intro lists give it (`case_knows::RELEASES`). The sum
   comes from the identify cache (`rom_id`, `identify/checksums.tsv`) when it has the file at its size and time, else it
   is worked out once on the reading thread, only for a file of a size one of the releases has
-  (`case_knows::worth_checking`). A SNES file with a copier header matches by its second sum. **DS games** by the game
+  (`case_knows::worth_checking`; NES cartridges of 128, 256 and 768 KiB). A NES file with an iNES header, a SNES file with a
+  copier header and an N64 file in either swapped byte order match by their second sum. Inside an archive only the sum
+  the archive states counts, so an iNES ROM in a zip needs a row of its own. **DS games** by the game
   code in their cartridge header instead (`case_knows::ds_key`: 512 bytes read, the header's own CRC-16 checked; "CPUE"
   is Platinum in English): their ROMs are 64 to 512 MiB, more than the identify cache reads through, trimmed dumps
   never match No-Intro's sum, and one code covers every revision. A hack built on a release keeps its code: it shows a
@@ -62,11 +64,22 @@ English cartridges' game codes. Not shown, their reading and tests kept:
   IX (Europe, Germany), Crash Bandicoot 2 (Europe), Spyro the Dragon (Europe), Metal Gear Solid (Europe, Spain), Sonic
   the Hedgehog 3 & Knuckles (Europe), Castlevania: Aria of Sorrow (Europe), Secret of Mana (Europe, Germany) and
   Advance Wars (Europe).
+- The newest layouts, their reading and tests ready. Each release waits for a save it wrote itself, far enough into the
+  game, read as its own screen shows it. "In table" in the list below means just that:
+  - Pokémon Mystery Dungeon: Explorers of Sky, Blue Rescue Team
+  - Sonic Rush, Sonic Advance 1, 2 and 3
+  - Wario Land 4
+  - Kingdom Hearts: Chain of Memories
+  - Castlevania: Circle of the Moon
+  - Pokémon Pinball: Ruby & Sapphire
 - Fire Emblem's mode: on no save menu screen, so the line names the chapter, the lord and the clock.
 - Paper Mario's file never played (its clock 0): the game's menu says "First Play" and nothing else; so does pocket-ui.
 
-To bring one back: a save the game wrote, its line equal to the game's screen, the release (or kind) added in
-`Release::verified`, and the tables here and in user/library.md.
+To bring one back: a save the game wrote, its line equal to the game's screen, the release added in
+`Release::verified`, and the tables here and in user/library.md. A layout added since the first 74 games is unlocked
+one release at a time, by its key in `case_knows::CHECKED_KEYS`; "USA" in its name unlocks nothing. An unlocked release
+shows its line after the update even where the cache had answered before: a release is kept by its key and checked at
+each read, and a "no release" is dropped with the changed signature.
 
 ## Cost
 
@@ -143,6 +156,16 @@ brings from another Pocket (`App::case_saves_came`); the old line stays on scree
 | The Legend of Zelda | USA (NES, headerless and iNES CRCs; Europe in table) | Triforce pieces of 8 · heart containers · 2nd Quest | 8 KiB battery RAM, 3 slots with `0x5A`/`0xA5` markers, active byte at `0x512 + s`, big-endian 16-bit byte sum over 436 bytes at `0x524 + 2s` |
 | Super Mario Land 2: 6 Golden Coins | USA, Europe (GB, Rev 0 to 2) | golden coins of 6 · cleared stages of 32 | 8 KiB SRAM, 3 pipe slots of `0x50` bytes, magic `12 34 56 78` at `+0x46`, non-zero payload guard and 8-bit sum at `+0x45` (empty slots fail checksum), validated BCD stages, lives and LE-BCD coins (`<= 999`) |
 | Advance Wars | USA (Rev 0 to 1), Europe (GBA) | progression or missions · global rank · War Room or coins | 64 KiB flash, `"wars"` magic at `0xF000`, 16 rotating 4 KiB sectors (`0x0518` profile marker), `(sum + 0xFF)` checksum and complement, highest `save_count` wins |
+| Pokémon Mystery Dungeon: Explorers of Sky | USA, Europe in table (game codes `C2SE`, `C2SP`) | the exploration team's leader and level · the team's name | 128 KiB: the save at 0 and again at 0xC800 (0xB65C bytes), "POKE_DUN_SORA" at 4, the version word 0x09011416 at 0x24, the sum of the 32-bit words from 4 at 0; the team as bits (lowest first) from bit 0x83D9 × 8 + 1, four records of 546 bits (in use, leader at bit 4, level at 5, name at 466) with exactly one leader; a special episode's team is another block and never read; the team's name at 0x994E (SkyEditor, pret/pmd-sky) |
+| Pokémon Mystery Dungeon: Blue Rescue Team | USA/Australia in table (game code `APHE`) | the leader and level · clock | as Red Rescue Team, second copy at 0x6000; without a valid leader nothing at all. Europe left out: its save is laid out differently |
+| Sonic Rush | USA, Europe in table (game codes `ASCE`, `ASCP`) | Chaos Emeralds of 7 · Cleared after the last ending · marks | 8 KiB: "sonic_rush_", ten copies of 0x320 bytes in five pairs, each with a CRC-32 at 0x0C over the bytes from 0x10 and its count at 0x10. As the game chooses: of each pair the first good copy, the pair with the highest count, a damaged pair compared by its second copy; pair p holds the counts p, p + 5, p + 10 …; a damaged newest pair says nothing (Sonic-Rush-Decomp `SaveData_SelectLatestSlot`) |
+| Sonic Advance | USA, Europe in table (GBA) | the hero furthest on · zone, Final Zone, Moon Zone or Cleared · Chaos Emeralds of 7 · marks | 64 KiB flash, ten sectors written in turn, "PIRO" and the word sum at 0x42C; the last good one of the unbroken run from sector 0 or 1; 16 bits per hero from 8, the emeralds' bits at 0x1D (SAT-R/sa2) |
+| Sonic Advance 2 | USA, Europe in table (GBA) | as Sonic Advance, with that hero's own emeralds | as Sonic Advance, "MGGE", a count at 4 and the word sum at 0x374; the highest count with the game's own rule for counts that start over, a damaged sector gives way to the one before it; a byte per hero from 0x1F, their emeralds from 0x24 without bit 7 (SAT-R/sa2 `FindNewestSaveGameSector`) |
+| Sonic Advance 3 | USA, Europe in table (GBA) | the zone open to all heroes · Chaos Emeralds of 7 · marks | as Sonic Advance 2, "LNTG", word sum at 0x368, the good sector with the highest count (counts from both ends of the numbers: nothing); zones at 0x1A, emeralds at 0x3C. Zone 1 without an emerald is what a new game holds, so it says nothing (SAT-R/sa3) |
+| Wario Land 4 | USA/Europe in table (GBA) | bosses of 6 · CDs of 16 · marks | 32 KiB: "AGBWarioLand" and the game's own block with sum and complement; two files 0x400 apart (0x100 to 0x2E0, sum and complement at 0x110 and 0x114), each with a copy 0x200 on, read when the first is damaged and never when it is deleted (its first word 0); 4 bytes a level from 0x124: bit 4 the CD, bit 5 of the boss's level (game-tools-collection) |
+| Kingdom Hearts: Chain of Memories | USA, Europe in table (GBA) | Sora or Riku and the level · clock | 32 KiB: blocks opened by 24 letters ("KHCOM_BACKUP_VER00000012", Europe 13), their 16-bit words adding up to 0xFFFF with the carries; the header twice (0x10, 0x50), Sora's two files (0xF14 bytes from 0x2F20 and 0x4D48) and Riku's (0x418 from 0x1EC0 and 0x26F0), each with a copy after it; level 0x30 and seconds 0xB0 have to match the header's (Pheenoh/khcom) |
+| Castlevania: Circle of the Moon | USA, Europe in table (GBA) | Nathan's level · castle map percentage (up to 100.7 %, so no bar) · clock | 32 KiB: "DRACULA AGB", eight files of 0x3D0 bytes from 0x10, each a mark and a byte sum at 9; the sum is weak, so the name, level, health, map and clock all have to be possible; map squares × 1000 / 980 are tenths of a percent (CastlevaniaCotMDecomp) |
+| Pokémon Pinball: Ruby & Sapphire | USA in table (GBA) | creatures caught · seen, as the game's Pokédex counts them (no total: four bonus creatures count too) | 32 KiB: the save (0x274 bytes) at 4 and again at 0x2A4, "POKEPINAGB" at 0x264, the 16-bit words adding up to 0xFFFF with the carries; a byte per creature (205), 4 caught, 1 and 3 seen; a table left in play from 0x544 is never read (pret/pokepinballrs). Europe left out: not checked |
 
 Not in it: Japanese releases (their saves are laid out differently), re-releases (Switch, Virtual Console), betas,
 demos, pirate carts, the GBA ports. The layouts were taken as facts from PKHeX, the pret disassemblies, the Super Metroid
@@ -227,7 +250,11 @@ device; it copies nothing anywhere and ships none.
    documented source, named in the module's header.
 3. A save made byte by byte in the tests (`case_knows::tests`), as the game writes it: the line it gives, a changed
    byte that gives nothing, a value out of range that gives nothing. No one's real save in the repository.
-4. Its words in `Progress::parts` and both tables, and the table above.
+4. Its words in `Progress::parts` and all nine tables, and the table above. A game that is a plain count, a level or a
+   stage needs no variant of its own: `Progress::Tally` holds up to three facts (`Part`), a measure only where the game
+   counts to an end, and the clock.
+5. A seed in `case_knows_fuzz_tests::valid_saves`. A builder that fails there is left out in silence, so a test has to
+   count the seed and check its line too.
 
 ## Status
 

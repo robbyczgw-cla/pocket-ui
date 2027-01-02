@@ -2,14 +2,18 @@
 // the Pocket's data in Cyrillic and the Pocket's language set to Russian: what is left in Latin letters once the marked
 // texts and the data are taken out is a text of the page that skipped t(), or a date or number not written in the
 // Pocket's language. Usage: node tests/web_page_texts.js <app.js> [<another page script>...] (the others load first, as in
-// index.html; their texts are marked too, their views are their own tests').
+// index.html; their texts are marked too, their views are their own tests'). lens.js, when it is given, loads after app.js
+// and its builder is looked at in every state it can be in.
 "use strict";
 const assert = require("assert");
 const fs = require("fs");
+const path = require("path");
 const vm = require("vm");
 
 const SRC = fs.readFileSync(process.argv[2], "utf8");
-const OTHERS = process.argv.slice(3).map((f) => fs.readFileSync(f, "utf8"));
+const isLens = (f) => path.basename(f) === "lens.js";
+const OTHERS = process.argv.slice(3).filter((f) => !isLens(f)).map((f) => fs.readFileSync(f, "utf8"));
+const LENS = process.argv.slice(3).filter(isLens).map((f) => fs.readFileSync(f, "utf8"));
 
 // --- just enough of a page ------------------------------------------------------------------------------------------
 
@@ -29,7 +33,10 @@ class El extends Node {
   // As the page's CSP: a style attribute or an on… handler in the markup does nothing in a browser, so it fails here.
   setAttribute(k, v) { if (/^(style|on.*)$/i.test(k)) throw new Error("the page's CSP drops this attribute: " + k); this.attrs[k] = String(v); if (k === "class") this.className = String(v); }
   getAttribute(k) { return this.attrs[k]; }
-  addEventListener() {}
+  removeAttribute(k) { delete this.attrs[k]; }
+  // Only fire() runs what listens: a click() of the page itself (a file field) stays without effect.
+  addEventListener(type, f) { (this.heard ||= []).push([type, f]); }
+  fire(type) { for (const [k, f] of this.heard || []) if (k === type) f({ preventDefault() {} }); }
   append(...k) { for (const x of k) this.kids.push(x instanceof Node ? x : new Text(x)); }
   replaceChildren(...k) { this.kids = []; this.append(...k); }
   replaceWith() {}
@@ -37,8 +44,11 @@ class El extends Node {
   set textContent(s) { this.kids = [new Text(s)]; }
   get textContent() { return this.text; }
   get text() { return this.kids.map((k) => k.text).join(""); }
+  get children() { return this.kids.filter((k) => k instanceof El); }
+  contains(x) { return x instanceof El && this.all().includes(x); }
   focus() {}
   click() {}
+  scrollIntoView() {}
   get clientWidth() { return 700; }
   all() { return [this, ...this.kids.filter((k) => k instanceof El).flatMap((k) => k.all())]; }
   shown() { return this.hidden ? [] : [this, ...this.kids.filter((k) => k instanceof El).flatMap((k) => k.shown())]; }
@@ -65,8 +75,8 @@ function readable(el) {
 const NOW = Math.floor(Date.now() / 1000);
 const LIB = {
   systems: [{ id: "snes", name: "Приставка", stripe: "#f00", games: 3, extensions: ["sfc"] }, { id: "gba", name: "Карманная", stripe: "#0f0", games: 1, extensions: ["gba"] }],
-  shelfPictures: ["2026-11-20 18-00-00"], favorites: 2, noteMax: 80, shelfMax: 24, shelvesReady: false,
-  shelves: [{ index: 0, name: "Полка", pinned: true }, { index: 1, name: "Другая", pinned: false }],
+  shelfPictures: ["2026-11-20 18-00-00"], favorites: 2, noteMax: 80, shelfMax: 40, shelvesReady: false,
+  shelves: [{ ref: "k3f9a1.17.4", name: "Полка", shownName: "Полка", pinned: true, order: "name" }, { ref: "k3f9a1.18.1", name: "Другая", shownName: "Другая", pinned: false, order: "year" }],
 };
 const GAME = (id, extra) => Object.assign({ id, name: "Игра", stripe: "#f00", cover: false, status: "playing", favorite: true, secs: 7500, rating: 0 }, extra);
 const FULL = GAME("g1", {
@@ -130,7 +140,7 @@ function run(data, opts) {
   const asked = [];
   // The marked language: every text of the page's t("…") calls as «text», placeholders kept.
   const texts = {};
-  for (const m of [SRC, ...OTHERS].join("\n").matchAll(/(?<![\w$.])t\("((?:[^"\\\n]|\\.)*)"/g)) texts[JSON.parse('"' + m[1] + '"')] = "«" + JSON.parse('"' + m[1] + '"') + "»";
+  for (const m of [SRC, ...OTHERS, ...LENS].join("\n").matchAll(/(?<![\w$.])t\("((?:[^"\\\n]|\\.)*)"/g)) texts[JSON.parse('"' + m[1] + '"')] = "«" + JSON.parse('"' + m[1] + '"') + "»";
   const reply = (status, json) => ({ ok: status === 200, status, headers: { get: (k) => (k === "Content-Type" ? "application/json" : null) }, json: async () => json, blob: async () => ({}) });
   const ctx = {
     console, URLSearchParams, Date, Math, Promise, Object, String, Number, Array, JSON, Intl, Error, Set, encodeURIComponent, decodeURIComponent,
@@ -164,6 +174,15 @@ function run(data, opts) {
   vm.createContext(ctx);
   for (const other of OTHERS) vm.runInContext(other, ctx);
   vm.runInContext(SRC, ctx);
+  if (opts.lens) {
+    const kept = new Map();
+    // A timer that never ends, with a number as a browser gives it (never 0).
+    Object.assign(ctx, { setTimeout: () => 1, AbortController, crypto: globalThis.crypto, Blob, ResizeObserver: class { observe() {} disconnect() {} },
+      sessionStorage: { getItem: (k) => (kept.has(k) ? kept.get(k) : null), setItem: (k, v) => kept.set(k, String(v)), removeItem: (k) => kept.delete(k), key: (i) => [...kept.keys()][i], get length() { return kept.size; } } });
+    ctx.document.documentElement = Object.assign(new El("html"), { lang: "en" });
+    ctx.window.matchMedia = () => ({ matches: false });
+    for (const lens of LENS) vm.runInContext(lens, ctx);
+  }
   // toast() puts its line into the body.
   return { ctx, els, body, asked };
 }
@@ -194,6 +213,93 @@ async function view(hash, data, opts) {
   await p.ctx.start();
   if (hash !== undefined) { p.ctx.location.hash = hash; await p.ctx.route(); }
   return p;
+}
+
+// --- the Lens builder ----------------------------------------------------------------------------------------------
+
+const VOCAB = {
+  gen: "k3f9a1-41", shelvesRev: "k3f9a1-9", lensOn: true, merge: false, shelfCount: 1, libraryTotal: 3,
+  limits: { name: 40, key: 80, keyBytes: 320, marks: 256, shelves: 50, page: 60 }, orders: [{ id: "name", label: "Имя" }, { id: "year", label: "Год" }],
+  facets: [{ id: "system", label: "Приставка", values: [{ key: "gba", label: "Карманная" }] }, { id: "family", label: "Вид", values: [{ key: "racing", label: "Гонки" }, { key: "sports", label: "Спорт" }] }], shelf: null,
+};
+const SHELF = { ref: "k3f9a1.17.4", name: "Полка", shownName: "Полка", order: "name", pinned: true, marks: [{ facet: "system", key: "gba", mark: "include" }], missing: [{ facet: "family", key: "старое", mark: "exclude" }] };
+
+/// The builder in every state, opened by its own door: with `ref`, or for a new shelf.
+async function lensViews(all) {
+  const settle = () => new Promise((r) => setImmediate(() => setImmediate(r)));
+  const refuse = (status, code, more) => Object.assign(new Error("Отказ"), { status, code }, more);
+  async function lens(ref, vocab, over) {
+    const p = run(DATA, { lens: true });
+    await p.ctx.start();
+    await settle(); // the library, which start() opens by itself
+    const games = vocab && vocab.total !== undefined ? vocab.total : 3;
+    const says = {
+      "/api/lens": { ...VOCAB, shelf: ref ? SHELF : null, ...vocab },
+      "/api/lens/query": (b) => ({ gen: "k3f9a1-41", facet: b.facet, total: games, suggestedName: b.set.length ? "Гонки" : "", facets: [{ id: "system", live: true }, { id: "family", live: true }], ...(b.facet ? { order: ["racing", "sports"], live: 1, counts: [2, 0], taken: [0, 1] } : { order: [], live: 0, counts: [], taken: [] }) }),
+      "/api/lens/games": (b) => ({ gen: "k3f9a1-41", title: "Гонки", total: games, offset: b.offset, games: b.offset ? [] : [{ ...GAME("g1"), systemName: "Приставка" }] }),
+      "/api/library": LIB, ...over,
+    };
+    p.ctx.window.PocketLens.use(async (at, opts) => {
+      const a = says[at.split("?")[0]], r = typeof a === "function" ? a(opts.json) : a;
+      if (r instanceof Error) throw r;
+      return r;
+    });
+    await p.ctx.window.PocketLens.open(ref);
+    p.press = async (...names) => {
+      for (const name of names) {
+        const b = p.els.main.shown().find((e) => e.tag === "button" && ((e.attrs["aria-label"] || e.text) + ",").startsWith(name + ","));
+        assert.ok(b, "a button " + name + " among " + p.els.main.shown().filter((e) => e.tag === "button").map((e) => e.attrs["aria-label"] || e.text).join(" | "));
+        b.fire("click");
+        await settle();
+      }
+      return p;
+    };
+    return p;
+  }
+  const said = async (name, p, ...texts) => {
+    await all("lens, " + name, p);
+    const shown = readable(p.els.main).concat(readable(p.body)).join(" | ");
+    for (const s of texts) assert.ok(shown.includes(s), name + ": " + s + " in " + shown);
+  };
+
+  await said("new", await lens(null), "«New smart shelf»", "«{n} games»".replace("{n}", "3"));
+  const open = await lens(null);
+  await open.press("Вид", "«Exclude Спорт»", "«Show»", "«Show more»");
+  await said("a group, a chip and the games", open, "«not Спорт»", "«Remove «not Спорт»»", "«The Pocket sent fewer games than it counted. Try again.»");
+  await said("change, a filter missing", await lens("k3f9a1.17.4"), "Полка", "«Dashed filters match nothing in your library now.»", "«Shelves»");
+  await said("nothing to save", await (await lens("k3f9a1.17.4")).press("«Save shelf»"), "«Nothing has changed yet.»");
+  await said("another name offered", await (await lens("k3f9a1.17.4")).press("Вид", "«Exclude Спорт»"), "«Use “Гонки”»", "«Undo changes»");
+  await said("empty library", await lens(null, { libraryTotal: 0, facets: [] }), "«No games on the Pocket yet.»");
+  await said("no match", await (await lens(null, { total: 0 })).press("«Show»"), "«No games match. Remove a filter to see games again.»", "«No games match.»");
+  await said("full", await lens(null, { shelfCount: 50 }), "smart shelves, and that is the most it takes");
+  await said("no name", await (await lens(null)).press("«Save shelf»"), "«Give the shelf a name.»");
+  const off = await lens(null, { lensOn: false });
+  await said("Lens off", await off.press("Вид", "«Exclude Спорт»", "«Save shelf»"), "«Turn Lens on»", "«Lens is off on the Pocket. Tick “Turn Lens on” to save this shelf.»");
+
+  // A Pocket that is not ready, and one that does not answer.
+  for (const [code, more, text] of [["indexing", { waiting: false }, "Curator is reading"], ["indexing", { waiting: true }, "New games are waiting"], ["playing", {}, "A game is running"], ["restoring", {}, "restoring a backup"], [undefined, { status: undefined, message: "Нет ответа" }, "«Try again»"]]) {
+    await said("not ready, " + (code || "offline") + (more.waiting ? ", waiting" : ""), await lens(null, {}, { "/api/lens": refuse(503, code, more) }), text);
+  }
+  await said("unreadable", await lens(null, {}, { "/api/lens": {} }), "could not be read");
+  for (const [code, text] of [["changed", "This shelf changed"], ["gone", "no longer there"], ["reload", "The Pocket restarted"]]) {
+    await said("an old link, " + code, await lens("k3f9a1.17.4", {}, { "/api/lens": refuse(409, code) }), text, "«Back to shelves»");
+  }
+
+  // What a save can come back with, and what became of it.
+  const save = async (answer, over) => (await lens(null, {}, { "/api/lens/shelf": answer, ...over })).press("Вид", "«Exclude Спорт»", "«Save shelf»");
+  for (const [status, code, text] of [[409, "gen", "Your library changed"], [409, "name_taken", "Another shelf has this name"], [409, "full", "no room for another"], [409, "lens_off", "Lens is off"], [409, "spent", "Check your shelves"],
+    [500, "card", "couldn't save it"], [400, "invalid", "did not accept"], [403, undefined, "Reload this page"]]) await said("refused, " + (code || status), await save(refuse(status, code)), text);
+  await said("saved", await save({ ok: true, ref: "k3f9a1.18.1", gen: "k3f9a1-41" }), "«Saved “Гонки”»");
+  const lost = { ...refuse(503), message: "Отказ" };
+  for (const [state, text] of [[refuse(429, "busy"), "Not sure"], [{ state: "refused", code: "invalid" }, "did not accept"], [{ state: "not_saved" }, "It was not saved"], [{ state: "spent" }, "Check your shelves"], [{ state: "restarted" }, "Check your shelves"], [{ state: "saved", ref: "k3f9a1.18.1", gen: "k3f9a1-41" }, "«Saved “Гонки”»"]]) {
+    const p = await save(Object.assign(new Error("Отказ"), lost), { "/api/lens/saved": state });
+    await said("not sure", p, "«Not sure “Гонки” was saved.»", "«Check again»");
+    await p.press("«Check again»");
+    await said("checked, " + (state.state || "busy"), p, text);
+  }
+  const conflict = await lens("k3f9a1.17.4", {}, { "/api/lens/shelf": refuse(409, "changed") });
+  await said("changed meanwhile", await conflict.press("Вид", "«Exclude Спорт»", "«Save shelf»"), "«Use as a new shelf»", "«Discard my changes»", "On the Pocket now: Полка, Другая");
+  await said("as a new shelf", await conflict.press("«Use as a new shelf»"), "«This is a new shelf now. Check its filters, then save it.»");
 }
 
 (async () => {
@@ -230,6 +336,8 @@ async function view(hash, data, opts) {
   await all("stats, no history", await view("#/stats", nothing));
   await all("stats, empty period", await view("#/stats/week", Object.assign({}, DATA, { "/api/stats": Object.assign({}, DATA["/api/stats"], { history: Object.assign({}, HISTORY, { damaged: false, recent: [], week: EMPTY_PERIOD, all_time: { secs: 60, sessions: 1, carried_secs: 0 } }) }) })));
   await all("stats, not recorded", await view("#/stats/week", Object.assign({}, DATA, { "/api/stats": Object.assign({}, DATA["/api/stats"], { history: Object.assign({}, HISTORY, { week: Object.assign({}, EMPTY_PERIOD, { not_recorded: true }) }) }) })));
+
+  if (LENS.length) await lensViews(all);
 
   // What the buttons say back, and what they ask.
   const shelves = await view("#/shelves");

@@ -266,9 +266,9 @@ fn original_patch_a_and_patch_b_keep_sram_and_continue_states_strictly_isolated(
     let auto_orig = pocket_ui::slots::auto_path(&base_orig);
     let auto_a = pocket_ui::slots::auto_path(&base_a);
     let auto_b = pocket_ui::slots::auto_path(&base_b);
-    pocket_ui::state_file::write(&auto_orig, b"orig-moment").unwrap();
-    pocket_ui::state_file::write(&auto_a, b"patch-a-moment").unwrap();
-    pocket_ui::state_file::write(&auto_b, b"patch-b-moment").unwrap();
+    pocket_ui::state_file::lay_out(&auto_orig, b"orig-moment").unwrap();
+    pocket_ui::state_file::lay_out(&auto_a, b"patch-a-moment").unwrap();
+    pocket_ui::state_file::lay_out(&auto_b, b"patch-b-moment").unwrap();
     assert_eq!(pocket_ui::state_file::read(&auto_orig).unwrap(), b"orig-moment");
     assert_eq!(pocket_ui::state_file::read(&auto_a).unwrap(), b"patch-a-moment");
     assert_eq!(pocket_ui::state_file::read(&auto_b).unwrap(), b"patch-b-moment");
@@ -320,7 +320,7 @@ fn pre_010_beside_rom_hack_keeps_sram_and_continue_across_upgrade() {
 
     let legacy_base = states.join("Chrono");
     let legacy_auto = pocket_ui::slots::auto_path(&legacy_base);
-    pocket_ui::state_file::write(&legacy_auto, b"HACK_CONT").unwrap();
+    pocket_ui::state_file::lay_out(&legacy_auto, b"HACK_CONT").unwrap();
     let patches = softpatch::active_patches(&data, &rom);
     assert_eq!(patches, [patch.clone()]);
     let mark = pocket_ui::frozen::Mark::new_for_patches("pocket-core", "stub", &rom, &patches, None).unwrap();

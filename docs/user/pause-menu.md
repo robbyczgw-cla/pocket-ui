@@ -54,7 +54,7 @@ Save and Load only appear when supported. For systems that rely purely on in-gam
 - **Load** restores a saved moment: your last exit ("Where I quit"), the spot replaced by your last Load ("Before
   load"), or any manual slot. Greyed out when the highlighted entry is empty.
   **From the start** resets the console while keeping the cartridge real-time clock intact (including Pokémon Gold, Silver
-  and Crystal on Gambatte).
+  and Crystal on Gambatte). [Options → Restart game](options.md#restart-game) does the same.
   On ROCKNIX, the RetroArch pause menu warns if it cannot verify a new save file or confirm that RetroArch received a
   load request.
 - **Earlier** (pocket-ui's own player) jumps back to automatic snapshots captured every 5 minutes of active play plus
@@ -93,6 +93,9 @@ Save and Load only appear when supported. For systems that rely purely on in-gam
 
   Emulators without save states (ScummVM, PICO-8, TIC-80, other standalone emulators) show "Quitting…" and note where
   saving happens.
+
+  On pocket-ui's own player a game only closes once its save is confirmed on the card. If it can't be, the game stays open
+  and pocket-ui asks you ([When your progress can't be saved](pause-menu-saves.md#when-your-progress-cant-be-saved)).
 
   RetroArch always saves on exit because ROCKNIX enables auto-save-state globally. Switching games via
   [Recent games](playing.md#recent-games) always saves your spot too so you can hop right back.
@@ -350,4 +353,4 @@ Performance in Quick settings and Settings → System → Advanced → Performan
 ScummVM, PICO-8 and TIC-80 on pocket-ui's own host have no save states either. Their menu has no Save or Load and
 says where their saving is, for example "No save states for ScummVM: START opens its own Save and Load".
 
-If the game cannot keep Before load, Load leaves you where you are and says so. Free space on the card or keep playing before trying again. If Quit cannot save, you return to the shelf with a message; the previous saved moment stays. A game chosen in the switcher waits until you have read the message and choose again.
+If the game cannot keep Before load, Load leaves you where you are and says so. Free space on the card or keep playing before trying again. If Quit cannot save, a game on pocket-ui's own player stays open and paused, and the menu asks what to do; the previous saved moment stays. A game chosen in the switcher doesn't start then. Pick it again once the game before it is saved or closed.

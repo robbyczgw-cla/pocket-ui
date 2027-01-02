@@ -50,6 +50,7 @@ Anbernic H700 handhelds have two SD card options. Both give you the same pocket-
   Settings → System → [Sleep & power](quick-settings.md#sleep--power-settings) for longer breaks. Timed auto-off alarms
   fire reliably while asleep in this mode. BaseOS H700 Edition uses Deep Sleep.
 - **RGB lights:** On the **RG40XX H**, **RG40XX V** and **RG CubeXX**, Settings → Controls → [LEDs](settings-sound.md#leds) controls the stick rings with **Off**, **Colour**, **Cover & console** ambient glow and **Desk charge light → Candlelight** (these models have no battery-colour ring mode, and the power light is left alone).
+- **Pocket Media & TV play:** Install **Pocket Media** under Settings → System → **Add-ons** on BaseOS H700 or ROCKNIX to watch your own films (`Roms/Videos`) and play music (`Roms/Music`). On BaseOS H700 connected to a TV under **Auto**, the graphics chip stays at full speed for **Pixel Transparency** and saved **Trinitron** looks (**Battery** still comes first).
 
 ## Known limits
 

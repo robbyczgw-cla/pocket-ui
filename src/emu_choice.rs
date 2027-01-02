@@ -22,11 +22,19 @@
 //! (`preload`, `app_emu_choice.rs`) and writes with `write_system_cfg`.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 /// ROCKNIX's settings file, read by ES, runemu.sh and setsettings.sh.
 pub const SYSTEM_CFG: &str = "/storage/.config/system/configs/system.cfg";
+/// [`SYSTEM_CFG`], or the file `POCKETUI_SYSTEM_CFG` names (the journey tests): where Runs on reads and keeps its choices.
+pub fn system_cfg_path() -> PathBuf {
+    named_system_cfg().unwrap_or_else(|| SYSTEM_CFG.into())
+}
+/// The file `POCKETUI_SYSTEM_CFG` names, if it names one.
+fn named_system_cfg() -> Option<PathBuf> {
+    std::env::var_os("POCKETUI_SYSTEM_CFG").filter(|p| !p.is_empty()).map(PathBuf::from)
+}
 /// The copy ROCKNIX ships: what "Restore defaults" goes back to (`set_setting` starts from it, too).
 pub const SHIPPED_CFG: &str = "/usr/config/system/configs/system.cfg";
 /// The emulator name pocket-ui's own host has in system.cfg.
@@ -545,11 +553,14 @@ pub fn choices(ctx: &Ctx) -> Vec<Runner> {
 /// Whether ROCKNIX can start this pair on this Pocket: RetroArch needs the core's library (runemu.sh loads
 /// `/tmp/cores/<core>_libretro.so`, an overlay of `/usr/lib/libretro` and `/storage/cores`); a standalone emulator its
 /// start script (runemu.sh runs `/usr/bin/start_<core without its last -part>.sh`, Mednafen `start_mednafen.sh`,
-/// GameCube and Wii Dolphin's own two). pocket-core is there when it is offered. `exists` stands in for the file
-/// system in tests.
+/// GameCube and Wii Dolphin's own two). pocket-core is there when it is offered; on PaperPlaneOS, whose cores are a package
+/// of their own that need not hold every core the list of systems names, with the core's file. `exists` stands in for the
+/// file system in tests.
 pub fn installed(r: &Runner, system: &str, exists: impl Fn(&Path) -> bool) -> bool {
     if crate::device::darkos_port() && r.emulator == "darkos" { return true; }
     match r.kind() {
+        #[cfg(feature = "brick")]
+        Kind::PocketCore if crate::paperplane::host() => exists(&crate::store::core_path(&r.core)),
         Kind::PocketCore => true,
         Kind::RetroArch => {
             let so = format!("{}_libretro.so", r.core);
@@ -612,7 +623,7 @@ pub fn core_label(core: &str) -> String {
     let known = match core {
         "mgba" => "mGBA",
         "gpsp" => "gpSP",
-        "armgba" => "armGBA",
+        "armgba" => "arqGBA",
         "gba_ds" => "GBA DS",
         "vbam" => "VBA-M",
         "vba_next" => "VBA Next",
@@ -785,9 +796,9 @@ pub fn note(r: &Runner, system: &str) -> String {
     if system=="nds"&&r.kind()==Kind::PocketCore {
         return "Saved moments stay with the emulator that made them. Choose melonDS to load existing melonDS moments. In-game saves are shared.".into();
     }
-    // armGBA keeps its own moments (`armgba`): the line says so before the player switches.
+    // arqGBA keeps its own moments (`armgba`): the line says so before the player switches.
     if r.kind()==Kind::PocketCore && r.core==crate::armgba::CORE {
-        return "pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. \
+        return "pocket-ui's own host with arqGBA: continues where you left off, eight save slots, Options and achievements. \
              Saved moments stay with the emulator that made them; in-game saves are shared."
             .into();
     }
@@ -1173,13 +1184,18 @@ pub fn set_shader_presets(v: Vec<String>) {
 
 static CHOICES: RwLock<Option<Arc<Cfg>>> = RwLock::new(None);
 
+/// The emulator and core keys system.cfg has now.
+fn saved_choices() -> Cfg {
+    Cfg::choices_only(&std::fs::read_to_string(system_cfg_path()).unwrap_or_default())
+}
+
 /// Reads system.cfg's emulator and core keys on a thread at start, so neither a launch nor the shelf reads the file
 /// on the UI thread. Logs what it found: a choice made earlier in EmulationStation is honoured from now on.
 pub fn preload() {
     crate::h700_gba::preload();
     let _ = std::thread::Builder::new().name("emu-choices".into()).spawn(|| {
         let started = std::time::Instant::now();
-        let cfg = Arc::new(Cfg::choices_only(&std::fs::read_to_string(SYSTEM_CFG).unwrap_or_default()));
+        let cfg = Arc::new(saved_choices());
         let lines = cfg.choice_lines();
         let mut slot = CHOICES.write().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
@@ -1202,15 +1218,16 @@ pub fn cached() -> Arc<Cfg> {
     if let Some(c) = CHOICES.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
         return c.clone();
     }
-    let cfg = Arc::new(Cfg::choices_only(&std::fs::read_to_string(SYSTEM_CFG).unwrap_or_default()));
+    let cfg = Arc::new(saved_choices());
     *CHOICES.write().unwrap_or_else(|e| e.into_inner()) = Some(cfg.clone());
     cfg
 }
 
-/// The page saved: the next launch sees the edits at once, before the file is written.
+/// The page saved: the next launch sees the edits at once, before the file is written. Where nothing was read yet, they go
+/// onto what the file says, as [`cached`] would have it: a save would else drop every other choice until the next start.
 pub fn apply_to_cache(edits: &[(String, Option<String>)]) {
     let mut slot = CHOICES.write().unwrap_or_else(|e| e.into_inner());
-    let mut cfg = slot.as_deref().cloned().unwrap_or_default();
+    let mut cfg = slot.as_deref().cloned().unwrap_or_else(saved_choices);
     cfg.apply(edits);
     cfg.map.retain(|k, _| k.ends_with(".emulator") || k.ends_with(".core"));
     *slot = Some(Arc::new(cfg));
@@ -1323,16 +1340,16 @@ fn edited_cfg(text: &str, edits: &[(String, Option<String>)]) -> String {
 /// The choices cache read again from the file: a save that did not reach it must not seem to hold until the next start.
 #[cfg(feature = "brick")]
 pub fn reload_cache() {
-    let cfg = Arc::new(Cfg::choices_only(&std::fs::read_to_string(SYSTEM_CFG).unwrap_or_default()));
+    let cfg = Arc::new(saved_choices());
     *CHOICES.write().unwrap_or_else(|e| e.into_inner()) = Some(cfg);
 }
 
 /// Whether this host writes system.cfg itself (`write_system_cfg_brick`) rather than through ROCKNIX's shell functions:
-/// the Brick and BaseOS cards have no `/etc/profile.d/001-functions`, so the shell writer ends with status 2 there and a
+/// the Brick, BaseOS and PaperPlaneOS cards have no `/etc/profile.d/001-functions`, so the shell writer ends with status 2 there and a
 /// choice would live only in the cache until the next start.
 #[cfg(feature = "brick")]
 pub fn native_writer_here() -> bool {
-    crate::device::brick() || crate::baseos::host()
+    crate::card_host::here_or_brick()
 }
 
 /// Writes `edits` into `file` with the writer this host takes (`native_writer_here`). Blocking: call it on a thread.
@@ -1347,13 +1364,19 @@ pub fn write_here(edits: &[(String, Option<String>)], file: &Path) -> Result<(),
 
 /// `write_system_cfg` on a thread of its own, for the UI.
 pub fn write_in_background(edits: Vec<(String, Option<String>)>) {
-    let _ = std::thread::Builder::new().name("system-cfg".into()).spawn(move || {
+    let _ = background_writer(edits, None);
+}
+
+/// [`write_in_background`]'s thread; `functions` as in [`write_system_cfg`].
+fn background_writer(edits: Vec<(String, Option<String>)>, functions: Option<PathBuf>) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new().name("system-cfg".into()).spawn(move || {
         let started = std::time::Instant::now();
-        match write_system_cfg(&edits, None, None, None) {
+        // A file only where `POCKETUI_SYSTEM_CFG` names one: else the functions' own J_CONF says where system.cfg is.
+        match write_system_cfg(&edits, functions.as_deref(), named_system_cfg().as_deref(), None) {
             Ok(()) => println!("emulator choice: wrote {} system.cfg key(s) in {:?}", edits.len(), started.elapsed()),
             Err(e) => eprintln!("emulator choice: {e}"),
         }
-    });
+    })
 }
 
 #[cfg(test)]
@@ -1534,7 +1557,7 @@ mod tests {
         assert_eq!(run(&resolve(&legacy, &cfg, Some("Alien Hominid.gba"))), ("retroarch", "mgba", From::Console));
     }
 
-    /// 01.12.2026: armGBA is a choice beside the usual core, for a console or for one game; a saved armGBA on a
+    /// 01.12.2026: arqGBA is a choice beside the usual core, for a console or for one game; a saved arqGBA on a
     /// handheld without it is named at the start (`swap_note`), never dropped quietly. 05.12.2026 ("armGBA ok"): it
     /// is the Game Boy Advance default where the handheld says so (`h700_gba::armgba_default`, the Brick), and gpSP and
     /// mGBA stay choices there; the other handhelds keep their usual core until measured.
@@ -1556,7 +1579,7 @@ mod tests {
             assert_eq!(run(&resolve(&c, &cfg, Some(other))), (POCKET_CORE, usual, From::Default), "{system}: the other games stay");
             assert_eq!(dropped_choice(&c, &cfg, Some(game)), None);
         }
-        assert_eq!(label(&Runner::new(POCKET_CORE, "armgba"), &[]), "pocket-core · armGBA");
+        assert_eq!(label(&Runner::new(POCKET_CORE, "armgba"), &[]), "pocket-core · arqGBA");
         assert!(note(&Runner::new(POCKET_CORE, "armgba"), "gba").contains("in-game saves are shared"));
         let gba = emulators("gba");
         let without = ctx("gba", &gba, Some("mgba"));
@@ -1564,7 +1587,7 @@ mod tests {
         assert_eq!(resolve(&without, &cfg, Some("Game.gba")).runner, Runner::new(POCKET_CORE, "mgba"));
         assert_eq!(dropped_choice(&without, &cfg, Some("Game.gba")), Some(Dropped::Core("armgba".into())));
         assert!(!choices(&without).contains(&Runner::new(POCKET_CORE, "armgba")));
-        // The Brick: armGBA the default, gpSP and mGBA (its card's cores) chosen for the console or a game.
+        // The Brick: arqGBA the default, gpSP and mGBA (its card's cores) chosen for the console or a game.
         let brick = Ctx { pocket_cores: crate::armgba::with_armgba(crate::h700_gba::CORES), ..ctx("gba", &gba, Some("armgba")) };
         assert_eq!(run(&resolve(&brick, &Cfg::default(), Some("Game.gba"))), (POCKET_CORE, "armgba", From::Default));
         for core in ["gpsp", "mgba"] {
@@ -1972,6 +1995,58 @@ wait_lock() {
         assert!(write_system_cfg(&[("a\nb".into(), Some("1".into()))], Some(&funcs), Some(&file), Some(&lock)).is_err());
     }
 
+    /// `POCKETUI_SYSTEM_CFG` names the file on every path: the first game's start before the preload thread is done
+    /// (`cached`) and the shell writer, whose functions name the regular file. That one is neither read nor written.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn the_named_system_cfg_is_the_only_one_read_and_written() {
+        const AT: &str = "SYSTEM_CFG_TEST_DIR";
+        let dir = TestDir::new("named-syscfg");
+        crate::paperplane::check_hosts_with(|cmd, host| {
+            let at = dir.join(host);
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join("regular.cfg"), "wifi.enabled=1\ngba.emulator=retroarch\ngba.core=vbam\n").unwrap();
+            std::fs::write(at.join("named.cfg"), "audio.volume=60\ngba.emulator=pocket-core\ngba.core=gpsp\n").unwrap();
+            let stub = FUNCTIONS_STUB.replace("/nonexistent/system.cfg", at.join("regular.cfg").to_str().unwrap()).replace("/nonexistent/lock", at.join("lock").to_str().unwrap());
+            std::fs::write(at.join("001-functions"), stub).unwrap();
+            cmd.env(AT, &at).env("POCKETUI_SYSTEM_CFG", at.join("named.cfg"));
+        }, |host| {
+            let at = PathBuf::from(std::env::var_os(AT).unwrap());
+            let regular = std::fs::read(at.join("regular.cfg")).unwrap();
+            // Nothing was read before in this process.
+            assert_eq!(cached().get("gba.core"), Some("gpsp"), "{host}: a cold cache");
+            background_writer(vec![("gba.core".into(), Some("mgba".into()))], Some(at.join("001-functions"))).unwrap().join().unwrap();
+            assert_eq!(std::fs::read_to_string(at.join("named.cfg")).unwrap(), "audio.volume=60\ngba.emulator=pocket-core\ngba.core=mgba\n", "{host}");
+            assert_eq!(std::fs::read(at.join("regular.cfg")).unwrap(), regular, "{host}: the regular file stays");
+            reload_cache();
+            assert_eq!(cached().get("gba.core"), Some("mgba"), "{host}: read again");
+        });
+    }
+
+    /// Without `POCKETUI_SYSTEM_CFG` (or with an empty one) the shell writer edits the file ROCKNIX's functions name, wherever that is.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn without_a_named_system_cfg_the_functions_say_which_file() {
+        const AT: &str = "SYSTEM_CFG_TEST_DIR";
+        let dir = TestDir::new("functions-syscfg");
+        for named in [None, Some("")] {
+            crate::paperplane::check_hosts_with(|cmd, host| {
+                let at = dir.join(format!("{host}-{}", named.is_some()));
+                std::fs::create_dir_all(&at).unwrap();
+                std::fs::write(at.join("moved.cfg"), "wifi.enabled=1\ngba.core=vbam\n").unwrap();
+                let stub = FUNCTIONS_STUB.replace("/nonexistent/system.cfg", at.join("moved.cfg").to_str().unwrap()).replace("/nonexistent/lock", at.join("lock").to_str().unwrap());
+                std::fs::write(at.join("001-functions"), stub).unwrap();
+                cmd.env(AT, &at).env_remove("POCKETUI_SYSTEM_CFG");
+                if let Some(v) = named { cmd.env("POCKETUI_SYSTEM_CFG", v); }
+            }, |host| {
+                let at = PathBuf::from(std::env::var_os(AT).unwrap());
+                assert_eq!(system_cfg_path(), Path::new(SYSTEM_CFG), "{host}");
+                background_writer(vec![("gba.core".into(), Some("mgba".into()))], Some(at.join("001-functions"))).unwrap().join().unwrap();
+                assert_eq!(std::fs::read_to_string(at.join("moved.cfg")).unwrap(), "wifi.enabled=1\ngba.core=mgba\n", "{host}");
+            });
+        }
+    }
+
     #[cfg(feature = "brick")]
     #[test]
     fn the_brick_writes_a_choice_without_rocknix_functions_and_keeps_everything_else() {
@@ -1988,6 +2063,34 @@ wait_lock() {
         write_system_cfg_brick(&[("gba.core".to_string(), None)], &file).unwrap();
         assert!(!std::fs::read_to_string(&file).unwrap().contains("gba.core=gpsp"));
         assert!(write_system_cfg_brick(&[("x".to_string(), Some("a\nb".to_string()))], &file).is_err());
+    }
+
+    /// Every card without ROCKNIX's shell functions writes a Runs on choice itself, so the next start finds it. A write that
+    /// fails is an error the page shows, never a choice that only this run knows.
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn choice_survives_restart() {
+        crate::paperplane::check_hosts(|h| {
+            let card = matches!(h, "paperplane" | "baseos" | "brick-card");
+            assert_eq!(native_writer_here(), card);
+            if card {
+                let dir = TestDir::new("choice-restart");
+                let file = dir.join("system.cfg");
+                std::fs::write(&file, "audio.volume=60\nn64.core=mupen64plus_next\n").unwrap();
+                let edits = [("n64.core".to_string(), Some("parallel_n64".to_string()))];
+                write_here(&edits, &file).expect("written without ROCKNIX's shell functions");
+                // The next start knows only what the file says (`preload`).
+                set_cached(Cfg::default());
+                assert_eq!(cached().get("n64.core"), None);
+                let text = std::fs::read_to_string(&file).unwrap();
+                set_cached(Cfg::choices_only(&text));
+                assert_eq!(cached().get("n64.core"), Some("parallel_n64"), "{text}");
+                assert!(text.starts_with("audio.volume=60\n"), "{text}");
+                let blocked = dir.join("a-file");
+                std::fs::write(&blocked, b"").unwrap();
+                assert!(write_here(&edits, &blocked.join("system.cfg")).is_err(), "a choice that was not saved says so");
+            }
+        });
     }
 
     /// BaseOS has no ROCKNIX shell functions: a Runs on choice goes through the native writer and is there for the next

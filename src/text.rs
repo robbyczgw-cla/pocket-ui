@@ -116,6 +116,8 @@ pub struct Text {
     more: Vec<Key>,
     /// The bytes they take.
     more_bytes: usize,
+    /// How many they may take: `FALLBACK_BYTES`, less in a `helper`.
+    fallback_cap: usize,
     /// The fallback font's file (`text_fallback::path`), opened the first time a letter needs it.
     fallback_path: Option<PathBuf>,
     /// Ideographs and kana from the Chinese font files pocket-ui ships (`text_fallback::cjk`): false only in tests of a
@@ -153,6 +155,12 @@ pub struct Text {
     kept: std::collections::HashSet<String>,
 }
 
+/// `Text::helper` goes to another thread: a field that can't (an `Rc`) shows here.
+const _: () = {
+    const fn sent<T: Send>() {}
+    sent::<Text>();
+};
+
 impl Default for Text {
     fn default() -> Self {
         Self::new()
@@ -171,6 +179,8 @@ const PREWARM_NAMES: [(Face, &[u32]); 2] = [(Face::Title, &[37, 44, 50, 67]), (F
 const PREWARM_NAMES_MAX: usize = 1200;
 /// At most this many bytes of fallback glyphs are kept (`Text::more`): about 3000 Japanese letters at 37 to 67 px.
 pub const FALLBACK_BYTES: usize = 8 << 20;
+/// The same for a `Text::helper`, which lives for a part of one frame and there may be three of them.
+pub const HELPER_FALLBACK_BYTES: usize = 1 << 20;
 /// How much bolder the fallback (Noto Sans CJK Regular) is painted next to each face, in ems: Barlow Condensed
 /// SemiBold's titles, Barlow Medium's body text.
 const FALLBACK_BOLD: [f32; 2] = [0.04, 0.018];
@@ -495,6 +505,7 @@ impl Text {
             half: FastMap::default(),
             more: Vec::new(),
             more_bytes: 0,
+            fallback_cap: FALLBACK_BYTES,
             fallback_path,
             own_cjk: true,
             cjk_ja: false,
@@ -572,6 +583,49 @@ impl Text {
         self
     }
 
+    /// A Text for a thread that paints for this one (`shelf_bake`): the same faces, shared and as this one has them now,
+    /// nothing drawn yet, no thread of its own. It names every field: a new one is decided here.
+    pub fn helper(&mut self) -> Text {
+        self.sync();
+        Text {
+            title: self.title.clone(),
+            body: self.body.clone(),
+            scale: self.scale,
+            grid: self.grid,
+            lcd: self.lcd,
+            tight: self.tight,
+            screen_grid: self.screen_grid,
+            step: self.step,
+            base: self.base.clone(),
+            narrow_lazy: self.narrow_lazy.clone(),
+            themed: self.themed,
+            style: self.style,
+            letters: self.letters,
+            pinned: self.pinned,
+            prewarmed: false,
+            cache: Default::default(),
+            half: Default::default(),
+            more: Vec::new(),
+            more_bytes: 0,
+            fallback_cap: HELPER_FALLBACK_BYTES,
+            fallback_path: self.fallback_path.clone(),
+            own_cjk: self.own_cjk,
+            cjk_ja: self.cjk_ja,
+            fallback: self.fallback.clone(),
+            warm: None,
+            warm_names: None,
+            drawn: 0,
+            tr: Default::default(),
+            raw: self.raw,
+            folded: HashMap::new(),
+            covered: HashMap::new(),
+            naming: self.naming,
+            other_pad: self.other_pad,
+            broken: Default::default(),
+            kept: Default::default(),
+        }
+    }
+
     /// The style this Text paints in now.
     pub fn style(&self) -> FontStyle {
         self.style
@@ -586,6 +640,8 @@ impl Text {
         if ja != self.cjk_ja {
             self.cjk_ja = ja;
             self.drop_fallback_glyphs();
+            // What a thread still draws ahead (`prewarm_names`) is in the forms of the language before.
+            self.warm_names = None;
             self.covered.clear();
             self.folded.clear();
         }
@@ -673,7 +729,7 @@ impl Text {
     fn glyph_synced(&mut self, face: Face, px: u32, ch: char) -> &Glyph {
         let key = (face, px, ch);
         // The fallback glyphs passed their share (with the one drawn last): they go, and are drawn again as needed.
-        if self.more_bytes > FALLBACK_BYTES {
+        if self.more_bytes > self.fallback_cap {
             self.drop_fallback_glyphs();
         }
         // A glyph the cache lacks: first see whether the threads of `prewarm` and `prewarm_names` have drawn it already.
@@ -783,7 +839,7 @@ impl Text {
                 continue;
             }
             let bytes = glyph_bytes(&glyph);
-            if self.more_bytes + bytes > FALLBACK_BYTES {
+            if self.more_bytes + bytes > self.fallback_cap {
                 break;
             }
             self.more_bytes += bytes;
@@ -826,6 +882,8 @@ impl Text {
     /// on the thread); a library without such names starts no thread and never opens the font. Called once the first
     /// frame is on screen and when the library changes; a thread still at work is left to finish.
     pub fn prewarm_names<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
+        // The language first: the thread draws in the letter forms this Text paints in.
+        self.sync();
         if self.warm_names.is_some() {
             // Done by now? Its glyphs are taken in; else it is left to finish.
             self.take_warm();
@@ -840,7 +898,6 @@ impl Text {
         if names.is_empty() || path.is_none() && !names.iter().any(|n| n.chars().any(|c| crate::text_fallback::korean_has(c) || own_cjk && crate::text_fallback::cjk_has(c))) {
             return;
         }
-        self.sync();
         let (title, body, scale, grid, screen_grid, step) = (self.title.clone(), self.body.clone(), self.scale, self.grid, self.screen_grid, self.step);
         // At the sizes they are painted at (`type_scale` is per thread: read here).
         let sizes: Vec<(Face, u32)> = PREWARM_NAMES.iter().flat_map(|(face, sizes)| sizes.iter().map(|px| (*face, crate::type_scale::px(*px)))).collect();
@@ -1660,9 +1717,18 @@ pub mod boxes {
 
     static BATCH_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+    /// Where one job of `--snapshot-batch` wants its records; what it leaves out is not written.
+    #[derive(Clone, Default)]
+    pub struct BatchOutputs {
+        pub visible: Option<std::path::PathBuf>,
+        pub boxes: Option<std::path::PathBuf>,
+        pub metas: Option<std::path::PathBuf>,
+        pub titles: Option<std::path::PathBuf>,
+        pub probe: Option<std::path::PathBuf>,
+    }
+
     thread_local! {
-        static BATCH_OUTPUTS: std::cell::RefCell<Option<(Option<std::path::PathBuf>, Option<std::path::PathBuf>)>> =
-            const { std::cell::RefCell::new(None) };
+        static BATCH_OUTPUTS: std::cell::RefCell<Option<BatchOutputs>> = const { std::cell::RefCell::new(None) };
     }
 
     /// Enables painted-text recording before the first frame when running `--snapshot-batch`.
@@ -1670,10 +1736,10 @@ pub mod boxes {
         BATCH_ENABLED.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Sets per-render `(visible_text, text_boxes)` output paths for `--snapshot-batch`.
-    pub fn set_batch_outputs(visible: Option<std::path::PathBuf>, boxes_path: Option<std::path::PathBuf>) {
+    /// Sets the record paths of the next render of `--snapshot-batch`.
+    pub fn set_batch_outputs(outputs: BatchOutputs) {
         BATCH_ENABLED.store(true, std::sync::atomic::Ordering::Relaxed);
-        BATCH_OUTPUTS.with(|cell| *cell.borrow_mut() = Some((visible, boxes_path)));
+        BATCH_OUTPUTS.with(|cell| *cell.borrow_mut() = Some(outputs));
     }
 
     fn record() -> Option<&'static Mutex<Vec<Painted>>> {
@@ -2033,36 +2099,35 @@ pub mod boxes {
                 placed.push((r, *cut, s));
             }
         }
+        // Where each record goes: a batch job's own paths, else the variables'.
+        let batch_outputs = BATCH_OUTPUTS.with(|cell| cell.borrow().clone());
+        let record_path = |of: fn(&BatchOutputs) -> &Option<std::path::PathBuf>, var: &str| match &batch_outputs {
+            Some(outputs) => of(outputs).clone(),
+            None => std::env::var_os(var).map(std::path::PathBuf::from),
+        };
         // The navigation explorer's record (`nav_probe`): every string and mark with its place, then left out of what follows,
         // which is about text.
-        crate::nav_probe::write(&placed);
+        if let Some(path) = record_path(|o| &o.probe, crate::nav_probe::ENV) {
+            crate::nav_probe::write(&path, &placed);
+        }
         placed.retain(|(_, _, s)| !crate::nav_probe::is_mark(s));
         // A transcript of strings actually painted into this frame, after clipping and covered-dialog resets.
         // Unlike translation diagnostics it excludes width measurements and off-screen text.
-        let batch_outputs = BATCH_OUTPUTS.with(|cell| cell.borrow().clone());
-        let visible_path = match &batch_outputs {
-            Some((v, _)) => v.clone(),
-            None => std::env::var_os("POCKETUI_VISIBLE_TEXT").map(std::path::PathBuf::from),
-        };
-        if let Some(path) = visible_path {
+        if let Some(path) = record_path(|o| &o.visible, "POCKETUI_VISIBLE_TEXT") {
             let text = placed.iter().filter(|(_, _, s)| !s.starts_with("‹hints") && !s.starts_with("‹row") && *s != "‹frame›")
                 .map(|(_, _, s)| *s).collect::<Vec<_>>().join("\n");
             let _ = std::fs::write(path, text);
         }
-        if let (Some(path), Ok(v)) = (std::env::var_os("POCKETUI_TITLE_BLOCKS"), titles().lock()) {
+        if let (Some(path), Ok(v)) = (record_path(|o| &o.titles, "POCKETUI_TITLE_BLOCKS"), titles().lock()) {
             let _ = std::fs::write(path, v.join("\n"));
         }
-        if let (Some(path), Ok(v)) = (std::env::var_os("POCKETUI_META_LINES"), metas().lock()) {
+        if let (Some(path), Ok(v)) = (record_path(|o| &o.metas, "POCKETUI_META_LINES"), metas().lock()) {
             let _ = std::fs::write(path, v.join("\n"));
         }
         if let Some(path) = std::env::var_os("POCKETUI_LAYOUT_AUDIT") {
             let _ = std::fs::write(path, layout_audit(&placed));
         }
-        let boxes_path = match &batch_outputs {
-            Some((_, b)) => b.clone(),
-            None => std::env::var_os("POCKETUI_TEXT_BOXES").map(std::path::PathBuf::from),
-        };
-        let Some(path) = boxes_path else { return };
+        let Some(path) = record_path(|o| &o.boxes, "POCKETUI_TEXT_BOXES") else { return };
         let mut out = String::new();
         // Only a word whose pieces were really painted: a layout that tried a narrower room and took another is no fault.
         if let Ok(b) = broken().lock() {
@@ -2451,6 +2516,61 @@ mod tests {
         // Drawn again as they are needed, the same as the first time.
         let mut fresh = Text::builtin().with_fallback(test_cjk_font());
         assert_eq!(ink(&mut t, Face::Title, 50, "一丁"), ink(&mut fresh, Face::Title, 50, "一丁"));
+    }
+
+    /// Names drawn ahead in Japan's letter forms are of no use once the page is Chinese: they wait finished in
+    /// `warm_names` while the language changes, and must not be taken in afterwards. Here and in a `helper` made then.
+    #[test]
+    fn letters_drawn_ahead_for_japanese_never_reach_a_chinese_page() {
+        use crate::i18n::Lang;
+        let _lang = crate::i18n::for_this_thread(Lang::Ja);
+        let fresh = |name: &str| pixels(&mut Text::builtin().with_fallback(None), Face::Title, 37, name);
+        let ja = fresh("骨");
+        let zh = {
+            let _lang = crate::i18n::for_this_thread(Lang::Zh);
+            fresh("骨")
+        };
+        assert!(ja != zh, "the two forms look the same: this test proves nothing");
+        let held = || {
+            let mut t = Text::builtin().with_fallback(None);
+            t.prewarm_names(["骨"]);
+            let glyphs = t.warm_names.take().expect("a thread draws the name ahead").recv().expect("its glyphs");
+            assert!(!glyphs.is_empty());
+            let (tx, rx) = mpsc::channel();
+            tx.send(glyphs).unwrap();
+            t.warm_names = Some(rx);
+            t
+        };
+        let mut stays = held();
+        let drawn = stays.drawn_on_the_spot();
+        assert!(pixels(&mut stays, Face::Title, 37, "骨") == ja);
+        assert_eq!(stays.drawn_on_the_spot(), drawn, "on a Japanese page they are taken in");
+        for helper in [false, true] {
+            let mut t = held();
+            let _lang = crate::i18n::for_this_thread(Lang::Zh);
+            let got = if helper { pixels(&mut t.helper(), Face::Title, 37, "骨") } else { pixels(&mut t, Face::Title, 37, "骨") };
+            assert!(got == zh, "Japan's form on a Chinese page (helper: {helper})");
+        }
+    }
+
+    /// A `helper`'s glyphs stay within its own, smaller share, and it draws what its owner draws.
+    #[test]
+    fn a_helper_keeps_fewer_fallback_glyphs() {
+        let _lang = crate::i18n::for_this_thread(crate::i18n::Lang::Zh);
+        let mut own = Text::builtin().with_fallback(None);
+        let mut helper = own.helper();
+        let mut most = 0;
+        let mut asked = 0;
+        for ch in ('一'..='\u{4fff}').step_by(3).take(300) {
+            helper.width(Face::Title, 120, &ch.to_string());
+            let now = helper.fallback_cache().0;
+            asked += if now > most { now - most } else { 0 };
+            most = most.max(now);
+        }
+        assert!(asked > HELPER_FALLBACK_BYTES * 9 / 10, "too few letters to fill it: {asked}");
+        assert!(most <= HELPER_FALLBACK_BYTES + 32 * 1024, "at most one glyph past its share: {most}");
+        assert!(helper.fallback_cache().1 < 300, "emptied on the way: {:?}", helper.fallback_cache());
+        assert_eq!(ink(&mut helper, Face::Title, 37, "一丁"), ink(&mut own, Face::Title, 37, "一丁"));
     }
 
     #[test]

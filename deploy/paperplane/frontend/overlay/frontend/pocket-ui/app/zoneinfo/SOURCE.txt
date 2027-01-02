@@ -1,0 +1,1 @@
+IANA Time Zone Database 2026f, public domain. Rebuilt by scripts/paperplane-zoneinfo.sh.

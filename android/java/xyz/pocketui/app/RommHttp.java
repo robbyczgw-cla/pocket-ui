@@ -2,6 +2,9 @@ package xyz.pocketui.app;
 
 import java.io.*;
 import java.net.*;
+import java.security.cert.CertPathValidatorException;
+import java.security.cert.CertificateException;
+import javax.net.ssl.SSLPeerUnverifiedException;
 
 /**
  * RomM over HTTPS through Android's certificate store (the Rust side, `romm_net::AndroidNet`; plain `http://` at home goes
@@ -13,6 +16,16 @@ final class RommHttp {
     private static final long ANSWER_LIMIT = 96L * 1024 * 1024;
 
     private RommHttp() {}
+
+    /** Why no answer came, in the words `romm_net` knows: "name", "certificate" or "unreachable". */
+    static String why(Throwable e) {
+        // A chain that loops ends here too.
+        for (int depth = 0; e != null && depth < 16; e = e.getCause(), depth++) {
+            if (e instanceof UnknownHostException) return "name";
+            if (e instanceof CertificateException || e instanceof CertPathValidatorException || e instanceof SSLPeerUnverifiedException) return "certificate";
+        }
+        return "unreachable";
+    }
 
     private static HttpURLConnection open(URL url, String method, String token, String userAgent, URL first) throws IOException {
         if (!"https".equals(url.getProtocol())) throw new IOException("HTTPS required");
@@ -71,13 +84,13 @@ final class RommHttp {
             }
             return "ERR\ntoo many redirects";
         } catch (IOException | RuntimeException e) {
-            return "ERR\nunreachable";
+            return "ERR\n" + why(e);
         }
     }
 
     /**
      * Appends the file at `address` to `destination` from its current length (a range request). "OK" when it is whole,
-     * "HTTP <status>" for an answer that isn't the file, else "ERR\n" and unreachable, stopped, nospace, write or broke.
+     * "HTTP <status>" for an answer that isn't the file, else "ERR\n" and {@link #why}, stopped, nospace, write or broke.
      * Stops when `stopFile` appears (B on the Pocket); a transfer that moves under 1 KB in 45 s is given up.
      */
     static String fetch(String address, String token, String destination, String stopFile, String size, String userAgent) {
@@ -122,7 +135,10 @@ final class RommHttp {
         } catch (FileNotFoundException e) {
             return "ERR\nwrite";
         } catch (IOException | RuntimeException e) {
-            return anything || file.length() > offset ? "ERR\nbroke" : "ERR\nunreachable";
+            // An unknown name or an untrusted certificate stays that, also behind a redirect.
+            String why = why(e);
+            boolean begun = anything || file.length() > offset;
+            return begun && why.equals("unreachable") ? "ERR\nbroke" : "ERR\n" + why;
         }
     }
 
@@ -225,7 +241,7 @@ final class RommHttp {
             }
             return "ERR\ntoo many redirects";
         } catch (IOException | RuntimeException e) {
-            return "ERR\nunreachable";
+            return "ERR\n" + why(e);
         }
     }
 }

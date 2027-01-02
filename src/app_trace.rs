@@ -59,6 +59,7 @@ impl App {
                 .unwrap_or_default(),
             Some(Item::Favorites) => "favorites".into(),
             Some(Item::Streaming) => "streaming".into(),
+            Some(Item::Media) => "media".into(),
             Some(Item::Search) => "search".into(),
             Some(Item::JustPlay) => "just-play".into(),
             Some(Item::Crate) => "crate".into(),

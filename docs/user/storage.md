@@ -101,6 +101,7 @@ On pocket-ui OS, the SD card holds these files in `/storage/.config/pocket-ui/`.
 | `favorites.json` | Starred games (if you use Favourites) |
 | `library.json` | Play status, notes, sessions and legacy labels ([Your library](library.md#where-it-is-kept)) |
 | `curator.json` | Curator's switches and your smart shelves |
+| `smart-shelves.json` | Smart shelves that leave something out ([Lens](curator.md#lens)) |
 | `wikipedia/` | Game descriptions loaded from Wikipedia |
 | `retroachievements.json`, `achievements/` | The RetroAchievements sign-in key and what the Pocket keeps for offline play ([Achievements](achievements.md#good-to-know)) |
 | `battery-history.bin` | The last 48 hours of battery readings ([Battery](settings-system.md#battery)) |

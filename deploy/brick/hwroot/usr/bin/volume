@@ -11,6 +11,10 @@ STATE=${BRICK_STATE:-/tmp}
 # (1 = plugged in; kept by `brick-hw jack-watch`).
 SPEAKER=${BRICK_SPEAKER:-/sys/class/speaker/mute}
 HEADPHONES=${BRICK_HEADPHONES:-$STATE/brick-headphones}
+# Stands while the codec is silent. pocket-core reads it (src/audio_target.rs). Not on the Smart Pro S: its codec is
+# another one, and whether its clock stands is not known.
+RUN_DIR=${BRICK_RUN:-/tmp/pocket-ui}
+silent=$RUN_DIR/codec-silent
 mkdir -p "$STATE" || exit 1
 # Keys and slider share one transaction: a key queued behind mute must not change its restore level.
 exec 9>"$STATE/brick-volume.lock"
@@ -107,6 +111,9 @@ silence() {
   # the vendor driver restores DAC 160 on PCM open. Output switches enforce mute across opens.
   ramp 'digital volume' 63 63 || :
   set_ctl 'DAC volume' 0,0
+  # With both output switches off the chip's clock stands, and a stream that is opened now is never read: the mark
+  # tells a game not to wait for that.
+  { mkdir -p "$RUN_DIR" && true >"$silent"; } 2>/dev/null || :
   switches off
   bt || :
 }
@@ -127,6 +134,7 @@ enable() {
   # Establish zero before the first amp enable; never enable at the old live gain.
   ramp 'digital volume' 63 63 || return 1
   set_ctl 'DAC volume' 0,0 || return 1
+  rm -f "$silent" || :
   switches on || return 1
   pause
   set_ctl 'DAC volume' 160,160 || return 1
@@ -238,6 +246,7 @@ case "${1:-}" in
       a523_dac "$(a523_raw "$pct")" || { refused; exit 1; }
       bt || :
     else
+      rm -f "$silent" || :
       ramp 'digital volume' "$(volume_raw "$pct")" 63 || { refused; exit 1; }
       bt || :
     fi

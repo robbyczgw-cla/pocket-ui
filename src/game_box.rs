@@ -1344,12 +1344,18 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
             let lines = text.wrap(Face::Body, 28, &about, tw);
             let room = if wide { ((shots_bottom - ty) / line.max(1) + 1).max(COMPACT_LINES) } else { COMPACT_LINES_NARROW };
             let cut = compact && lines.len() > room as usize;
-            let shown = if cut { room as usize } else { lines.len() };
-            for (i, l) in lines.iter().take(shown).enumerate() {
-                if !fits(ty) { return (c.h, true); }
-                let l = if cut && i + 1 == shown { text.fit(Face::Body, 28, &format!("{l} …"), tw) } else { l.clone() };
-                text.draw(c, Face::Body, 28, tx, ty, ink, &l);
+            let wanted = if cut { room as usize } else { lines.len() };
+            // A printed back doesn't scroll: only the whole lines above the footer.
+            let above_footer = if print { ((bottom - pad - ty) / line.max(1) + 1) as usize } else { usize::MAX };
+            let shown = wanted.min(above_footer);
+            // Where more follows, the last line says so with "…".
+            let lines = if shown < lines.len() { text.wrap_at_most(Face::Body, 28, &about, tw, shown) } else { lines };
+            for l in &lines {
+                text.draw(c, Face::Body, 28, tx, ty, ink, l);
                 ty += line;
+            }
+            if shown < wanted {
+                return (c.h, true);
             }
             if cut && fits(ty) {
                 let more = text.fit(Face::Body, 24, "The whole text: SELECT", tw);
@@ -1893,6 +1899,35 @@ mod tests {
         type_scale::set(type_scale::TextSize::Normal);
     }
 
+    /// B-135: the box that turns has no scroll, so a description cut at its foot says that more follows. At Large text
+    /// on 640x480 "A 2001 platform game by / Nintendo Research &" stood there and nothing else.
+    #[test]
+    fn a_printed_back_never_stops_mid_description_without_an_ellipsis() {
+        use crate::case_knows_card::ProgressCard;
+        let long = (1..=40).map(|i| format!("word{i:02} ")).collect::<String>() + "end.";
+        let card = std::sync::Arc::new(ProgressCard::new(None, vec!["4 of 6 bosses".into()], None, Vec::new()));
+        let mut text = Text::builtin();
+        type_scale::set(type_scale::TextSize::Large);
+        let mut cut = 0;
+        for summary in [Summary::Gamelist(long.clone()), Summary::ScreenScraper(long.clone())] {
+            for side in (300..=640).step_by(7) {
+                let data = CardData { title: "Farm Days".into(), system: "gba".into(), summary: summary.clone(), progress_card: Some(card.clone()), ..Default::default() };
+                let inp = Inputs { medium: Medium::Gba, kind: Medium::Gba.game(), look: Look { color: 0x304050, band: 0x8090a0, plastic: 0x202020, tape: false },
+                    front: None, game: None, cover: None, console: None, back: None, back_zoom: None, moving: &[] };
+                let mut px = vec![pal().void; (side * side) as usize];
+                let mut c = Canvas::new(&mut px, side as u32, side as u32);
+                let ((), drawn) = crate::text::boxes::capture_drawn(|| BoxView::default().paint_back_only(&mut c, &mut text, &data, &[], &inp));
+                let Some(last) = drawn.iter().map(|d| &d.2).filter(|s| s.contains("word")).next_back() else { continue };
+                if !last.ends_with("end.") {
+                    assert!(last.ends_with('…'), "{side}x{side}: the description stops at {last:?}");
+                    cut += 1;
+                }
+            }
+        }
+        type_scale::set(type_scale::TextSize::Normal);
+        assert!(cut > 0, "no size here cuts the description");
+    }
+
     #[test]
     fn a_turning_face_is_never_taller_than_its_room() {
         // At rest it is the room's height; half way round a little smaller; and however near its edge comes (the
@@ -2252,6 +2287,16 @@ mod tests {
     /// always ends on a face at rest, the one the presses turned it to.
     #[test]
     fn on_a_slow_screen_the_turn_always_ends_on_a_face_at_rest() {
+        // Front, back, front again; the front doesn't scroll.
+        {
+            let mut b = BoxView::new();
+            assert!(!b.back);
+            b.flip();
+            assert!(b.back);
+            b.flip();
+            assert!(!b.back);
+            assert!(!b.scroll_by(40), "the front doesn't scroll");
+        }
         let wants = |s: &crate::frame_pace::Settle, moving: bool| s.wants(moving);
         for medium in [Medium::SegaDisc, Medium::Snes, Medium::Umd] {
             for cost in [16, 45, 150, 260].map(Duration::from_millis) {
@@ -2400,17 +2445,6 @@ mod tests {
         assert_eq!(card.press(Button::South), Out::Details { boxed: false });
         assert!(card.on_grid());
         assert_eq!(card.press(Button::South), Out::Back);
-    }
-
-    #[test]
-    fn turning_over_and_back_ends_where_it_started() {
-        let mut b = BoxView::new();
-        assert!(!b.back);
-        b.flip();
-        assert!(b.back);
-        b.flip();
-        assert!(!b.back);
-        assert!(!b.scroll_by(40), "the front doesn't scroll");
     }
 
     /// Thread CPU time (a bench on a device doesn't count the other programs' time).

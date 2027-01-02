@@ -1,6 +1,5 @@
 //! Android core pictures through the production GLES compositor.
-#[path = "platform/android_hw_render.rs"]
-mod android_hw_render;
+use crate::android_test_hw as android_hw_render;
 #[path = "../android/player/src/player_graphics.rs"]
 mod graphics;
 #[path = "../android/player/src/player_video.rs"]
@@ -100,6 +99,7 @@ fn read() -> Vec<u8> {
 #[test]
 fn android_shared_gles_picture_holds_across_pause_rotation_continue_and_core_switch() {
     use graphics::GamePicture;
+    let _turn = android_hw_render::test_turn();
     let Some((mut gfx, context, _fbo)) = compositor() else { return };
     let gl = current_gl();
     let dir = crate::testutil::TestDir::new("android-shared-picture");
@@ -313,10 +313,10 @@ fn continue_in_a_fresh_player_process() {
             if frame.is_some() { last = frame; }
         }
         assert!(last.unwrap().to_rgb().iter().any(|b| *b != 0), "the test must save a visible scene");
-        crate::state_file::write(&crate::slots::auto_path(&base), &core.save_state().unwrap()).unwrap();
+        crate::state_file::lay_out(&crate::slots::auto_path(&base), &core.save_state().unwrap()).unwrap();
         return;
     }
-    assert_eq!(core.resume(&crate::slots::auto_path(&base)), crate::libretro::Resume::Resumed);
+    assert_eq!(crate::libretro::resume_at(&mut core, &crate::slots::auto_path(&base)), crate::libretro::Resume::Resumed);
     let (after, ..) = core.run(0);
     assert!(after.as_ref().expect("the next run must redraw the restored scene").to_rgb().iter().any(|b| *b != 0),
         "the first frame after unserialize must not be black for this visible saved scene");
@@ -404,12 +404,14 @@ fn every_android_look_draws_linux_s_pixels() {
             .collect(),
     };
     let pt_cases = [
-        ("gb", false, crate::picture_fx::PtStrength::Authentic),
-        ("gbc", false, crate::picture_fx::PtStrength::Authentic),
-        ("gba", false, crate::picture_fx::PtStrength::Authentic),
-        ("gba", true, crate::picture_fx::PtStrength::Authentic),
-        ("gba", true, crate::picture_fx::PtStrength::Subtle),
-        ("gba", true, crate::picture_fx::PtStrength::Strong),
+        ("gb", false, crate::picture_fx::PtStrength::Authentic, crate::video::Sharpness::Crisp),
+        ("gbc", false, crate::picture_fx::PtStrength::Authentic, crate::video::Sharpness::Crisp),
+        ("gba", false, crate::picture_fx::PtStrength::Authentic, crate::video::Sharpness::Crisp),
+        ("gba", true, crate::picture_fx::PtStrength::Authentic, crate::video::Sharpness::Crisp),
+        ("gba", true, crate::picture_fx::PtStrength::Subtle, crate::video::Sharpness::Crisp),
+        ("gba", true, crate::picture_fx::PtStrength::Strong, crate::video::Sharpness::Crisp),
+        // Sharp at 4x: the two passes (`video_program::splits`).
+        ("gba", true, crate::picture_fx::PtStrength::Authentic, crate::video::Sharpness::Sharp),
     ];
     let mut android = Vec::new();
     let mut android_pt: Vec<Vec<u8>> = Vec::new();
@@ -423,9 +425,9 @@ fn every_android_look_draws_linux_s_pixels() {
             let rows: Vec<u8> = read().chunks_exact(32 * 4).rev().flatten().copied().collect();
             android.push(rows);
         }
-        for &(system, lcd_colour, pt_strength) in &pt_cases {
+        for &(system, lcd_colour, pt_strength, sharpness) in &pt_cases {
             gfx.system = system.to_string();
-            gfx.variant = (crate::video::Sharpness::Crisp, crate::video::Effect::PixelTransparency, lcd_colour);
+            gfx.variant = (sharpness, crate::video::Effect::PixelTransparency, lcd_colour);
             gfx.pt_strength = pt_strength;
             gfx.present(&overlay, (32, 32), (0, 0, 32, 32), Some((&white_dark, Area::new(0, 0, 32, 32))), true, &[], None, ((32, 32), (0, 0, 32, 32)));
             let rows: Vec<u8> = read().chunks_exact(32 * 4).rev().flatten().copied().collect();
@@ -451,11 +453,11 @@ fn every_android_look_draws_linux_s_pixels() {
     }
     let wd_data: Vec<u8> = white_dark.px.iter().flat_map(|p| p.to_le_bytes()).collect();
     linux.upload(&crate::libretro::Frame { width: w, height: h, pitch: (w * 4) as usize, format: crate::libretro::PIXEL_XRGB8888, data: wd_data });
-    for (&(system, lcd_colour, pt_strength), android_shot) in pt_cases.iter().zip(&android_pt) {
+    for (&(system, lcd_colour, pt_strength, sharpness), android_shot) in pt_cases.iter().zip(&android_pt) {
         linux.set_frame_source(system, &[]);
         let settings = crate::video::VideoSettings {
             scaling: crate::video::Scaling::Fullscreen,
-            sharpness: crate::video::Sharpness::Crisp,
+            sharpness,
             effect: crate::video::Effect::PixelTransparency,
             pt_strength,
             lcd_colour,
@@ -1245,6 +1247,7 @@ fn android_linux_parity_ledger_accounts_for_every_hidden_item_and_excluded_value
         ("pocket_tv_live", "Pocket TV live gameplay demos run pocket-core --showcase; Android uses the CRT slideshow"),
         ("game_table", "In-game Manual & notes reader is Linux pocket-core only"),
         ("clock_format", "The status corner follows Android's own 12/24-hour setting (phone_corner)"),
+        ("addons", "Pocket Media is built into the Android app; Linux installs it as an add-on"),
     ];
     // The other way round: every page only Android has is hidden on Linux, shown on Android and documented.
     for &key in device::ANDROID_ONLY {
@@ -1290,6 +1293,9 @@ fn android_linux_parity_ledger_accounts_for_every_hidden_item_and_excluded_value
         ("hk_zoom", "Android owns the Home key (no configurable HOME shortcuts page)"),
         ("hk_quit", "Android owns the Home key (no configurable HOME shortcuts page)"),
         ("ff_speed", "Offered in Android player Options › Speed, rumble, fan"),
+        ("android_ff_key", "Offered in Android player Options › Speed, rumble, fan"),
+        ("android_ff_mode", "Offered in Android player Options › Speed, rumble, fan"),
+        ("android_rw_key", "Offered in Android player Options › Speed, rumble, fan"),
         ("rewind", "Offered in Android player Options › Speed, rumble, fan"),
         ("timeline", "Offered in Android player Options › Earlier states"),
         ("over_game", "Offered as Off/FPS in Android player Options (no sensors/Pixel Path)"),

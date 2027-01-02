@@ -141,6 +141,54 @@ pub fn uptime_secs() -> Option<f64> {
     parse_uptime(&std::fs::read_to_string("/proc/uptime").ok()?)
 }
 
+/// The end of a boot timing line: " at uptime 3.214 s, pid 812, card 1204 reads 48210 sectors 912 ms". The card's
+/// counters (`/sys/block/mmcblk0/stat`) run from the kernel's start, so the difference of any two lines is what the time
+/// between them read, also between pocket-fb's, pocket-ui's and the start script's. What can't be read is left out.
+pub fn boot_stamp() -> String {
+    boot_stamp_at(uptime_secs())
+}
+
+/// `boot_stamp` for something that happened at `uptime`.
+fn boot_stamp_at(uptime: Option<f64>) -> String {
+    stamp(uptime, std::process::id(), std::fs::read_to_string("/sys/block/mmcblk0/stat").ok().as_deref())
+}
+
+/// What is said about the first picture, `after` the start and at `uptime`: both are taken once, before anything is
+/// printed, so every line about the picture names the same moment. `report` as [`report`], `began` as [`began`].
+pub fn first_picture_lines(after: Duration, uptime: Option<f64>, report: &str, began: Option<&str>) -> Vec<String> {
+    let at = uptime.map_or_else(String::new, |u| format!(" at uptime {u:.3}s"));
+    let mut lines = vec![format!("first frame after {after:?}{at} ({report} ms)")];
+    if let Some(began) = began {
+        lines.push(format!("pocket-ui began{began}"));
+        lines.push(format!("first picture handed over{}", boot_stamp_at(uptime)));
+    }
+    lines
+}
+
+fn stamp(uptime: Option<f64>, pid: u32, card: Option<&str>) -> String {
+    let mut line = uptime.map_or_else(String::new, |u| format!(" at uptime {u:.3} s,"));
+    line.push_str(&format!(" pid {pid}"));
+    // Fields 1, 3 and 4: reads completed, sectors read, milliseconds spent reading.
+    let fields: Option<Vec<u64>> = card.and_then(|c| c.split_whitespace().take(4).map(|f| f.parse().ok()).collect());
+    if let Some([reads, _, sectors, ms]) = fields.as_deref() {
+        line.push_str(&format!(", card {reads} reads {sectors} sectors {ms} ms"));
+    }
+    line
+}
+
+/// `boot_stamp` of the moment `main` began, for the lines after the first picture.
+static BEGAN: OnceLock<String> = OnceLock::new();
+
+/// Notes when this process began (`main`); said later, once there is a picture (`began`).
+pub fn note_began() {
+    let _ = BEGAN.set(boot_stamp());
+}
+
+/// What `note_began` noted.
+pub fn began() -> Option<&'static str> {
+    BEGAN.get().map(String::as_str)
+}
+
 fn parse_uptime(text: &str) -> Option<f64> {
     text.split_whitespace().next()?.parse().ok().filter(|s: &f64| s.is_finite() && *s >= 0.0)
 }
@@ -1042,6 +1090,26 @@ mod tests {
         let marks = [("a", t0 + Duration::from_millis(5)), ("b", t0 + Duration::from_millis(12)), ("c", t0 + Duration::from_millis(12))];
         let s = steps(t0, &marks);
         assert_eq!(s, vec![("a", Duration::from_millis(5)), ("b", Duration::from_millis(7)), ("c", Duration::ZERO)]);
+    }
+
+    #[test]
+    fn a_boot_stamp_leaves_out_what_it_cannot_read() {
+        let stat = "    1204      310    48210      912       17        9      208       31        0      640      943\n";
+        assert_eq!(stamp(Some(3.2141), 812, Some(stat)), " at uptime 3.214 s, pid 812, card 1204 reads 48210 sectors 912 ms");
+        for bad in [None, Some(""), Some("1204 310"), Some("a b c d")] {
+            assert_eq!(stamp(Some(3.2), 812, bad), " at uptime 3.200 s, pid 812", "{bad:?}");
+        }
+        assert_eq!(stamp(None, 812, None), " pid 812");
+    }
+
+    /// The lines about the first picture name one moment, however long the printing takes.
+    #[test]
+    fn the_first_pictures_lines_name_one_moment() {
+        let lines = first_picture_lines(Duration::from_millis(412), Some(3.2141), "logs 1.2", Some(" at uptime 2.802 s, pid 812"));
+        assert_eq!(lines[..2], ["first frame after 412ms at uptime 3.214s (logs 1.2 ms)", "pocket-ui began at uptime 2.802 s, pid 812"]);
+        let handed = format!("first picture handed over at uptime 3.214 s, pid {}", std::process::id());
+        assert!(lines.len() == 3 && lines[2].starts_with(&handed), "{lines:?}");
+        assert_eq!(first_picture_lines(Duration::from_millis(412), None, "", None), ["first frame after 412ms ( ms)"]);
     }
 
     #[test]

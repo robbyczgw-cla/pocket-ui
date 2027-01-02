@@ -56,6 +56,20 @@ fn versions_of(data_dir: &std::path::Path, shelf: &[(String, Vec<PathBuf>)], pla
     game_check::Versions { names: pocket_ui::rom_id::known(data_dir, &games), sums: pocket_ui::rom_id::cached_sums(data_dir, &paths), played, roots: Default::default() }
 }
 
+/// The shelf's systems without their games: what the check's own thread needs to ask which emulator starts each game.
+fn shells(systems: &[pocket_ui::library::System]) -> Vec<pocket_ui::library::System> {
+    let shell = |s: &pocket_ui::library::System| pocket_ui::library::System {
+        name: s.name.clone(),
+        fullname: s.fullname.clone(),
+        emulator: s.emulator.clone(),
+        core: s.core.clone(),
+        emulators: s.emulators.clone(),
+        games: Vec::new(),
+        parts: s.parts.clone(),
+    };
+    systems.iter().map(shell).collect()
+}
+
 impl App {
     /// The shelf's games the player has something of: play time or a status (`library_meta::ever_played`), a star, a
     /// place in Recent games. Hash lookups in what the App holds, no file read.
@@ -122,6 +136,7 @@ impl App {
         // The list a rescan found is the shelf that is about to be there.
         let systems = self.library_pending().unwrap_or(&self.systems);
         let shelf: Vec<(String, Vec<PathBuf>)> = systems.iter().map(|s| (s.name.clone(), s.games.iter().map(|g| g.path.clone()).collect())).collect();
+        let shells = shells(systems);
         let (proxy, es_systems) = (self.proxy.clone(), self.es_systems.clone());
         let h700 = pocket_ui::device::current().model.is_some_and(|m| m.small_chip());
         let played = self.played_games(&shelf);
@@ -146,7 +161,8 @@ impl App {
                 _ => (roms.join("bios"), Vec::new()),
             };
             let versions = versions_of(&data_dir, &shelf, played);
-            let input = Input { catalog, shelf, bios_dir, more_bios, roms, h700, versions, start_bios: pocket_ui::game_check::start_bios_here() };
+            let Some(lacking) = crate::app_emu_choice::lacking(&shells, &shelf, &stop) else { return };
+            let input = Input { catalog, shelf, bios_dir, more_bios, roms, h700, versions, start_bios: pocket_ui::game_check::start_bios_here(), lacking };
             let mut sent = Instant::now();
             let mut progress = |done: usize, total: usize, system: &str| {
                 if sent.elapsed().as_millis() >= PROGRESS_EVERY_MS {
@@ -465,7 +481,8 @@ impl App {
                 let shelf = self.systems.iter().map(|s| (s.name.clone(), s.games.iter().map(|g| g.path.clone()).collect())).collect();
                 let shelf: Vec<(String, Vec<PathBuf>)> = shelf;
                 let versions = versions_of(&self.data_dir, &shelf, self.played_games(&shelf));
-                let input = Input { catalog, shelf, bios_dir: roms.join("bios"), more_bios: Vec::new(), roms, h700: pocket_ui::device::current().model.is_some_and(|m| m.small_chip()), versions, start_bios: pocket_ui::game_check::start_bios_here() };
+                let lacking = crate::app_emu_choice::lacking(&shells(&self.systems), &shelf, &AtomicBool::new(false)).unwrap_or_default();
+                let input = Input { catalog, shelf, bios_dir: roms.join("bios"), more_bios: Vec::new(), roms, h700: pocket_ui::device::current().model.is_some_and(|m| m.small_chip()), versions, start_bios: pocket_ui::game_check::start_bios_here(), lacking };
                 let report = game_check::check(&input, &AtomicBool::new(false), &mut |_, _, _| {});
                 let mut report = report.unwrap_or_default();
                 report.note_system_list(&self.es_systems);

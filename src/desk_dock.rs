@@ -125,7 +125,9 @@ pub struct DeskDock {
 
 impl DeskDock {
     pub fn new(now: Instant) -> Self {
-        Self::with_delay(now, IDLE_BEFORE_ENTER)
+        // `POCKETUI_SLEEP_MINUTE_SECS` shortens every minute of the sleep timers, and the clock's two with them.
+        let minute = std::env::var("POCKETUI_SLEEP_MINUTE_SECS").ok().and_then(|v| v.parse().ok());
+        Self::with_delay(now, minute.map_or(IDLE_BEFORE_ENTER, |m: u64| Duration::from_secs(2 * m)))
     }
 
     pub fn with_delay(now: Instant, enter_after: Duration) -> Self {

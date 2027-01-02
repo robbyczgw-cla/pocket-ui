@@ -424,17 +424,31 @@ X
 fake_pocket_ui() { # card, script body [, program folder]; notes its first picture as pocket-ui does unless BRICK_TEST_NO_FRAME
   printf '#!/bin/sh\n[ "$1" = --version ] && { echo "${BRICK_TEST_VERSION:-pocket-ui test}"; exit 0; }\n[ -n "$POCKETUI_FRAME_FILE" ] && [ -z "$BRICK_TEST_NO_FRAME" ] && : >"$POCKETUI_FRAME_FILE"\n%s\n' "$2" >"$1/pocket-ui/${3:-app}/bin/pocket-ui"; chmod +x "$1/pocket-ui/${3:-app}/bin/pocket-ui"
 }
-run_updater() { # shell card seconds -> exit code; the environment moves every path
-  sh=$1; c=$2; limit=$3
+run_updater() { # shell card seconds [ready-file] -> exit code; the environment moves every path
+  sh=$1; c=$2; limit=$3; ready=${4:-}
   : >"$WORK/log"; echo '8 7 1 7' >"$WORK/printk"
-  BRICK_TEST_LOG=$WORK/log BRICK_CARD=$c BRICK_FB=$WORK/fb BRICK_FBSYS=$WORK/fbsys BRICK_RUN=$WORK/run BRICK_FIRMWARE=$WORK/fw BRICK_STORAGE=$WORK/storage \
+  [ -z "$ready" ] || rm -f "$ready"
+  BRICK_TEST_LOG=$WORK/log BRICK_TEST_READY=$ready BRICK_CARD=$c BRICK_FB=$WORK/fb BRICK_FBSYS=$WORK/fbsys BRICK_RUN=$WORK/run BRICK_FIRMWARE=$WORK/fw BRICK_STORAGE=$WORK/storage \
   BRICK_BATTERY=$WORK/bat BRICK_RFKILL=$WORK/rfk BRICK_NO_MOUNT=1 BRICK_NO_POWEROFF=1 BRICK_SHOW_FOR=${SHOW_FOR_TEST:-1} BRICK_FB_BYTES=64 BRICK_FB_MODE=8x2x32 \
   BRICK_FW_ZONEINFO=$WORK/zoneinfo BRICK_FW_LOCALTIME=$WORK/fw-localtime BRICK_NTPD=$WORK/no-ntpd BRICK_NTP_DELAY=0 \
   BRICK_MODEL_FILE=$WORK/etc-model BRICK_DT=$WORK/dt BRICK_CPUINFO=$WORK/cpuinfo BRICK_I2C3=$WORK/i2c-3 \
   BRICK_AMIXER=$WORK/amixer BRICK_SPEAKER=$WORK/mute BRICK_PRINTK=$WORK/printk BRICK_PIDOF=${BRICK_PIDOF:-$WORK/no-pidof} BRICK_KILLALL=${BRICK_KILLALL:-true} BRICK_SSH_PROC=${BRICK_SSH_PROC:-$WORK/no-ssh-proc} \
   setsid timeout "$limit" $sh "$c/${ENTRY:-.tmp_update/updater}" >"$WORK/out" 2>&1 &
-  pid=$!; wait "$pid"; rc=$?
+  pid=$!
+  stopped_ready=0
+  if [ -n "$ready" ]; then
+    while kill -0 "$pid" 2>/dev/null; do
+      if [ -e "$ready" ]; then
+        stopped_ready=1
+        kill -TERM -- "-$pid" 2>/dev/null
+        break
+      fi
+      sleep 0.05
+    done
+  fi
+  wait "$pid"; rc=$?
   kill -TERM -- "-$pid" 2>/dev/null     # whatever the updater left running (bridge, daemons) was started by this run
+  if [ "$stopped_ready" = 1 ] && [ "$rc" = 143 ]; then rc=124; fi
   echo $rc
 }
 setup_work() {
@@ -462,9 +476,10 @@ slider_tests() {
           echo mute >"$C/pocket-ui/brick-slider" ;;
         legacy) echo nothing >"$C/pocket-ui/brick-slider" ;;
       esac
-      fake_pocket_ui "$C" 'sleep 30'
-      rc=$(run_updater "$SH" "$C" 4)
-      check "slider $saved under $SH: launcher reaches the watcher" '[ "$rc" = 124 ] && grep -q "brick-hw slider-watch" "$WORK/log"'
+      ready=$WORK/slider-ready
+      fake_pocket_ui "$C" 'while ! grep -q "^slider-config=.* choice=" "$BRICK_TEST_LOG" 2>/dev/null; do sleep 0.05; done; : >"$BRICK_TEST_READY"; sleep 60'
+      rc=$(run_updater "$SH" "$C" 20 "$ready")
+      check "slider $saved under $SH: launcher reaches the watcher" '[ "$rc" = 124 ] && [ -e "$ready" ] && grep -q "brick-hw slider-watch" "$WORK/log"'
       if [ "$saved" = default ]; then
         check "slider $saved under $SH: watcher uses the Settings path, missing means mute" \
           'grep -Fxq "slider-config=$cfg choice=missing" "$WORK/log"'
@@ -479,6 +494,36 @@ slider_tests() {
       fi
     done
   done
+  plan_mode_tests
+}
+
+# Verify that each *_ONLY=1 mode plans only its own parts while the full mode keeps every suite.
+plan_mode_tests() {
+  local p_slider p_licences p_recovery p_core p_full
+  p_slider=$(env -u BRICK_BOOT_TESTS_ONLY -u BRICK_SLIDER_TESTS_ONLY -u BRICK_LICENCE_TESTS_ONLY -u BRICK_CORE_TESTS_ONLY \
+    BRICK_SLIDER_TESTS_ONLY=1 bash "$ROOT/scripts/test-brick-card.sh" --plan) || p_slider="EXIT:$?"
+  check "plan slider mode plans only slider_tests" '[ "$p_slider" = "25||slider_tests" ]'
+  p_licences=$(env -u BRICK_BOOT_TESTS_ONLY -u BRICK_SLIDER_TESTS_ONLY -u BRICK_LICENCE_TESTS_ONLY -u BRICK_CORE_TESTS_ONLY \
+    BRICK_LICENCE_TESTS_ONLY=1 bash "$ROOT/scripts/test-brick-card.sh" --plan) || p_licences="EXIT:$?"
+  check "plan licences mode plans only licence_tests" '[ "$p_licences" = "17||licence_tests" ]'
+  p_recovery=$(env -u BRICK_BOOT_TESTS_ONLY -u BRICK_SLIDER_TESTS_ONLY -u BRICK_LICENCE_TESTS_ONLY -u BRICK_CORE_TESTS_ONLY \
+    BRICK_BOOT_TESTS_ONLY=1 bash "$ROOT/scripts/test-brick-card.sh" --plan) || p_recovery="EXIT:$?"
+  check "plan recovery mode plans only delta_recovery_tests and asset_recovery_tests" \
+    '[ "$p_recovery" = "$(printf "2||delta_recovery_tests\n2||asset_recovery_tests")" ]'
+  p_core=$(env -u BRICK_BOOT_TESTS_ONLY -u BRICK_SLIDER_TESTS_ONLY -u BRICK_LICENCE_TESTS_ONLY -u BRICK_CORE_TESTS_ONLY \
+    BRICK_CORE_TESTS_ONLY=1 bash "$ROOT/scripts/test-brick-card.sh" --plan) || p_core="EXIT:$?"
+  check "plan core mode plans only core_recipe_tests" '[ "$p_core" = "1||core_recipe_tests" ]'
+  p_full=$(env -u BRICK_BOOT_TESTS_ONLY -u BRICK_SLIDER_TESTS_ONLY -u BRICK_LICENCE_TESTS_ONLY -u BRICK_CORE_TESTS_ONLY \
+    bash "$ROOT/scripts/test-brick-card.sh" --plan) || p_full="EXIT:$?"
+  check "plan full mode keeps every suite and excludes slider_tests" '(
+    for req in core_recipe_tests brickpro_suite smartpros_suite ssh_suite hw_suite "portmaster_suite|runtime" \
+        publish_sources_suite power_off_suite delta_recovery_tests asset_recovery_tests licence_tests \
+        "updater_tests|dash|missing" "black_tests|dash" "cardzip_tests|zip" "updates_tests|dash|install" \
+        "crash_tests|dash" publish_tests helpers_tests; do
+      printf "%s\n" "$p_full" | grep -Fq "|$req" || exit 1
+    done
+    ! printf "%s\n" "$p_full" | grep -Fq "|slider_tests"
+  )'
 }
 
 # The About folder already exists on a card updated from a version without bundled cheats.
@@ -493,16 +538,17 @@ for SH in dash "busybox ash"; do
   echo keep >"$dst/player-note.txt"
   for notice in LICENSE README.md ATTRIBUTION.txt; do echo "new $notice" >"$src/$notice"; done
   echo stale >"$dst/LICENSE"
-  fake_pocket_ui "$C" 'echo "ui start" >>"$BRICK_TEST_LOG"; sleep 30'
-  rc=$(run_updater "$SH" "$C" 4)
+  ready=$WORK/licence-ready
+  fake_pocket_ui "$C" 'echo "ui start" >>"$BRICK_TEST_LOG"; : >"$BRICK_TEST_READY"; sleep 60'
+  rc=$(run_updater "$SH" "$C" 20 "$ready")
   check "About under $SH: OTA adds missing notices and refreshes stale licence text" \
-    '[ "$rc" = 124 ] && cmp -s "$src/LICENSE" "$dst/LICENSE" && cmp -s "$src/README.md" "$dst/README.md" && cmp -s "$src/ATTRIBUTION.txt" "$dst/ATTRIBUTION.txt"'
+    '[ "$rc" = 124 ] && [ -e "$ready" ] && cmp -s "$src/LICENSE" "$dst/LICENSE" && cmp -s "$src/README.md" "$dst/README.md" && cmp -s "$src/ATTRIBUTION.txt" "$dst/ATTRIBUTION.txt"'
   check "About under $SH: existing player files and licence index survive" \
     'grep -qx keep "$dst/player-note.txt" && grep -qx old "$WORK/storage/pocket-ui/licences/README.txt"'
   echo updated >"$src/ATTRIBUTION.txt"
-  rc=$(run_updater "$SH" "$C" 4)
+  rc=$(run_updater "$SH" "$C" 20 "$ready")
   check "About under $SH: a later update replaces only the bundled notices" \
-    '[ "$rc" = 124 ] && cmp -s "$src/ATTRIBUTION.txt" "$dst/ATTRIBUTION.txt" && grep -qx keep "$dst/player-note.txt"'
+    '[ "$rc" = 124 ] && [ -e "$ready" ] && cmp -s "$src/ATTRIBUTION.txt" "$dst/ATTRIBUTION.txt" && grep -qx keep "$dst/player-note.txt"'
 done
 }
 
@@ -688,11 +734,11 @@ case $2 in
   rm -f "$C/Roms/bios/.pocket-ui-data"
   mkdir -p "$C/pocket-ui/storage/pocket-ui"; cat "$C/pocket-ui/app/RELEASE" >"$C/pocket-ui/storage/pocket-ui/update-pending"
   fake_pocket_ui "$C" 'if [ "${1:-}" = --brick-seed-data ]; then echo seed-failed >>"$BRICK_TEST_LOG"; exit 8; fi
-  echo "ui start" >>"$BRICK_TEST_LOG"; exit 0'
-  # Enter the app starter directly: exit 76 is the durable boot script's rollback request.
+  echo "ui start" >>"$BRICK_TEST_LOG"; sleep 30'
+  # Enter the app starter directly: seed failure logs twice and continues startup instead of rolling back.
   rc=$(ENTRY=pocket-ui/app/start.sh run_updater "$SHBIN" "$C" 5)
-  check "engine data failure: requests rollback without starting UI or publishing success" "[ $rc = 76 ] && grep -q '^seed-failed' $WORK/log && ! grep -q '^ui start' $WORK/log && [ ! -e $C/Roms/bios/.pocket-ui-data ] && [ -s $C/pocket-ui/storage/pocket-ui/update-pending ]"
-  check "engine data failure: tried twice, both exit codes and the stop are in boot.log" "[ \"\$(grep -c '^seed-failed' $WORK/log)\" = 2 ] && grep -q 'try 1: the seed helper failed (exit 8)' $C/pocket-ui/logs/boot.log && grep -q 'trying once more' $C/pocket-ui/logs/boot.log && grep -q 'try 2: the seed helper failed (exit 8)' $C/pocket-ui/logs/boot.log && grep -q 'could not be prepared after 2 tries' $C/pocket-ui/logs/boot.log"
+  check "engine data failure: logs twice and continues startup without publishing marker" "[ $rc = 124 ] && grep -q '^seed-failed' $WORK/log && grep -q '^ui start' $WORK/log && [ ! -e $C/Roms/bios/.pocket-ui-data ]"
+  check "engine data failure: tried twice, both exit codes and continuation are in boot.log" "[ \"\$(grep -c '^seed-failed' $WORK/log)\" = 2 ] && grep -q 'try 1: the seed helper failed (exit 8)' $C/pocket-ui/logs/boot.log && grep -q 'trying once more' $C/pocket-ui/logs/boot.log && grep -q 'try 2: the seed helper failed (exit 8)' $C/pocket-ui/logs/boot.log && grep -q 'could not be prepared after 2 tries (continuing startup)' $C/pocket-ui/logs/boot.log"
   ;;
  engine-retry)
   SHBIN=$SH; C=$WORK/card
@@ -870,9 +916,9 @@ for c in gambatte mgba nestopia snes9x pcsx_rearmed gpsp fceumm picodrive beetle
 done
 mkdir -p "$CZ/cores/licences/nodosumi"
 for f in LICENSE.txt COPYRIGHT.md; do echo GPL >"$CZ/cores/licences/nodosumi/$f"; done
-# PPSSPP's source archive with its assets/ (the cores folder has no assets/bios/PPSSPP: the card makes it from the archive).
-mkdir -p "$CZ/pspsrc/assets/flash0/font" "$CZ/pspsrc/assets/lang" "$CZ/pspsrc/assets/vfpu" "$CZ/pspsrc/assets/debugger"
-for f in ppge_atlas.zim compat.ini flash0/font/ltn0.pgf lang/en_US.ini vfpu/vfpu_asin_lut65536.dat debugger/index.html; do echo "$f" >"$CZ/pspsrc/assets/$f"; done
+# PPSSPP's source archive with its assets/ (the cores folder has no assets/bios/PPSSPP: the card makes it from the commit-matched archive).
+mkdir -p "$CZ/pspsrc/assets/flash0/font" "$CZ/pspsrc/assets/lang" "$CZ/pspsrc/assets/debugger"
+for f in ppge_atlas.zim compat.ini flash0/font/ltn0.pgf lang/en_US.ini font_atlas.zim debugger/index.html; do echo "$f" >"$CZ/pspsrc/assets/$f"; done
 tar czf "$CZ/cores/sources/ppsspp-abc123.tar.gz" -C "$CZ/pspsrc" assets
 # The non-commercial cores' own licence texts; FBNeo's top-level file is only a link, its text is src/license.txt in its source.
 mkdir -p "$CZ/cores/licences/snes9x" "$CZ/cores/licences/picodrive" "$CZ/cores/licences/fbneo" "$CZ/fbsrc/src"
@@ -915,10 +961,10 @@ PY
   U=$CZ/unpacked
   check "PortMaster launch helpers and identity ship, optional Python and sources do not" "[ -s $U/pocket-ui/app/bin/bash ] && [ -s $U/pocket-ui/app/bin/portmaster-exec ] && [ -s $U/pocket-ui/app/bin/portmaster-run ] && [ -s $U/pocket-ui/app/portmaster/device-env.sh ] && [ -s $U/pocket-ui/app/portmaster/asound.conf ] && [ ! -d $U/pocket-ui/portmaster ] && [ ! -d $U/pocket-ui/sources/portmaster ] && [ -s $CZ/out/pocket-ui-trimui-sources-test.zip ]"
   check "Dreamcast has both cores and both Nodosumi notices" "[ -s $U/pocket-ui/app/cores/flycast_libretro.so ] && [ -s $U/pocket-ui/app/cores/nodosumi_libretro.so ] && [ -s $U/pocket-ui/app/licences/cores/nodosumi/LICENSE.txt ] && [ -s $U/pocket-ui/app/licences/cores/nodosumi/COPYRIGHT.md ]"
-  check "the card lists the Linux PPSSPP patches" "grep -Fq 'no-xbrz-linux-aarch64.patch' $U/pocket-ui/app/licences/CORES-LICENCES.txt"
-  check "ScummVM engine data and themes are in the BIOS folder" "[ -s $U/Roms/bios/scummvm/extra/sky.cpt ] && [ -s $U/Roms/bios/scummvm/theme/scummmodern.zip ]"
-  # Without them PPSSPP draws no system dialogs (20.11.2026); app/bios-data brings them with every update, Roms/bios is the system dir.
-  check "PPSSPP's system files are in Roms/bios/PPSSPP and app/bios-data, without the web debugger" "( for d in $U/Roms/bios/PPSSPP $U/pocket-ui/app/bios-data/PPSSPP; do [ -s \$d/ppge_atlas.zim ] && [ -s \$d/flash0/font/ltn0.pgf ] && [ -s \$d/lang/en_US.ini ] && [ ! -e \$d/debugger ] || exit 1; done )"
+  check "the card lists the Linux PPSSPP patches" "grep -Fq 'no-xbrz-aarch64.patch' $U/pocket-ui/app/licences/CORES-LICENCES.txt"
+  check "ScummVM engine data and themes are in app/bios-data only (not pre-populated in Roms/bios)" "[ -s $U/pocket-ui/app/bios-data/scummvm/extra/sky.cpt ] && [ -s $U/pocket-ui/app/bios-data/scummvm/theme/scummmodern.zip ] && [ ! -e $U/Roms/bios/scummvm ] && [ ! -e $U/Roms/bios/.pocket-ui-data ]"
+  # Without them PPSSPP draws no system dialogs (20.11.2026); app/bios-data brings them with every update and start.sh seeds Roms/bios.
+  check "PPSSPP's system files are in app/bios-data only, filtered without debugger or UI-only files" "[ -s $U/pocket-ui/app/bios-data/PPSSPP/ppge_atlas.zim ] && [ -s $U/pocket-ui/app/bios-data/PPSSPP/flash0/font/ltn0.pgf ] && [ -s $U/pocket-ui/app/bios-data/PPSSPP/lang/en_US.ini ] && [ ! -e $U/pocket-ui/app/bios-data/PPSSPP/debugger ] && [ ! -e $U/pocket-ui/app/bios-data/PPSSPP/font_atlas.zim ] && [ ! -e $U/Roms/bios/PPSSPP ]"
   for s in gb gbc gba nes snes psx megadrive mastersystem gamegear ngp ngpc wonderswan wonderswancolor pcengine atarilynx atari2600 atari7800 fbn fbneo arcade neogeo cps1 cps2 cps3 n64 psp dreamcast fds sg-1000 segacd sega32x pcenginecd supergrafx pokemini virtualboy pico-8 tic-80 nds pc scummvm saturn bios; do
     check "unpacked: Roms/$s is a folder with a README.txt" "[ -d $U/Roms/$s ] && [ -s $U/Roms/$s/README.txt ]"
   done
@@ -991,6 +1037,9 @@ fi
   mv "$CZ/psp.so" "$CZ/cores/cores/ppsspp_libretro.so"
   mv "$CZ/cores/sources/ppsspp-abc123.tar.gz" "$CZ/ppsspp-src.tar.gz"
   check "a card without PPSSPP's system files is refused" "! BRICK_PARTS=$CZ/parts BRICK_LICENCE_FILES=$CZ/lic.sh $ROOT/scripts/brick-make-card.sh $CZ/nopsp $CZ/bins $CZ/libs $CZ/cores 0.2.1 >$CZ/nopsp.log 2>&1 && grep -q 'PPSSPP system files are missing' $CZ/nopsp.log"
+  cp "$CZ/ppsspp-src.tar.gz" "$CZ/cores/sources/ppsspp-wrong99.tar.gz"
+  check "a card with a non-matching PPSSPP source archive commit is refused" "! BRICK_PARTS=$CZ/parts BRICK_LICENCE_FILES=$CZ/lic.sh $ROOT/scripts/brick-make-card.sh $CZ/wrongpsp $CZ/bins $CZ/libs $CZ/cores 0.2.1 >$CZ/wrongpsp.log 2>&1 && grep -q 'no commit-matched sources/ppsspp-abc123.tar.gz' $CZ/wrongpsp.log"
+  rm -f "$CZ/cores/sources/ppsspp-wrong99.tar.gz"
   mv "$CZ/ppsspp-src.tar.gz" "$CZ/cores/sources/ppsspp-abc123.tar.gz"
   rm "$CZ/cores/licences/snes9x/LICENSE"
   check "a card without snes9x's licence text is refused" "! BRICK_PARTS=$CZ/parts BRICK_LICENCE_FILES=$CZ/lic.sh $ROOT/scripts/brick-make-card.sh $CZ/nolic $CZ/bins $CZ/libs $CZ/cores 0.2.1 >$CZ/nolic.log 2>&1 && grep -q 'snes9x/LICENSE is missing' $CZ/nolic.log"
@@ -1222,7 +1271,7 @@ if [ -n "$ST" ] && [ -f "$ROOT/scripts/brick-publish.sh" ]; then
   printf '.asset-moves .restore-assets' >>"$PB/app/bin/pocket-ui"  # as a real optimized build: no 'asset-packages.json' text in it
   mkdir -p "$PB/app/cores"; printf core >"$PB/app/cores/test_libretro.so"
   check "public: the list names the GitHub release's tarball and the card zip, signed, and the tarball is the program folder" "ppub --zip $PB/card.zip --notes 'first public' >$PB/out 2>&1 && \"$ST\" verify $PO/updates/brick/update.json $PB/key >/dev/null && \"$ST\" list $PO/updates/brick/update.json | awk -F'\\t' '\$1==\"app\"' | grep -q \"0.2.1	\$(wc -c <$PO/release/pocket-ui-brick-0.2.1.tar.gz)	\$(sha256sum $PO/release/pocket-ui-brick-0.2.1.tar.gz | cut -d' ' -f1)	https://github.com/owner/pocket-ui/releases/download/v0.2.1/pocket-ui-brick-0.2.1.tar.gz\" && \"$ST\" list $PO/updates/brick/update.json | grep -q 'install_zip.*releases/download/v0.2.1/card.zip' && tar -tzf $PO/release/pocket-ui-brick-0.2.1.tar.gz | grep -qx 'RELEASE' && [ -s $PO/release/card.zip ] && grep -q 'nothing uploaded' $PB/out"
-  check "public: GitHub first, website fallback, and core packages kept outside the regular app" "python3 $ROOT/scripts/check-channel-sources.py brick $PO/updates/brick/update.json owner/pocket-ui && \"$ST\" list $PO/updates/brick/update.json | grep -q 'https://pocketui.xyz/updates/brick/pocket-ui-brick-0.2.1.tar.gz' && tar -xOf $PO/release/pocket-ui-brick-0.2.1.tar.gz asset-packages.json | grep -q 'cores/test_libretro.so' && ! tar -tzf $PO/release/pocket-ui-brick-0.2.1.tar.gz | grep -q '^cores/' && [ -n \"\$(ls $PO/updates/brick/assets/*.tar.gz)\" ]"
+  check "public: GitHub is the only source, and core packages are kept outside the regular app" "python3 $ROOT/scripts/check-channel-sources.py brick $PO/updates/brick/update.json owner/pocket-ui --app $PO/release/pocket-ui-brick-0.2.1.tar.gz && ! \"$ST\" list $PO/updates/brick/update.json | grep -q 'pocketui.xyz' && tar -xOf $PO/release/pocket-ui-brick-0.2.1.tar.gz asset-packages.json | grep -q 'cores/test_libretro.so' && ! tar -tzf $PO/release/pocket-ui-brick-0.2.1.tar.gz | grep -q '^cores/' && [ -n \"\$(ls $PO/updates/brick/assets/*.tar.gz)\" ]"
   check "public: nothing goes into the private channel" "! \"$ST\" list $CH/update.json | grep -qF '0.2.1'"
   echo https://beta.example/brick-updates/beta/update.json >"$PB/app/update-url"
   check "public: a build that asks a private channel (app/update-url) is refused" "! ppub >$PB/err 2>&1 && grep -q 'must have none' $PB/err"
@@ -1635,19 +1684,33 @@ if PYTHONPATH=${PILLOW_PATH:-} python3 -c 'import PIL' 2>/dev/null; then
 else
   echo "skip   message pictures against the generator (no Pillow; PILLOW_PATH=<folder with Pillow> to run it)"
 fi
+plan_mode_tests
 }
 
 # The plan: every part of this run in report order, one line each: "seconds|after|function|argument..." (seconds: the
 # part's time alone on a build machine, so the longest start first; after: a part that must have ended before this one
-# starts, written as its function and arguments). The smaller runs keep what they had: BRICK_BOOT_TESTS_ONLY=1 the
-# recovery suites, BRICK_SLIDER_TESTS_ONLY=1 the slider, BRICK_LICENCE_TESTS_ONLY=1 the licences.
+# starts, written as its function and arguments). The smaller runs keep only their own parts: BRICK_BOOT_TESTS_ONLY=1
+# the recovery suites, BRICK_SLIDER_TESTS_ONLY=1 the slider, BRICK_LICENCE_TESTS_ONLY=1 the licences,
+# BRICK_CORE_TESTS_ONLY=1 the offline core recipes. --plan prints the selected plan and exits.
 UPDATER_GROUPS='missing:7 crashloop:4 healthy:9 smartpro:25 firmware:3 zones:18 engine:11 engine-retry:6 pictures:12 stale:11 stock:7 wifi:10 gpu:24'
 UPDATES_GROUPS='install:8 crashing:12 missing-part:10 broken-start:10 power-cut:12 stale-pending:4 crash-after-picture:20 proven:20 restarts:10'
 plan() {
-  if [ "$mode" = full ]; then
-    echo '1||core_recipe_tests'
-    [ "${BRICK_CORE_TESTS_ONLY:-0}" != 1 ] || return 0
-  fi
+  case $mode in
+    recovery)
+      echo '2||delta_recovery_tests'
+      echo '2||asset_recovery_tests'
+      return 0 ;;
+    slider)
+      echo '25||slider_tests'
+      return 0 ;;
+    licences)
+      echo '17||licence_tests'
+      return 0 ;;
+    core)
+      echo '1||core_recipe_tests'
+      return 0 ;;
+  esac
+  echo '1||core_recipe_tests'
   echo '1||brickpro_suite'
   echo '1||smartpros_suite'
   echo '25||ssh_suite'
@@ -1656,13 +1719,8 @@ plan() {
   echo '2||portmaster_suite|lifecycle'; echo '1||portmaster_suite|archive'
   echo '1||publish_sources_suite'
   echo '20||power_off_suite'
-  if [ "${BRICK_LICENCE_TESTS_ONLY:-0}" != 1 ] && [ "${BRICK_SLIDER_TESTS_ONLY:-0}" != 1 ]; then
-    echo '2||delta_recovery_tests'; echo '2||asset_recovery_tests'
-  fi
-  [ "$mode" != recovery ] || return 0
-  if [ "$mode" = slider ]; then echo '25||slider_tests'; return 0; fi
+  echo '2||delta_recovery_tests'; echo '2||asset_recovery_tests'
   echo '17||licence_tests'
-  [ "$mode" != licences ] || return 0
   for sh in dash 'busybox ash'; do
     for g in $UPDATER_GROUPS; do echo "${g#*:}||updater_tests|$sh|${g%%:*}"; done
   done
@@ -1681,22 +1739,35 @@ mode=full
 if [ "${BRICK_BOOT_TESTS_ONLY:-0}" = 1 ]; then mode=recovery
 elif [ "${BRICK_SLIDER_TESTS_ONLY:-0}" = 1 ]; then mode=slider
 elif [ "${BRICK_LICENCE_TESTS_ONLY:-0}" = 1 ]; then mode=licences
+elif [ "${BRICK_CORE_TESTS_ONLY:-0}" = 1 ]; then mode=core
 fi
 
-_default_jobs=8
-if command -v nproc >/dev/null 2>&1; then
-  _cpus=$(nproc 2>/dev/null || echo 8)
-  case $_cpus in ''|*[!0-9]*) _cpus=8 ;; esac
-  [ "$_cpus" -lt "$_default_jobs" ] && _default_jobs=$_cpus
+mapfile -t PLAN < <(plan)
+PARTS=${#PLAN[@]}
+[ "$PARTS" -gt 0 ] || { echo "test-brick-card: no parts planned"; exit 1; }
+if [ "${1:-}" = --plan ]; then
+  printf '%s\n' "${PLAN[@]}"
+  finished=1
+  exit 0
+fi
+
+if [ "$PARTS" -eq 1 ]; then
+  _default_jobs=1
+else
+  _default_jobs=8
+  if command -v nproc >/dev/null 2>&1; then
+    _cpus=$(nproc 2>/dev/null || echo 8)
+    case $_cpus in ''|*[!0-9]*) _cpus=8 ;; esac
+    [ "$_cpus" -lt "$_default_jobs" ] && _default_jobs=$_cpus
+  fi
+  [ "$PARTS" -lt "$_default_jobs" ] && _default_jobs=$PARTS
 fi
 JOBS=${BRICK_TEST_JOBS:-$_default_jobs}
 case $JOBS in ''|*[!0-9]*) echo "test-brick-card: BRICK_TEST_JOBS must be a number, not '$JOBS'"; exit 2 ;; esac
 [ "$JOBS" -ge 1 ] || JOBS=1
 [ "$JOBS" -le 16 ] || JOBS=16
+[ "$JOBS" -le "$PARTS" ] || JOBS=$PARTS
 RUNS=$(mktemp -d "${TMPDIR:-/tmp}/brick-card-parts.XXXXXX") || exit 1
-mapfile -t PLAN < <(plan)
-PARTS=${#PLAN[@]}
-[ "$PARTS" -gt 0 ] || { echo "test-brick-card: no parts planned"; exit 1; }
 KEY=() AFTER=()
 for i in "${!PLAN[@]}"; do
   IFS='|' read -r -a part <<<"${PLAN[$i]}"

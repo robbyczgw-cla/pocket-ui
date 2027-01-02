@@ -34,12 +34,12 @@ REQUIRED = ["classes.dex", "AndroidManifest.xml", "assets/cores.json", "assets/l
             "assets/fonts/FusionPixel12-ja-CJK.otf", "assets/fonts/NotoSansJP-Regular-CJK.otf",
             "assets/fonts/Galmuri11-KSX1001.ttf", "assets/fonts/NotoSansKR-Regular-KSX1001.otf",
             "lib/arm64-v8a/libpocket_handheld.so", "lib/arm64-v8a/libpocket_core_android.so"]
-PSP_REQUIRED = {"compat.ini", "font_atlas.zim", "ppge_atlas.zim", "flash0/font/ltn0.pgf", "vfpu/vfpu_sin_lut8192.dat"}
-# Pinned source assets whose suffix also names a ROM format: an RGBA texture and translator notes.
-# Modified files or another path remain forbidden.
+PSP_REQUIRED = {"compat.ini", "ppge_atlas.zim", "flash0/font/ltn0.pgf", "lang/en_US.ini"}
+PSP_VFPU_1204 = "vfpu/vfpu_sin_lut8192.dat"
+# Pinned source asset whose suffix also names a ROM format: an RGBA texture in shaders/.
+# Modified files or another path (including lang/README.md, excluded from the 125-file set) remain forbidden.
 PSP_NON_ROM_ASSETS = {
     "assets/system/PPSSPP/shaders/smiley_16x16_rgba.bin": "898a2064aeac496e82c18d9fa86547a69a069152154a6134ad12680623f0a0df",
-    "assets/system/PPSSPP/lang/README.md": "5bce8cf4a2bd04da57dddfc2eacd27c9e01173baad2c1f3ed0d3a3859e4843d7",
 }
 problems = []
 
@@ -101,6 +101,11 @@ def main(argv):
     sources = None
     max_bytes = None
     lock = None
+    psp_manifest = None
+    if "--psp-manifest" in args:
+        i = args.index("--psp-manifest")
+        psp_manifest = Path(args[i + 1])
+        del args[i:i + 2]
     if "--lock" in args:
         i = args.index("--lock")
         lock = Path(args[i + 1])
@@ -163,8 +168,17 @@ def main(argv):
             if c.get("id") != "ppsspp":
                 continue
             assets = c.get("system_assets", [])
-            missing = PSP_REQUIRED - {a.get("path") for a in assets}
+            rev = str(c.get("revision", ""))
+            required = set(PSP_REQUIRED)
+            if rev.startswith("fa50bb1"):
+                required.add(PSP_VFPU_1204)
+            asset_paths = {a.get("path") for a in assets}
+            missing = required - asset_paths
             changed = []
+            if rev.startswith("facf1f4"):
+                for name in names:
+                    if name.startswith("assets/system/PPSSPP/") and name[len("assets/system/PPSSPP/"):].lower().startswith("vfpu/"):
+                        changed.append(name[len("assets/system/PPSSPP/"):])
             for asset in assets:
                 path = asset.get("path", "")
                 name = "assets/system/PPSSPP/" + path
@@ -172,6 +186,21 @@ def main(argv):
                     changed.append(path)
                 elif hashlib.sha256(z.read(name)).hexdigest() != asset.get("sha256") or z.getinfo(name).file_size != asset.get("bytes"):
                     changed.append(path)
+            if psp_manifest is not None:
+                want_manifest = {}
+                for raw in psp_manifest.read_text(encoding="utf-8").splitlines():
+                    line = raw.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    m_rel, m_sz, m_sha = line.split("\t")
+                    want_manifest[m_rel] = (int(m_sz), m_sha)
+                apk_psp = {n[len("assets/system/PPSSPP/"):] for n in names if n.startswith("assets/system/PPSSPP/") and not n.endswith("/")}
+                missing |= set(want_manifest) - apk_psp
+                changed.extend(sorted(apk_psp - set(want_manifest)))
+                for m_rel, (m_sz, m_sha) in want_manifest.items():
+                    full = "assets/system/PPSSPP/" + m_rel
+                    if full in names and (z.getinfo(full).file_size != m_sz or hashlib.sha256(z.read(full)).hexdigest() != m_sha):
+                        changed.append(m_rel)
             (ok if assets and not missing and not changed else fail)("PPSSPP system assets: %d verified files" % len(assets)
                     if assets and not missing and not changed else "PPSSPP system assets missing or damaged: %s" % sorted(missing | set(changed)))
         mismatched = [c["id"] for c in cores

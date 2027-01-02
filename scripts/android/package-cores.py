@@ -9,6 +9,7 @@ No publishing or key access happens here. Corresponding sources stay beside the 
 """
 import gzip
 import hashlib
+import importlib.util
 import io
 import os
 import time
@@ -18,6 +19,19 @@ import sys
 import tarfile
 from pathlib import Path
 from apk_audit import check_elf, problems
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load_ppsspp_hashes():
+    path = ROOT / 'scripts/ppsspp/system-hashes.py'
+    spec = importlib.util.spec_from_file_location('ppsspp_system_hashes', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_PPSSPP_HASHES = _load_ppsspp_hashes()
 
 # Cores packaged as optional channel downloads instead of bundled in the base APK (keeps the base APK slim).
 # Must stay in sync with `"delivery": "download"` entries in android/cores.lock.json.
@@ -72,14 +86,35 @@ def package(out):
             # Bundled core system files (such as PPSSPP's) go beside the APK assets.
             if cid in SYSTEM_ASSETS:
                 src_sub, dst_prefix = SYSTEM_ASSETS[cid]
-                for asset in core.get('system_assets', []):
+                all_assets = core.get('system_assets', [])
+                # Verify every cached asset matches its recorded hash before selecting the packaged subset.
+                verified_bytes = {}
+                for asset in all_assets:
                     rel = Path(asset['path'])
                     assert not rel.is_absolute() and '..' not in rel.parts
-                    data = (cores / 'source' / cid / src_sub / rel).read_bytes()
+                    src_file = cores / 'source' / cid / src_sub / rel
+                    assert not src_file.is_symlink(), 'Symlink not allowed in system assets: ' + asset['path']
+                    data = src_file.read_bytes()
                     assert hashlib.sha256(data).hexdigest() == asset['sha256'], 'Changed system file ' + asset['path']
+                    verified_bytes[asset['path']] = data
+                if cid == 'ppsspp':
+                    selected = [a for a in all_assets if _PPSSPP_HASHES.matches_allowlist(a['path'])]
+                    manifest_file = _PPSSPP_HASHES.manifest_path(core.get('revision', ''))
+                    if manifest_file.is_file():
+                        want_manifest = _PPSSPP_HASHES.load_manifest(core['revision'])
+                        selected_by_path = {a['path']: a for a in selected}
+                        assert set(selected_by_path) == set(want_manifest), 'PPSSPP packaged assets differ from pin manifest'
+                        for m_rel, (want_sz, want_sha) in want_manifest.items():
+                            assert len(verified_bytes[m_rel]) == want_sz and selected_by_path[m_rel]['sha256'] == want_sha, \
+                                'PPSSPP asset hash/size mismatch against manifest: ' + m_rel
+                    core = {**core, 'system_assets': selected}
+                else:
+                    selected = all_assets
+                for asset in selected:
+                    rel = Path(asset['path'])
                     dest = out / 'apk/assets' / dst_prefix / rel
                     dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_bytes(data)
+                    dest.write_bytes(verified_bytes[asset['path']])
             bundled.append(core)
             continue
         assert core.get('corresponding_source') and core.get('source_sha256'), 'Build with ANDROID_RELEASE_SOURCES=1'

@@ -8,6 +8,9 @@
                                             these systems added to (or replaced in) the file as it is, every other
                                             system's section kept byte for byte (a new system without a new query of
                                             all the others; its works are resolved among its own games only)
+    scripts/build-gamedb.py --correct       no query: the file as it is with the player corrections of
+                                            assets/data/curator-corrections.json applied, every section that doesn't
+                                            change kept byte for byte
 
 For every system pocket-ui knows, the Wikidata SPARQL endpoint is asked for video games whose platform
 (P400) is that console: English label and aliases (or the language-neutral "mul" ones, which Wikidata
@@ -37,6 +40,10 @@ The file (read by src/gamedb.rs):
     \\n
     <zlib stream per system>          tab-separated lines, see `FIELDS`
 
+Wikidata lists the modes of a game over all its versions. Where one system's version is for one player only, a correction
+(assets/data/curator-corrections.json, "multi": 0, see scripts/curator_data.py) says so for that system alone; every way of
+writing the file applies them.
+
 Fields with several values separate them with `|`; a review score is `<reviewer>=<score>`.
 """
 import argparse
@@ -49,14 +56,17 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import zlib
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from curator_data import ROOT, correct_facts, join_sections, read_corrections, replace_file, split_sections, text_of
 
 ENDPOINT = "https://query.wikidata.org/sparql"
 USER_AGENT = "pocket-ui-gamedb/0.1"
 PAUSE = 2.0  # seconds between requests
 CACHE = Path(os.environ.get("GAMEDB_CACHE", Path.home() / ".cache" / "pocket-gamedb"))
-OUT = Path(__file__).resolve().parent.parent / "assets" / "gamedb.bin"
+OUT = ROOT / "assets" / "gamedb.bin"
+VOCAB = ROOT / "assets" / "data" / "curator-tags.json"
 
 # pocket-ui system id -> Wikidata items used as platform (P400). Checked against Wikidata on 2026-10-22.
 SYSTEMS = {
@@ -332,7 +342,7 @@ def build_system(system, platforms, refresh):
         lo, hi = g["pmin"], g["pmax"]
         if lo is not None or hi is not None:
             lo, hi = lo or 1, hi or lo
-            g["players"] = str(lo) if lo == hi else f"{lo}-{hi}"
+            g["players"] = player_range(lo, hi)
     for g in games.values():
         g.update({"work": "", "mechanics": [], "inputs": [], "languages": [], "related": [], "follows": [], "followed": [],
                   "classes": [], "links": []})
@@ -362,6 +372,31 @@ def build_system(system, platforms, refresh):
             if (p, v, name) not in g["links"]:
                 g["links"].append((p, v, name))
     return games
+
+
+def player_range(lo, hi):
+    """"1", "1-4": the smaller number first (Wikidata has a few with the two swapped)."""
+    lo, hi = min(lo, hi), max(lo, hi)
+    return str(lo) if lo == hi else f"{lo}-{hi}"
+
+
+def correct_games(system, games, corrections):
+    """The player corrections of `system` on the games as queried."""
+    for q, g in games.items():
+        g["modes"], g["players"] = correct_facts(g["modes"], g["players"], system, q, corrections)
+
+
+def correct_text(system, text, corrections):
+    """The same on a section of the file; lines without a correction stay as they are."""
+    lines = []
+    for line in text.splitlines():
+        f = line.split("\t")
+        m, p = FIELDS.index("modes"), FIELDS.index("players")
+        modes, players = correct_facts([x for x in f[m].split("|") if x], f[p], system, f[0], corrections)
+        swapped = re.fullmatch(r"(\d+)-(\d+)", players)
+        f[m], f[p] = "|".join(modes), player_range(int(swapped[1]), int(swapped[2])) if swapped else players
+        lines.append("\t".join(f))
+    return "\n".join(lines) + "\n"
 
 
 def game_lines(games):
@@ -512,28 +547,14 @@ def read_sections():
     """The file as it is: (system, zlib stream) in its order; empty when there is none."""
     if not OUT.exists():
         return []
-    data = OUT.read_bytes()
-    end = data.index(b"\n\n")
-    lines = data[:end].decode().split("\n")
-    assert lines[0] == "PGDB1", f"{OUT}: not a PGDB1 file"
-    base = end + 2
-    return [(n, data[base + int(o):base + int(o) + int(ln)]) for n, o, ln in (l.split() for l in lines[1:])]
+    return split_sections(OUT.read_bytes(), "PGDB1")
 
 
 def write(sections):
     """`sections`: (system, text) to compress, or (system, bytes) already compressed (kept as they were)."""
-    blobs, header = [], ["PGDB1"]
-    offset = 0
-    for system, text in sections:
-        blob = text if isinstance(text, bytes) else zlib.compress(text.encode(), 9)
-        header.append(f"{system} {offset} {len(blob)}")
-        blobs.append(blob)
-        offset += len(blob)
-    data = ("\n".join(header) + "\n\n").encode() + b"".join(blobs)
+    data = join_sections(sections, "PGDB1")
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    tmp = OUT.with_suffix(".tmp")
-    tmp.write_bytes(data)
-    tmp.replace(OUT)
+    replace_file(OUT, data)
     return len(data)
 
 
@@ -542,7 +563,18 @@ def main():
     ap.add_argument("--refresh", action="store_true", help="query everything again instead of using the cache")
     ap.add_argument("--only", help="comma-separated system ids")
     ap.add_argument("--merge", action="store_true", help="keep the other systems of the existing file as they are")
+    ap.add_argument("--correct", action="store_true", help="only apply the player corrections to the existing file")
     args = ap.parse_args()
+    corrections = read_corrections(json.loads(VOCAB.read_text()))
+    if args.correct:
+        sections = []
+        for system, blob in read_sections():
+            before = text_of(blob)
+            after = correct_text(system, before, corrections)
+            sections.append((system, blob if after == before else after))
+        size = write(sections)
+        print(f"corrected: {sum(isinstance(t, str) for _, t in sections)} sections changed, {size / 1e6:.2f} MB -> {OUT}", file=sys.stderr)
+        return
     only = set(args.only.split(",")) if args.only else None
     sections, raw, games = [], 0, 0
     systems = {}
@@ -554,6 +586,7 @@ def main():
     grouped = sum(1 for q, w in works.items() if q != w)
     print(f"{grouped} items belong to another item's work", file=sys.stderr)
     for system, found in systems.items():
+        correct_games(system, found, corrections)
         text = game_lines(found)
         n = text.count("\n")
         raw += len(text.encode())

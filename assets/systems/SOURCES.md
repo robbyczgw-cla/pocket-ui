@@ -1,5 +1,19 @@
 # System pictures: sources and licences
 
+## Night Express
+
+The day and night valley views in `assets/media/room/express/` use original
+ImageGen scenery. The train and viaduct are hand-pixelled. The lamp and
+suitcase use original ImageGen artwork. The velvet curtain and station clock
+come from the original Nano Banana compartment artwork. All pieces use
+limited palettes and opaque or transparent pixels. The dial hands, brass
+trim and woodwork are drawn in the room renderer.
+
+## Firefly lantern
+
+The lit and unlit lantern in `../media/props/` share one Nano Banana Pro illustration.
+[Source and pixel work](../media/props/SOURCES.md#firefly-lantern).
+
 ## Shelf companions
 
 The Jack Russell and Maltese in `../media/props/` are original pixel drawings on the tabby grids.

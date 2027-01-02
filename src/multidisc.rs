@@ -7,6 +7,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::moments::outside::{base_of, Copies, Exclusion};
+use crate::moments::Family;
 use crate::library::{self, safe_sheet_ref, SheetRef, SysInfo};
 use crate::library_names::{display_name, name_extras, sheet_references, title_case};
 
@@ -365,8 +367,10 @@ pub fn is_dir_writable(dir: &Path) -> bool {
 }
 
 /// Where a game's saves are, as the organizer looks for them: the device's own places, or a test's folder.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SaveLayout {
+    /// pocket-ui's own folder, where the games' locks are.
+    data: PathBuf,
     /// `Some(dir)`: states in `dir/<system>/<stem>`, battery saves beside the game.
     states_root: Option<PathBuf>,
 }
@@ -374,13 +378,13 @@ pub struct SaveLayout {
 impl SaveLayout {
     /// The places pocket-core, the Android player and the emulators keep a game's saves (`slots::base_at`,
     /// `case_knows_read::save_places`), SwanStation's own moments included.
-    pub fn device() -> Self {
-        Self::default()
+    pub fn device(data: &Path) -> Self {
+        Self { data: data.to_path_buf(), states_root: None }
     }
 
     #[cfg(test)]
     fn at(dir: &Path) -> Self {
-        Self { states_root: Some(dir.to_path_buf()) }
+        Self { data: dir.with_file_name("locks"), states_root: Some(dir.to_path_buf()) }
     }
 
     fn state_bases(&self, system: &str, rom: &Path) -> Vec<PathBuf> {
@@ -462,7 +466,7 @@ fn plan_saves(layout: &SaveLayout, system: &str, dir: &Path, discs: &[String], p
 
 /// Scans every system folder in `es_systems` that accepts `.m3u` playlists and builds a read-only preview plan.
 pub fn scan_catalog(es_systems: &Path, data_dir: &Path) -> Result<ScanPlan, String> {
-    scan_catalog_with(es_systems, data_dir, &SaveLayout::device())
+    scan_catalog_with(es_systems, data_dir, &SaveLayout::device(data_dir))
 }
 
 /// [`scan_catalog`] looking for saves in `layout`.
@@ -893,8 +897,8 @@ fn disambiguate_titles(groups: &mut [DiscGroup]) {
 
 /// Writes every planned `.m3u` file beside its discs.
 /// Never moves, renames or deletes ROM files and never replaces an existing file, not even one that appears while it writes.
-pub fn apply_plan(plan: &ScanPlan) -> ApplyResult {
-    apply_plan_with(plan, &SaveLayout::device())
+pub fn apply_plan(plan: &ScanPlan, data_dir: &Path) -> ApplyResult {
+    apply_plan_with(plan, &SaveLayout::device(data_dir))
 }
 
 /// [`apply_plan`] with the saves in `layout`.
@@ -929,6 +933,15 @@ thread_local! {
     static BEFORE_PUBLISH: std::cell::RefCell<Option<Box<dyn FnMut(&DiscGroup)>>> = std::cell::RefCell::new(None);
 }
 
+/// The games whose Continue is among the files to carry, by the start of their names: here and under the playlist's name.
+#[cfg(unix)]
+fn moment_pairs(carry: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathBuf)> {
+    let mut pairs: Vec<_> = carry.iter().filter_map(|(from, to)| Some((base_of(from)?, base_of(to)?))).collect();
+    pairs.sort();
+    pairs.dedup();
+    pairs
+}
+
 #[cfg(unix)]
 fn apply_group(group: &DiscGroup, layout: &SaveLayout) -> Applied {
     use std::io::Write;
@@ -955,6 +968,17 @@ fn apply_group(group: &DiscGroup, layout: &SaveLayout) -> Applied {
     if !group.discs.iter().all(|d| tracks_present(&group.dir, d, &names_lower)) {
         return Applied::Failed("missing_track".into());
     }
+    // No game of these files runs from here on, and none is started until the playlist and its saves are all there.
+    let bases: Vec<PathBuf> = [&group.discs[0], &group.playlist_name].into_iter().flat_map(|f| layout.state_bases(&group.system_id, &group.dir.join(f))).collect();
+    let families = moment_pairs(&group.carry);
+    let mut places: Vec<&Path> = bases.iter().map(PathBuf::as_path).collect();
+    places.extend(families.iter().flat_map(|(a, b)| [a.as_path(), b.as_path()]));
+    let locks = match crate::moments::outside::lock_all(&layout.data, &places) {
+        Ok(Some(locks)) => locks,
+        Ok(None) => return Applied::Failed("saves_changed".into()),
+        Err(e) => return Applied::Failed(e.to_string()),
+    };
+    let exclusion = |base: &Path| locks.iter().map(Exclusion::of).find(|x| x.covers(base));
     // The saves are as the preview found them, or the set is left alone.
     if plan_saves(layout, &group.system_id, &group.dir, &group.discs, &group.playlist_name).as_ref() != Ok(&group.carry) {
         return Applied::Failed("saves_changed".into());
@@ -994,21 +1018,39 @@ fn apply_group(group: &DiscGroup, layout: &SaveLayout) -> Applied {
 
     // The first disc's saves under the playlist's name, before the playlist shows: copies, never replacing a file.
     let mut made: Vec<&Path> = Vec::new();
-    let undo = |made: &[&Path]| {
+    let undo = |made: &[&Path], moments: Vec<Copies>| {
         for p in made {
             let _ = std::fs::remove_file(p);
         }
+        moments.into_iter().for_each(Copies::drop_them);
     };
-    for (from, to) in &group.carry {
+    // A Continue and everything that was one is copied under private names now, and gets its own once the playlist is there:
+    // under those names nothing is ever taken back.
+    let mut moments: Vec<Copies> = Vec::new();
+    for (from, to) in &families {
+        let copies = match (exclusion(from), exclusion(to)) {
+            (Some(here), Some(there)) => Family::of(from).copy_for(&Family::of(to), &here, &there).map_err(|b| b.to_string()),
+            _ => Err("no lock".into()),
+        };
+        match copies {
+            Ok(c) => moments.push(c),
+            Err(why) => {
+                undo(&made, moments);
+                dir.remove(&tmp);
+                return Applied::Failed(why);
+            }
+        }
+    }
+    for (from, to) in group.carry.iter().filter(|(from, _)| base_of(from).is_none()) {
         match crate::fsutil::copy_if_absent(from, to) {
             Ok(true) => made.push(to),
             Ok(false) => {
-                undo(&made);
+                undo(&made, moments);
                 dir.remove(&tmp);
                 return Applied::Failed("saves_changed".into());
             }
             Err(e) => {
-                undo(&made);
+                undo(&made, moments);
                 dir.remove(&tmp);
                 return Applied::Failed(e.to_string());
             }
@@ -1025,11 +1067,17 @@ fn apply_group(group: &DiscGroup, layout: &SaveLayout) -> Applied {
     match dir.publish_no_replace(&tmp, &group.playlist_name) {
         Ok(()) => {
             dir.sync();
+            for copies in moments {
+                // The first disc still has every one of them.
+                if let Err(why) = copies.publish() {
+                    eprintln!("multi-disc: {}: the Continue stays with the first disc: {why}", group.playlist_name);
+                }
+            }
             Applied::Created
         }
         Err(e) => {
             dir.remove(&tmp);
-            undo(&made);
+            undo(&made, moments);
             match e.kind() {
                 std::io::ErrorKind::AlreadyExists => Applied::Skipped,
                 std::io::ErrorKind::Unsupported => Applied::Failed("unsupported_folder".into()),
@@ -1159,34 +1207,10 @@ mod pinned {
             unsafe { libc::fsync(self.0.as_raw_fd()) };
         }
 
-        /// Gives `from` the name `to` only if nothing has it, as one step (`fsutil::rename_no_replace` within this folder):
-        /// `AlreadyExists` keeps whatever arrived there, `Unsupported` where the file system can do neither that nor a link.
+        /// Gives `from` the name `to` only if nothing has it, falling back cleanly on filesystems
+        /// without `RENAME_NOREPLACE` or hard links (`AlreadyExists` keeps whatever arrived there).
         pub(super) fn publish_no_replace(&self, from: &str, to: &str) -> io::Result<()> {
-            let (a, b) = (c(from.as_bytes())?, c(to.as_bytes())?);
-            let fd = self.0.as_raw_fd();
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            {
-                const RENAME_NOREPLACE: libc::c_uint = 1;
-                // SAFETY: valid descriptor and NUL-terminated names that outlive the call.
-                if unsafe { libc::syscall(libc::SYS_renameat2, fd, a.as_ptr(), fd, b.as_ptr(), RENAME_NOREPLACE) } == 0 {
-                    return Ok(());
-                }
-                let e = io::Error::last_os_error();
-                if !matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)) {
-                    return Err(e);
-                }
-            }
-            // SAFETY: as above.
-            if unsafe { libc::linkat(fd, a.as_ptr(), fd, b.as_ptr(), 0) } == 0 {
-                self.remove(from);
-                return Ok(());
-            }
-            let e = io::Error::last_os_error();
-            if e.kind() == io::ErrorKind::AlreadyExists {
-                Err(e)
-            } else {
-                Err(io::Error::new(io::ErrorKind::Unsupported, e))
-            }
+            crate::exfat_rename::rename_no_replace_at_fallback(self.0.as_raw_fd(), from, to)
         }
     }
 }
@@ -1428,7 +1452,7 @@ mod tests {
         assert_eq!(police.discs, vec!["Policenauts (Japan) (Disk A).chd", "Policenauts (Japan) (Disk B).chd"]);
 
         // Apply plan!
-        let applied = apply_plan(&plan);
+        let applied = apply_plan(&plan, &data);
         assert_eq!(applied.created, 3);
         assert_eq!(applied.systems, 2);
         assert!(applied.failed.is_empty());
@@ -1802,7 +1826,7 @@ mod tests {
             .map(|(t, r)| (title_case(&display_name(&t)), r))
             .collect::<Vec<_>>()
         );
-        let res = apply_plan(&ScanPlan { groups: plan.groups.clone(), ..ScanPlan::default() });
+        let res = apply_plan(&ScanPlan { groups: plan.groups.clone(), ..ScanPlan::default() }, &dir.join("data"));
         assert_eq!(res.created, 1);
         let back = std::fs::read_to_string(psx.join("Fine.m3u")).unwrap();
         assert_eq!(sheet_references("m3u", &back), vec!["Fine (Disc 1).cue", "Fine (Disc 2).cue"]);

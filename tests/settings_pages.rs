@@ -75,3 +75,32 @@ fn every_settings_category_first_page_runs_no_pattern() {
     }
     drop(wayland);
 }
+
+/// An installation goes on when its page is left, and ends while Home is open: the tile is there at once, gone at once after a
+/// removal, and the highlight stays on its item.
+#[cfg(target_os = "linux")]
+#[test]
+fn home_gets_and_loses_the_add_ons_tile_at_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (tmp, wayland) = (tmp.path(), wayland_for_snapshots(tmp.path()));
+    let roms = tmp.join("roms/gb");
+    std::fs::create_dir_all(&roms).unwrap();
+    std::fs::create_dir_all(tmp.join("data")).unwrap();
+    std::fs::write(roms.join("Paper Boats.gb"), [0; 64]).unwrap();
+    let systems = format!("<systemList><system><name>gb</name><fullname>Game Boy</fullname><path>{}</path><extension>.gb</extension><platform>gb</platform></system></systemList>", roms.display());
+    std::fs::write(tmp.join("es_systems.cfg"), systems).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+    cmd.args(["--snapshot", "addons-home-check", tmp.join("check.png").to_str().unwrap()])
+        .env("POCKETUI_MOCK", "1")
+        .env("POCKETUI_LANG", "en")
+        .env("POCKETUI_POCKET_MEDIA_TEST", "library")
+        .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg"))
+        .env("POCKETUI_DATA", tmp.join("data"));
+    if let Some(w) = &wayland {
+        cmd.env("WAYLAND_DISPLAY", &w.path);
+    }
+    let out = cmd.output().expect("run pocket-ui");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<_> = stdout.lines().filter(|l| l.starts_with("addons-home ")).collect();
+    assert_eq!(lines, ["addons-home tile=true same_item=true", "addons-home tile=false same_item=true"], "{}", String::from_utf8_lossy(&out.stderr));
+}

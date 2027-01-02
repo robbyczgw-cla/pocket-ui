@@ -385,7 +385,7 @@ impl App {
         // Where the medium rests: its right edge a gap left of the console (`paint_deck_medium`, `rest_x`).
         let medium_left = stand.as_ref().filter(|_| lead > 0).map(|st| st.x - medium_w - 2 * gap);
         self.paint_deck_season(c, &l, deck, stand.as_ref());
-        self.paint_deck_cozy_prop(c, &l, deck, stand.as_ref());
+        self.paint_deck_cozy_prop(c, &l, deck, stand.as_ref(), scene);
         let fade = if let (Some(rig), Some(rs)) = (deck.rig.clone(), rig_stand.as_ref()) {
             let st = &rs.stand;
             // A handheld's display shows the game (as at rest, so through the start); its own light is the game's then.
@@ -495,12 +495,26 @@ impl App {
     /// Subtle animated pixel-art cozy prop (`cocoa_candle` or a pet by the record player) on the open back-right edge of the
     /// dual-screen desk when Decorations are enabled and generous clear space exists beside the console.
     /// Respects `motion != Off` (freezes on frame 0 when Motion is Off).
-    fn paint_deck_cozy_prop(&mut self, c: &mut Canvas, l: &Layout, deck: &Deck, stand: Option<&Stand>) {
+    fn paint_deck_cozy_prop(&mut self, c: &mut Canvas, l: &Layout, deck: &Deck, stand: Option<&Stand>, scene: Scene) {
         if !pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::Decorations) || self.room_seasons().is_some() {
             return;
         }
         let Some(st) = stand else { return };
         let px = |n: f32| (n * l.k).round() as i32;
+        if pocket_ui::palette::era_now() == Some(pocket_ui::era_room::Era::NightExpress) {
+            // The player gets a still image at launch. Only the live deck
+            // can keep a clock in step with the status corner.
+            let live = !matches!(scene, Scene::Desk | Scene::Paused(_));
+            let time = live.then(pocket_ui::status_corner::clock).flatten();
+            let [bag, clock] = self.cabinet.room.luggage.pieces(pal().is_light(), time.as_deref());
+            let piece = if time.is_some() { clock } else { bag };
+            let x = l.strip.0 + l.strip.2 - piece.w;
+            let y = l.table_top + px(38.0) - piece.h;
+            if x > st.x + st.w + px(10.0) && y > 0 {
+                art::blit(c, &piece, x, y, self.cabinet.room.lit.case_shade(), (0, c.h));
+            }
+            return;
+        }
         let elapsed_ms = pocket_ui::room_props::elapsed_ms();
         let step_ms = 420u64;
         let frame_idx = pocket_ui::room_props::animated_prop_index(elapsed_ms, step_ms, 4);
@@ -1295,8 +1309,13 @@ impl App {
             pocket_ui::era_room::light(&mut wall, (cx, cy), (w as f32 * 0.30, l.table_top as f32 * 0.50), pocket_ui::palette::scheme().lamp, strength, pocket_ui::retro::wall_block(), (0, 0, w, l.table_top), (0, l.table_top * 2 / 3, 1.0));
             return DeckRoom { wall: Some(wall), table, lamp: None };
         };
-        let k = pocket_ui::retro::wall_block();
-        let mut wall = pocket_ui::era_room::wall(spec, w, h, l.table_top, None, None, k);
+        let express = era == pocket_ui::era_room::Era::NightExpress;
+        let k = if express { pocket_ui::era_room::night_express::BLOCK } else { pocket_ui::retro::wall_block() };
+        let mut wall = if express {
+            pocket_ui::era_room::night_express::desk(w, h, l.table_top, light_page)
+        } else {
+            pocket_ui::era_room::wall(spec, w, h, l.table_top, None, None, k)
+        };
         self.cabinet.room.lit.tint_all(&mut wall.px);
         if !pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::Decorations) {
             return DeckRoom { wall: Some(wall), table, lamp: None };
@@ -1305,13 +1324,17 @@ impl App {
         // The widest console and medium are centred as a pair. Keep the lamp clear
         // of both even when a tall cartridge reaches back past the table edge.
         let side = (((l.lane.1 - l.lane.0) as f32 * (1.0 - MEDIUM_LANE) - DECK_GAP * l.k) / 2.0) as i32;
-        let lamp = Rc::new(Prop::room_lamp(era).desk_pic(prop_scale(l), side - (8.0 * l.k) as i32));
+        let prop = Prop::room_lamp(era, light_page);
+        let lamp = Rc::new(prop.desk_pic(if express { k } else { prop_scale(l) }, side - (8.0 * l.k) as i32));
         let lx = l.strip.0 + ((side - lamp.w) / 2).max(0);
         let ly = l.table_top + (14.0 * l.k) as i32 - lamp.h;
+        let Some(height) = prop.light_height() else {
+            return DeckRoom { wall: Some(wall), table, lamp: Some((lamp, lx, ly)) };
+        };
         let lights = pocket_ui::era_room::lights(era);
         let s = if light_page { 0.5 } else { 1.0 };
         // Round the shade on the wall, fading out towards the screen's top; a pool on the desk under it.
-        let (cx, cy) = (lx as f32 + lamp.w as f32 / 2.0, ly as f32 + lamp.h as f32 * 0.28);
+        let (cx, cy) = (lx as f32 + lamp.w as f32 / 2.0, ly as f32 + lamp.h as f32 * height);
         let fade = (0, l.table_top / 2, if light_page { 0.45 } else { 1.0 });
         pocket_ui::era_room::light(&mut wall, (cx, cy), (lamp.w as f32 * 2.0, lamp.h as f32 * 1.1), lights.lamp, 0.55 * s, k, (0, 0, w, l.table_top), fade);
         let table_h = table.h;

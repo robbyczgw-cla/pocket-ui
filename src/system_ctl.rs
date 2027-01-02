@@ -210,7 +210,7 @@ pub trait Hw: Send + Sync {
     fn ntp(&self) -> NtpState;
     /// Asks the time service to ask a server again.
     fn sync_time(&self);
-    /// Sets the system clock and the hardware clock to `unix` (UTC), chosen by hand (Settings › System › Time › Date
+    /// Sets the system clock and the hardware clock to `unix` (UTC), chosen by hand (Settings › System › Advanced › Time › Date
     /// and time). Network time is left as it is. A syscall and an ioctl: call it from a worker.
     fn set_clock(&self, unix: i64) -> Result<ClockSet, String>;
     /// ROCKNIX was started from RAM (`fastboot boot`): a reboot goes back to Android.
@@ -241,6 +241,21 @@ fn rtc_device(root: &Path) -> PathBuf {
 
 fn read(p: &Path) -> Option<String> {
     std::fs::read_to_string(p).ok().map(|s| s.trim().to_string())
+}
+
+/// The zone name kept on the card: a plain file of at most 64 bytes, as the start scripts write it. Anything else
+/// (a pipe, a file grown large) is no name and is not read.
+#[cfg(feature = "brick")]
+fn kept_zone(path: &Path) -> Option<String> {
+    use std::io::Read;
+    const MOST: u64 = 64;
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MOST {
+        return None;
+    }
+    let mut name = String::new();
+    std::fs::File::open(path).ok()?.take(MOST).read_to_string(&mut name).ok()?;
+    Some(name.trim().to_string()).filter(|name| !name.is_empty())
 }
 
 /// How long a quick query or setter (`brightness`, `volume`, `pactl`, `iw`, `timedatectl show`, `systemctl is-active`)
@@ -369,20 +384,13 @@ pub fn radio_or_stick(board_has_radio: bool, controller: bool) -> bool {
     board_has_radio || controller
 }
 
-/// pocket-ui runs on BaseOS (`baseos::host`; only a `--features brick` build knows it).
-fn baseos_host() -> bool {
-    #[cfg(feature = "brick")]
-    return crate::baseos::host();
-    #[cfg(not(feature = "brick"))]
-    false
-}
-
 /// Whether the Wi-Fi pages say "no radio" (`Radio::Absent`) instead of the mock's pretend radio. A board without a chip,
-/// a board that needs a USB stick that is not there, and on BaseOS any handheld whose radio is not there right now: one
-/// image serves the RG35XX Plus and the radio-less RG35XX 2024 and says Wi-Fi for both (`BASEOS_WIFI=1`). The check is
-/// live (`wifi_is_real` looks again every time), so a Plus whose chip comes up a few seconds after pocket-ui turns real.
-pub fn wifi_absent_for(real: bool, board_has_wifi: bool, needs_adapter: bool, forced_mock: bool, baseos: bool) -> bool {
-    !real && (!board_has_wifi || (needs_adapter || baseos) && !forced_mock)
+/// a board that needs a USB stick that is not there, and on BaseOS and PaperPlaneOS (`card_host`) any handheld whose radio
+/// is not there right now: one BaseOS image serves the RG35XX Plus and the radio-less RG35XX 2024 and says Wi-Fi for both
+/// (`BASEOS_WIFI=1`). The check is live (`wifi_is_real` looks again every time), so a Plus whose chip comes up a few
+/// seconds after pocket-ui turns real.
+pub fn wifi_absent_for(real: bool, board_has_wifi: bool, needs_adapter: bool, forced_mock: bool, card_host: bool) -> bool {
+    !real && (!board_has_wifi || (needs_adapter || card_host) && !forced_mock)
 }
 
 /// No Bluetooth on this handheld: a board without a radio chip and no controller at the start (read once; `POCKETUI_MOCK`
@@ -392,8 +400,8 @@ pub fn no_bluetooth() -> bool {
     *NONE.get_or_init(|| {
         let mocked = std::env::var_os("POCKETUI_MOCK").is_some() || cfg!(not(target_os = "linux"));
         // BaseOS: the card's Bluetooth service is linked into the stand-in root only on boards with a radio (start.sh),
-        // so the RG28XX and the RG35XX 2024 get no pretend radio and no row.
-        if baseos_host() && !mocked {
+        // so the RG28XX and the RG35XX 2024 get no pretend radio and no row. PaperPlaneOS says it with a file of its image.
+        if crate::card_host::here() && !mocked {
             return !RealHw::system().has_bluetooth();
         }
         !radio_or_stick(!crate::device::current().needs_wifi_adapter(), !mocked && RealHw::system().bluetooth_controller())
@@ -669,12 +677,13 @@ impl RealHw {
     pub fn has_bluetooth(&self) -> bool {
         #[cfg(feature = "brick")]
         if self.brick_root() && crate::brick_profile::card_bluetooth() {
-            return self.card_bluetooth_helpers();
+            return self.card_bluetooth_helpers() && (!crate::paperplane::host() || crate::paperplane::has_bluetooth_image());
         }
         self.systemd() && self.root.join("usr/bin/rocknix-bluetooth").exists() && radio_or_stick(!crate::device::current().needs_wifi_adapter(), self.bluetooth_controller())
     }
     /// The card's Bluetooth service and its `bluetoothctl` are in this stand-in root (the standalone Brick, and BaseOS's
-    /// start script links them there only on boards with a radio).
+    /// start script links them there only on boards with a radio). PaperPlaneOS always has them there
+    /// (`paperplane::has_bluetooth_image`).
     pub fn card_bluetooth_helpers(&self) -> bool {
         self.root.join("usr/bin/brick-bluetooth").exists() && self.root.join("usr/bin/brick-bluetoothctl").exists()
     }
@@ -894,7 +903,7 @@ impl Hw for RealHw {
         // The Brick's card keeps the choice as the zone's name in its own state folder (`set_timezone_brick`).
         #[cfg(feature = "brick")]
         if self.brick_root() {
-            return read(&self.root.join("storage/.config/pocket-ui/timezone")).is_some_and(|v| !v.trim().is_empty());
+            return kept_zone(&self.root.join("storage/.config/pocket-ui/timezone")).is_some();
         }
         // Only ROCKNIX images keep the zone in system.cfg; elsewhere (SteamOS, a container, dArkOS) the zone is the owner's.
         if !self.has_rocknix_timezone() {
@@ -1513,7 +1522,7 @@ impl AutoHw {
     /// pretend radio and networks, but "no radio" (`Radio::Absent`), which the Wi-Fi pages say in words.
     fn wifi_absent(&self) -> bool {
         let d = crate::device::current();
-        wifi_absent_for(self.wifi_is_real(), d.has_wifi(), d.needs_wifi_adapter(), self.forced_mock, baseos_host())
+        wifi_absent_for(self.wifi_is_real(), d.has_wifi(), d.needs_wifi_adapter(), self.forced_mock, crate::card_host::here())
     }
 }
 
@@ -1818,6 +1827,11 @@ impl Worker {
         Worker { tx }
     }
 
+    /// A worker without a thread: what it is given never runs.
+    pub fn without_thread() -> Self {
+        Worker { tx: channel().0 }
+    }
+
     /// `key` "" never replaces anything.
     pub fn submit(&self, key: &'static str, job: impl FnOnce() + Send + 'static) {
         let _ = self.tx.send((key, Box::new(job)));
@@ -1964,6 +1978,70 @@ mod tests {
         boot();
         assert_eq!(RealHw::with_root(&root).timezone().as_deref(), Some("Europe/Berlin"), "and after the next start");
         assert_eq!(std::fs::read_to_string(root.join("storage/.config/pocket-ui/timezone")).unwrap().trim(), "Europe/Berlin");
+    }
+
+    /// PaperPlaneOS, with the zone data its package ships and the links its start script makes: a chosen zone moves the
+    /// clock of pocket-ui and of what it starts at once, is kept on the card for the next start, and moves no file time.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn a_paperplane_zone_choice_moves_the_clock_at_once() {
+        const CHILD: &str = "POCKETUI_TEST_PAPERPLANE_TZ";
+        // 1 January and 1 July 2027, 00:00 UTC.
+        const WINTER: i64 = 1_798_761_600;
+        const SUMMER: i64 = 1_814_400_000;
+        let offset = crate::timezone::utc_offset_now;
+        let program_sees = || {
+            let out = std::process::Command::new("date").args(["-d", &format!("@{WINTER}"), "+%H:%M"]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        if let Some(save) = std::env::var_os(CHILD) {
+            let written = || std::fs::metadata(&save).unwrap().modified().unwrap();
+            let before = written();
+            assert!(!crate::device::hides_here("time"), "the Time page is there");
+            let hw = AutoHw::detect();
+            assert!(hw.caps.time, "the real clock, not a made-up one");
+            assert_eq!((hw.timezone().as_deref(), offset(WINTER), program_sees().as_str()), (Some("UTC"), 0, "00:00"));
+            let zones = hw.zones();
+            for z in ["America/New_York", "Asia/Kolkata", "Europe/Berlin", "UTC"] {
+                assert!(zones.iter().any(|have| have == z), "{z} is offered");
+            }
+            assert_eq!(hw.zone_offset("Asia/Kolkata", WINTER), Some(19_800), "the list shows each zone's offset");
+            assert!(hw.zoneinfo_file("zone.tab").is_some_and(|t| t.contains("Europe/Berlin")));
+            let kept = PathBuf::from(std::env::var_os("POCKETUI_HW_ROOT").unwrap()).join("storage/.config/pocket-ui/timezone");
+            std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+            std::fs::write(&kept, "Europe/Berlin".repeat(10)).unwrap();
+            assert!(!hw.timezone_chosen(), "a file grown large names no zone");
+            hw.set_timezone("Europe/Berlin").expect("the zone is taken");
+            assert!(hw.timezone_chosen());
+            assert_eq!((offset(WINTER), offset(SUMMER), program_sees().as_str()), (3600, 7200, "01:00"));
+            assert_eq!(AutoHw::detect().timezone().as_deref(), Some("Europe/Berlin"), "a pocket-ui started again");
+            assert_eq!(written(), before);
+            return;
+        }
+        let dir = TestDir::new("paperplane-tz");
+        let root = dir.join("hw");
+        let zones = crate::testutil::manifest_dir().join("deploy/paperplane/frontend/overlay/frontend/pocket-ui/app/zoneinfo");
+        for folder in ["usr/share", "etc", "run/systemd/system", "storage/.config"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        std::os::unix::fs::symlink(&zones, root.join("usr/share/zoneinfo")).unwrap();
+        std::os::unix::fs::symlink("../usr/share/zoneinfo/UTC", root.join("etc/localtime")).unwrap();
+        let save = dir.join("game.srm");
+        std::fs::write(&save, b"save").unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["system_ctl::tests::a_paperplane_zone_choice_moves_the_clock_at_once", "--exact", "--nocapture"])
+            .env(CHILD, &save)
+            .env("POCKETUI_HOST", "paperplane")
+            .env("POCKETUI_DEVICE", "rg35xx-sp")
+            .env("POCKETUI_HW_ROOT", &root)
+            .env("TZ", zones.join("UTC"))
+            .env_remove("POCKETUI_MOCK")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(std::fs::read_to_string(root.join("storage/.config/pocket-ui/timezone")).unwrap(), "Europe/Berlin\n",
+                   "the name the start script reads");
     }
 
     /// A system helper that never answers (brightness, volume, bluetooth, the time service behind a hung PMIC: RG556,
@@ -2234,6 +2312,37 @@ mod tests {
         put(&r, "sys/class/rfkill/rfkill0/hard", "0");
         assert!(hw.has_wifi(), "late chip found");
         assert!(!wifi_absent_for(hw.has_wifi(), true, false, false, true), "BaseOS Plus with its chip: real Wi-Fi");
+    }
+
+    /// One start script serves PaperPlaneOS images with and without radios, and it links the same helpers in both: the rows
+    /// follow the image, and a missing radio is never the mock's pretend one.
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn radio_per_image() {
+        for radio in [true, false] {
+            let r = fake_root("radio-image");
+            for helper in ["brick-bluetooth", "brick-bluetoothctl", "wifictl"] {
+                put(&r, &format!("usr/bin/{helper}"), "#!/bin/sh\n");
+            }
+            if radio {
+                put(&r, "etc/ppbt/device.conf", "");
+                for (file, text) in [("type", "wlan"), ("soft", "0"), ("hard", "0")] {
+                    put(&r, &format!("sys/class/rfkill/rfkill0/{file}"), text);
+                }
+            }
+            crate::paperplane::check_hosts_with(|cmd, _| {
+                cmd.env("POCKETUI_HW_ROOT", &*r).env("PPBT_DEVICE_CONF", r.join("etc/ppbt/device.conf"));
+            }, |h| {
+                let radio = Path::new(&std::env::var_os("PPBT_DEVICE_CONF").unwrap()).exists();
+                let card = matches!(h, "paperplane" | "baseos");
+                // BaseOS's start script leaves the helpers out instead; here they are.
+                assert_eq!(no_bluetooth(), h == "paperplane" && !radio);
+                let hw = AutoHw::detect();
+                assert_eq!(hw.bluetooth().is_none(), h == "paperplane" && !radio);
+                assert_eq!(hw.wifi_radio() == Radio::Absent, card && !radio);
+                assert_eq!(hw.set_wifi(true).is_err_and(|e| e == "This device has no Wi-Fi."), card && !radio);
+            });
+        }
     }
 
     #[test]

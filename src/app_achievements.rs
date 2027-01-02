@@ -1160,12 +1160,14 @@ impl App {
         let first_line = lines.first().cloned().unwrap_or_default();
         let label = self.text.translated("Status").to_string();
         let step = self.text.step_under((Face::Body, 24, &label), (Face::Title, 44, &first_line), 48, 6);
-        let panel_h = 30 + step + (shown - 1) * pocket_ui::type_scale::line(44, 8) + 24 + pocket_ui::type_scale::grow(44);
+        let under = 24 + pocket_ui::type_scale::grow(44);
+        let shift = pocket_ui::kit::state_panel_shift(&mut self.text, &label, under);
+        let panel_h = 30 + step + (shown - 1) * pocket_ui::type_scale::line(44, 8) + under;
         pocket_ui::kit::panel(c, pad, panel_top, c.w - 2 * pad, panel_h);
-        self.text.draw(c, Face::Body, 24, left, y, pal().dust, "Status");
+        self.text.draw(c, Face::Body, 24, left, y + shift, pal().dust, "Status");
         y += step;
         for line in lines.iter().take(2) {
-            self.text.draw(c, Face::Title, 44, left, y, color, line);
+            self.text.draw(c, Face::Title, 44, left, y + shift, color, line);
             y += pocket_ui::type_scale::line(44, 8);
         }
         y = y.max(panel_top + panel_h + 40);

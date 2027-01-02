@@ -1,0 +1,62 @@
+pcm.pocket_mix {
+    type dmix
+    ipc_key 48122
+    slave {
+        pcm "hw:Codec"
+        rate 44100
+        channels 2
+        format S16_LE
+        period_time 0
+        period_size 512
+        buffer_size 2048
+    }
+}
+# Bluetooth headphones: the system's relay copies the loopback card to them. The
+# menu and a game open it together, but it has a single stream, so it needs a
+# mixer too.
+pcm.pocket_loop_mix {
+    type dmix
+    ipc_key 48123
+    slave {
+        pcm "hw:Loopback,0"
+        rate 44100
+        channels 2
+        format S16_LE
+        period_time 0
+        period_size 512
+        buffer_size 2048
+    }
+}
+pcm.pocket_loop {
+    type plug
+    slave.pcm "pocket_loop_mix"
+}
+pcm.pocket_hdmi_mix {
+    type dmix
+    ipc_key 48124
+    slave {
+        pcm "hw:HDMI"
+        rate 44100
+        channels 2
+        format S16_LE
+        period_time 0
+        period_size 512
+        buffer_size 2048
+    }
+}
+pcm.pocket_hdmi {
+    type plug
+    slave.pcm "pocket_hdmi_mix"
+}
+pcm.pipewire {
+    type plug
+    slave.pcm "pocket_mix"
+}
+pcm.!default {
+    type plug
+    slave.pcm "pocket_mix"
+}
+ctl.!default {
+    type hw
+    card Codec
+}

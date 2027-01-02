@@ -105,7 +105,7 @@ impl Waited {
 fn allowed() -> bool {
     std::env::var(ENV).map_or(true, |v| v != "0")
         && crate::test_driver_dir().is_none()
-        && !std::env::args().any(|a| a == "--snapshot")
+        && !crate::snapshot_requested()
         && !pocket_ui::frame_dump::on()
 }
 

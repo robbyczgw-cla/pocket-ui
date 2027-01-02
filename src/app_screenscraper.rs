@@ -7,12 +7,18 @@
 //!   an update that looks on the card or installs (the shelf's daily look for a new version only reads the list and
 //!   leaves it running); it goes on from the index after the game or the update (`screenscraper_resume`), and the log
 //!   names what stopped it.
+//!   Whether the artwork's card is there is asked on the run's thread: a card that is slow to answer, or out, holds up
+//!   nothing on the shelf.
 //! * **Spines first.** Four passes over the library: the spines (`box-2D-side`, what the shelf shows), then the box
 //!   backs and the labels (`box-2D-back`, `support-texture`, `support-2D`, for the game box and the cartridge or
 //!   disc), then missing box art, then missing title screens and screenshots
 //!   (`sstitle`, `ss`) for the box's back. The description, genre and dates come with the game's `jeuInfos`
 //!   (`screenscraper_facts`), and a card reads them on a thread (`screenscraper_card_facts`). Every pass asks each game only once
 //!   (`screenscraper::Index`); a pass with nothing to fetch sends nothing.
+//! * **The consoles' logos** for the systems' own spines (`Client::download_system_spine`) come before the first pass once the
+//!   day's limit is known, else right after it: a big library's spines can use up a guest's days. Each console on the
+//!   shelf is looked for once a run, by the name it is shown under. With Real spines Off none is, nor from the moment
+//!   Kids Mode is on or Wi-Fi is gone.
 //! * **What the row says** ([`RowState`]): the account, the run's progress, what it found or why it ended, the day's
 //!   count. Kept while the program runs; the Setup page gets it when it opens and as it changes.
 //! * **Sign in** checks the name and password once (`ssuserInfos`) on a thread before they are kept; a refused login
@@ -20,12 +26,14 @@
 //!
 //! Every request is made on a thread of its own; the UI thread only reads the login file when the page opens.
 
-use std::path::PathBuf;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pocket_ui::screenscraper::{self, Ended, Face, Refusal, RowState};
+use pocket_ui::media::system_spine;
+use pocket_ui::screenscraper::{self, Ended, Face, Refusal, RowState, SystemSpineFetch};
 
 use crate::{App, UserEvent};
 
@@ -39,11 +47,16 @@ pub(crate) enum ScreenScraperEvent {
     /// `pictures`: saved so far in this pass.
     /// `total_found`: cumulative pictures saved across all passes of this run.
     Progress { pass: usize, done: usize, total: usize, pictures: usize, total_found: usize, generation: u64 },
+    /// Consoles' logos came in (the first at once, then in groups).
+    Logos { generation: u64 },
     /// `generation`: the sign-in state the run started with (`ScreenScraperUi::generation`); a run of an account signed out since
     /// says nothing of the account.
     /// `held`: games a guest's brake left for tomorrow.
     /// `why`: what stopped it, when it ended `Stopped` (for the log).
     Done { pictures: usize, held: usize, ended: Ended, today: (u32, u32), user: String, generation: u64, why: Option<&'static str> },
+    /// The artwork's card is out, or the artwork is being moved (`media_place`): nothing was asked. `due`: an earlier run
+    /// is still to go on.
+    CardOut { generation: u64, due: bool },
     /// The sign-in's answer: the account's numbers, or why not (None: no answer).
     /// The login is kept only when this is still the newest sign-in or out (`generation`), on the UI's side.
     /// `answer`: the account's numbers and the day's count as the limits use it (`Client::day_count`).
@@ -58,6 +71,8 @@ pub(crate) struct ScreenScraperUi {
     pub(crate) row: RowState,
     running: bool,
     cancel: Arc<AtomicBool>,
+    /// Kids Mode was seen on during the run: no further logo is asked for (`logos_may_go`).
+    kids_began: Arc<AtomicBool>,
     /// The spines' pass of the running run: (done, total), for the shelf's small line.
     spines: Option<(usize, usize)>,
     /// When and at how many saved pictures the shelf last looked for new spines during this run.
@@ -66,8 +81,9 @@ pub(crate) struct ScreenScraperUi {
     resting: bool,
     /// Counts sign-ins and sign-outs: a run's end from before one is not the account's.
     generation: u64,
-    /// The last run was stopped (a game, an update on the card) and goes on from its index when the card is free
-    /// again ([`App::screenscraper_resume`]).
+    /// The last run was stopped (a game, an update on the card, the artwork's card out) and goes on from its index when the
+    /// card is free again ([`App::screenscraper_resume`]), or a run was asked for while a game, an update or the covers'
+    /// run had the card and starts then.
     stopped: bool,
     /// A new trigger (sign-in, toggling real spines/labels/backs, switching back On) arrived while a previous worker
     /// was still running or cancelling; launch a fresh run as soon as that worker reports `Done`.
@@ -153,6 +169,13 @@ impl ScreenScraperUi {
         std::mem::take(&mut self.pending_rerun) && self.row.on && !art_off
     }
 
+    /// The run found no card to keep its pictures on. The row says what it said before, and a run that was still to go on
+    /// is, after the next game or update.
+    fn card_out(&mut self, generation: u64, due: bool) {
+        self.running = false;
+        self.stopped |= due && generation == self.generation;
+    }
+
     /// The shelf's line as it stands (`App::screenscraper_shelf_note`), `art_off`: Pictures Off.
     fn shelf_note(&self, art_off: bool) -> Option<String> {
         shelf_line(self.row.on && !art_off, self.running, self.spines, self.resting, self.sign_in_refused)
@@ -183,6 +206,156 @@ fn shelf_line(on: bool, running: bool, spines: Option<(usize, usize)>, resting: 
         _ if resting && !running => Some("Spines: more tomorrow".to_string()),
         _ => None,
     }
+}
+
+/// What must hold for a run to start.
+#[derive(Clone, Copy, Debug)]
+struct RunGate {
+    /// ScreenScraper is On.
+    on: bool,
+    /// Pictures are Off.
+    art_off: bool,
+    playing: bool,
+    /// A game or an update has the card (`background_io::paused`).
+    paused: bool,
+    online: bool,
+}
+
+impl RunGate {
+    fn open(self) -> bool {
+        self.on && !self.art_off && !self.playing && !self.paused && self.online
+    }
+}
+
+/// The first thing on the run's thread, never on the UI's: is there a card to keep the pictures on? The run goes on with its
+/// claim, or says that there is none, with the claim free by then.
+fn card_there(claim: pocket_ui::covers::Claim, data_dir: &Path, generation: u64, due: bool, send: &dyn Fn(ScreenScraperEvent)) -> Option<pocket_ui::covers::Claim> {
+    if pocket_ui::media_place::writable(data_dir) {
+        return Some(claim);
+    }
+    drop(claim);
+    send(ScreenScraperEvent::CardOut { generation, due });
+    None
+}
+
+/// The consoles whose logos a run looks for: every system on the shelf by the name it is shown under, each once.
+fn logo_keys<'a>(gate: RunGate, show: screenscraper::Show, kids: bool, systems: impl Iterator<Item = &'a str>) -> VecDeque<String> {
+    let mut keys = VecDeque::new();
+    if !gate.open() || !show.spines || kids {
+        return keys;
+    }
+    for system in systems {
+        let shown = pocket_ui::region_pairs::current(system).map_or(system, |n| n.id);
+        if let Some(key) = system_spine::key(shown).filter(|k| !keys.contains(k)) {
+            keys.push_back(key);
+        }
+    }
+    keys
+}
+
+/// Whether logos may still be asked for, looked at before every request of theirs: not once Kids Mode is on or Wi-Fi is
+/// gone. The page with the switch can't reach a run on its thread, so the mode's own file says it: it is written before
+/// the mode begins (`app_kids`); `kids_began` is what the run's events saw.
+fn logos_may_go(data_dir: &Path, kids_began: &AtomicBool, online: &dyn Fn() -> bool) -> bool {
+    !kids_began.load(Ordering::Relaxed) && online() && !pocket_ui::kids::Config::load(data_dir).on
+}
+
+/// Looks for the logos of `keys`, taking each off the list that was looked for or never can be. While no answer has said
+/// the day's limit, or once `stop` says so, the rest stays on it for a second look. The first connection that fails ends it
+/// for this run: `wifi::ip` is some seconds behind, and each further try would count for the day. How many came, and what ScreenScraper
+/// refused.
+fn fetch_logos(client: &mut screenscraper::Client, data_dir: &Path, keys: &mut VecDeque<String>, stop: &(dyn Fn() -> bool + Sync), came: &mut dyn FnMut()) -> (usize, Option<Refusal>) {
+    let mut saved = 0;
+    while let Some(key) = keys.front().filter(|_| !stop()) {
+        match client.download_system_spine(data_dir, key, system_spine::Limits::Main, stop) {
+            Ok(SystemSpineFetch::LimitUnknown) => break,
+            Ok(SystemSpineFetch::Skipped) if stop() => break,
+            Ok(SystemSpineFetch::Unreachable) => {
+                keys.clear();
+                break;
+            }
+            Ok(SystemSpineFetch::Saved) => {
+                saved += 1;
+                came();
+            }
+            Ok(SystemSpineFetch::Present | SystemSpineFetch::Missing | SystemSpineFetch::Unsupported | SystemSpineFetch::Skipped) => {}
+            Err(why) => return (saved, Some(why)),
+        }
+        keys.pop_front();
+    }
+    (saved, None)
+}
+
+/// What a run looks for.
+struct Wanted {
+    games: Vec<(String, PathBuf)>,
+    logos: VecDeque<String>,
+    show: screenscraper::Show,
+    gamelist: Arc<pocket_ui::gamelist::Index>,
+}
+
+/// A run's requests, one after the other: the consoles' logos, then the games' passes ([`PASSES`]). What ScreenScraper
+/// refuses ends all of it, whichever was asked for. `logo_stop` ends the logos alone. How many pictures came, how many
+/// games a guest's brake held back, and how it ended.
+fn fetch_all(client: &mut screenscraper::Client, data_dir: &Path, wanted: Wanted, generation: u64, stop: &(dyn Fn() -> bool + Sync), logo_stop: &(dyn Fn() -> bool + Sync), send: &dyn Fn(ScreenScraperEvent)) -> (usize, usize, Ended) {
+    let Wanted { games, mut logos, show, gamelist } = wanted;
+    let (mut pictures, mut held) = (0, 0);
+    let mut get_logos = |client: &mut screenscraper::Client| {
+        let tell = || send(ScreenScraperEvent::Logos { generation });
+        let (mut told, mut waiting): (Option<Instant>, bool) = (None, false);
+        let mut came = || {
+            waiting = told.is_some_and(|t| t.elapsed() < Duration::from_secs(10));
+            if !waiting {
+                tell();
+                told = Some(Instant::now());
+            }
+        };
+        let mut got = (0, None);
+        pocket_ui::background_io::job(|| got = fetch_logos(client, data_dir, &mut logos, &|| stop() || logo_stop(), &mut came));
+        if waiting {
+            tell();
+        }
+        got
+    };
+    for (pass, want) in PASSES.into_iter().enumerate() {
+        // Before the first pass, and after it those the day's limit wasn't known for: the spines' answers said it.
+        if pass < 2 {
+            let (came, refused) = get_logos(client);
+            pictures += came;
+            if let Some(why) = refused {
+                return (pictures, held, Ended::Refused(why));
+            }
+        }
+        // What the player switched off is not downloaded (the rows under ScreenScraper).
+        let want: Vec<Face> = want.iter().copied().filter(|f| show.fetches(*f)).collect();
+        if want.is_empty() {
+            continue;
+        }
+        let want = &want[..];
+        let prior_found = pictures;
+        let progress = |p: screenscraper::Progress| {
+            send(ScreenScraperEvent::Progress { pass, done: p.done, total: p.total, pictures: p.pictures, total_found: prior_found + p.pictures, generation });
+        };
+        let mut run = None;
+        let completed = pocket_ui::background_io::job(|| {
+            let games = screenscraper::games_for_pass(&games, want, &gamelist);
+            run = Some(screenscraper::run_until(client, data_dir, &games, want, &progress, stop));
+        }).is_some();
+        // A game can interrupt the job after it saved pictures. Publish those at the end too.
+        let mut ended = Ended::Done;
+        if let Some(run) = run {
+            pictures += run.pictures;
+            held = held.max(run.held);
+            ended = run.ended;
+        }
+        if !completed {
+            ended = Ended::Stopped;
+        }
+        if ended != Ended::Done {
+            return (pictures, held, ended);
+        }
+    }
+    (pictures, held, Ended::Done)
 }
 
 /// Whether a run that ended goes on later from its index: stopped by a game or an update, not by Off, a sign-in or
@@ -305,29 +478,52 @@ impl App {
         if self.screenscraper.queue_rerun_if_running(self.art_off) {
             return;
         }
-        if self.running.is_some() || pocket_ui::background_io::paused() || pocket_ui::wifi::ip().is_none() || !pocket_ui::media_place::writable(&self.data_dir) {
+        let gate = RunGate {
+            on: self.screenscraper.row.on,
+            art_off: self.art_off,
+            playing: self.running.is_some(),
+            paused: pocket_ui::background_io::paused(),
+            online: pocket_ui::wifi::ip().is_some(),
+        };
+        // A game or an update has the card: after it (`screenscraper_resume`).
+        if gate.playing || gate.paused {
+            self.screenscraper.stopped = true;
+        }
+        if !gate.open() {
             return;
         }
         let Some(dev) = screenscraper::dev() else { return };
         if self.covers_wait_for_gamelists() {
             return;
         }
+        // The covers' run looks through the card without `covers::claim`; its end starts this one.
+        if self.cover_run.running() {
+            self.screenscraper.stopped = true;
+            return;
+        }
         // Not the RomM games that aren't on the card while their box art waits for their card (`App::art_games`).
         let mut games = self.art_games();
-        if games.is_empty() {
+        let logos = logo_keys(gate, self.screenscraper.row.show, self.kids_live(), self.systems.iter().filter(|s| !s.games.is_empty()).map(|s| s.name.as_str()));
+        if games.is_empty() && logos.is_empty() {
             return;
         }
         let Some(claim) = pocket_ui::covers::claim() else { return };
         println!("screenscraper ({why}): {} games", games.len());
         self.screenscraper.running = true;
-        self.screenscraper.stopped = false;
+        let due = std::mem::take(&mut self.screenscraper.stopped);
         self.screenscraper.spine_refresh = None;
         self.screenscraper.cancel = Arc::default();
+        self.screenscraper.kids_began = Arc::default();
+        let kids_began = self.screenscraper.kids_began.clone();
         let (proxy, data_dir, cancel, generation, show) = (self.proxy.clone(), self.data_dir.clone(), self.screenscraper.cancel.clone(), self.screenscraper.generation, self.screenscraper.row.show);
         let gamelist = self.gamelist.index.clone();
         let names = self.identify.names.clone();
         std::thread::spawn(move || {
             pocket_ui::web::lower_priority();
+            let send = |e| {
+                let _ = proxy.send_event(UserEvent::ScreenScraper(e));
+            };
+            let Some(claim) = card_there(claim, &data_dir, generation, due, &send) else { return };
             screenscraper::prioritize_recognized(&mut games, &names, &pocket_ui::disc_serial::Cache::load(&data_dir));
             let net = pocket_ui::romm_net::system();
             let clock = screenscraper::RealClock::new();
@@ -339,51 +535,18 @@ impl App {
             let stop = || {
                 let reason = if cancel.load(Ordering::Relaxed) {
                     Some("switched off or signed in again")
+                } else if pocket_ui::background_io::cancelled() {
+                    Some(pocket_ui::background_io::why_stopped())
                 } else {
-                    pocket_ui::background_io::cancelled().then(pocket_ui::background_io::why_stopped)
+                    (!pocket_ui::media_place::writable(&data_dir)).then_some("the artwork's card is not there")
                 };
                 if let Some(reason) = reason {
                     let _ = why.set(reason);
                 }
                 reason.is_some()
             };
-            let (mut pictures, mut held, mut ended) = (0, 0, Ended::Done);
-            for (pass, want) in PASSES.into_iter().enumerate() {
-                // What the player switched off is not downloaded (the rows under ScreenScraper).
-                let want: Vec<Face> = want.iter().copied().filter(|f| show.fetches(*f)).collect();
-                if want.is_empty() {
-                    continue;
-                }
-                let want = &want[..];
-                let prior_found = pictures;
-                let progress = |p: screenscraper::Progress| {
-                    let _ = proxy.send_event(UserEvent::ScreenScraper(ScreenScraperEvent::Progress {
-                        pass,
-                        done: p.done,
-                        total: p.total,
-                        pictures: p.pictures,
-                        total_found: prior_found + p.pictures,
-                        generation,
-                    }));
-                };
-                let mut run = None;
-                let completed = pocket_ui::background_io::job(|| {
-                    let games = screenscraper::games_for_pass(&games, want, &gamelist);
-                    run = Some(screenscraper::run_until(&mut client, &data_dir, &games, want, &progress, &stop));
-                }).is_some();
-                // A game can interrupt the job after it saved pictures. Publish those at the end too.
-                if let Some(run) = run {
-                    pictures += run.pictures;
-                    held = held.max(run.held);
-                    ended = run.ended;
-                }
-                if !completed {
-                    ended = Ended::Stopped;
-                }
-                if ended != Ended::Done {
-                    break;
-                }
-            }
+            let logo_stop = || !logos_may_go(&data_dir, &kids_began, &|| pocket_ui::wifi::ip().is_some());
+            let (pictures, held, ended) = fetch_all(&mut client, &data_dir, Wanted { games, logos, show, gamelist }, generation, &stop, &logo_stop, &send);
             // A job that never started (`background_io::job`) did not ask `stop`: what holds the card now.
             let why = (ended == Ended::Stopped).then(|| why.get().copied().unwrap_or_else(pocket_ui::background_io::why_stopped));
             // The day's count as the limits use it (the server's own `requeststoday` lags behind the pictures).
@@ -432,7 +595,15 @@ impl App {
     }
 
     pub(crate) fn screenscraper_event(&mut self, e: ScreenScraperEvent) {
+        self.screenscraper.kids_began.fetch_or(self.kids_live(), Ordering::Relaxed);
         match e {
+            ScreenScraperEvent::Logos { generation } => {
+                if generation == self.screenscraper.generation {
+                    self.cabinet.spines_changed();
+                    self.request_redraw();
+                }
+                return;
+            }
             ScreenScraperEvent::Progress { generation, .. } if generation != self.screenscraper.generation => {}
             ScreenScraperEvent::SignedIn { generation, .. } if generation != self.screenscraper.generation => {}
             ScreenScraperEvent::Progress { pass, done, total, pictures, total_found, .. } => {
@@ -485,6 +656,14 @@ impl App {
                     self.cabinet.covers_changed();
                     self.look_previews = None;
                 }
+            }
+            ScreenScraperEvent::CardOut { generation, due } => {
+                println!("screenscraper: the artwork's card is not there");
+                self.screenscraper.card_out(generation, due);
+                if self.screenscraper.take_pending_rerun(self.art_off) {
+                    self.auto_screenscraper("pending rerun");
+                }
+                return;
             }
             ScreenScraperEvent::SignedIn { answer: Ok((q, today)), login, .. } => {
                 // Kept now, on the newest sign-in only: a refused or unanswered one is never kept.
@@ -652,6 +831,316 @@ mod tests {
         assert!(ui.spine_refresh_due(3, false, start + Duration::from_secs(10)), "refresh the group of new pictures");
         assert!(!ui.spine_refresh_due(3, false, start + Duration::from_secs(11)), "no new picture to show");
         assert!(ui.spine_refresh_due(4, true, start + Duration::from_secs(12)), "publish the remaining pictures at pass end");
+    }
+
+    /// A made-up ScreenScraper: every console has a logo in the world's region, no game is known; every request is noted.
+    #[derive(Default)]
+    struct Server {
+        asked: std::sync::Mutex<Vec<String>>,
+        /// It has no logo.
+        none: bool,
+        /// Every request is answered with this status.
+        status: Option<u16>,
+        /// No picture gets through, though the handheld still takes itself for online.
+        cut_off: bool,
+        /// What happens on the handheld while the first request is on its way.
+        meanwhile: Option<Box<dyn Fn() + Send + Sync>>,
+    }
+
+    impl Server {
+        fn asked(&self) -> Vec<String> {
+            self.asked.lock().unwrap().clone()
+        }
+
+        /// The endpoint and, for a logo, the console.
+        fn note(&self, url: &str) {
+            let (endpoint, query) = url.rsplit_once('/').unwrap().1.split_once('?').unwrap();
+            let of = |k: &str| query.split('&').filter_map(|kv| kv.split_once('=')).find(|(name, _)| *name == k).map(|(_, v)| v.to_string());
+            let what: Vec<String> = [Some(endpoint.to_string()), of("systemeid").filter(|_| endpoint == "mediaSysteme.php")].into_iter().flatten().collect();
+            let mut asked = self.asked.lock().unwrap();
+            asked.push(what.join(" "));
+            if let Some(f) = self.meanwhile.as_ref().filter(|_| asked.len() == 1) {
+                f();
+            }
+        }
+    }
+
+    impl pocket_ui::romm_net::Net for Server {
+        fn call(&self, _: &str, url: &str, _: Option<&str>, _: Option<&str>) -> pocket_ui::romm_net::Answer {
+            self.note(url);
+            pocket_ui::romm_net::Answer { status: self.status.unwrap_or(404), body: Vec::new() }
+        }
+
+        fn fetch(&self, url: &str, _: &str, part: &Path, _: u64, _: &AtomicBool, _: &(dyn Fn(u64) + Sync)) -> pocket_ui::romm::Fetched {
+            self.note(url);
+            if self.cut_off {
+                return pocket_ui::romm::Fetched::Unreachable;
+            }
+            if let Some(status) = self.status {
+                return pocket_ui::romm::Fetched::Status(status);
+            }
+            if self.none {
+                std::fs::write(part, "NOMEDIA").unwrap();
+                return pocket_ui::romm::Fetched::Done;
+            }
+            let mut out = Vec::new();
+            let mut enc = png::Encoder::new(&mut out, 20, 10);
+            enc.set_color(png::ColorType::GrayscaleAlpha);
+            enc.set_depth(png::BitDepth::Eight);
+            let px: Vec<u8> = (0..200).flat_map(|i| [0, if i < 20 || i % 20 < 9 { 255 } else { 0 }]).collect();
+            enc.write_header().unwrap().write_image_data(&px).unwrap();
+            std::fs::write(part, out).unwrap();
+            pocket_ui::romm::Fetched::Done
+        }
+    }
+
+    /// Another test plays a game for a moment, which stops every request of the program.
+    fn no_game_meanwhile() -> std::sync::MutexGuard<'static, ()> {
+        crate::READER_GAME_TEST.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A clock whose waits are over at once.
+    struct Quick;
+
+    impl screenscraper::Clock for Quick {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        fn wait(&self, _: Duration, stop: &dyn Fn() -> bool) -> bool {
+            !stop()
+        }
+    }
+
+    const OPEN: RunGate = RunGate { on: true, art_off: false, playing: false, paused: false, online: true };
+
+    fn day_known(data: &Path) {
+        let day = screenscraper::french_day(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+        assert!(screenscraper::Ledger { day, per_day: 20_000, ko_per_day: 2_000, ..Default::default() }.save(data, "guest"));
+    }
+
+    /// One look for the logos, as the run's worker does it: what was asked for, how many came, how many still wait.
+    fn look(data: &Path, server: &Server, keys: &mut VecDeque<String>, stop: &(dyn Fn() -> bool + Sync)) -> usize {
+        let mut told = 0;
+        let (saved, refused) = fetch_logos(&mut client(server, None), data, keys, stop, &mut || told += 1);
+        assert_eq!((told, refused), (saved, None), "each one that came is told");
+        saved
+    }
+
+    fn client(server: &Server, login: Option<screenscraper::Login>) -> screenscraper::Client<'_> {
+        let dev = screenscraper::Dev { id: "id".into(), password: "pw".into(), softname: "test".into() };
+        screenscraper::Client::new(server, &Quick, "https://api.screenscraper.test/api2", dev, login).unwrap()
+    }
+
+    /// A whole run with a game on the shelf: (pictures, how it ended).
+    fn whole_run(data: &Path, server: &Server, login: Option<screenscraper::Login>, shelf: &[&str], logo_stop: &(dyn Fn() -> bool + Sync)) -> (usize, Ended) {
+        let rom = data.join("A (USA).gba");
+        std::fs::write(&rom, [1; 32]).unwrap();
+        let show = screenscraper::Show::default();
+        let wanted = Wanted { games: vec![("gba".into(), rom)], logos: logo_keys(OPEN, show, false, shelf.iter().copied()), show, gamelist: Arc::default() };
+        let (pictures, _, ended) = fetch_all(&mut client(server, login), data, wanted, 1, &|| false, logo_stop, &|_| {});
+        (pictures, ended)
+    }
+
+    const SHELF: [&str; 6] = ["snes", "genesis", "msx2+", "fbneo", "gba", "megadrive"];
+
+    #[test]
+    fn each_console_on_the_shelf_gets_its_logo_once_under_the_name_it_is_shown_by() {
+        let _still = no_game_meanwhile();
+        let dir = tempfile::tempdir().unwrap();
+        day_known(dir.path());
+        for (chosen, sega, nintendo) in [("genesis", "genesis", "sfc"), ("megadrive", "megadrive", "snes-us")] {
+            let _names = pocket_ui::region_pairs::for_this_thread(&[("megadrive", chosen), ("snes", nintendo)], false);
+            let mut keys = logo_keys(OPEN, screenscraper::Show::default(), false, SHELF.into_iter());
+            assert_eq!(keys, [nintendo, sega, "msx2+", "fbneo", "gba"], "two folders of one console are one logo");
+            let server = Server::default();
+            let first = chosen == "genesis";
+            assert_eq!(look(dir.path(), &server, &mut keys, &|| false), if first { 4 } else { 2 });
+            assert!(keys.is_empty());
+            // The arcade shelf keeps its name; what is on the card already is not asked for with the other names.
+            let logos = ["mediaSysteme.php 4", "mediaSysteme.php 1", "mediaSysteme.php 117", "mediaSysteme.php 12"];
+            assert_eq!(server.asked(), if first { &logos[..] } else { &logos[..2] });
+            for key in [sega, nintendo, "msx2+", "gba"] {
+                assert!(system_spine::load(dir.path(), key, true, system_spine::Limits::Main).is_some(), "{key}");
+            }
+        }
+    }
+
+    /// The artwork's card is out: the run's thread finds that out, asks nothing, and what was still to go on stays due.
+    #[test]
+    fn a_card_that_is_out_ends_the_run_before_its_first_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let card = dir.path().join("card");
+        pocket_ui::media_place::use_card(dir.path(), &card);
+        for due in [true, false] {
+            let mut ui = ScreenScraperUi { running: true, ..ScreenScraperUi::new(true, screenscraper::Show::default()) };
+            ui.row.line = Some("3 new pictures.".into());
+            let said = std::cell::RefCell::new(Vec::new());
+            let claim = pocket_ui::covers::claim().expect("nothing else downloads");
+            let going = card_there(claim, dir.path(), ui.generation, due, &|e| {
+                assert!(!pocket_ui::covers::busy(), "free before the end is told");
+                said.borrow_mut().push(e);
+            });
+            assert!(going.is_none());
+            let Some(ScreenScraperEvent::CardOut { generation, due }) = said.into_inner().pop() else { panic!("the end is told") };
+            ui.card_out(generation, due);
+            assert_eq!((ui.running, ui.stopped), (false, due));
+            assert_eq!(ui.row.line.as_deref(), Some("3 new pictures."), "the row keeps the last run's word");
+        }
+        // Signed in, out or Off meanwhile: that run is nobody's.
+        let mut ui = ScreenScraperUi { running: true, generation: 1, ..Default::default() };
+        ui.card_out(0, true);
+        assert!(!ui.running && !ui.stopped);
+        std::fs::create_dir(&card).unwrap();
+        pocket_ui::media_place::recheck(dir.path());
+        // Another test of this program may be moving artwork, which nothing downloads beside.
+        for _ in 0..1000 {
+            if pocket_ui::media_place::writable(dir.path()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let claim = pocket_ui::covers::claim().expect("nothing else downloads");
+        assert!(card_there(claim, dir.path(), 0, false, &|e| panic!("{e:?}")).is_some());
+        pocket_ui::media_place::use_internal(dir.path());
+    }
+
+    /// Off, Pictures Off, Real spines Off, offline, in Kids Mode, and beside a game or an update: not one request.
+    #[test]
+    fn no_logo_is_asked_for_when_the_player_or_the_moment_says_no() {
+        let _still = no_game_meanwhile();
+        let dir = tempfile::tempdir().unwrap();
+        day_known(dir.path());
+        let show = screenscraper::Show::default();
+        let cases = [
+            ("ScreenScraper off", RunGate { on: false, ..OPEN }, show, false),
+            ("Pictures off", RunGate { art_off: true, ..OPEN }, show, false),
+            ("a game", RunGate { playing: true, ..OPEN }, show, false),
+            ("an update", RunGate { paused: true, ..OPEN }, show, false),
+            ("offline", RunGate { online: false, ..OPEN }, show, false),
+            ("Real spines off", OPEN, screenscraper::Show { spines: false, ..show }, false),
+            ("Kids Mode", OPEN, show, true),
+        ];
+        let server = Server::default();
+        for (why, gate, show, kids) in cases {
+            let mut keys = logo_keys(gate, show, kids, SHELF.into_iter());
+            assert_eq!(look(dir.path(), &server, &mut keys, &|| false), 0, "{why}");
+            assert!(server.asked().is_empty(), "{why}: {:?}", server.asked());
+        }
+        // Switched off, or a game started, between two logos: the one under way is the last.
+        let mut keys = logo_keys(OPEN, show, false, SHELF.into_iter());
+        assert_eq!(look(dir.path(), &server, &mut keys, &|| !server.asked().is_empty()), 0);
+        assert_eq!(server.asked().len(), 1);
+        // And with nothing in the way they come.
+        let mut keys = logo_keys(OPEN, show, false, SHELF.into_iter());
+        assert_eq!(look(dir.path(), &server, &mut keys, &|| false), 4);
+    }
+
+    /// A guest's first run knows no limit yet: the logos wait for the games' answers instead of being given up.
+    #[test]
+    fn logos_wait_for_the_days_limit_and_come_in_the_same_run() {
+        let _still = no_game_meanwhile();
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::default();
+        let mut keys = logo_keys(OPEN, screenscraper::Show::default(), false, SHELF.into_iter());
+        let all = keys.clone();
+        assert_eq!(look(dir.path(), &server, &mut keys, &|| false), 0);
+        assert!(server.asked().is_empty());
+        assert_eq!(keys, all, "every one still to be looked for");
+        day_known(dir.path());
+        assert_eq!(look(dir.path(), &server, &mut keys, &|| false), 4);
+        assert!(keys.is_empty());
+    }
+
+    /// Kids Mode switched on, or Wi-Fi gone, while a console's first region is asked for: the other regions, the coloured
+    /// logo and the other consoles are not asked for any more. The games' pictures are none of its business.
+    #[test]
+    fn kids_mode_or_lost_wifi_ends_the_logos_between_two_regions() {
+        let _still = no_game_meanwhile();
+        for kids in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            day_known(dir.path());
+            let (data, online) = (dir.path().to_path_buf(), Arc::new(AtomicBool::new(true)));
+            let wifi = online.clone();
+            let meanwhile = move || {
+                if kids {
+                    pocket_ui::kids::Config { on: true, ..Default::default() }.save(&data);
+                } else {
+                    wifi.store(false, Ordering::Relaxed);
+                }
+            };
+            let server = Server { none: true, meanwhile: Some(Box::new(meanwhile)), ..Default::default() };
+            let kids_began = AtomicBool::new(false);
+            let logo_stop = || !logos_may_go(dir.path(), &kids_began, &|| online.load(Ordering::Relaxed));
+            whole_run(dir.path(), &server, None, &SHELF, &logo_stop);
+            let logos: Vec<String> = server.asked().into_iter().filter(|a| a.starts_with("mediaSysteme")).collect();
+            assert_eq!(logos, ["mediaSysteme.php 4"], "kids: {kids}");
+            assert!(server.asked().iter().any(|a| a == "jeuInfos.php"), "kids: {kids}: the games go on");
+            // Over again: they are looked for.
+            pocket_ui::kids::Config::default().save(dir.path());
+            online.store(true, Ordering::Relaxed);
+            let mut keys = logo_keys(OPEN, screenscraper::Show::default(), false, SHELF.into_iter());
+            assert_eq!(look(dir.path(), &Server::default(), &mut keys, &logo_stop), 4, "kids: {kids}");
+        }
+    }
+
+    /// Wi-Fi went a moment ago and the kept address doesn't know yet: one try fails, and no other region, console or second
+    /// look costs the day another request. The next run gets them all.
+    #[test]
+    fn the_first_failed_connection_ends_the_logos_of_a_run() {
+        let _still = no_game_meanwhile();
+        let dir = tempfile::tempdir().unwrap();
+        day_known(dir.path());
+        let used = || {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+            screenscraper::Ledger::load(dir.path(), "guest", now).unwrap().requests
+        };
+        let server = Server { cut_off: true, ..Default::default() };
+        let mut keys = logo_keys(OPEN, screenscraper::Show::default(), false, SHELF.into_iter());
+        for look_again in [false, true] {
+            assert_eq!(look(dir.path(), &server, &mut keys, &|| false), 0);
+            assert_eq!(server.asked(), ["mediaSysteme.php 4"], "again: {look_again}");
+            assert!(used() <= 1, "{} counted", used());
+        }
+        let server = Server { cut_off: true, ..Default::default() };
+        whole_run(dir.path(), &server, None, &SHELF, &|| false);
+        assert_eq!(server.asked().iter().filter(|a| a.starts_with("mediaSysteme")).count(), 1, "{:?}", server.asked());
+        let mut keys = logo_keys(OPEN, screenscraper::Show::default(), false, SHELF.into_iter());
+        assert_eq!(look(dir.path(), &Server::default(), &mut keys, &|| false), 4);
+    }
+
+    /// What ScreenScraper refuses for a logo it refuses for the games: the run ends with it, and no game is asked for.
+    #[test]
+    fn a_refusal_of_a_logo_ends_the_whole_run() {
+        let _still = no_game_meanwhile();
+        let dir = tempfile::tempdir().unwrap();
+        day_known(dir.path());
+        let server = Server { status: Some(429), ..Default::default() };
+        assert_eq!(whole_run(dir.path(), &server, None, &SHELF, &|| false), (0, Ended::Refused(Refusal::Busy)));
+        assert!(server.asked().iter().all(|a| a == "mediaSysteme.php 4"), "{:?}", server.asked());
+        // A login it doesn't take: seen when the account is asked for the day's limit.
+        let dir = tempfile::tempdir().unwrap();
+        let login = screenscraper::Login { user: "player".into(), password: "pw".into() };
+        let server = Server { status: Some(403), ..Default::default() };
+        assert_eq!(whole_run(dir.path(), &server, Some(login), &SHELF, &|| false), (0, Ended::Refused(Refusal::LoginRefused)));
+        assert_eq!(server.asked(), ["ssuserInfos.php"]);
+    }
+
+    /// A shelf that begins with consoles no logo is ever asked for: the others still get theirs, with the day's limit known
+    /// from the start and when only a game's answer says it.
+    #[test]
+    fn a_console_without_a_logo_of_its_own_holds_nobody_up() {
+        let _still = no_game_meanwhile();
+        let shelf = ["fbneo", "arcade", "ports", "gba", "snes"];
+        let dir = tempfile::tempdir().unwrap();
+        let mut keys = logo_keys(OPEN, screenscraper::Show::default(), false, shelf.into_iter());
+        let server = Server::default();
+        assert_eq!(look(dir.path(), &server, &mut keys, &|| false), 0);
+        assert_eq!(keys, ["gba", "snes"], "only those that can still come wait");
+        assert!(server.asked().is_empty());
+        day_known(dir.path());
+        assert_eq!(look(dir.path(), &server, &mut keys, &|| false), 2);
+        assert_eq!(server.asked(), ["mediaSysteme.php 12", "mediaSysteme.php 4"]);
     }
 
     #[test]

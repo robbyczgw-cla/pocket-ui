@@ -1,6 +1,6 @@
 # Sources: new room props (2026-12-03, for 0.9; not wired into the code yet)
 
-The older props are listed with prompts and seeds in `pixellab-assets.json`. Everything below was made with PixelLab v2
+The older props are listed with prompts and seeds in `pixellab-assets.json`. The December batches were made with PixelLab v2
 (https://www.pixellab.ai), a mock-library Cabinet snapshot at 640x480 and 1024x768 used to check each at the size the
 app draws it, and reviewed by a second model before it was kept. Scripts: `tools/*_09.py` (the PixelLab client
 `tools/pl.py` reads the key by path only and books each call in the shared credit budget).
@@ -55,7 +55,6 @@ older props (`tools/batch2_09.py`, `tools/batch3_09.py`); fixes after review in 
 |---|---|---|---|
 | `lamp_lava.png` | 1, 32x64 | a small 1990s lava lamp, tapered glass bottle with warm amber and red wax blobs glowing, metal base and cap, switched on | |
 | `lamp_salt.png` | 2, 32x40 | a small glowing pink himalayan salt lamp on a little wooden base, warm orange pink glow | pink recoloured to warm amber, floor rim off, dark outline |
-| `lamp_moon.png` | 1, 32x40 | a small round glowing moon lamp, pale warm yellow sphere with soft craters on a little wooden stand | dark outline |
 | `headphones.png` | 2, 32x32 | a pair of 1990s over-ear headphones with orange foam ear pads and a thin metal headband, lying folded | |
 | `alarm_clock.png` | 1, 32x32 | a small retro flip clock alarm clock, warm cream plastic case, black flip number cards | floor residue off |
 | `bookend_tapes.png` | 1, 40x40 | a short stack of four VHS tapes lying flat, black plastic with plain white spine labels, used as a bookend | |
@@ -200,3 +199,11 @@ to a dark brown; the platinum cup has a cool pearl sheen on its lighter pixels.
 | `trophy_plaque.png` | [Image of Curatorial Object 021425zue010, San Diego Air & Space Museum archive](https://commons.wikimedia.org/wiki/File:021425zue010_Image_of_Curatorial_Object_(54689673915).jpg) | Public domain | seed 1, 30x42 | the seal replaced by a plain brass medallion and the engraved plate by a dark one before the conversion; the app paints the plate in the console's colours |
 
 Licences read from the Commons API (`extmetadata` LicenseShortName) on 2026-12-05.
+
+## Firefly lantern
+
+`lantern.png` and `lantern_off.png` (20×34 each, 2027-01-01) share a single Google Nano Banana Pro
+(`gemini-3-pro-image`) illustration of a kerosene lantern with a teal frame, brass fittings and a warm flame.
+Style references were `../rig/gamecube/pixel_closed.png`, `../rig/snes/pixel_closed.png` and `lamp.png`.
+The cropped sprite was sampled onto the prop grid, palette reduced and retouched pixel by pixel.
+The daylight variant replaces the flame and amber glass with a cold wick and blue-grey reflections.

@@ -1634,7 +1634,7 @@ mod tests {
         // A same-name `.cht` beside the game comes first, labelled; its code is not repeated from the database.
         std::fs::write(roms.join("gba/Metroid Fusion (USA).CHT"), "cheat0_desc = \"Mine\"\ncheat0_code = \"OWN-1\"\n").unwrap();
         let text = launch_cheats(&data, "gba", &rom, false);
-        let menu = crate::cheats::CheatMenu::from_text(d.join("store.json"), &text).expect("a Cheats page");
+        let menu = crate::cheats::CheatMenu::from_text("gba", d.join("store.json"), &text).expect("a Cheats page");
         let codes: Vec<String> = crate::cheats::parse_cht(&text).into_iter().map(|c| format!("{}={}", c.desc, c.code)).collect();
         assert_eq!(codes, ["Mine [Your file]=OWN-1", "Infinite Health=AAAA-BBBB", "Max Missiles & \"Bombs\"=CCCC-DDDD"]);
         assert!(menu.codes().is_empty(), "nothing on until the player switches it on");
@@ -1675,6 +1675,23 @@ mod tests {
         assert_eq!(codes(&mario, "snes"), ["SNES-OWN", "7E0DBE63"]);
         std::fs::write(roms.join("gb/cheats/Tetris (World).cht"), vec![b'x'; 262_145]).unwrap();
         assert_eq!(codes(&tetris, "gb"), ["01099FC2"], "more than 256 KiB is not a cheat list; the database still is");
+    }
+
+    /// A Saturn game: the downloaded database's cheats reach the player's Cheats page.
+    #[test]
+    fn a_saturn_game_gets_a_cheats_page() {
+        let d = TestDir::new("handheld-cheat-saturn");
+        let (data, roms) = (d.join("data"), d.join("roms"));
+        std::fs::create_dir_all(roms.join("saturn")).unwrap();
+        let rom = roms.join("saturn/Nights Into Dreams (USA).chd");
+        std::fs::write(&rom, b"rom").unwrap();
+        android_db(&data, &[("Sega - Saturn", vec![("Nights Into Dreams (USA).cht".into(), concat!(
+            "cheat0_desc = \"Infinite Time\"\ncheat0_code = \"1605C942+270F+1605C944+270F\"\n",
+            "cheat1_desc = \"Pick a level\"\ncheat1_code = \"1605C950+00??\"\n").into())])]);
+        let text = launch_cheats(&data, "saturn", &rom, false);
+        let menu = crate::cheats::CheatMenu::from_text("saturn", d.join("store.json"), &text).expect("a Cheats page");
+        assert_eq!(menu.rows().iter().map(|r| r.name.clone()).collect::<Vec<_>>(),
+            ["Infinite Time", "All off", "1 cheat uses a format pocket-core can't apply yet"]);
     }
 
     /// RetroAchievements' tallies: the handheld view and the player used two folders, so the shelf never saw what the player

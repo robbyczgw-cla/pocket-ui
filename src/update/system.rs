@@ -387,7 +387,8 @@ impl Host {
         Ok(())
     }
 
-    fn install(&self, offer: &Offer, cancel: &Cancel, progress: &dyn Fn(u64)) -> Result<(), String> {
+    /// `data`: pocket-ui's data folder, whose logs say that this boot ends on purpose.
+    fn install(&self, offer: &Offer, data: &Path, cancel: &Cancel, progress: &dyn Fn(u64)) -> Result<(), String> {
         cancelled(cancel)?;
         let part = self.part(&offer.release.sha256);
         let staged = self.card.join(format!("0-{}", offer.id.name()));
@@ -418,7 +419,7 @@ impl Host {
         }
         let mut published = false;
         let result = (|| -> Check<()> {
-            crate::fsutil::rename_no_replace(&part, &staged).map_err(|_| FAILED)?;
+            crate::exfat_rename::rename_no_replace_fallback(&part, &staged).map_err(|_| FAILED)?;
             published = true;
             (self.flush)(&File::open(&self.card).map_err(|_| FAILED)?).map_err(|_| FAILED)?;
             storage.sync_checked().map_err(|_| FAILED)?;
@@ -430,9 +431,16 @@ impl Host {
             if self.pending() || !absent(&self.root.join("data/update/state")) { return Err(TRIAL); }
             cancelled(cancel)?;
             self.power()?;
+            // Like every other restart: the lists on the card, no wake alarm left armed, and the boot marked as ending on
+            // purpose, or the new system's first start reports an unexpected shutdown.
+            crate::fsutil::settle();
+            let rtc = crate::auto_off::Rtc::from_env();
+            crate::auto_off::disarm_before_power_off(&rtc, data, "system update");
             // BaseOS may kill the reboot helper while stopping card users.
             if (self.run)(&self.root, Command::Reboot).is_none()
                 && !self.root.join("run/baseos-shutting-down").exists() {
+                rtc.reopen();
+                crate::logs::unmark_clean(data);
                 return Err(FAILED);
             }
             Ok(())
@@ -520,8 +528,8 @@ impl Host {
     }
 }
 
-pub fn install(offer: &Offer, cancel: &Cancel, progress: &dyn Fn(u64)) -> Result<(), String> {
-    Host::current().ok_or(REFUSED)?.install(offer, cancel, progress)
+pub fn install(offer: &Offer, data: &Path, cancel: &Cancel, progress: &dyn Fn(u64)) -> Result<(), String> {
+    Host::current().ok_or(REFUSED)?.install(offer, data, cancel, progress)
 }
 
 pub fn after_frame() -> Option<Outcome> {

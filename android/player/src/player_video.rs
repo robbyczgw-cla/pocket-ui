@@ -39,6 +39,10 @@ pub(super) fn png(path: &Path, image: &Image) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
+    pocket_ui::fsutil::write_atomic(path, &encode(image)?).map_err(|e| e.to_string())
+}
+
+pub(super) fn encode(image: &Image) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut bytes, image.w, image.h);
@@ -48,7 +52,7 @@ pub(super) fn png(path: &Path, image: &Image) -> Result<(), String> {
         let rgb: Vec<u8> = image.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
         writer.write_image_data(&rgb).map_err(|e| e.to_string())?;
     }
-    pocket_ui::fsutil::write_atomic(path, &bytes).map_err(|e| e.to_string())
+    Ok(bytes)
 }
 
 /// A DS boot can clear both panels to white and then black. A solid clear

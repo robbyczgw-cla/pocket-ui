@@ -24,7 +24,8 @@ they show "ROCKNIX". Read-only rows omit change arrows and show only B Back.
 - **Games: performance:** sets how fast the CPU runs during games. **Auto** *(called Balanced before October 2026; old
   saved choices still work)* scales speed dynamically, and runs full speed for PS2, GameCube, Wii and 3DS since they need
   it. **Battery** holds the CPU around half speed, plenty for Game Boy and NES while stretching battery life. **Max**
-  locks top clocks for heavy titles, running warmer and drawing more battery.
+  locks top clocks for heavy titles, running warmer and drawing more battery. On an H700 handheld with BaseOS playing on
+  a TV, **Auto** also keeps the graphics chip at full speed while Pixel Transparency or Trinitron is on.
 - **Games: fan:** controls how aggressively the fan spins in games. **Quiet** (default) kicks in at 52 °C and stays low
   (in Burnout on PS2 it spun ~20% slower than Auto while holding 60 to 70 °C with zero throttling). **Very quiet** stays
   silent up to 60 °C, spins as gently as possible and stops below 55 °C: warmer in the hand, nearly silent, and still

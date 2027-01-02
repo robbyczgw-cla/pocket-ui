@@ -79,7 +79,6 @@ fn first_start_and_update_tour_pages_fill_every_screen() {
         ("welcome", "setup:first".to_string()),
         ("your games", "setup:first-games".to_string()),
         ("how cozy", "setup:first-cozy-extra=text_size".to_string()),
-        ("your 4 buttons", "setup:first-buttons".to_string()),
         ("done", "setup:first-done".to_string()),
         ("tour: choice", tour.to_string()),
         ("tour: two choices", format!("{tour}:a")),
@@ -120,7 +119,7 @@ fn first_start_and_update_tour_pages_fill_every_screen() {
                 let faults = std::fs::read_to_string(&boxes).unwrap_or_default();
                 bad.extend(faults.lines().filter(|l| l.starts_with(['O', 'E', 'T', 'V'])).map(|l| format!("{what}: {l}")));
                 let shown = std::fs::read_to_string(&seen).unwrap_or_default();
-                if (page.starts_with("tour") || *page == "how cozy" || *page == "your 4 buttons") && shown.contains('…') {
+                if (page.starts_with("tour") || *page == "how cozy") && shown.contains('…') {
                     bad.push(format!("{what}: a line cut with …: {}", shown.lines().filter(|l| l.contains('…')).collect::<Vec<_>>().join(" | ")));
                 }
                 if *page == "your games" {
@@ -353,6 +352,10 @@ fn tour_page_faults(release: &str, cases: impl Fn(bool) -> Vec<TourPage>) -> Vec
                     if *android {
                         cmd.env("POCKETUI_ANDROID_PROFILE", "1");
                     }
+                    // 1.1.0 has a Pocket Media card: shown as on a system it is released on.
+                    if release == "1.1" {
+                        cmd.env("POCKETUI_POCKET_MEDIA_TEST", "1");
+                    }
                     let out = cmd.output().unwrap();
                     let what = format!("{release} {device} {screen}{} {page} {font} {lang} {size}", if *android { " Android" } else { "" });
                     assert!(out.status.success(), "{what}: {}", String::from_utf8_lossy(&out.stderr));
@@ -455,6 +458,20 @@ fn update_tour_1_0_0_pages_fill_every_screen_and_keep_every_line() {
         }).collect()
     });
     assert!(bad.is_empty(), "1.0.0 update tour issues:\n{}", bad.join("\n"));
+}
+
+/// 1.1.0 update tour: every news card the device has, reached with A, fills every screen without an overlap or a cut line.
+#[test]
+fn update_tour_1_1_0_cards_fill_every_screen_and_keep_every_line() {
+    let all = format!("tour-new:{}", pocket_ui::update_tour::CARDS.join(","));
+    let bad = tour_page_faults("1.1", |_| {
+        ["card-1", "card-2", "card-3", "card-4", "card-5", "card-6"]
+            .into_iter()
+            .enumerate()
+            .map(|(k, page)| (page, format!("{all}:{}", "a".repeat(k)), None))
+            .collect()
+    });
+    assert!(bad.is_empty(), "1.1.0 update tour issues:\n{}", bad.join("\n"));
 }
 
 /// Geometry and pixel guard for the 0.12.0 adaptive update-tour previews (`while_playing` and `headphone_pause`)

@@ -20,7 +20,7 @@
 //! ```
 //!
 //! A system's stream holds one game per line, sorted by QID, tab-separated: QID, tags as
-//! `id:weight,id:weight`, length, session, difficulty, text-heavy (`1`/`0`/empty), confidence (1-3),
+//! `id:weight,id:weight` (weight 0: this version of the game lacks the tag, whatever its Wikidata genre says), length, session, difficulty, text-heavy (`1`/`0`/empty), confidence (1-3),
 //! cross-checked (`1`/empty). An empty field is "unknown".
 //!
 //! # Use
@@ -245,6 +245,9 @@ pub struct GameTags {
     /// (tag, weight 1-3), in vocabulary order. 3 = defining, 2 = clearly present, 1 = minor (only shipped
     /// when a second model family confirmed it).
     pub tags: Vec<(TagId, u8)>,
+    /// Tags this system's version is known to lack (weight 0 in the file). Wikidata's genres are the same for every version of
+    /// a game, so "3D platform game" is also on the 2D one for a handheld: these take the genre's tags off again.
+    pub off: Vec<TagId>,
     pub length: Option<Length>,
     pub session: Option<Session>,
     pub difficulty: Option<Difficulty>,
@@ -276,7 +279,7 @@ impl GameTags {
         out
     }
 
-    /// One line of the file. Tags the vocabulary doesn't know and weights outside 1-3 are left out.
+    /// One line of the file. Tags the vocabulary doesn't know and weights outside 0-3 are left out.
     fn from_line(line: &str, vocab: &Vocabulary) -> Option<GameTags> {
         let f: Vec<&str> = line.split('\t').collect();
         let qid = *f.first()?;
@@ -284,20 +287,21 @@ impl GameTags {
             return None;
         }
         let field = |i: usize| f.get(i).copied().unwrap_or("");
-        let mut tags: Vec<(TagId, u8)> = field(1)
+        let (off, mut tags): (Vec<_>, Vec<_>) = field(1)
             .split(',')
             .filter_map(|tw| {
                 let (id, w) = tw.split_once(':')?;
-                let w: u8 = w.parse().ok().filter(|w| (1..=3).contains(w))?;
+                let w: u8 = w.parse().ok().filter(|w| (0..=3).contains(w))?;
                 Some((vocab.id(id)?, w))
             })
-            .collect();
+            .partition(|&(_, w)| w == 0);
         // Vocabulary order; a tag listed twice counts once, as first listed (the sort is stable).
         tags.sort_by_key(|&(t, _)| t);
         tags.dedup_by_key(|(t, _)| *t);
         Some(GameTags {
             qid: qid.to_string(),
             tags,
+            off: off.into_iter().map(|(t, _)| t).collect(),
             length: Length::parse(field(2)),
             session: Session::parse(field(3)),
             difficulty: Difficulty::parse(field(4)),
@@ -524,6 +528,16 @@ Q1\trpg:2,crash-takedowns:9\tforever\t\t\t1\t\t\n";
         assert_eq!((odd.length, odd.text_heavy, odd.confidence, odd.cross_checked), (None, Some(true), 1, false));
         assert_eq!(db.lookup("ps2", "Q404"), None);
         assert_eq!(db.lookup("snes", "Q2207176"), None, "a system the file doesn't have");
+    }
+
+    #[test]
+    fn a_tag_of_weight_0_is_one_the_game_lacks() {
+        let db = CuratorDb::parse(Cow::Owned(encode(VOCAB, &[("gba", "Q1\trpg:0,racing:3,unknown-tag:0\nQ2\trpg:0\n"), ("gb", "Q2\trpg:3\n")]))).unwrap();
+        let v = db.vocabulary();
+        let game = db.lookup("gba", "Q1").unwrap();
+        assert_eq!((game.tags, game.off), (vec![(v.id("racing").unwrap(), 3)], vec![v.id("rpg").unwrap()]));
+        let empty = db.lookup("gba", "Q2").expect("a line without tags");
+        assert_eq!((empty.weight(v, "rpg"), empty.facet_tags(v)), (0, vec![]), "not the related system's");
     }
 
     #[test]

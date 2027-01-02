@@ -1,0 +1,5 @@
+• Night Express theme and a lantern for Firefly.
+• Pocket Media built in (Settings → System → Pocket Media) for your own films (CRT look) and music.
+• Our PS1 player now uses a DualShock (sticks and rumble). If they stay off after Continue, save in-game, pick Options → Restart game and load that save.
+• Fixed: Android 8 to 10 startup, and file access loads your games instead of an empty shelf.
+• Lens exclusions, smart shelves, Saturn cheats and six more GBA Living Box Backs.

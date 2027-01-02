@@ -291,19 +291,35 @@ fn the_first_start_says_all_of_it_on_the_brick() {
 /// pocket-ui; "Pocket" there is any of them. A line wrapped or cut short is painted piece by piece, and each piece went
 /// through the Brick's words again: the headings were right and the paragraphs under them still said "Bricks". On the
 /// Brick and the Smart Pro, in Barlow and Retro, every Pocket Sync page and its row in Settings: no "Brick" but the
-/// TrimUI Brick's name, no "Smart Pro" at all.
+/// TrimUI Brick's name, no "Smart Pro" at all. The row is found by its line, since its place in System differs between
+/// builds and moves with the rows above it.
 #[test]
 fn pocket_sync_names_no_brick_for_the_other_handhelds() {
     let (_tmp, stub, lib) = setup();
     let mut bad = Vec::new();
-    let sync_settings = if cfg!(feature = "brick") { "settings:6:3" } else { "settings:6:6" };
-    let states = ["pockets:on", "pockets:off", "pockets:none", "pockets:what", "pockets:pair", "pockets:nobody", "pockets:code", sync_settings];
+    let shows_sync = |seen: &[String]| seen.join(" ").contains("other Pockets, without a computer.");
     for (screen, word) in [(BRICK, "Brick"), (SMART_PRO, "Smart Pro")] {
+        // System's rows from the top; a number past the end paints the last row again.
+        let (mut sync_rows, mut last) = (Vec::new(), Vec::new());
+        for row in 0..40 {
+            let state = format!("settings:6:{row}");
+            let seen = visible(&lib, &stub, screen, &state, "barlow");
+            if seen == last {
+                break;
+            }
+            if shows_sync(&seen) {
+                sync_rows.push(state);
+            }
+            last = seen;
+        }
+        assert_eq!(sync_rows.len(), 1, "{}: System's rows with Pocket Sync's line: {sync_rows:?}", screen.0);
+        let sync_settings = sync_rows[0].as_str();
+        let states = ["pockets:on", "pockets:off", "pockets:none", "pockets:what", "pockets:pair", "pockets:nobody", "pockets:code", sync_settings];
         for look in ["barlow", "retro"] {
             let mut sync_row = false;
             for state in states {
                 let seen = visible(&lib, &stub, screen, state, look);
-                sync_row |= state.starts_with("settings") && seen.join(" ").contains("other Pockets, without a computer.");
+                sync_row |= state.starts_with("settings") && shows_sync(&seen);
                 for line in &seen {
                     let mut rest = line.as_str();
                     while let Some(at) = rest.find(word) {
@@ -316,7 +332,7 @@ fn pocket_sync_names_no_brick_for_the_other_handhelds() {
                 }
             }
             if !sync_row {
-                bad.push(format!("{} {look}: {sync_settings} shows no Pocket Sync line (the row moved?)", screen.0));
+                bad.push(format!("{} {look}: {sync_settings} shows no Pocket Sync line", screen.0));
             }
         }
     }

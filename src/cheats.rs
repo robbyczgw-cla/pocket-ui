@@ -15,10 +15,13 @@
 //!   marked "[Your file]", then the database's; what is on is remembered the same way. A file that can't be used
 //!   (over 256 KiB, unreadable, nothing in it) is said on the page, never a crash and never a silent gap.
 //! * `active_codes` is what pocket-core hands to the core with `retro_cheat_reset` / `retro_cheat_set`,
-//!   at the start of a game and after every change.
+//!   at the start of a game and after every change. PPSSPP writes them into a file, so it has rules of its own
+//!   (`libretro::Core::set_cheats`, `psp_core_listed`).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+
+use crate::libretro::CheatsSet;
 
 #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
 use crate::control;
@@ -210,6 +213,80 @@ pub fn parse_cht(text: &str) -> Vec<Cheat> {
     parse_cht_full(text).cheats
 }
 
+/// A Saturn code as the `ADDRESS VALUE` pairs it is made of, or `None` when YabaSanshiro and Yabause can't carry it
+/// out as a whole: a value left open (`????`), a mistyped address, another machine's notation, a code type other than
+/// their two writes (`1` word, `3` byte), or a condition (`D`), which in those cores ends the whole list of cheats
+/// while it doesn't hold. The database writes `16000000+00FF+16000002+0001` or `16000000000f+…`; a player's own file
+/// may run a short value on its address (`36017CD907`). The cores take one pair per call (`CheatAddARCode`,
+/// `"%08lX %04hX"`).
+pub(crate) fn saturn_pairs(code: &str) -> Option<Vec<String>> {
+    let hex = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_hexdigit());
+    let mut parts = code.split(|c: char| c == '+' || c.is_whitespace()).filter(|t| !t.is_empty());
+    let mut pairs = Vec::new();
+    while let Some(part) = parts.next() {
+        if !hex(part) {
+            return None;
+        }
+        let (address, value) = match part.len() {
+            9..=12 => part.split_at(8),
+            8 => (part, parts.next().filter(|v| v.len() <= 4 && hex(v))?),
+            _ => return None,
+        };
+        if !address.starts_with(['1', '3']) {
+            return None;
+        }
+        pairs.push(format!("{address} {value}"));
+    }
+    (!pairs.is_empty()).then_some(pairs)
+}
+
+/// What one code of a cheat file is handed to the core called `core` as: one `retro_cheat_set` call for each entry
+/// returned. The database joins several codes with '+', and not every core takes them like that.
+pub(crate) fn core_codes(core: &str, code: &str) -> Vec<String> {
+    let is = |name: &str| core.eq_ignore_ascii_case(name);
+    let parts = || code.split('+').filter(|p| !p.is_empty());
+    if is("yabasanshiro") || is("yabause") {
+        // The list only offers whole codes.
+        return saturn_pairs(code).unwrap_or_default();
+    }
+    if is("bsnes") || is("bsnes-hd beta") {
+        // Their decoder takes one code per call, in lower case only, and writes `ADDRESS:VALUE` with '='.
+        return parts().map(|p| p.to_ascii_lowercase().replace(':', "=")).collect();
+    }
+    // These copy each call into a 256-byte buffer without looking at its length.
+    if (is("snes9x") || is("nestopia") || is("picodrive")) && code.len() >= 256 {
+        let (fits, over): (Vec<_>, Vec<_>) = parts().partition(|p| p.len() < 256);
+        if !over.is_empty() {
+            eprintln!("cheats: {core} code exceeds its 255-byte limit");
+        }
+        return fits.into_iter().map(String::from).collect();
+    }
+    vec![code.to_string()]
+}
+
+/// What a page offers from the whole list of a game's cheats: the cheats the core can carry out, each with its name in
+/// the switch store, and how many different codes it can't. The names are counted over the whole list, before anything
+/// is left out, so that a stored switch stays on its cheat.
+fn offered(system: &str, all: Vec<Cheat>) -> (Vec<Cheat>, Vec<String>, usize) {
+    let names = keys(&all);
+    let saturn = folder(system) == Some(SATURN);
+    let mut left = BTreeSet::new();
+    let (cheats, names) = all
+        .into_iter()
+        .zip(names)
+        .filter(|(c, _)| {
+            let fits = !saturn || saturn_pairs(&c.code).is_some();
+            if !fits {
+                left.insert(c.code.to_ascii_lowercase());
+            }
+            fits
+        })
+        .unzip();
+    (cheats, names, left.len())
+}
+
+const SATURN: &str = "Sega - Saturn";
+
 // ---- matching a game to its files --------------------------------------------------------------------
 
 /// The groups in round or square brackets of a name, lower case, without the brackets.
@@ -366,18 +443,23 @@ pub struct Collected {
     pub cheats: Vec<Cheat>,
     /// How many of the first `cheats` are the player's.
     pub own: usize,
+    /// Each cheat's name in the switch store, in the order of `cheats`.
+    pub keys: Vec<String>,
     pub unsupported: usize,
     /// Why the player's own file for this game is not on the list; None when there is none or it is used.
     pub problem: Option<Unusable>,
 }
 
 pub fn collect(system: &str, rom: &Path, roots: &[PathBuf]) -> Collected {
-    let (collected, _) = collect_entries(system, rom, roots);
-    collected
+    let (all, unsupported, problem) = collect_entries(system, rom, roots);
+    let (cheats, keys, left) = offered(system, all);
+    let own = cheats.iter().filter(|c| c.desc.ends_with(OWN_LABEL)).count();
+    Collected { cheats, keys, own, unsupported: unsupported.len() + left, problem }
 }
 
-/// `collect`, and the entries that can't be applied themselves (`Parsed::unsupported`), for `launch_text`.
-fn collect_entries(system: &str, rom: &Path, roots: &[PathBuf]) -> (Collected, BTreeSet<String>) {
+/// The whole list of a game's cheats, whatever the core can do with them (the player's own first, then the database's),
+/// its entries without a code (`Parsed::unsupported`), and why the player's own file is not used.
+fn collect_entries(system: &str, rom: &Path, roots: &[PathBuf]) -> (Vec<Cheat>, BTreeSet<String>, Option<Unusable>) {
     let (mut cheats, mut unsupported, mut problem) = (Vec::new(), BTreeSet::new(), None);
     match read_own(system, rom) {
         Some(Own::Parsed(p)) => {
@@ -387,7 +469,6 @@ fn collect_entries(system: &str, rom: &Path, roots: &[PathBuf]) -> (Collected, B
         Some(Own::Unusable(u)) => problem = Some(u),
         None => {}
     }
-    let own = cheats.len();
     let db = database(system, rom, roots);
     for c in db.0 {
         if !cheats.iter().any(|x| x.code.eq_ignore_ascii_case(&c.code)) {
@@ -395,7 +476,7 @@ fn collect_entries(system: &str, rom: &Path, roots: &[PathBuf]) -> (Collected, B
         }
     }
     unsupported.extend(db.1);
-    (Collected { cheats, own, unsupported: unsupported.len(), problem }, unsupported)
+    (cheats, unsupported, problem)
 }
 
 /// The most text a start hands Android's player as a game's cheats (`launch_text`): it travels with the start's settings
@@ -407,8 +488,9 @@ pub const LAUNCH_MAX: usize = OWN_MAX as usize;
 /// `parse_cht_full` (`CheatMenu::from_text`): the same cheats, names and order, and the entries it can't apply, so its
 /// page counts them as Linux's does. At most `max` bytes: whole entries only, the first ones kept. "" when there is nothing.
 pub fn launch_text(system: &str, rom: &Path, roots: &[PathBuf], max: usize) -> String {
-    let (collected, unsupported) = collect_entries(system, rom, roots);
-    let mut entries: Vec<Vec<(&str, String)>> = collected.cheats.iter().map(|c| vec![("desc", c.desc.clone()), ("code", c.code.clone())]).collect();
+    // The whole list, the codes the core can't carry out among them: `from_text` leaves them out as `collect` does.
+    let (cheats, unsupported, _) = collect_entries(system, rom, roots);
+    let mut entries: Vec<Vec<(&str, String)>> = cheats.iter().map(|c| vec![("desc", c.desc.clone()), ("code", c.code.clone())]).collect();
     entries.extend(unsupported.iter().filter_map(|u| {
         let mut f = u.split('\u{1}');
         let (desc, address, value, kind) = (f.next()?, f.next()?, f.next()?, f.next()?);
@@ -657,26 +739,119 @@ pub fn active_codes_in(data_dir: &Path, system: &str, rom: &Path, roots: &[PathB
     if on.is_empty() {
         return Vec::new();
     }
-    let cheats = find(system, rom, roots);
-    keys(&cheats)
-        .into_iter()
+    let Collected { cheats, keys, .. } = collect(system, rom, roots);
+    keys.into_iter()
         .zip(cheats)
         .filter(|(k, _)| on.contains(k))
         .map(|(_, c)| c.code)
         .collect()
 }
 
-/// Gives the core the cheats this game has switched on (none: clears whatever it had). Returns how many.
-pub fn apply(core: &crate::libretro::Core, data_dir: &Path, system: &str, rom: &Path) -> usize {
+/// What giving a core the game's cheats came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Applied {
+    /// How many the game has switched on.
+    pub wanted: usize,
+    pub outcome: CheatsSet,
+}
+
+impl Applied {
+    /// How many count as on. Unclear ones do: they may be working, so nothing may call the game free of cheats.
+    pub fn on(&self) -> usize {
+        match self.outcome {
+            CheatsSet::On => self.wanted,
+            CheatsSet::Unclear => self.wanted.max(1),
+            // None wanted: they are on until the core can be told.
+            CheatsSet::Waits => usize::from(self.wanted == 0),
+            CheatsSet::Off | CheatsSet::Locked | CheatsSet::Incomplete => 0,
+        }
+    }
+
+    /// The line over the game after a change in the pause menu.
+    pub fn line(&self) -> String {
+        match (self.outcome, self.wanted) {
+            (CheatsSet::Unclear, 0) => STILL_ON.into(),
+            (CheatsSet::Unclear, _) => NOT_ALL.into(),
+            (_, 0) => "Cheats off".into(),
+            (CheatsSet::Locked, _) => LOCKED.into(),
+            (CheatsSet::Incomplete, _) => NONE_TAKEN.into(),
+            (CheatsSet::Waits, _) => crate::save_trouble::STILL_STARTING.into(),
+            (_, 1) => "1 cheat on".into(),
+            (_, n) => format!("{n} cheats on"),
+        }
+    }
+
+    /// The same at a game's start, only when its cheats aren't as chosen.
+    pub fn trouble(&self) -> Option<String> {
+        (self.wanted > 0 && matches!(self.outcome, CheatsSet::Locked | CheatsSet::Incomplete | CheatsSet::Unclear)).then(|| self.line())
+    }
+}
+
+/// The core isn't on the list of those that leave the player's cheat file alone (`psp_core_listed`).
+pub const LOCKED: &str = "Cheats aren't available with this PSP core";
+/// The core took only some of the codes, and all are off again.
+pub const NONE_TAKEN: &str = "The game didn't take these cheats, so they stay off";
+/// `CheatsSet::Unclear` with codes wanted.
+pub const NOT_ALL: &str = "Not every cheat could be applied";
+/// `CheatsSet::Unclear` with none wanted: only a new start of the game is free of them.
+pub const STILL_ON: &str = "Cheats go off when the game starts again";
+/// The player's own PSP cheat file isn't read while codes chosen here are on.
+pub const OWN_FILE_RESTS: &str = "Your own PSP cheat file rests until the next start";
+
+/// Gives the core the cheats this game has switched on (none: takes back what it was given).
+pub fn apply(core: &crate::libretro::Core, data_dir: &Path, system: &str, rom: &Path) -> Applied {
     let codes = active_codes(data_dir, system, rom);
-    core.set_cheats(&codes);
-    codes.len()
+    Applied { wanted: codes.len(), outcome: core.set_cheats(&codes) }
+}
+
+/// The PPSSPP libraries that may be given codes: SHA-256, version, origin, and the way they reach their cheat file. `vfs`: a
+/// recorded run showed that every access goes through our file interface (`vfs::guard_ppsspp`). A version number proves nothing.
+const PSP_CORES: &str = include_str!("../assets/data/psp-cheat-cores.tsv");
+
+pub fn psp_core_listed(sha256: &str) -> bool {
+    PSP_CORES.lines().filter(|l| !l.starts_with('#')).any(|line| matches!(line.split('\t').collect::<Vec<_>>()[..], [sha, _, _, "vfs"] if sha == sha256))
+}
+
+/// pocket-core's word to pocket-ui that its codes can't be taken back (`CheatsSet::Unclear`): its process group.
+fn unclear_file() -> PathBuf {
+    if std::env::var_os("POCKET_CORE_TEST").is_some() { std::env::temp_dir().join("pocket-core.cheats") } else { "/tmp/pocket-core.cheats".into() }
+}
+
+/// pocket-core: that this holds for the game in its process group `pgid`; `None`: for no game.
+pub fn say_unclear(pgid: Option<i32>) {
+    let file = unclear_file();
+    let Some(pgid) = pgid else {
+        let _ = std::fs::remove_file(file);
+        return;
+    };
+    if let Err(e) = crate::fsutil::replace_file(&file, format!("{pgid}\n").as_bytes()) {
+        eprintln!("cheats: {}: {e}", file.display());
+    }
+}
+
+/// pocket-ui: whether game `pgid` holds codes that only a new start is free of.
+pub fn unclear_in(pgid: i32) -> bool {
+    std::fs::read_to_string(unclear_file()).is_ok_and(|t| t.trim().parse() == Ok(pgid))
+}
+
+/// The cores Android's player has a Cheats page for, by the name they report.
+pub fn android_player_core(name: &str) -> bool {
+    crate::armgba::is_name(name) || matches!(name, "mGBA" | "GBA DS" | "Gambatte" | "Nestopia" | "bsnes" | "YabaSanshiro")
 }
 
 // ---- the pause menu's page -----------------------------------------------------------------------------
 
-/// The page's line for entries that give no code. Plain words: what, why it is not on the list, that nothing is lost.
-fn unsupported_row(n: usize) -> Row {
+/// The page's line for entries it can't apply. Plain words: what, why it is not on the list, that nothing is lost.
+/// `codes_too`: some may be codes with a part left open, so the line doesn't say they set memory instead.
+fn unsupported_row(n: usize, codes_too: bool) -> Row {
+    if codes_too {
+        let (name, desc) = if n == 1 {
+            ("1 cheat uses a format pocket-core can't apply yet".into(), "It is in the cheat file, but pocket-core can't use it yet.")
+        } else {
+            (format!("{n} cheats use a format pocket-core can't apply yet"), "They are in the cheat file, but pocket-core can't use them yet.")
+        };
+        return Row { name, value: String::new(), desc: desc.into() };
+    }
     if n == 1 {
         Row {
             name: "1 cheat uses a format pocket-core can't apply yet".into(),
@@ -694,8 +869,11 @@ fn unsupported_row(n: usize) -> Row {
 
 pub struct CheatMenu {
     cheats: Vec<Cheat>,
-    /// Entries of the game's files that give no code (`Parsed::unsupported`): said on the page, never applied.
+    /// Entries of the game's files that can't be applied (`Parsed::unsupported`, and Saturn codes that aren't whole):
+    /// said on the page, never applied.
     unsupported: usize,
+    /// A Saturn game: what can't be applied may be codes too (`unsupported_row`).
+    codes_too: bool,
     /// Why the player's own `.cht` for this game is not used: said in the page's first line.
     problem: Option<Unusable>,
     keys: Vec<String>,
@@ -810,7 +988,7 @@ impl CheatMenu {
 
     /// Keep the page discoverable on a card even when this game has no database entry.
     pub fn empty() -> Self {
-        Self { cheats: Vec::new(), unsupported: 0, problem: None, keys: Vec::new(), on: BTreeSet::new(), store: PathBuf::new(), notify: false,
+        Self { cheats: Vec::new(), unsupported: 0, codes_too: false, problem: None, keys: Vec::new(), on: BTreeSet::new(), store: PathBuf::new(), notify: false,
             #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
             download: None,
             #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
@@ -818,16 +996,16 @@ impl CheatMenu {
     }
 
     pub fn load_in(data_dir: &Path, system: &str, rom: &Path, roots: &[PathBuf], notify: bool) -> Option<CheatMenu> {
-        let Collected { cheats, unsupported, problem, .. } = collect(system, rom, roots);
+        let Collected { cheats, keys, unsupported, problem, .. } = collect(system, rom, roots);
         if cheats.is_empty() && unsupported == 0 && problem.is_none() {
             return None;
         }
-        let keys = keys(&cheats);
         // What the store remembers, minus cheats the database no longer has.
         let on = load_on(data_dir, system, rom).into_iter().filter(|k| keys.contains(k)).collect();
         Some(CheatMenu {
             cheats,
             unsupported,
+            codes_too: folder(system) == Some(SATURN),
             problem,
             keys,
             on,
@@ -840,14 +1018,16 @@ impl CheatMenu {
         })
     }
 
-    /// A same-game sidecar supplied by a document provider. The caller supplies a private game/core identity.
-    pub fn from_text(store: PathBuf, text: &str) -> Option<Self> {
+    /// The list a start handed the player, or a same-game sidecar supplied by a document provider. The caller supplies
+    /// the game's system and a private game/core identity.
+    pub fn from_text(system: &str, store: PathBuf, text: &str) -> Option<Self> {
         let parsed = parse_cht_full(text);
-        if parsed.cheats.is_empty() && parsed.unsupported.is_empty() { return None; }
-        let keys = keys(&parsed.cheats);
+        let (cheats, keys, left) = offered(system, parsed.cheats);
+        let unsupported = parsed.unsupported.len() + left;
+        if cheats.is_empty() && unsupported == 0 { return None; }
         let saved = crate::fsutil::read_json_or_backup::<serde_json::Value>(&store);
         let on = saved.and_then(|v| serde_json::from_value::<BTreeSet<String>>(v["on"].clone()).ok()).unwrap_or_default().into_iter().filter(|k| keys.contains(k)).collect();
-        Some(Self { cheats: parsed.cheats, unsupported: parsed.unsupported.len(), problem: None, keys, on, store, notify: false,
+        Some(Self { cheats, unsupported, codes_too: folder(system) == Some(SATURN), problem: None, keys, on, store, notify: false,
             #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
             download: None,
             #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
@@ -940,7 +1120,7 @@ impl CheatMenu {
             });
         }
         if self.unsupported > 0 {
-            rows.push(unsupported_row(self.unsupported));
+            rows.push(unsupported_row(self.unsupported, self.codes_too));
         }
         #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
         if let Some(download) = self.download.as_ref().filter(|_| self.get_at().is_some()) {
@@ -1317,6 +1497,54 @@ cheat0_desc = \"Rumble on energy loss\"\ncheat0_handler = \"1\"\ncheat0_rumble_t
         db(&dbdir, "Nintendo - Game Boy", &[("Plain.cht", "cheat0_desc = \"A\"\ncheat0_code = \"01\"\n")]);
         let plain = CheatMenu::load_in(&data, "gb", Path::new("/r/Plain.gb"), std::slice::from_ref(&dbdir.to_path_buf()), false).unwrap();
         assert_eq!((plain.unsupported(), plain.rows().len()), (0, 2));
+    }
+
+    #[test]
+    fn a_saturn_code_with_a_part_left_open_is_counted_not_offered() {
+        let (dbdir, data) = (scratch("db-saturn"), scratch("data-saturn"));
+        const FILE: &str = "cheat0_desc = \"Infinite Money\"\ncheat0_code = \"1605C942+270F+1605C944+270F\"\n\
+            cheat1_desc = \"Pick a level\"\ncheat1_code = \"1605C950+00??\"\n\
+            cheat2_desc = \"Cut short\"\ncheat2_code = \"160CE42+0001\"\n\
+            cheat3_desc = \"Run together\"\ncheat3_code = \"160be50a000a+160be4f600fa\"\n\
+            cheat4_desc = \"Other types\"\ncheat4_code = \"F6000914+C305+B6002800+0000\"\n\
+            cheat5_desc = \"Half of it\"\ncheat5_code = \"1605C944+0001+F6000914+C305\"\n\
+            cheat6_desc = \"With a condition\"\ncheat6_code = \"D60D19FC+00A6+160D19FC+0053\"\n\
+            cheat7_desc = \"Short value\"\ncheat7_code = \"36017CD907\"\n";
+        db(&dbdir, "Sega - Saturn", &[("Game.cht", FILE)]);
+        db(&dbdir, "Nintendo - Game Boy", &[("Game.cht", FILE)]);
+        let roots = &[dbdir.to_path_buf()][..];
+        let rom = Path::new("/roms/saturn/Game.chd");
+        let m = CheatMenu::load_in(&data, "saturn", rom, roots, false).expect("a page");
+        let rows = m.rows();
+        assert_eq!(
+            rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["Infinite Money", "Run together", "Short value", "All off", "5 cheats use a format pocket-core can't apply yet"]
+        );
+        assert_eq!(rows.last().unwrap().desc, "They are in the cheat file, but pocket-core can't use them yet.");
+        // Android's player reads the list back from the text the start hands it: the same page.
+        let handed = CheatMenu::from_text("saturn", dbdir.join("on.json"), &launch_text("saturn", rom, roots, LAUNCH_MAX)).expect("a page");
+        assert_eq!(handed.rows().iter().map(|r| (r.name.clone(), r.desc.clone())).collect::<Vec<_>>(), rows.iter().map(|r| (r.name.clone(), r.desc.clone())).collect::<Vec<_>>());
+        // Another system's list is as the file has it.
+        let other = CheatMenu::load_in(&data, "gb", Path::new("/r/Game.gb"), roots, false).unwrap();
+        assert_eq!((other.unsupported(), other.rows().len()), (0, 9));
+    }
+
+    #[test]
+    fn a_switch_stored_before_saturn_codes_were_left_out_stays_on_its_cheat() {
+        let (dir, data) = (scratch("saturn-own"), scratch("data-saturn-own"));
+        let rom = dir.join("roms/saturn/Game.chd");
+        std::fs::create_dir_all(rom.parent().unwrap()).unwrap();
+        std::fs::write(&rom, b"disc").unwrap();
+        std::fs::write(rom.with_extension("cht"), "cheat0_desc = \"Level\"\ncheat0_code = \"1605C950+00??\"\n\
+            cheat1_desc = \"Level\"\ncheat1_code = \"1605C950+0002\"\ncheat2_desc = \"Level\"\ncheat2_code = \"1605C950+0003\"\n").unwrap();
+        // The second "Level", as the version that offered all three stored it.
+        let store = data.join("cheats/saturn/Game.json");
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        std::fs::write(&store, r#"{"on":["Level [Your file] #2"]}"#).unwrap();
+        assert_eq!(active_codes_in(&data, "saturn", &rom, &[]), ["1605C950+0002"]);
+        // Android's player names them the same way, from the text the start hands it.
+        let menu = CheatMenu::from_text("saturn", store, &launch_text("saturn", &rom, &[], LAUNCH_MAX)).expect("a page");
+        assert_eq!((menu.codes(), menu.unsupported()), (vec!["1605C950+0002".to_string()], 1));
     }
 
     #[test]

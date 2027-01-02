@@ -410,12 +410,18 @@ impl App {
     /// here, or hidden or shown on another device, `app_library_sync`).
     pub(crate) fn library_read_shown_again(&self) {
         let (proxy, es, data, key) = (self.proxy.clone(), self.es_systems.clone(), self.data_dir.clone(), self.library_ui.key.clone());
-        std::thread::spawn(move || match pocket_ui::library::load_shown(&es, &data) {
-            Ok(systems) => {
-                pocket_ui::library_cache::store_soon(&data, &es, systems.clone());
-                let _ = proxy.send_event(UserEvent::LibraryRescanned(systems, key));
+        std::thread::spawn(move || {
+            // The journey tests hold the read back, as a slow card does.
+            while super::test_driver_dir().is_some_and(|d| d.join("hold-library-read").exists()) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            Err(e) => eprintln!("library: not read again: {e}"),
+            match pocket_ui::library::load_shown(&es, &data) {
+                Ok(systems) => {
+                    pocket_ui::library_cache::store_soon(&data, &es, systems.clone());
+                    let _ = proxy.send_event(UserEvent::LibraryRescanned(systems, key));
+                }
+                Err(e) => eprintln!("library: not read again: {e}"),
+            }
         });
     }
 
@@ -574,7 +580,10 @@ impl App {
                 self.favorites.remove(&path);
                 // Shelf space: its place on the shelf is free, no empty case stands for it.
                 if self.shelf_space.put_away(&path) {
-                    self.shelf_space.save(&self.data_dir);
+                    // Not written, the file names a game the card no longer has: it is left out wherever the shelf is shown.
+                    if let Err(e) = self.shelf_space.save(&self.data_dir) {
+                        eprintln!("shelf space: not saved: {e}");
+                    }
                     self.rebuild();
                 }
                 if self.library.is_hidden(&path) {

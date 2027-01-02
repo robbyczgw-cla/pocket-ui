@@ -4,6 +4,7 @@
 //!
 //!     cargo run --release --example picture_shots -- <out-dir> [scene-or-case-prefix …]
 //!     cargo run --release --example picture_shots -- --time [frames]
+//!     picture_shots --pt <dir> old|new [time]
 //!
 //! Cases are named `<scene>-<scaling>-<sharpness>-<effect>`, for example `snes-native-sharp-crt`, and `…-right` for the
 //! picture of a Pocket held turned right (Screen orientation); scenes: snes, gba, gb, ps1, pattern, nds, n64 (640×480
@@ -12,6 +13,13 @@
 //! until the GPU finished, and prints the wall time per picture; on llvmpipe that is the CPU's rasteriser (its timer
 //! queries say nothing), so compare effects with each other, not with the device (docs/HOST.md "Picture effects":
 //! `POCKET_CORE_GPU_TIMER=1` there).
+//!
+//! `--pt` measures Pixel Transparency on a computer and, built with `--features brick`, on a handheld (its EGL is
+//! loaded at run time, no window, nothing outside `<dir>` is written). `old` draws in one pass, `new` in two parts
+//! (where `video_program::splits`), at 640×480 and 1280×720, every picture timed until the GPU finished. Without `time`,
+//! `old` then writes its pictures to `<dir>/ref` and `new` compares its own with them, pixel by pixel, removing each
+//! one it has read. The exit code is 1 when a channel differs by more than 2 of 255 or a shader does not compile.
+//! To compare two versions of the shader, `old` is a binary built with the other `video.frag`.
 
 use std::path::Path;
 use std::time::Instant;
@@ -475,8 +483,227 @@ fn time(frames: u32) {
     }
 }
 
+/// The GL of the machine at hand and what keeps its context alive. With the `brick` feature the vendor's EGL is
+/// loaded at run time (a GBM render device where there is one, the default display else); without it, `headless_gl`.
+#[cfg(feature = "brick")]
+fn device_gl() -> (glow::Context, Box<dyn std::any::Any>) {
+    use pocket_ui::brick_gl::Egl;
+    let mut say = |line: String| {
+        if !line.starts_with("EGL_EXTENSIONS") {
+            eprintln!("egl: {line}");
+        }
+    };
+    let egl = Egl::open("gbm-pbuffer", (16, 16), &mut say).or_else(|e| {
+        eprintln!("egl: no GBM ({e:?}), trying the default display");
+        Egl::open("pbuffer", (16, 16), &mut say)
+    });
+    let egl = egl.unwrap_or_else(|e| panic!("no GL: {e:?}"));
+    assert!(egl.es3, "GLES 3 is needed");
+    (egl.another_gl(), Box::new(egl))
+}
+
+#[cfg(not(feature = "brick"))]
+fn device_gl() -> (glow::Context, Box<dyn std::any::Any>) {
+    let (gl, headless) = pocket_ui::headless_gl::context().unwrap_or_else(|e| panic!("no headless GLES 3: {e}"));
+    println!("gl: {}", headless.renderer);
+    (gl, Box::new(headless))
+}
+
+/// The bottom quarter of `scene` in pseudo-random colours: every threshold of a look gets its pixels.
+fn noisy(mut scene: Scene) -> Scene {
+    let mut x = 0x2545_f491u32;
+    for y in scene.h * 3 / 4..scene.h {
+        for i in (y * scene.w)..((y + 1) * scene.w) {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            scene.px[i as usize] = x & 0xffffff;
+        }
+    }
+    scene
+}
+
+/// A Game Boy Color picture: a corner of the GBA scene.
+fn gbc() -> Scene {
+    let wide = gba();
+    let mut s = Scene::new("gbc", "gbc", 160, 144, 160.0 / 144.0);
+    for y in 0..144 {
+        for x in 0..160 {
+            s.px[(y * 160 + x) as usize] = wide.px[((y + 16) * 240 + x + 60) as usize];
+        }
+    }
+    s
+}
+
+fn read_png(path: &Path) -> Option<Vec<u8>> {
+    let mut reader = png::Decoder::new(std::fs::File::open(path).ok()?).read_info().ok()?;
+    let mut out = vec![0; reader.output_buffer_size()];
+    reader.next_frame(&mut out).ok()?;
+    Some(out)
+}
+
+/// Largest channel difference and the share of pixels more than 2 apart.
+fn differ(a: &[u8], b: &[u8]) -> (u8, f64) {
+    assert_eq!(a.len(), b.len());
+    let mut max = 0;
+    let mut far = 0u64;
+    for (p, q) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+        let d = p.iter().zip(q).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
+        max = max.max(d);
+        far += u64::from(d > 2);
+    }
+    (max, far as f64 * 100.0 / (a.len() / 4) as f64)
+}
+
+fn pt(dir: &Path, side: &str, time_only: bool) -> bool {
+    const SIZES: [(u32, u32); 2] = [(640, 480), (1280, 720)];
+    const WARM_UP: u32 = 20;
+    const FRAMES: usize = 150;
+    let new = match side {
+        "old" => false,
+        "new" => true,
+        _ => panic!("old or new, not {side}"),
+    };
+    std::fs::create_dir_all(dir.join("ref")).expect("dir");
+    // The driver's and pocket-ui's shader caches stay in the folder.
+    for key in ["HOME", "XDG_CACHE_HOME", "MESA_SHADER_CACHE_DIR", "POCKETUI_DATA"] {
+        std::env::set_var(key, dir.join("data"));
+    }
+    // `_context` is declared before the renderer, so it outlives it.
+    let (gl, _context) = device_gl();
+    let mut r = Renderer::new(gl).expect("renderer");
+    let text = |name| unsafe { glow::HasContext::get_parameter_string(r.gl(), name) };
+    println!("shader={side} GL_RENDERER={:?} GL_VERSION={:?}", text(glow::RENDERER), text(glow::VERSION));
+    let started = Instant::now();
+    if !time_only {
+        if let Err(e) = r.check_variants() {
+            println!("shader={side} FAILED: a shader does not compile: {e}");
+            return false;
+        }
+    }
+    r.set_split(new);
+
+    let case = |scaling: &str, sharpness: &str, effect: &str, strength: &str, lcd: &str| {
+        settings(scaling, sharpness, effect, &[("frame", "none"), ("pt_strength", strength), ("lcd_colour", lcd)])
+    };
+    let mut failed = 0;
+    r.set_gpu_timer(true);
+    for (w, h) in SIZES {
+        // The looks as a small GPU draws them (Sharp); `full` covers the whole screen.
+        let mut looks: Vec<(fn() -> Scene, &str, &str, &str)> = vec![
+            (gb, "grid", "aspect", "off"),
+            (gb, "pixeltrans", "aspect", "off"),
+            (gba, "pixeltrans", "aspect", "on"),
+        ];
+        if (w, h) == (1280, 720) {
+            looks.push((gb, "none", "aspect", "off"));
+            looks.push((gb, "pixeltrans", "fullscreen", "off"));
+        }
+        for (scene, effect, scaling, lcd) in looks {
+            let scene = scene();
+            give(&mut r, &scene);
+            let s = case(scaling, "sharp", effect, "authentic", lcd);
+            let area = r.picture(w, h, scene.aspect, &s).expect("a picture");
+            let draw = |r: &mut Renderer| {
+                let t = Instant::now();
+                r.draw_offscreen(w, h, scene.aspect, &s);
+                unsafe { glow::HasContext::finish(r.gl()) };
+                t.elapsed().as_secs_f32() * 1000.0
+            };
+            for _ in 0..WARM_UP {
+                draw(&mut r);
+            }
+            r.gpu_timer_reset();
+            let mut ms: Vec<f32> = (0..FRAMES).map(|_| draw(&mut r)).collect();
+            ms.sort_by(f32::total_cmp);
+            // Two parts from 2x up (`video_program::splits`).
+            let split = new && effect == "pixeltrans" && area.w as u32 >= 2 * scene.w && area.h as u32 >= 2 * scene.h;
+            if r.drew_split() != split {
+                println!("shader={side} FAILED {effect} {} {w}x{h}: drawn in the wrong number of parts", scene.name);
+                failed += 1;
+            }
+            let line = format!("shader={side} look={effect} scene={} screen={w}x{h} picture={}x{}", scene.name, area.w as u32, area.h as u32);
+            println!("{line} median={:.2} p99={:.2} ms frames={FRAMES} via=glFinish", ms[FRAMES / 2], ms[FRAMES * 99 / 100]);
+            if let Some(timer) = r.gpu_timer_report() {
+                println!("{line} {timer} via=timer");
+            }
+        }
+    }
+    r.set_gpu_timer(false);
+    if time_only {
+        return failed == 0;
+    }
+
+    let mut worst = 0;
+    let (mut compared, mut in_two) = (0, 0);
+    for (w, h) in SIZES {
+        for (scene, lcd) in [(noisy(gb()), "off"), (noisy(gbc()), "off"), (noisy(gba()), "off"), (noisy(gba()), "on")] {
+            give(&mut r, &scene);
+            // Sharp is drawn in two parts from 2x up, the others in one pass; those with the strongest look only.
+            let cases: [(&str, &str, &[&str]); 5] = [
+                ("aspect", "sharp", &["subtle", "authentic", "strong"]),
+                ("integer-smaller", "sharp", &["subtle", "authentic", "strong"]),
+                ("integer-smaller", "crisp", &["strong"]),
+                ("aspect", "crisp", &["strong"]),
+                ("aspect", "soft", &["strong"]),
+            ];
+            for (scaling, sharpness, strengths) in cases {
+                let plain = case(scaling, sharpness, "none", "authentic", lcd);
+                let clean = r.render_offscreen(w, h, scene.aspect, &plain);
+                let area = r.picture(w, h, scene.aspect, &plain).expect("a picture");
+                // "Integer (smaller)" is 1x for the GBA at 640×480: below 2x the look is drawn in one pass.
+                let split = sharpness == "sharp" && area.w as u32 >= 2 * scene.w && area.h as u32 >= 2 * scene.h;
+                for &strength in strengths {
+                    let name = format!("{w}x{h}-{}-lcd-{lcd}-{scaling}-{sharpness}-{strength}", scene.name);
+                    let picture = r.render_offscreen(w, h, scene.aspect, &case(scaling, sharpness, "pixeltrans", strength, lcd));
+                    // A shader the driver rejects at this point falls back to the plain picture.
+                    if picture == clean {
+                        println!("shader={side} FAILED {name}: the look was not drawn");
+                        failed += 1;
+                    }
+                    let file = dir.join("ref").join(format!("{name}.png"));
+                    if !new {
+                        write_png(&file, w, h, &picture);
+                        continue;
+                    }
+                    if r.drew_split() != split {
+                        println!("shader={side} FAILED {name}: drawn in the wrong number of parts");
+                        failed += 1;
+                    }
+                    let Some(before) = read_png(&file) else {
+                        println!("shader={side} FAILED {name}: no picture of the old shader");
+                        failed += 1;
+                        continue;
+                    };
+                    let _ = std::fs::remove_file(&file);
+                    let (max, far) = differ(&picture, &before);
+                    worst = worst.max(max);
+                    compared += 1;
+                    in_two += u32::from(split);
+                    if max > 2 {
+                        println!("shader={side} DIFFERS {name}: max {max}, {far:.4} % of pixels more than 2 apart");
+                    }
+                }
+            }
+        }
+    }
+    if new {
+        println!("pixels: {compared} pictures against the old shader ({in_two} drawn in two parts), worst channel difference {worst} of 255");
+    }
+    println!("shader={side} done in {:.0} s, {failed} failures", started.elapsed().as_secs_f32());
+    failed == 0 && worst <= 2
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--pt") {
+        let (Some(dir), Some(side)) = (args.get(1), args.get(2)) else { panic!("usage: picture_shots --pt <dir> old|new [time]") };
+        let time_only = args.get(3).is_some_and(|a| a == "time");
+        if !pt(Path::new(dir), side, time_only) {
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.first().map(String::as_str) == Some("--time") {
         time(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(60));
         return;

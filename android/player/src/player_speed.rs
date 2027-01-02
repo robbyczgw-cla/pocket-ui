@@ -458,15 +458,9 @@ impl Speed {
         let ff_trig = self.config.ff_trigger;
         let rw_trig = self.config.effective_rw_trigger();
 
-        let ff_rising = rising && match ff_trig {
-            FfTrigger::MenuR2 => button == Button::R2 && menu,
-            FfTrigger::SelectR2 => button == Button::R2 && !menu && self.select_down,
-            FfTrigger::R2 => button == Button::R2 && !menu,
-            FfTrigger::L2 => button == Button::L2 && !menu,
-            FfTrigger::L3 => button == Button::L3 && !menu,
-            FfTrigger::R3 => button == Button::R3 && !menu,
-            FfTrigger::Off => false,
-        };
+        let select = self.select_down;
+        let (ff_chord, rw_chord) = self.config.chords(select);
+        let ff_rising = rising && ff_chord.is_some_and(|c| c.completed_by(button, menu, select));
         if ff_rising {
             match self.config.ff_mode {
                 FfMode::Toggle => self.ff_on = !self.ff_on,
@@ -476,35 +470,17 @@ impl Speed {
                 }
             }
         }
-        let ff_falling = falling && match ff_trig {
-            FfTrigger::MenuR2 | FfTrigger::SelectR2 | FfTrigger::R2 => button == Button::R2,
-            FfTrigger::L2 => button == Button::L2,
-            FfTrigger::L3 => button == Button::L3,
-            FfTrigger::R3 => button == Button::R3,
-            FfTrigger::Off => false,
-        };
+        let ff_falling = falling && ff_trig.chord().is_some_and(|c| c.key == button);
         if ff_falling && self.ff_hold_active {
             self.ff_hold_active = false;
             self.ff_on = false;
         }
 
-        let rw_rising = rising && match rw_trig {
-            RwTrigger::MenuL2 => button == Button::L2 && menu,
-            RwTrigger::SelectL2 => button == Button::L2 && !menu && self.select_down,
-            RwTrigger::L2 => button == Button::L2 && !menu,
-            RwTrigger::L3 => button == Button::L3 && !menu,
-            RwTrigger::R3 => button == Button::R3 && !menu,
-            RwTrigger::Off => false,
-        };
+        let rw_rising = rising && rw_chord.is_some_and(|c| c.completed_by(button, menu, select));
         if rw_rising {
             self.rewind_active = true;
         }
-        let rw_falling = falling && match rw_trig {
-            RwTrigger::MenuL2 | RwTrigger::SelectL2 | RwTrigger::L2 => button == Button::L2,
-            RwTrigger::L3 => button == Button::L3,
-            RwTrigger::R3 => button == Button::R3,
-            RwTrigger::Off => false,
-        };
+        let rw_falling = falling && rw_trig.chord().is_some_and(|c| c.key == button);
         if rw_falling {
             self.rewind_active = false;
         }
@@ -712,3 +688,14 @@ mod tests {
         assert!(!e.save && !e.load && !e.slot && !e.screenshot && !e.over_game && !e.zoom);
     }
 }
+
+/// The Android side's rules that need no Android: this file is the one the host's tests include, so they come along here.
+#[cfg(test)]
+#[path = "menu_pad.rs"]
+mod menu_pad;
+#[cfg(test)]
+#[path = "../../handheld/pad_once.rs"]
+mod pad_once;
+#[cfg(test)]
+#[path = "../../handheld/direct_document.rs"]
+mod direct_document;

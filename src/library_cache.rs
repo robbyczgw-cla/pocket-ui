@@ -112,6 +112,7 @@ fn read_if(data_dir: &Path, key: &Key, fits: impl Fn(&Key) -> bool) -> Result<(V
         return Err(stale_reason(&found, key));
     }
     let mut systems: Vec<System> = serde_json::from_reader(r).map_err(|e| format!("damaged ({e})"))?;
+    library::drop_media(&mut systems);
     library::learn_names(&systems);
     // The names chosen since the list was written (Settings → Look → Cozy extras).
     library::name_region_pairs(&mut systems);
@@ -410,24 +411,23 @@ impl DirTreeStamp {
     /// True only when the clock has not moved backwards, every recorded entry was settled by at
     /// least `DIR_COARSE_SECS` before `scanned_at`, and every live `stat()` matches identically.
     pub(crate) fn is_fresh(&self, dir: &Path, now: (i64, i64)) -> bool {
+        if now < (self.scanned_at_secs, self.scanned_at_ns) || !self.is_settled() {
+            return false;
+        }
+        EntryStamp::of(dir) == Some(self.root)
+            && self.subdirs.iter().chain(&self.watched_files).all(|(rel, expected)| EntryStamp::of(&dir.join(rel)) == Some(*expected))
+    }
+
+    /// Every recorded entry was settled by at least `DIR_COARSE_SECS` before `scanned_at`.
+    fn is_settled(&self) -> bool {
         let scanned = (self.scanned_at_secs, self.scanned_at_ns);
-        if now < scanned || !self.root.is_settled(scanned) {
-            return false;
-        }
-        if EntryStamp::of(dir) != Some(self.root) {
-            return false;
-        }
-        for (rel, expected) in &self.subdirs {
-            if !expected.is_settled(scanned) || EntryStamp::of(&dir.join(rel)) != Some(*expected) {
-                return false;
-            }
-        }
-        for (rel, expected) in &self.watched_files {
-            if !expected.is_settled(scanned) || EntryStamp::of(&dir.join(rel)) != Some(*expected) {
-                return false;
-            }
-        }
-        true
+        self.root.is_settled(scanned) && self.subdirs.iter().chain(&self.watched_files).all(|(_, entry)| entry.is_settled(scanned))
+    }
+
+    /// The same folder as `other` recorded, settled or not alike: only the time of the scan differs.
+    fn same_but_for_scan_time(&self, other: &Self) -> bool {
+        (self.root, &self.subdirs, &self.watched_files) == (other.root, &other.subdirs, &other.watched_files)
+            && self.is_settled() == other.is_settled()
     }
 }
 
@@ -510,7 +510,9 @@ pub(crate) fn lookup_dir_scan(data_dir: Option<&Path>, system: &str, dir: &Path,
         store.entries.get(&key).cloned()
     }?;
     let now = DirTreeStamp::now_unix();
-    if candidate.stamp.is_fresh(dir, now) {
+    // An empty listing is never taken on trust: a folder listed before Android allowed reading it comes up empty, and
+    // the permission leaves the folder's time as it was.
+    if !candidate.games.is_empty() && candidate.stamp.is_fresh(dir, now) {
         Some(candidate.games)
     } else {
         None
@@ -535,11 +537,20 @@ pub(crate) fn store_dir_scan(
         store.entries.clear();
         store.dir_keys.clear();
     }
+    // The card is written only for a change. An empty listing is never taken from the cache, so it matters only when it
+    // takes games off the list; a folder whose time is ahead of the clock is never settled and is listed at every start.
+    let to_write = match store.entries.get(&key) {
+        Some(old) if games.is_empty() => !old.games.is_empty(),
+        Some(old) => old.games != games || !old.stamp.same_but_for_scan_time(&stamp),
+        None => !games.is_empty(),
+    };
     store.entries.insert(key.clone(), DirCacheEntry { stamp, games: games.to_vec() });
     if let Some(d) = data_dir {
         store.loaded_dirs.insert(d.to_path_buf());
         store.dir_keys.entry(d.to_path_buf()).or_default().insert(key);
-        store.dirty_dirs.insert(d.to_path_buf());
+        if to_write {
+            store.dirty_dirs.insert(d.to_path_buf());
+        }
     }
 }
 
@@ -589,6 +600,23 @@ pub fn forget_dir_scans(data_dir: &Path) {
         Ok(()) => println!("library: the next start reads every folder again"),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => eprintln!("library: dir scan cache not removed: {e}"),
+    }
+}
+
+/// The scans of `dir` in memory, taken now. Called later, they are back as if made at that moment, with what they found
+/// then: a folder whose time didn't move. What other tests did to the shared memory in between doesn't matter.
+#[cfg(test)]
+pub(crate) fn remember_as_unchanged(dir: &Path) -> impl FnOnce() {
+    let store = dir_store().lock().unwrap_or_else(|e| e.into_inner());
+    let kept: Vec<(DirCacheKey, DirCacheEntry)> = store.entries.iter().filter(|(k, _)| k.dir == dir).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let dir = dir.to_path_buf();
+    move || {
+        let mut store = dir_store().lock().unwrap_or_else(|e| e.into_inner());
+        for (key, mut entry) in kept {
+            entry.stamp.root = EntryStamp::of(&dir).unwrap();
+            (entry.stamp.scanned_at_secs, entry.stamp.scanned_at_ns) = DirTreeStamp::now_unix();
+            store.entries.insert(key, entry);
+        }
     }
 }
 
@@ -696,6 +724,77 @@ mod tests {
     }
 
 
+    /// Android lists a folder it doesn't allow reading as empty, and allowing it leaves the folder's time as it was.
+    #[test]
+    fn a_folder_listed_empty_is_read_again_though_its_time_did_not_move() {
+        let dir = TestDir::new("libcache-listed-empty");
+        let (gba, cfg, data) = (dir.join("gba"), dir.join("es_systems.cfg"), dir.join("data"));
+        std::fs::create_dir_all(&gba).unwrap();
+        std::fs::write(&cfg, format!("<systemList><system><name>gba</name><path>{}</path><extension>.gba</extension></system></systemList>", gba.display())).unwrap();
+        assert!(crate::library::load_shown(&cfg, &data).unwrap().is_empty());
+        std::fs::write(gba.join("Found.gba"), b"x").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2150)); // The folder settles.
+        // The empty listing with the folder's stamp of now: to the cache, nothing has changed since.
+        for (_, entry) in dir_store().lock().unwrap_or_else(|e| e.into_inner()).entries.iter_mut().filter(|(k, _)| k.dir == gba) {
+            entry.stamp.root = EntryStamp::of(&gba).unwrap();
+            (entry.stamp.scanned_at_secs, entry.stamp.scanned_at_ns) = DirTreeStamp::now_unix();
+        }
+        assert_eq!(crate::library::load_shown(&cfg, &data).unwrap().len(), 1);
+    }
+
+    /// Listing an empty folder writes nothing to the card; a listing that takes games off the kept one is written.
+    #[test]
+    fn an_empty_folder_is_listed_without_writing_the_cache() {
+        let dir = TestDir::new("libcache-empty-unwritten");
+        let (gba, cfg, data) = (dir.join("gba"), dir.join("es_systems.cfg"), dir.join("data"));
+        std::fs::create_dir_all(&gba).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(&cfg, format!("<systemList><system><name>gba</name><path>{}</path><extension>.gba</extension></system></systemList>", gba.display())).unwrap();
+        let file = data.join(DIR_CACHE_FILE);
+        let listed = || {
+            let systems = crate::library::load_shown(&cfg, &data).unwrap();
+            flush_dir_cache(&data);
+            systems.len()
+        };
+        assert_eq!(listed(), 0);
+        assert!(!file.exists(), "nothing to keep");
+        std::fs::write(gba.join("Found.gba"), b"x").unwrap();
+        assert_eq!(listed(), 1);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("Found.gba"));
+        std::fs::remove_file(gba.join("Found.gba")).unwrap();
+        assert_eq!(listed(), 0);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("Found.gba"));
+    }
+
+    /// A card written by a computer whose clock is ahead has folder times that never settle, so those folders are listed
+    /// at every start. Finding them as before writes nothing.
+    #[test]
+    fn a_folder_that_never_settles_is_not_written_again_unless_it_changed() {
+        let dir = TestDir::new("libcache-ahead-of-the-clock");
+        let (gba, cfg, data) = (dir.join("gba"), dir.join("es_systems.cfg"), dir.join("data"));
+        std::fs::create_dir_all(&gba).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(&cfg, format!("<systemList><system><name>gba</name><path>{}</path><extension>.gba</extension></system></systemList>", gba.display())).unwrap();
+        std::fs::write(gba.join("Found.gba"), b"x").unwrap();
+        let ahead = std::time::SystemTime::now() + std::time::Duration::from_secs(86_400);
+        std::fs::File::open(&gba).unwrap().set_modified(ahead).unwrap();
+        let file = data.join(DIR_CACHE_FILE);
+        let listed = || {
+            crate::library::reset_thread_dir_walks();
+            crate::library::load_shown(&cfg, &data).unwrap();
+            flush_dir_cache(&data);
+            crate::library::thread_dir_walks()
+        };
+        assert_eq!(listed(), 1);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(listed(), 1, "listed again");
+        assert!(!file.exists(), "and found as before: nothing to write");
+        std::fs::write(gba.join("Second.gba"), b"x").unwrap();
+        std::fs::File::open(&gba).unwrap().set_modified(ahead).unwrap();
+        assert_eq!(listed(), 1);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("Second.gba"));
+    }
+
     #[test]
     fn a_scanned_list_comes_back_from_the_cache_unchanged() {
         let f = Fixture::new("roundtrip");
@@ -716,6 +815,31 @@ mod tests {
         let text = std::fs::read_to_string(path(&f.data())).unwrap();
         let first: Key = serde_json::from_str(text.lines().next().unwrap()).unwrap();
         assert_eq!(first, key);
+    }
+
+    /// A list kept before films and music were Pocket Media's has them as games: the first frame must not show them, from
+    /// this version's cache or an earlier one's, and reading the folders again finds nothing to change on the shelf.
+    #[test]
+    fn a_list_kept_with_films_as_games_comes_back_without_them() {
+        let f = Fixture::new("films");
+        let key = Key::now(&f.es()).unwrap();
+        let clean = library::load(&f.es()).unwrap();
+        let mut old = clean.clone();
+        let film = |rel: &str| Game { path: f.dir.join("roms").join(rel), name: "A film".into(), ..clean[0].games[0].clone() };
+        old[0].games.push(film("Videos/gba/x.gba"));
+        for (name, rel) in [("mplayer", "elsewhere/x.mkv"), ("psx", "Videos/psx/Disc.cue"), ("snes", "music/y.sfc")] {
+            old.push(System { name: name.into(), games: vec![film(rel)], ..clean[0].clone() });
+        }
+        // A console's own folder called Music is no music.
+        let mut kept = clean.clone();
+        for list in [&mut old, &mut kept] {
+            list[0].games.push(film("gba/Music/Song Maker.gba"));
+        }
+        for app in [key.app.clone(), "0.0.1".to_string()] {
+            write(&f.data(), &Key { app: app.clone(), ..key.clone() }, &old).unwrap();
+            let Ok(Start::Cached { systems, .. }) = start(&f.data(), &f.es()) else { panic!("{app}: the kept list is good for the first frame") };
+            assert_eq!(systems, kept, "{app}");
+        }
     }
 
     #[test]

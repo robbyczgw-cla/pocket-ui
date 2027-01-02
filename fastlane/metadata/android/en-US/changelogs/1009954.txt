@@ -1,0 +1,4 @@
+• Fixed: Granting All files access no longer leaves the shelf on “No games yet”, and updating brings your games back if it was already stuck.
+• Fixed: pocket-ui now starts and finds your games on Android 8, 9 and 10.
+• Saturn cheats are now available in YabaSanshiro and work in full from the start of the game.
+• In pocket-ui’s player, Pause menu → Options → Restart game resets a game and keeps your in-game save.

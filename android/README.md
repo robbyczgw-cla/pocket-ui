@@ -130,11 +130,10 @@ Settings → Game check, from a fresh install through the real picker (clears th
 python3 scripts/android/game-check-smoke.py "$ANDROID_HOME/platform-tools/adb" emulator-5598 android/build/game-check ROMS --lang de --orientation landscape
 ```
 
-The pinned PPSSPP core applies `patches/ppsspp-pause-drain.patch`: pausing drains graphics
-commands until the emulation thread acknowledges the pause, rather than consuming only one
-frame and polling. `cargo test --test ppsspp_pause` exercises the old and patched pause fragments
-with a two-frame readback stub. Rebuild the cores to include it; it does not affect an installed
-ROCKNIX core. Actual GLES/device validation remains necessary.
+The pinned PPSSPP 2.0.2 core drains its graphics commands itself when it pauses, so it needs no pause patch. Asked for the
+size of a state it still stops its emulation thread until the next save or load. `cargo test --test ppsspp_pause` plays a
+stub core that does the same (`tests/common/psp_boot.c`) through the pause menu, saves, loads, Earlier, Run-ahead and
+damaged or oversized states, and checks that the game itself goes on after each. GLES and Vulkan need a real device.
 
 ## Android 0.2 preview
 

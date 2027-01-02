@@ -66,8 +66,26 @@ impl App {
         self.toggle_game_favorite(&system, &name, &path);
     }
 
+    /// Stars or unstars the game; None when the card refused it: then nothing has changed, and the player is told so.
+    pub(crate) fn star_or_say(&mut self, system: &str, name: &str, path: &std::path::Path) -> Option<bool> {
+        match self.favorites.toggle(system, name, path) {
+            Ok(starred) => Some(starred),
+            Err(e) => {
+                self.favorite_not_saved(&e);
+                None
+            }
+        }
+    }
+
+    pub(crate) fn favorite_not_saved(&mut self, e: &std::io::Error) {
+        eprintln!("favorites: not saved: {e}");
+        pocket_ui::ui_sound::refuse();
+        self.warn(pocket_ui::storage_page::save_failed(pocket_ui::device::android_profile()));
+    }
+
+    /// Stars or unstars the game and says which on the shelf; returns whether it is a favourite now.
     pub(crate) fn toggle_game_favorite(&mut self, system: &str, name: &str, path: &std::path::Path) -> bool {
-        let starred = self.favorites.toggle(system, name, path);
+        let Some(starred) = self.star_or_say(system, name, path) else { return self.favorites.contains(path) };
         self.curator.touch();
         self.toast = Some((
             if starred { "Added to Favourites" } else { "Removed from Favourites" }.to_string(),
@@ -305,7 +323,7 @@ impl App {
             Action::Favorite(i) => {
                 let e = &sw.entries[i];
                 let (system, name, path) = (e.system.clone(), e.name.clone(), e.path.clone());
-                let starred = self.favorites.toggle(&system, &name, &path);
+                let Some(starred) = self.star_or_say(&system, &name, &path) else { return };
                 if let Some(e) = self.switcher.as_mut().and_then(|s| s.entries.get_mut(i)) {
                     e.favorite = starred;
                 }
@@ -379,7 +397,7 @@ impl App {
             // The existing error file carries text. Keep only save failures on the shelf; other notices retain
             // their established switch behavior until the status protocol can carry an explicit outcome.
             let save_failed = self.notice.as_ref().is_some_and(|n| n.text() == pocket_ui::save_trouble::MOMENT_FAILED
-                || [pocket_ui::save_trouble::Trouble::Full, pocket_ui::save_trouble::Trouble::Unwritable, pocket_ui::save_trouble::Trouble::Unreadable].iter().any(|t| n.text() == t.after_quit()));
+                || [pocket_ui::save_trouble::Trouble::Full, pocket_ui::save_trouble::Trouble::Unwritable, pocket_ui::save_trouble::Trouble::Unreadable, pocket_ui::save_trouble::Trouble::Conflict].iter().any(|t| n.text() == t.after_quit()));
             if !retried && !save_failed {
                 pocket_ui::fast_switch::mark("switcher: old game done, starting the next");
                 println!("switcher: starting {}", path.display());

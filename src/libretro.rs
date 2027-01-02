@@ -14,6 +14,8 @@ use libloading::{Library, Symbol};
 
 use crate::controls::Described;
 use crate::core_options::{self, OptionSet};
+use crate::fsutil::Basis;
+use crate::resume_gate::{FirstContext, Gate, Turn, LIFE};
 use crate::rewind::Captured;
 
 // Environment commands we answer (libretro.h).
@@ -24,6 +26,7 @@ const ENV_GET_SYSTEM_DIRECTORY: c_uint = 9;
 const ENV_SET_PIXEL_FORMAT: c_uint = 10;
 const ENV_SET_INPUT_DESCRIPTORS: c_uint = 11;
 const ENV_SET_MESSAGE: c_uint = 6;
+const ENV_SHUTDOWN: c_uint = 7;
 const ENV_GET_VARIABLE: c_uint = 15;
 const ENV_SET_VARIABLES: c_uint = 16;
 const ENV_GET_VARIABLE_UPDATE: c_uint = 17;
@@ -239,6 +242,8 @@ struct Shared {
     analog: [i16; 4],
     /// The touch screen, as the pointer (and mouse, and light gun) cores read it.
     pointer: Pointer,
+    /// The core has our file interface (GET_VFS_INTERFACE).
+    took_vfs: bool,
     /// Log every environment command we don't answer (POCKET_CORE_TRACE=1), to see what a new core wants.
     trace: bool,
     traced: Vec<c_uint>,
@@ -437,6 +442,10 @@ const NEEDS_DATA: &[c_uint] = &[
 ];
 
 unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
+    // Before anybody may answer it (Android's side does), and without the lock below: any thread of the core may send it.
+    if cmd == ENV_SHUTDOWN {
+        LIFE.end();
+    }
     if let Some(handled) = crate::hw_render::environment(cmd, data) {
         #[cfg(feature = "brick")] crate::brick_gles::after_environment(cmd, data, handled); return handled;
     }
@@ -553,6 +562,7 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
             s.opts.set(&CStr::from_ptr(var.key).to_string_lossy(), &CStr::from_ptr(var.value).to_string_lossy())
         }
         ENV_GET_VARIABLE_UPDATE => {
+            LIFE.asked_for_options();
             if !data.is_null() {
                 *(data as *mut bool) = s.opts.take_changed();
                 // The Brick: the core has asked for the change (its log says so with the "core option:" line of pocket-core).
@@ -604,6 +614,7 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
             if ok {
                 info.required_interface_version = crate::vfs::VERSION;
                 info.iface = &crate::vfs::INTERFACE;
+                s.took_vfs = true;
             }
             ok
         }
@@ -777,6 +788,7 @@ unsafe extern "C" fn audio_sample(left: i16, right: i16) {
 }
 
 unsafe extern "C" fn audio_batch(data: *const i16, frames: usize) -> usize {
+    LIFE.sound(frames);
     SHARED.with_borrow_mut(|s| {
         if s.av_skip & AV_AUDIO == 0 && !data.is_null() {
             s.audio.extend_from_slice(std::slice::from_raw_parts(data, frames * 2))
@@ -854,11 +866,142 @@ fn pad_for(types: &[(String, c_uint)], analog: bool) -> (String, c_uint) {
     analog_pad.or_else(joypad).unwrap_or_else(|| ("joypad".into(), DEVICE_JOYPAD))
 }
 
+/// The next start's game has cheats switched on (`cheats_at_start`), and which PPSSPP files may be given them.
+static CHEATS_AT_START: Mutex<Option<fn(&str) -> bool>> = Mutex::new(None);
+
+/// Before `Core::start`: the game has cheats switched on. PPSSPP reads its cheat file while it boots; from the start on that is
+/// the private one (`vfs::redirect_cheats`), not the player's.
+pub fn cheats_at_start() {
+    cheats_at_start_if(crate::cheats::psp_core_listed);
+}
+
+fn cheats_at_start_if(listed: fn(&str) -> bool) {
+    *CHEATS_AT_START.lock().unwrap_or_else(|e| e.into_inner()) = Some(listed);
+}
+
+/// What the core was given of the game's codes in this process.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Handover {
+    /// Not one call: there is nothing to take back.
+    #[default]
+    Never,
+    Active,
+    Cleared,
+    /// PPSSPP was refused a cheat path after the first call: what it holds isn't known. Only a new process leaves this.
+    Unclear,
+}
+
+/// What `Core::set_cheats` came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheatsSet {
+    Off,
+    On,
+    /// This core isn't given any codes, and wasn't called.
+    Locked,
+    /// Too early for this core: ask again once its game runs.
+    Waits,
+    /// The core didn't take every code; all are off again, and it gets no more in this process.
+    Incomplete,
+    /// Codes may go on working, whole or in part, and the core isn't called for them any more.
+    Unclear,
+}
+
+/// PPSSPP's own rules for codes (`Core::set_cheats`).
+struct PspCheats {
+    /// The library as it was opened before it was loaded; None: it couldn't be.
+    file: Option<std::fs::File>,
+    /// That file is the one in memory.
+    loaded: bool,
+    /// Its SHA-256, once codes were wanted.
+    sha: std::cell::OnceCell<Option<String>>,
+    /// `vfs::cheat_refusals` before the first call.
+    refused_before: std::cell::Cell<u64>,
+    /// A hand-over that didn't arrive whole: no other follows.
+    closed: std::cell::Cell<bool>,
+}
+
+impl PspCheats {
+    fn open(core: &Path) -> PspCheats {
+        PspCheats { file: std::fs::File::open(core).ok(), loaded: false, sha: Default::default(), refused_before: Default::default(), closed: Default::default() }
+    }
+
+    fn sha(&self) -> Option<&str> {
+        self.sha
+            .get_or_init(|| {
+                use sha2::Digest;
+                use std::io::Seek;
+                let mut file = self.file.as_ref()?;
+                file.rewind().ok()?;
+                let mut hash = sha2::Sha256::new();
+                std::io::copy(&mut file, &mut hash).ok()?;
+                Some(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+            })
+            .as_deref()
+    }
+
+    fn listed(&self, listed: fn(&str) -> bool) -> bool {
+        cfg!(target_os = "linux") && self.sha().is_some_and(listed)
+    }
+
+    /// Whether the library around `address` is the opened file, by device and inode.
+    fn is_loaded_at(&self, address: usize) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let (Some(m), Ok(maps)) = (self.file.as_ref().and_then(|f| f.metadata().ok()), std::fs::read_to_string("/proc/self/maps")) else { return false };
+        maps.lines().any(|line| {
+            let w: Vec<&str> = line.split_ascii_whitespace().collect();
+            let [range, _, _, dev, inode, ..] = w[..] else { return false };
+            let hex = |s: &str| u64::from_str_radix(s, 16).ok();
+            let Some((from, to)) = range.split_once('-').and_then(|(a, b)| Some((hex(a)?, hex(b)?))) else { return false };
+            let Some((major, minor)) = dev.split_once(':').and_then(|(a, b)| Some((hex(a)?, hex(b)?))) else { return false };
+            // An overlay names a device of its own in stat and the one below it here; the inode is the same.
+            let same_device = libc::makedev(major as _, minor as _) as u64 == m.dev() || libc::major(m.dev() as _) == 0;
+            (from..to).contains(&(address as u64)) && inode.parse() == Ok(m.ino()) && same_device
+        })
+    }
+}
+
+/// The entry PPSSPP keeps of `code` in its cheat file under `index` (libretro/libretro.cpp, `retro_cheat_set`).
+fn psp_entry(index: usize, code: &str) -> String {
+    let words: Vec<&str> = code.split([' ', '+']).filter(|w| w.len() > 2).collect();
+    let lines: String = words.chunks(2).map(|pair| if let [a, b] = pair { format!("_L {a} {b}\n") } else { format!("_L {} ", pair[0]) }).collect();
+    ["_C1 ", &index.to_string(), "\n", &lines].concat()
+}
+
+/// Where PPSSPP's indices begin here. It counts the lines before the first code as entries, one more with every code, and puts
+/// a code with a small index over the one before it; one past the end is added.
+const PSP_FIRST_INDEX: usize = 1000;
+/// PPSSPP's switch for its cheats.
+const PSP_CHEATS_OPTION: &str = "ppsspp_cheats";
+
 /// A loaded core with a running game.
 pub struct Core {
-    lib: Library,
-    /// The core's `avio_alloc_context` imports (`avio_eof`), given back after `lib` closed.
-    _avio: Option<avio_eof::Installed>,
+    handover: std::cell::Cell<Handover>,
+    /// Codes are due once the core's game runs (`CheatsSet::Waits`).
+    cheats_due: std::cell::Cell<bool>,
+    /// `cheats_turned_unclear` has said so.
+    unclear_said: std::cell::Cell<bool>,
+    psp_cheats: Option<PspCheats>,
+    /// Its own thread was seen running since it was last handed a moment. `may_report` also says yes after a boot that never
+    /// said so (`resume_gate::Turn::TimedOut`), and then nobody knows whether there is a game yet.
+    ran: std::cell::Cell<bool>,
+    lib: CoreLib,
+    /// How far a core with a thread of its own is (`resume_gate`); None for every other core.
+    gate: Option<std::sync::Arc<Gate>>,
+    /// The right to its first `context_reset` (`first_context`).
+    first: std::cell::RefCell<Option<FirstContext>>,
+    /// Its graphics context is gone: nothing in it can be taken down any more.
+    context_lost: std::cell::Cell<bool>,
+    /// The state size it last named for a save or load (`state_size`).
+    named_size: std::cell::Cell<Option<usize>>,
+    /// A moment it was handed was as large as the size it names before its graphics are there: they are asked for once
+    /// before the moment counts (`boot_turn`).
+    probe: std::cell::Cell<bool>,
+    /// The game in it is no longer one that may be played or saved: only a new instance of the core goes on.
+    needs_fresh: std::cell::Cell<bool>,
+    /// What `resume` handed over, until the core runs on from it (`settle`).
+    pending: Option<PendingResume>,
+    /// Called after each run nobody sees (`calm`, `confirm`), for the player's stall guard.
+    progressed: fn(),
     pub av: AvInfo,
     pub name: String,
     /// The core's own version string (`library_version`), for RetroAchievements' user agent.
@@ -885,6 +1028,8 @@ pub struct Core {
     rtc_unreadable: bool,
     /// Writes the 10 s flushes off the game thread, and keeps what became of every write (`save_trouble`).
     saver: crate::save_writer::SaveWriter,
+    /// Where the player notes the battery saves it wrote itself (Android; [`Core::note_battery_saves`]).
+    battery_notes: Option<PathBuf>,
     /// Battery-save history (`save_history`): immutable pre-session SRAM+RTC snapshot and dedicated non-coalescing
     /// background worker so history writes never block `SaveWriter` or Quit.
     history_root: Option<PathBuf>,
@@ -904,9 +1049,6 @@ pub struct Core {
     _prepared_copy: Option<crate::softpatch::TempDir>,
     /// Save states switched off for this system (`disable_states`).
     no_states: bool,
-    /// What `resume` made of the auto-resume state and where it put it (`slots::taken_auto_path` or
-    /// `slots::retry_auto_path`), for a quit without saving (`keep_resume_point`).
-    taken: Option<(Resume, PathBuf)>,
     /// How often `save_quick` asked for the state size, and the ms it took (`take_size_queries`).
     size_queries: std::cell::Cell<(u32, f32)>,
     /// A shorter state of at least this many bytes is padded with zeros to the core's size now (`pad_short_states`).
@@ -920,6 +1062,149 @@ pub struct Core {
 }
 
 type VoidFn = unsafe extern "C" fn();
+
+/// The core's library. One whose core has a thread of its own is closed only after that core was unloaded in order; the
+/// thread, a decoder of a game that wouldn't load, may still run in it.
+struct CoreLib {
+    lib: std::mem::ManuallyDrop<Library>,
+    avio: std::mem::ManuallyDrop<Option<avio_eof::Installed>>,
+    stays: bool,
+}
+
+impl std::ops::Deref for CoreLib {
+    type Target = Library;
+    fn deref(&self) -> &Library {
+        &self.lib
+    }
+}
+
+impl std::ops::DerefMut for CoreLib {
+    fn deref_mut(&mut self) -> &mut Library {
+        &mut self.lib
+    }
+}
+
+impl Drop for CoreLib {
+    fn drop(&mut self) {
+        if self.stays {
+            return;
+        }
+        // SAFETY: dropped once, here. The `avio_alloc_context` imports (`avio_eof`) are given back after the library closed.
+        unsafe {
+            std::mem::ManuallyDrop::drop(&mut self.lib);
+            std::mem::ManuallyDrop::drop(&mut self.avio);
+        }
+    }
+}
+
+/// Why a game didn't start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartError {
+    /// The core is unloaded again.
+    Failed(String),
+    /// The core is still loaded, with a thread that may be at work, and nothing in it may be called again. The process has
+    /// to end; `note` is for the next start.
+    Abandoned { line: String, note: VulkanNote },
+}
+
+impl StartError {
+    pub fn line(self) -> String {
+        match self {
+            StartError::Failed(line) | StartError::Abandoned { line, .. } => line,
+        }
+    }
+}
+
+impl From<String> for StartError {
+    fn from(line: String) -> StartError {
+        StartError::Failed(line)
+    }
+}
+
+impl From<&str> for StartError {
+    fn from(line: &str) -> StartError {
+        StartError::Failed(line.into())
+    }
+}
+
+/// What a start that failed says about Vulkan (Android).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VulkanNote {
+    None,
+    /// The game didn't load after the core had asked for Vulkan: it may as well be the game.
+    ThisGame,
+    ThisCore,
+}
+
+/// Whether the core's thread is known to be where it can be stopped (`Core::calm`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Calm {
+    Proven,
+    /// It gave no sign in time. Nothing in it may be called again, the process ends.
+    Stuck,
+    /// It ended itself: the same.
+    Dead,
+}
+
+/// What a call needs of a core with a thread of its own (`Core::enter`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    /// Only that it hasn't ended itself.
+    Alive,
+    /// That its thread is known to run: it is stopped by the call, and only a running one stops.
+    Running,
+}
+
+/// The size PPSSPP names before its graphics are there. Room for this much is found before it is asked.
+const FIRST_ROOM: usize = 128 << 20;
+/// Handed to the core only to wake it: no state is this short.
+const NO_STATE: usize = 4096;
+/// How long a core may take to show that its thread runs before it is given up (`calm`), and its watch waits on top of that
+/// for a run that doesn't come back.
+const CALM_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+const HUNG_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long a moment loaded from the menu may take until the game runs on from it.
+const CONFIRM_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// `len` zeros, or None when there is no room for them. The system hands them out page by page as they are touched, so room
+/// for the largest state costs what the state itself takes.
+fn zeros(len: usize) -> Option<Vec<u8>> {
+    #[cfg(test)]
+    if ROOM.with(|r| len > r.get()) {
+        return None;
+    }
+    let layout = std::alloc::Layout::array::<u8>(len).ok().filter(|l| l.size() > 0)?;
+    // SAFETY: the layout isn't empty; the allocation has exactly this length, capacity and alignment, all of it zeros.
+    unsafe {
+        let p = std::alloc::alloc_zeroed(layout);
+        (!p.is_null()).then(|| Vec::from_raw_parts(p, len, len))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: more than this is refused (`zeros`).
+    static ROOM: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+#[cfg(test)]
+pub(crate) fn room_for_tests(most: usize) {
+    ROOM.with(|r| r.set(most));
+}
+
+/// What a size query and the save it was for came to (`Core::save_paired`).
+enum Paired {
+    State(Vec<u8>, std::time::Duration),
+    TooLarge(usize),
+    Refused,
+}
+
+/// A moment on its way into the core at the start.
+struct PendingResume {
+    again: bool,
+    battery_unsaved: bool,
+    save_is_newer: bool,
+}
 
 /// The core's per-frame entry points, looked up once at load instead of a `dlsym` per call. Plain function pointers:
 /// they stay valid as long as the library, which the same `Core` owns.
@@ -948,7 +1233,7 @@ thread_local! {
     static UNREADABLE_SAVE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
-/// A save file's bytes (the cartridge clock's): `std::fs::read`, with a test seam for a read error (`UNREADABLE_SAVE`).
+/// A save file's bytes: `std::fs::read`, with a test seam for a read error (`UNREADABLE_SAVE`).
 fn read_save_file(path: &Path) -> std::io::Result<Vec<u8>> {
     #[cfg(test)]
     if UNREADABLE_SAVE.with(|p| p.borrow().as_deref() == Some(path)) {
@@ -961,7 +1246,11 @@ fn read_save_file(path: &Path) -> std::io::Result<Vec<u8>> {
 /// takes the core's library mutably: while the slice lives nothing else can call into the core (`run` and
 /// the rest take `&Core`), and the core can't change the memory behind it. A free function, not a method,
 /// so callers can keep using the other fields of `Core` meanwhile.
-fn memory_of(lib: &mut Library, id: c_uint) -> Option<&mut [u8]> {
+/// `alive`: the core hasn't ended itself (`Core::alive`).
+fn memory_of(alive: bool, lib: &mut Library, id: c_uint) -> Option<&mut [u8]> {
+    if !alive {
+        return None;
+    }
     unsafe {
         let data: Symbol<unsafe extern "C" fn(c_uint) -> *mut c_void> = lib.get(b"retro_get_memory_data").ok()?;
         let size: Symbol<unsafe extern "C" fn(c_uint) -> usize> = lib.get(b"retro_get_memory_size").ok()?;
@@ -977,10 +1266,17 @@ pub enum Resume {
     NoState,
     Resumed,
     /// Resumed from the state the last start loaded: that session crashed (or lost power) before it could
-    /// write a new one. Tried once more only (`slots::retry_auto_path`).
+    /// write a new one. Tried once more only (`moments`).
     ResumedAgain,
-    /// The core refused the state (another core version, a broken file).
+    /// The core refused the state (another core version), or no player could read it. Where it is now:
+    /// `moments::Session::put_aside`.
     Failed,
+    /// The core isn't far enough to be handed a state, or never will be. It stays where it is.
+    NotReady,
+    /// The core took it and has yet to run on from it (`Core::boot_turn`, then `Core::settle`).
+    Handed,
+    /// The state couldn't be protected, so no core got it. It lies there as before (`moments::Blocked`).
+    Unprotected,
     /// Not resumed: the battery save on disk is newer than the state and differs from the one inside it
     /// (written later in a session that crashed, or by RetroArch or a standalone emulator). The game
     /// starts fresh from that save instead.
@@ -1070,8 +1366,28 @@ impl Core {
         layers: &core_options::OptionLayers,
         patches: &[PathBuf],
     ) -> Result<Core, String> {
+        Self::start(core_path, rom, system_dir, save_dir, layers, patches).map_err(StartError::line)
+    }
+
+    /// `load_with_layers`, for a player: a core that must be left alone after a failed start says so (`StartError`).
+    pub fn start(
+        core_path: &Path,
+        rom: &Path,
+        system_dir: &Path,
+        save_dir: &Path,
+        layers: &core_options::OptionLayers,
+        patches: &[PathBuf],
+    ) -> Result<Core, StartError> {
         crate::hw_render::reset();
         let core_id = core_options::core_id(core_path);
+        let watched = crate::state_policy::core_boots_on_its_own_thread(&core_id);
+        let instance = LIFE.begin();
+        let gone = |core: &str| -> Result<(), StartError> {
+            if watched && LIFE.ended(instance) {
+                return Err(StartError::Abandoned { line: format!("{core} ended while it started"), note: VulkanNote::None });
+            }
+            Ok(())
+        };
         SHARED.with_borrow_mut(|s| {
             *s = Shared::default();
             let id = core_id.as_str();
@@ -1102,14 +1418,25 @@ impl Core {
             s.save_dir = core_save_directory(core_path, save_dir);
             s.content_dir = CString::new(rom.parent().unwrap_or(Path::new("/")).as_os_str().as_encoded_bytes()).unwrap_or_default();
         });
+        let psp = core_id == "ppsspp";
+        crate::vfs::guard_ppsspp(psp.then_some(save_dir));
+        let mut psp_cheats = psp.then(|| PspCheats::open(core_path));
+        let codes_on = CHEATS_AT_START.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if psp_cheats.as_ref().zip(codes_on).is_some_and(|(p, listed)| p.listed(listed)) {
+            crate::vfs::redirect_cheats();
+        }
         let lib = unsafe { Library::new(core_path) }.map_err(|e| format!("load {}: {e}", core_path.display()))?;
+        let mut lib = CoreLib { lib: std::mem::ManuallyDrop::new(lib), avio: std::mem::ManuallyDrop::new(None), stays: watched };
         // The start's steps, in the first frame's log line (`startup::report`): a slow start says where its time went
         // (R36S hand test 20.11.2026 #7/#12: SNES and PS1 from a slow card took 10-15 s).
         start_mark("core library");
+        if let Some(p) = psp_cheats.as_mut() {
+            p.loaded = unsafe { lib.get::<VoidFn>(b"retro_run") }.is_ok_and(|run| p.is_loaded_at(*run as usize));
+        }
         // A core linked against the system's FFmpeg 6+ (ROCKNIX's PPSSPP): a movie's last read of 0 bytes must end the
         // stream, or the movie's end spins forever (`avio_eof`).
-        // Kept in the Core: unloading it frees what the core took there.
-        let avio = unsafe {
+        // Kept with the library: unloading it frees what the core took there.
+        *lib.avio = unsafe {
             let addr = |name: &[u8]| lib.get::<VoidFn>(name).ok().map(|f| *f as usize);
             let done = addr(b"retro_run").map(|inside| avio_eof::install(inside, addr(b"avio_alloc_context")));
             if let Some(n) = done.as_ref().map(|d| d.imports).filter(|n| *n > 0) {
@@ -1139,12 +1466,15 @@ impl Core {
             let set_state: Symbol<unsafe extern "C" fn(unsafe extern "C" fn(c_uint, c_uint, c_uint, c_uint) -> i16)> =
                 lib.get(b"retro_set_input_state").map_err(|e| e.to_string())?;
             set_state(input_state);
+            gone(&core_id)?;
             sym(b"retro_init")?();
+            gone(&core_id)?;
             start_mark("core init");
 
             let get_info: Symbol<unsafe extern "C" fn(*mut SystemInfo)> = lib.get(b"retro_get_system_info").map_err(|e| e.to_string())?;
             let mut info: SystemInfo = std::mem::zeroed();
             get_info(&mut info);
+            gone(&core_id)?;
             let name = if info.library_name.is_null() { "core".into() } else { CStr::from_ptr(info.library_name).to_string_lossy().into_owned() };
             let version = if info.library_version.is_null() { String::new() } else { CStr::from_ptr(info.library_version).to_string_lossy().into_owned() };
 
@@ -1204,10 +1534,10 @@ impl Core {
                 size: game_data.len(),
                 meta: std::ptr::null(),
             };
-            // armGBA starts a blank file (zeros) and shows white forever; mGBA refuses it. Refuse it the same way
-            // (`armgba::is_blank`), from the bytes armGBA gets or the file it opens itself. An archive handed over as it
-            // is stays armGBA's to read.
-            if name == crate::armgba::LABEL && !no_game {
+            // arqGBA starts a blank file (zeros) and shows white forever; mGBA refuses it. Refuse it the same way
+            // (`armgba::is_blank`), from the bytes arqGBA gets or the file it opens itself. An archive handed over as it
+            // is stays arqGBA's to read.
+            if crate::armgba::is_name(&name) && !no_game {
                 let whole_archive = archive.is_some() && !unpack && patches.is_empty();
                 let ends = if whole_archive || crate::archive::archive_type(&shown_path).is_some() && game_data.is_empty() {
                     None
@@ -1228,13 +1558,22 @@ impl Core {
                     Some(read().map_err(|e| e.to_string())?)
                 };
                 if ends.is_some_and(|(head, tail)| crate::armgba::is_blank(&head, &tail)) {
-                    return Err(format!("{name} could not load {}: the file is blank", rom.display()));
+                    return Err(StartError::Failed(format!("{name} could not load {}: the file is blank", rom.display())));
                 }
             }
             let load_game: Symbol<unsafe extern "C" fn(*const GameInfo) -> bool> = lib.get(b"retro_load_game").map_err(|e| e.to_string())?;
-            if !load_game(if no_game { std::ptr::null() } else { &game }) {
+            let loaded = load_game(if no_game { std::ptr::null() } else { &game });
+            gone(&name)?;
+            if !loaded {
                 let why = SHARED.with_borrow(|s| s.last_error.clone());
-                return Err(if why.is_empty() { format!("{name} could not load {}", rom.display()) } else { format!("{name}: {why}") });
+                let line = if why.is_empty() { format!("{name} could not load {}", rom.display()) } else { format!("{name}: {why}") };
+                if watched {
+                    // Whether its loader still reads can't be seen from here: the core stays, with the game it was given.
+                    std::mem::forget((game_data, game_path));
+                    let note = if crate::hw_render::vulkan_requested() { VulkanNote::ThisGame } else { VulkanNote::None };
+                    return Err(StartError::Abandoned { line, note });
+                }
+                return Err(StartError::Failed(line));
             }
             start_mark("game loaded");
             // The core has read its options while loading: the first GET_VARIABLE_UPDATE has nothing new, as in
@@ -1243,17 +1582,30 @@ impl Core {
             let get_av: Symbol<unsafe extern "C" fn(*mut AvInfo)> = lib.get(b"retro_get_system_av_info").map_err(|e| e.to_string())?;
             let mut av = AvInfo::default();
             get_av(&mut av);
+            gone(&name)?;
 
             // Patched games get a deterministic patch-isolated save stem so the original and other patches stay apart.
             let stem = crate::softpatch::save_stem(rom, patches);
             let fns = CoreFns::of(&lib);
             let mut core = Core {
+                handover: Default::default(),
+                cheats_due: Default::default(),
+                unclear_said: Default::default(),
+                psp_cheats,
+                ran: Default::default(),
                 fns,
                 state_len: Default::default(),
                 fixed_size: false,
                 state_generation: Default::default(),
                 lib,
-                _avio: avio,
+                gate: watched.then(|| std::sync::Arc::new(Gate::new(&LIFE, instance))),
+                first: std::cell::RefCell::new(Some(FirstContext::new(&LIFE, watched.then_some(instance)))),
+                context_lost: Default::default(),
+                named_size: Default::default(),
+                probe: Default::default(),
+                needs_fresh: Default::default(),
+                pending: None,
+                progressed: || (),
                 av,
                 name,
                 version,
@@ -1268,6 +1620,7 @@ impl Core {
                 rtc_file: Vec::new(),
                 rtc_unreadable: false,
                 saver: crate::save_writer::SaveWriter::new(),
+                battery_notes: None,
                 history_root: if cfg!(target_os = "android") { None } else { Some(crate::save_history::default_root()) },
                 history_save_root: crate::save_history::default_save_root(),
                 history_limits: crate::save_history::Limits::default(),
@@ -1281,7 +1634,6 @@ impl Core {
                 patches: patch_names,
                 _prepared_copy: prepared_copy,
                 no_states: false,
-                taken: None,
                 size_queries: Default::default(),
                 pad_min: None,
             };
@@ -1303,14 +1655,16 @@ impl Core {
     }
 
     /// One of the core's memory areas (battery save, work RAM), as `memory_of`.
-    fn memory(&mut self, id: c_uint) -> Option<&mut [u8]> {
-        memory_of(&mut self.lib, id)
+    pub(crate) fn memory(&mut self, id: c_uint) -> Option<&mut [u8]> {
+        memory_of(self.alive(), &mut self.lib, id)
     }
 
     fn read_sram(&mut self) {
         self.sram_unreadable = false;
-        let mem = memory_of(&mut self.lib, MEMORY_SAVE_RAM);
-        match std::fs::read(&self.sram_path) {
+        let mem = memory_of(self.alive(), &mut self.lib, MEMORY_SAVE_RAM);
+        let found = crate::fsutil::settle_save(&self.sram_path).and_then(|()| read_save_file(&self.sram_path));
+        self.saver.opened(&self.sram_path, found.as_ref().map_or(Basis::Absent, |saved| Basis::Bytes(saved.clone())));
+        match found {
             // A core that shows its battery save only later (after the first frames): the file is still kept whole
             // (`on_disk`) and in the older saves before the first write, and an unreadable one is not written over.
             Ok(saved) if mem.is_none() => {
@@ -1351,10 +1705,12 @@ impl Core {
     /// The cartridge clock from `<game>.rtc`, before the first frame like the battery save. Nothing when the core
     /// has no clock memory (or one of size 0, as mGBA for GBA games) or there is no file yet.
     fn read_rtc(&mut self) {
-        let Some(mem) = memory_of(&mut self.lib, MEMORY_RTC) else { return };
+        let Some(mem) = memory_of(self.alive(), &mut self.lib, MEMORY_RTC) else { return };
         // A clock that is there and can't be read is kept as it is, as the battery save is (`read_sram`): an empty
         // comparison would let the next flush write the core's fresh clock over it.
-        let saved = match read_save_file(&self.rtc_path) {
+        let found = crate::fsutil::settle_save(&self.rtc_path).and_then(|()| read_save_file(&self.rtc_path));
+        self.saver.opened(&self.rtc_path, found.as_ref().map_or(Basis::Absent, |saved| Basis::Bytes(saved.clone())));
+        let saved = match found {
             Ok(saved) => saved,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
             Err(e) => {
@@ -1378,10 +1734,15 @@ impl Core {
     /// than the core's save keeps its tail on every write (`on_disk`), so the tail can't make them differ.
     /// The whole file is compared, as far as the core's save reaches now (a core may show more of it after a load).
     fn sram_differs(&mut self) -> bool {
-        memory_of(&mut self.lib, MEMORY_SAVE_RAM).is_some_and(|mem| {
+        memory_of(self.alive(), &mut self.lib, MEMORY_SAVE_RAM).is_some_and(|mem| {
             let n = mem.len().min(self.sram_file.len());
             mem[..n] != self.sram_file[..n]
         })
+    }
+
+    /// Whether the save in the core's memory lies beside the one on the card: written when somebody else's had taken the place.
+    fn save_is_beside(&mut self) -> bool {
+        memory_of(self.alive(), &mut self.lib, MEMORY_SAVE_RAM).is_some_and(|mem| crate::fsutil::kept_beside(&self.sram_path, mem))
     }
 
     /// Keeps the battery save under another extension (`hostsys::HostSystem::save_ext`) and reads it from
@@ -1408,6 +1769,22 @@ impl Core {
         took
     }
 
+    /// Copies the save another system left for this game on the second slot's card to the game's own, when it is plainly
+    /// this game's (`foreign_save::take_over`), and reads it, before the first frame. The folder it came from, once the
+    /// core holds the copy.
+    #[cfg(target_os = "linux")]
+    pub fn take_over_card_save(&mut self, games: &Path, system: &str, rom: &Path, core: &str) -> std::io::Result<Option<String>> {
+        // A cartridge clock runs on in a file of its own, which is not taken over.
+        if self.memory(MEMORY_RTC).is_some_and(|m| !m.is_empty()) {
+            return Ok(None);
+        }
+        let Some(size) = self.memory(MEMORY_SAVE_RAM).map(|m| m.len()) else { return Ok(None) };
+        let Some((from, bytes)) = crate::foreign_save::take_over(games, system, rom, core, size, &self.sram_path)? else { return Ok(None) };
+        self.read_sram();
+        let held = !self.sram_unreadable && self.memory(MEMORY_SAVE_RAM).is_some_and(|m| m.starts_with(&bytes));
+        Ok(held.then_some(from))
+    }
+
     /// Blocks SRAM/RTC writes after an unverified load, including the final Drop flush.
     pub fn block_saves(&mut self, blocked: bool) {
         self.saver.wait();
@@ -1415,7 +1792,321 @@ impl Core {
     }
 
     pub fn saves_blocked(&self) -> bool {
-        self.saves_blocked
+        self.saves_blocked || self.needs_fresh.get()
+    }
+
+    // ---- A core with a thread of its own (`resume_gate`) ----------------------------------------------------------------
+
+    /// Whether this core boots and runs on a thread of its own (`state_policy::core_boots_on_its_own_thread`).
+    pub fn watched(&self) -> bool {
+        self.gate.is_some()
+    }
+
+    /// Every call into the core asks here first, and again for the next one: a core can end itself in any of them. A call
+    /// that would stop its thread also needs that thread to run.
+    fn enter(&self, entry: Entry) -> bool {
+        self.gate.as_ref().is_none_or(|g| !g.ended() && (entry == Entry::Alive || g.running()))
+    }
+
+    fn alive(&self) -> bool {
+        self.enter(Entry::Alive)
+    }
+
+    /// It ended itself: nothing in it may be called again, and the process ends without unloading it.
+    pub fn ended(&self) -> bool {
+        !self.alive()
+    }
+
+    /// How far it is, for `moments`. The only [`Boot`](crate::resume_gate::Boot) of a running game's core.
+    pub fn boot(&self, epochs: &crate::resume_gate::Epochs) -> crate::resume_gate::CoreBoot {
+        crate::resume_gate::CoreBoot::new(self.gate.clone(), epochs)
+    }
+
+    /// The right to its first `context_reset`. Once, and only before its first frame.
+    pub fn first_context(&self) -> Option<FirstContext> {
+        self.first.borrow_mut().take()
+    }
+
+    /// Whether what it plays may be heard, count for achievements or go into a history: not while it boots, nor before it
+    /// runs on from the moment it was handed.
+    pub fn may_report(&self) -> bool {
+        self.gate.as_ref().is_none_or(|g| g.open())
+    }
+
+    /// Whether it can be asked for a state now without frames in between that nobody sees. In play that is a frame or two
+    /// after the last one; a pause or an exit runs them (`calm`).
+    pub fn state_ready(&self) -> bool {
+        !self.needs_fresh.get() && self.gate.as_ref().is_none_or(|g| g.open() && g.running())
+    }
+
+    /// Whether only a new instance of the core can go on: what is in this one is neither the game as it started nor a moment.
+    pub fn needs_fresh(&self) -> bool {
+        self.needs_fresh.get()
+    }
+
+    /// Its graphics context is gone: `calm` never says that it can be taken down.
+    pub fn lose_context(&self) {
+        self.context_lost.set(true);
+    }
+
+    /// Tells the player's stall guard of runs the player doesn't make itself.
+    pub fn on_progress(&mut self, progressed: fn()) {
+        self.progressed = progressed;
+    }
+
+    /// After each run of a game that is played: what it led to. The time counts from one of these to the next, until
+    /// `boot_rests`.
+    pub fn boot_turn(&self, now: std::time::Instant) -> Turn {
+        let Some(gate) = &self.gate else { return Turn::Going };
+        let turn = gate.turn(now);
+        if gate.running() {
+            self.ran.set(true);
+        }
+        if turn != Turn::Settled || !self.probe.replace(false) {
+            return turn;
+        }
+        // It named the size it has before its graphics are there. Only a state it hands over itself shows that they are; that
+        // wakes it once more, so it has to run on from there again.
+        if matches!(self.save_paired(usize::MAX), Paired::State(..)) {
+            self.ran.set(false);
+            gate.hand_over();
+            return Turn::Going;
+        }
+        self.needs_fresh.set(true);
+        if gate.ended() { Turn::Died } else { Turn::TimedOut { handed: true } }
+    }
+
+    /// The game stands still: a pause, sleep.
+    pub fn boot_rests(&self) {
+        if let Some(g) = &self.gate {
+            g.rest();
+        }
+    }
+
+    /// `retro_run` with nothing pressed and nothing seen or heard. False: it ended.
+    fn run_unseen(&self) -> bool {
+        if !self.alive() {
+            return false;
+        }
+        SHARED.with_borrow_mut(|s| {
+            s.buttons = 0;
+            s.analog = [0; 4];
+            s.others = Default::default();
+            s.pointer.pressed = false;
+        });
+        let _ = self.run_core(AV_ALL);
+        (self.progressed)();
+        self.alive()
+    }
+
+    /// Runs the core unseen until `done` says so, at most for `limit`; its context has to be current. A run that never comes
+    /// back ends the process: everything the player had to put on the card is there before this.
+    fn run_until(&self, limit: std::time::Duration, mut done: impl FnMut() -> bool) -> Calm {
+        let (over, watch) = std::sync::mpsc::channel::<()>();
+        let _ = std::thread::Builder::new().name("core-watch".into()).spawn(move || {
+            if watch.recv_timeout(limit + HUNG_AFTER) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                eprintln!("the core doesn't come back from a frame: the game ends here");
+                // SAFETY: ends the process; the core's own exit handlers would wait for the thread that hangs.
+                unsafe { libc::_exit(0) };
+            }
+        });
+        let began = std::time::Instant::now();
+        let end = loop {
+            if !self.alive() {
+                break Calm::Dead;
+            }
+            if done() {
+                break Calm::Proven;
+            }
+            if began.elapsed() >= limit {
+                break Calm::Stuck;
+            }
+            if !self.run_unseen() {
+                break Calm::Dead;
+            }
+            // A core that waits for its thread returns at once.
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        drop(over);
+        end
+    }
+
+    /// Before its thread is stopped: that it runs. Costs nothing when that is known, else a few frames nobody sees or hears;
+    /// the core's context has to be current. Every other core can be stopped at any time.
+    pub fn calm(&self) -> Calm {
+        let Some(gate) = self.gate.clone() else { return Calm::Proven };
+        if self.context_lost.get() {
+            return if gate.ended() { Calm::Dead } else { Calm::Stuck };
+        }
+        self.run_until(CALM_LIMIT, || gate.running())
+    }
+
+    /// After a load from the menu: the core runs on from the moment, however long it kept it to itself.
+    fn confirm(&self) -> bool {
+        let settled = std::cell::Cell::new(false);
+        let ended = self.run_until(CONFIRM_LIMIT, || {
+            settled.set(settled.get() || self.boot_turn(std::time::Instant::now()) == Turn::Settled);
+            settled.get()
+        });
+        self.boot_rests();
+        ended == Calm::Proven
+    }
+
+    /// Asks for the size, which stops the core's thread, and wakes it again with the save it was asked for. Room is found
+    /// before. When there is none for a larger state, the core is woken with a few zeros instead.
+    fn save_paired(&self, limit: usize) -> Paired {
+        let (Some(size), Some(save)) = (self.fns.serialize_size, self.fns.serialize) else { return Paired::Refused };
+        let Some(mut buf) = zeros(FIRST_ROOM) else { return Paired::Refused };
+        if !self.enter(Entry::Running) {
+            return Paired::Refused;
+        }
+        // SAFETY: the core is loaded and its thread runs (`enter`).
+        let n = unsafe { size() };
+        if n == 0 || !self.room(&mut buf, n) {
+            self.wake();
+            return if n > crate::state_file::MAX_STATE.min(limit) { Paired::TooLarge(n) } else { Paired::Refused };
+        }
+        if !self.alive() {
+            return Paired::Refused;
+        }
+        let started = std::time::Instant::now();
+        // SAFETY: `buf` holds at least `n` bytes.
+        let ok = unsafe { save(buf.as_mut_ptr().cast(), n) };
+        let took = started.elapsed();
+        LIFE.woken();
+        if !ok || !self.alive() {
+            return Paired::Refused;
+        }
+        self.named_size.set(Some(n));
+        if n > limit {
+            return Paired::TooLarge(n);
+        }
+        buf.truncate(n);
+        buf.shrink_to_fit();
+        Paired::State(buf, took)
+    }
+
+    /// Hands `data` over, with the size asked right before. True: the core took it, or keeps it for later.
+    fn load_paired(&self, data: &[u8]) -> Result<(), (bool, String)> {
+        let error = |called: bool, why: &str| Err((called, why.to_string()));
+        let (Some(size), Some(load)) = (self.fns.serialize_size, self.fns.unserialize) else { return error(false, "the core has no states") };
+        if data.is_empty() {
+            return error(false, "the file is empty");
+        }
+        if data.len() < self.pad_min.unwrap_or(crate::state_policy::PADDED_STATE_MIN) || data.len() > crate::state_file::MAX_STATE {
+            return error(false, &format!("wrong size ({} bytes)", data.len()));
+        }
+        if !rastate_sections_fit(data) {
+            return error(false, "the state is damaged");
+        }
+        let Some(mut buf) = zeros(data.len().max(FIRST_ROOM)) else { return error(false, "not enough memory") };
+        buf[..data.len()].copy_from_slice(data);
+        if !self.enter(Entry::Running) {
+            return error(false, "the game isn't ready yet");
+        }
+        // SAFETY: the core is loaded and its thread runs (`enter`).
+        let n = unsafe { size() };
+        if n == 0 || (n > buf.len() && !self.room_with(&mut buf, n, data)) {
+            self.wake();
+            return error(false, &format!("wrong size ({} of {n} bytes)", data.len()));
+        }
+        if !self.alive() {
+            return error(false, "the core ended");
+        }
+        // SAFETY: `buf` holds as many bytes as it is said to, never less than the core just asked for.
+        let ok = unsafe { load(buf.as_ptr().cast(), n.max(data.len())) };
+        LIFE.woken();
+        if !self.alive() {
+            return error(true, "the core ended");
+        }
+        if !ok {
+            return error(true, "the core refused it");
+        }
+        self.named_size.set(Some(n));
+        self.probe.set(n == FIRST_ROOM);
+        self.ran.set(false);
+        if let Some(gate) = &self.gate {
+            gate.hand_over();
+        }
+        Ok(())
+    }
+
+    /// Room for `n` bytes, all zeros, in place of `buf`.
+    fn room(&self, buf: &mut Vec<u8>, n: usize) -> bool {
+        self.room_with(buf, n, &[])
+    }
+
+    fn room_with(&self, buf: &mut Vec<u8>, n: usize, data: &[u8]) -> bool {
+        if n <= buf.len() {
+            return true;
+        }
+        if n > crate::state_file::MAX_STATE {
+            return false;
+        }
+        let Some(mut more) = zeros(n) else { return false };
+        more[..data.len()].copy_from_slice(data);
+        *buf = more;
+        true
+    }
+
+    /// Starts the thread that a size query stopped, without a state: a few zeros, which no core takes. One that does has lost
+    /// its game.
+    fn wake(&self) {
+        let Some(load) = self.fns.unserialize else { return };
+        if !self.alive() {
+            return;
+        }
+        let nothing = [0u8; NO_STATE];
+        // SAFETY: the buffer has the length it is said to have.
+        if unsafe { load(nothing.as_ptr().cast(), nothing.len()) } {
+            eprintln!("the core took {NO_STATE} zeros for a state: this game is neither saved nor played on");
+            self.needs_fresh.set(true);
+        }
+        LIFE.woken();
+    }
+
+    /// For a save or load the game waits for: the core's thread runs, after some frames nobody sees if need be. Not while it
+    /// boots, nor while it has a moment to run on from, and never once its game is no longer one to save (`needs_fresh`).
+    fn steady(&self) -> bool {
+        !self.needs_fresh.get() && self.gate.as_ref().is_none_or(|g| g.open()) && self.calm() == Calm::Proven
+    }
+
+    /// The core runs on from the moment `resume` handed it (`Turn::Settled`): what that comes to. The battery save counts as
+    /// it does for every core.
+    pub fn settle(&mut self, session: &mut crate::moments::Session) -> Resume {
+        let Some(p) = self.pending.take() else { return Resume::NoState };
+        if !self.sram_differs() || (p.battery_unsaved && !p.save_is_newer && !self.save_is_beside()) {
+            session.accepted();
+            return if p.again { Resume::ResumedAgain } else { Resume::Resumed };
+        }
+        session.refuse();
+        self.needs_fresh.set(true);
+        Resume::SaveIsNewer
+    }
+
+    /// `settle` without waiting for the game's own frames: the core runs on unseen until it does, or never will. Its context has
+    /// to be current.
+    pub fn settle_now(&mut self, session: &mut crate::moments::Session) -> Resume {
+        if self.confirm() { self.settle(session) } else { self.give_up_moment(session) }
+    }
+
+    /// What was copied out of the core reaches the card. No call into the core.
+    pub fn finish_writes(&self) {
+        self.saver.wait();
+    }
+
+    /// The moment `resume` handed over came to nothing: it goes aside, and the core with it.
+    pub fn give_up_moment(&mut self, session: &mut crate::moments::Session) -> Resume {
+        if self.pending.take().is_some() {
+            session.refuse();
+        }
+        self.needs_fresh.set(true);
+        Resume::Failed
+    }
+
+    /// Whether a moment is on its way into the core.
+    pub fn handed(&self) -> bool {
+        self.pending.is_some() || self.gate.as_ref().is_some_and(|g| g.handed())
     }
 
     /// Configures history roots/limits (tests).
@@ -1439,7 +2130,7 @@ impl Core {
     /// - subsequent writes after `periodic_cooldown_secs`: previous written save (`Periodic`).
     /// Never blocks `SaveWriter` or Quit, and respects `saves_blocked` / `sram_unreadable`.
     fn capture_history_before_write(&mut self) {
-        if self.saves_blocked || self.sram_unreadable {
+        if self.saves_blocked() || self.sram_unreadable {
             return;
         }
         let Some(history_root) = self.history_root.clone() else { return };
@@ -1456,12 +2147,11 @@ impl Core {
             if self.history_last_periodic.is_some_and(|t| t.elapsed() < cooldown) {
                 return;
             }
-            if self.sram_written.is_empty() || self.sram_file.is_empty() {
-                return;
-            }
+            // What is known to lie on the card, not what was only handed over for it.
+            let Some(saved) = self.saver.confirmed(&self.sram_path).filter(|b| !b.is_empty()) else { return };
             self.history_last_periodic = Some(std::time::Instant::now());
-            let rtc = (!self.rtc_file.is_empty()).then(|| self.rtc_file.clone());
-            (crate::save_history::Reason::Periodic, self.sram_file.clone(), rtc)
+            let rtc = self.saver.confirmed(&self.rtc_path).filter(|b| !b.is_empty());
+            (crate::save_history::Reason::Periodic, saved, rtc)
         };
         let rtc_path = rtc_bytes.as_ref().map(|_| self.rtc_path.clone());
         let job = crate::save_history::CaptureJob {
@@ -1497,20 +2187,26 @@ impl Core {
         }
     }
 
+    /// From here on [`Core::write_sram`] notes in `notes` which files it wrote and with what (`save_import::note_battery`).
+    pub fn note_battery_saves(&mut self, notes: PathBuf) {
+        self.battery_notes = Some(notes);
+    }
+
     /// Writes the game's battery save and its cartridge clock (each if the game has one and it changed, or its last
     /// write failed) next to RetroArch's, now and on this thread (quit, sleep), through `fsutil::write_atomic`: a power
     /// cut can't leave half a save behind, and a failed write leaves the last good file in place. A background write
     /// still running finishes first, so it can't land after this one. One try, never a wait for the card to recover:
-    /// Err says why a file (this one or an earlier flush's) didn't reach the card (`save_trouble`).
+    /// Err says why a file (this one or an earlier flush's) didn't reach the card (`save_trouble`), also when that is because the
+    /// one there couldn't be read and stays: what was played isn't on the card then either.
     pub fn write_sram(&mut self) -> Result<(), crate::save_trouble::Trouble> {
-        if self.saves_blocked { return Err(crate::save_trouble::Trouble::Unwritable); }
+        if self.saves_blocked() { return Err(crate::save_trouble::Trouble::Unwritable); }
         self.saver.wait();
         for id in [MEMORY_SAVE_RAM, MEMORY_RTC] {
             if (id == MEMORY_SAVE_RAM && self.sram_unreadable) || (id == MEMORY_RTC && self.rtc_unreadable) {
                 continue;
             }
             let (path, written) = if id == MEMORY_RTC { (&self.rtc_path, &self.rtc_written) } else { (&self.sram_path, &self.sram_written) };
-            let Some(mem) = memory_of(&mut self.lib, id) else { continue };
+            let Some(mem) = memory_of(self.alive(), &mut self.lib, id) else { continue };
             if !self.saver.failed(path) && mem == written.as_slice() {
                 continue;
             }
@@ -1519,6 +2215,11 @@ impl Core {
             self.capture_history_before_write();
             let path_owned = if id == MEMORY_RTC { self.rtc_path.clone() } else { self.sram_path.clone() };
             if self.saver.write_now(&path_owned, &file).is_ok() {
+                // Only here, where all of `file` just went to the card: an `Ok` of this function says nothing about who
+                // wrote what lies there.
+                if let Some(notes) = &self.battery_notes {
+                    crate::save_import::note_battery(notes, &path_owned, &file);
+                }
                 if id == MEMORY_RTC {
                     (self.rtc_written, self.rtc_file) = (bytes, file);
                 } else {
@@ -1526,14 +2227,28 @@ impl Core {
                 }
             }
         }
-        self.saver.trouble().map_or(Ok(()), Err)
+        self.save_trouble().map_or(Ok(()), Err)
+    }
+
+    /// Whether a moment taken now holds a newer battery save than the card does (`slots::battery_unsaved`), `battery` being what
+    /// the write before it came to: only then may that moment win over the save at the next start. Not when somebody else's lies
+    /// there, with or without room for a copy beside it, nor when the one there couldn't be read.
+    pub fn newer_than_card(&self, battery: Result<(), crate::save_trouble::Trouble>) -> bool {
+        let ours_failed = battery.is_err_and(|t| t != crate::save_trouble::Trouble::Unreadable) && !self.sram_unreadable;
+        let clock = (!self.rtc_unreadable).then_some(&self.rtc_path);
+        ours_failed && !std::iter::once(&self.sram_path).chain(clock).any(|p| self.saver.somebody_elses(p))
+    }
+
+    /// Waits for what was copied out of the core so far, on any thread and also when the core is gone.
+    pub fn writes_left(&self) -> crate::save_writer::Rest {
+        self.saver.rest()
     }
 
     /// The periodic flush (every 10 s): like `write_sram`, but the game thread only copies the bytes;
     /// `save_writer` writes them. A failed write is tried again at the next flush.
     /// True when the battery save itself changed and was handed over (the album's camera compares it: `sram_written`).
     pub fn write_sram_in_background(&mut self) -> bool {
-        if self.saves_blocked { return false; }
+        if self.saves_blocked() { return false; }
         let mut changed = false;
         for id in [MEMORY_SAVE_RAM, MEMORY_RTC] {
             if (id == MEMORY_SAVE_RAM && self.sram_unreadable) || (id == MEMORY_RTC && self.rtc_unreadable) {
@@ -1546,7 +2261,7 @@ impl Core {
             if failed {
                 if id == MEMORY_RTC { self.rtc_written.clear(); } else { self.sram_written.clear(); }
             }
-            let Some(mem) = memory_of(&mut self.lib, id) else { continue };
+            let Some(mem) = memory_of(self.alive(), &mut self.lib, id) else { continue };
             let prev = if id == MEMORY_RTC { self.rtc_written.as_slice() } else { self.sram_written.as_slice() };
             if mem == prev {
                 continue;
@@ -1579,9 +2294,9 @@ impl Core {
     /// and has nothing to hold is fine; an unreadable save is no proof (`save_trouble` says so already). Its folder is
     /// synced too, and an error there (EIO) is no proof either. One the card gave back cut short or lost is written again
     /// at the next flush or quit, even when the game doesn't change it (they skip a memory equal to what was last
-    /// written); one of its full size with other bytes is left alone, as it may be a save put there meanwhile (the file
-    /// share), never written over by an older memory.
-    /// Err's flag: the file is of its full size with other bytes (put there meanwhile, not a write of ours that failed).
+    /// written); one of its full size with other bytes is a save put there meanwhile (the file share): it stays, and what
+    /// this session holds goes into a copy beside it (`fsutil::SaveConflict`).
+    /// Err's flag: that is what happened, not a write of ours that failed.
     pub fn battery_on_card(&mut self) -> Result<(), (std::io::Error, bool)> {
         let check = |path: &Path, file: &[u8]| {
             crate::fsutil::verify_on_card(path, file).and_then(|()| path.parent().map_or(Ok(()), crate::fsutil::sync_dir_checked))
@@ -1602,8 +2317,36 @@ impl Core {
         if rtc_short {
             self.rtc_written.clear();
         }
-        let replaced = (matches!(sram, Some(Err(_))) && !sram_short) || (matches!(rtc, Some(Err(_))) && !rtc_short);
-        sram.unwrap_or(Ok(())).and(rtc.unwrap_or(Ok(()))).map_err(|e| (e, replaced))
+        let mut replaced = false;
+        // Somebody else's, as far as it can be read: ours is kept beside it, by the way every write goes.
+        let mut apart = |r: Option<std::io::Result<()>>, short: bool, path: &Path, file: &[u8]| match r {
+            Some(Err(e)) if !short && std::fs::read(path).is_ok() => {
+                // A write that met it already has the newer one in the copy; `file` is what lay on the card before.
+                let met = match self.saver.beside(path) {
+                    Some(kept) => Err(std::io::Error::other(crate::fsutil::SaveConflict { kept })),
+                    None => self.saver.write_now(path, file),
+                };
+                match met {
+                    Err(now) if crate::fsutil::save_conflict(&now).is_some() => {
+                        replaced = true;
+                        Err(now)
+                    }
+                    _ => {
+                        replaced |= self.saver.somebody_elses(path);
+                        Err(e)
+                    }
+                }
+            }
+            // No save at the start, and the first one of this session found somebody else's there.
+            None if file.is_empty() && self.saver.failed(path) && self.saver.somebody_elses(path) => {
+                replaced = true;
+                Err(self.saver.beside(path).map_or(std::io::ErrorKind::AlreadyExists.into(), |kept| std::io::Error::other(crate::fsutil::SaveConflict { kept })))
+            }
+            r => r.unwrap_or(Ok(())),
+        };
+        let sram = apart(sram, sram_short, &self.sram_path, &self.sram_file);
+        let rtc = apart(rtc, rtc_short, &self.rtc_path, &self.rtc_file);
+        sram.and(rtc).map_err(|e| (e, replaced))
     }
 
     pub fn save_trouble(&self) -> Option<crate::save_trouble::Trouble> {
@@ -1622,6 +2365,12 @@ impl Core {
     pub fn save_state_with_serialize_time(&self) -> Option<(Vec<u8>, std::time::Duration)> {
         if self.no_states {
             return None;
+        }
+        if self.watched() {
+            return match self.steady().then(|| self.save_paired(usize::MAX)) {
+                Some(Paired::State(bytes, took)) => Some((bytes, took)),
+                _ => None,
+            };
         }
         unsafe {
             let size: Symbol<unsafe extern "C" fn() -> usize> = self.lib.get(b"retro_serialize_size").ok()?;
@@ -1694,22 +2443,30 @@ impl Core {
         self.no_states = true;
     }
 
-    /// Whether states were switched off (`disable_states`). Unlike `has_states` it never asks the core.
+    /// Whether states were switched off (`disable_states`). Unlike `has_states` it never asks a core.
     pub fn states_off(&self) -> bool {
         self.no_states
     }
 
-    /// Whether the core has save states at all (ScummVM's state size is 0) and they are not switched off.
+    /// Whether the core has save states at all (ScummVM's state size is 0) and they are not switched off. One with a thread
+    /// of its own isn't asked: the question alone stops it.
     pub fn has_states(&self) -> bool {
+        if self.watched() {
+            return !self.no_states && self.fns.serialize_size.is_some() && self.fns.serialize.is_some() && self.fns.unserialize.is_some();
+        }
         !self.no_states
             && unsafe { self.lib.get::<unsafe extern "C" fn() -> usize>(b"retro_serialize_size").is_ok_and(|size| size() > 0) }
     }
 
     /// The size of the core's state (`retro_serialize_size`), None without states. mGBA makes a whole state to tell
-    /// it, so it costs about half a save there: asked once, by Earlier's cost guard (`timeline`).
+    /// it, so it costs about half a save there: asked once, by Earlier's cost guard (`timeline`). Of a core with a thread of
+    /// its own it is what it named for the last save or load, None before.
     pub fn state_size(&self) -> Option<usize> {
         if self.no_states {
             return None;
+        }
+        if self.watched() {
+            return self.named_size.get();
         }
         unsafe { self.lib.get::<unsafe extern "C" fn() -> usize>(b"retro_serialize_size").ok().map(|size| size()) }
     }
@@ -1728,9 +2485,21 @@ impl Core {
     /// `zeroed`: `buf` holds nothing but zeros already, so only what is missing gets filled. A size over `limit` is
     /// told before anything is allocated. The core sees the same zeroed buffer either way.
     fn capture_within(&self, buf: &mut Vec<u8>, quick: bool, zeroed: bool, limit: usize) -> Captured {
-        if self.no_states || self.saves_blocked {
+        if self.no_states || self.saves_blocked() {
             *buf = Vec::new();
             return Captured::Refused;
+        }
+        if self.watched() {
+            // In play only when its thread is known to run: no frames in between for these.
+            *buf = Vec::new();
+            return match self.state_ready().then(|| self.save_paired(limit)) {
+                Some(Paired::State(bytes, _)) => {
+                    *buf = bytes;
+                    Captured::State
+                }
+                Some(Paired::TooLarge(n)) => Captured::TooLarge(n),
+                Some(Paired::Refused) | None => Captured::Refused,
+            };
         }
         let (Some(size), Some(save)) = (self.fns.serialize_size, self.fns.serialize) else {
             *buf = Vec::new();
@@ -1793,7 +2562,7 @@ impl Core {
 
     /// Neither player may advance a partially restored game. Recovery must load a valid moment first.
     pub fn rewind_frame(&mut self, history: &mut crate::rewind::Rewind) -> Option<(Option<Frame>, Vec<i16>, Option<AvInfo>, Option<Geometry>)> {
-        if self.saves_blocked { return None; }
+        if self.saves_blocked() { return None; }
         history.bind(self.state_generation.get());
         let state = history.step_back()?;
         if let Err((reached, why)) = self.load_own_state(state) {
@@ -1821,37 +2590,51 @@ impl Core {
 
     /// `load_state`; the error also says whether the core was called (and may have changed part of the game).
     pub fn load_state_reached(&self, data: &[u8]) -> Result<(), (bool, String)> {
-        let refused = |why: String| Err((false, why));
-        if let Err(why)=crate::ds::check_state(&self.name,data) {return refused(why);}
+        let error = |called: bool, why: String| Err((called, why));
+        if let Err(why)=crate::ds::check_state(&self.name,data) {return error(false, why);}
         if self.no_states {
-            return refused("no save states here".into());
+            return error(false, "no save states here".into());
+        }
+        if self.watched() {
+            if !self.steady() {
+                return error(false, "the game isn't ready yet".into());
+            }
+            self.load_paired(data)?;
+            if self.confirm() {
+                return Ok(());
+            }
+            // What ran before may still go back into it, should its thread come back.
+            if let Some(gate) = &self.gate {
+                gate.reopen();
+            }
+            return error(true, "the game didn't run on from it".into());
         }
         unsafe {
             let (Some(size), Some(load)) = (self.fns.serialize_size, self.fns.unserialize) else {
-                return refused("the core has no states".into());
+                return error(false, "the core has no states".into());
             };
             let variable = self.pad_min.is_none() && SHARED.with_borrow(|s| s.serialization_quirks & QUIRK_CORE_VARIABLE_SIZE != 0);
             let expected = size();
             if expected != self.state_len.get() { self.state_len.set(0); }
-            if expected == 0 && !variable { return refused("the core has no states".into()); }
+            if expected == 0 && !variable { return error(false, "the core has no states".into()); }
             if data.is_empty() {
-                return refused("the file is empty".into());
+                return error(false, "the file is empty".into());
             }
             let padded;
             let data = if data.len() < expected && !variable {
                 match self.pad_min {
                     Some(min) if data.len() >= min => {
                         if !rastate_sections_fit(data) {
-                            return refused("the state is damaged".into());
+                            return error(false, "the state is damaged".into());
                         }
                         let mut buf = Vec::new();
-                        if buf.try_reserve_exact(expected).is_err() { return refused(format!("wrong size ({} of {expected} bytes)", data.len())); }
+                        if buf.try_reserve_exact(expected).is_err() { return error(false, format!("wrong size ({} of {expected} bytes)", data.len())); }
                         buf.extend_from_slice(data);
                         buf.resize(expected, 0);
                         padded = buf;
                         padded.as_slice()
                     }
-                    _ => return refused(format!("wrong size ({} of {expected} bytes)", data.len())),
+                    _ => return error(false, format!("wrong size ({} of {expected} bytes)", data.len())),
                 }
             } else {
                 data
@@ -1865,7 +2648,7 @@ impl Core {
         }
     }
 
-    /// Instant resume at start: loads the auto-resume state `state` (`slots::auto_path`), unless the battery
+    /// Instant resume at start: loads the game's Continue (`moments::Session::claim`), unless the battery
     /// save is newer (`Resume::SaveIsNewer`).
     ///
     /// Most cores keep the battery save inside their states. A state older than the save on disk would
@@ -1875,92 +2658,65 @@ impl Core {
     /// Restoring only the newer save into the resumed game is not enough either: the game keeps its own
     /// copy of the older one in its RAM and writes that back at its next save. So the game starts fresh.
     ///
-    /// The state is taken (renamed to `slots::taken_auto_path`) before it loads; a clean exit or a sleep
-    /// writes a new one and clears the taken ones (`slots::auto_written`). When a session ends without
-    /// that (a crash, a dead battery), the next start finds only the taken state. It is still the quit point
-    /// of the session before, so it is tried once more, renamed to `slots::retry_auto_path` first (the
-    /// battery-save check above applies the same way). If that start crashes too, maybe because of the
-    /// state, the one after starts fresh. A state the core refuses is not tried again.
+    /// The state is claimed before it loads (`moments::Session::claim`): marked on the card, then moved to a name that
+    /// says a core had it. A clean exit or a sleep writes a new one. When a session ends without that (a crash, a dead
+    /// battery), the next start finds only the claimed state. It is still the quit point of the session before, so it is
+    /// tried once more (the battery-save check above applies the same way). If that start ends the same way, maybe because
+    /// of the state, the one after starts fresh. A state the core refuses is not tried again: it goes into a free slot.
     ///
     /// A state that can't be read (a compressed one whose length or checksum fails: a card that confirmed a write it
     /// never finished) never reaches the core; the next one in Continue's order is read instead, usually the one the
-    /// session that wrote it had started from. Without that, the next quit would retire the intact moment with the
-    /// damaged one.
-    pub fn resume(&mut self, auto: &Path) -> Resume {
+    /// session that wrote it had started from.
+    pub fn resume(&mut self, session: &mut crate::moments::Session, boot: &dyn crate::resume_gate::Boot) -> Resume {
+        use crate::moments::Claim;
         // States switched off: the core never sees one, and a state file left from before stays as it is.
         if self.no_states {
             return Resume::NoState;
         }
-        let mut groups = vec![auto.to_path_buf()];
-        if let Some(old) = crate::state_file::legacy_path(auto) { groups.push(old); }
-        let group_of = |state: &Path| groups.iter().find(|p| **p == state || crate::slots::taken_auto_path(p) == state).unwrap().clone();
-        // Continue and its preview use the same order across both namespaces: newest quit, then crash recovery.
-        let mut unreadable: Option<(PathBuf, std::io::Error)> = None;
-        let mut found = None;
-        for p in crate::slots::auto_candidates(auto, false).into_iter().filter(|p| p.is_file()) {
-            match crate::state_file::read(&p) {
-                Ok(data) => {
-                    found = Some((p, data));
-                    break;
-                }
-                Err(e) => {
-                    eprintln!("resume from {}: {e}", p.display());
-                    unreadable.get_or_insert((p, e));
-                }
+        let moment = match session.claim(boot) {
+            Claim::Ready(m) | Claim::InPlace(m) => m,
+            Claim::Nothing => {
+                self.nobody_elses();
+                return Resume::NoState;
             }
-        }
-        let Some((state, data)) = found else {
-            let Some((state, _)) = unreadable else { return Resume::NoState };
-            // Keep corrupt input for recovery; the caller reports the failed resume and starts from battery.
-            let retry = crate::slots::retry_auto_path(&group_of(&state));
-            let kept = if crate::fsutil::rename_no_replace(&state, &retry).is_ok() { retry } else { state };
-            self.taken = Some((Resume::Failed, kept));
-            return Resume::Failed;
+            Claim::NotNow => return Resume::NotReady,
+            Claim::Unprotected(_) | Claim::Held(_) => return Resume::Unprotected,
+            // Kept for recovery; the game starts from its battery save.
+            Claim::GivenUp | Claim::PutAside(_) => {
+                self.nobody_elses();
+                return Resume::Failed;
+            }
         };
-        let passed_over = unreadable.is_some();
-        if let Some((bad, e)) = unreadable {
-            // Its checksum says no player can ever load it, and the moment before it is the one that goes on: it goes, or
-            // Load would list it as Where I quit. One that failed for another reason (the card) or is another version's
-            // (a newer player's, after a rollback) stays where it is.
-            if e.kind() == std::io::ErrorKind::InvalidData && crate::state_file::legacy_path(&bad).is_some() && crate::state_file::is_own_format(&bad) {
-                let _ = std::fs::remove_file(&bad);
-            }
-        }
-        let battery_auto = &group_of(&state);
-        let again = state != *battery_auto;
         // The note belongs to the exit that wrote the state passed over, never to an older one: that one must not win over
-        // the battery save on the card.
-        // Keep raw legacy moments in their raw namespace until a new exit writes compressed Auto. No migration
-        // write at startup, and even a full card can still resume an old moment.
-        let taken = crate::slots::taken_auto_path(battery_auto);
-        let retry = crate::slots::retry_auto_path(battery_auto);
-        let to = if again { &retry } else { &taken };
-        let state_time = std::fs::metadata(&state).and_then(|m| m.modified()).ok();
-        if let Err(e) = std::fs::rename(&state, to) {
-            // Never feed a possibly crash-inducing moment to the core unless its retry stage advanced.
-            // A failed claim leaves the original intact for Load/recovery.
-            eprintln!("resume: couldn't claim {} for this start: {e}", state.display());
-            self.taken = Some((Resume::Failed, state));
-            return Resume::Failed;
-        }
-        // A claim that failed must not consume the state's newer-battery exception either.
-        let battery_unsaved = crate::slots::take_battery_unsaved(battery_auto) && !passed_over;
-        // After a downgrade both namespaces can hold an Auto; the one not chosen is older. It goes where a state given up
-        // on goes (Load still lists it), or a crash or a quit without saving would bring it back at the next start.
-        for other in groups.iter().filter(|g| *g != battery_auto) {
-            if other.is_file() {
-                let _ = std::fs::rename(other, crate::slots::retry_auto_path(other));
-            }
-        }
-        let save_is_newer = matches!((self.sram_time, state_time), (Some(save_at), Some(state_at)) if save_at > state_at);
+        // the battery save on the card. Nor may any when that save was somebody else's: it is the game's from here on.
+        let theirs = [&self.sram_path, &self.rtc_path].iter().any(|p| crate::fsutil::is_theirs(p));
+        let battery_unsaved = crate::slots::take_battery_unsaved(&moment.root) && !moment.passed_over && !theirs;
+        self.nobody_elses();
+        let save_is_newer = matches!((self.sram_time, moment.at), (Some(save_at), Some(state_at)) if save_at > state_at);
         // The game as it starts, to go back to: a whole snapshot only when the clock already says the battery save is
         // newer (it costs a serialize at start), else at least its battery save (small) and a reset.
+        // One with a thread of its own goes back to nothing: a new instance takes its place.
+        if self.watched() {
+            return match self.load_paired(&moment.bytes) {
+                Ok(()) => {
+                    self.pending = Some(PendingResume { again: moment.again, battery_unsaved, save_is_newer });
+                    Resume::Handed
+                }
+                Err((reached, why)) => {
+                    eprintln!("resume: {why}");
+                    session.refuse();
+                    if reached {
+                        self.needs_fresh.set(true);
+                    }
+                    Resume::Failed
+                }
+            };
+        }
         let fresh = if save_is_newer { self.save_state() } else { None };
         let sram_at_start = self.memories_now();
-        if let Err((reached, why)) = self.load_state_reached(&data) {
-            eprintln!("resume from {}: {why}", state.display());
-            let kept = if std::fs::rename(to, &retry).is_ok() { retry.clone() } else { to.to_path_buf() };
-            self.taken = Some((Resume::Failed, kept));
+        if let Err((reached, why)) = self.load_state_reached(&moment.bytes) {
+            eprintln!("resume: {why}");
+            session.refuse();
             // The core may have put part of the state in place before it gave up, its battery save among it, which the
             // next flush would write over the one on disk: back to the start.
             if reached {
@@ -1971,15 +2727,43 @@ impl Core {
         // The contents decide, not the clock: a battery save on disk that differs from the one in the state
         // was written later (pocket-core writes the battery save before the state) or brought in from elsewhere.
         // Unless the state's own exit couldn't write the battery save and nothing wrote one since: then the state's is
-        // the newer one, and the next flush puts it on the card.
-        if !self.sram_differs() || (battery_unsaved && !save_is_newer) {
-            let r = if again { Resume::ResumedAgain } else { Resume::Resumed };
-            self.taken = Some((r, to.to_path_buf()));
-            return r;
+        // the newer one, and the next flush puts it on the card. Not when somebody else's save was why: then the state's lies
+        // in a copy beside that one, which is the game's save from here on.
+        if !self.sram_differs() || (battery_unsaved && !save_is_newer && !self.save_is_beside()) {
+            session.accepted();
+            return if moment.again { Resume::ResumedAgain } else { Resume::Resumed };
         }
-        self.taken = Some((Resume::SaveIsNewer, to.to_path_buf()));
+        session.refuse();
         self.back_to_start(fresh, sram_at_start);
         Resume::SaveIsNewer
+    }
+
+    /// The saves on the card are the ones this session goes on from, whoever wrote them (`fsutil::is_theirs`).
+    fn nobody_elses(&self) {
+        for path in [&self.sram_path, &self.rtc_path] {
+            if crate::fsutil::is_theirs(path) {
+                crate::fsutil::mark_theirs(path, false);
+            }
+        }
+    }
+
+    /// At start: a state that is no moment of the game's own (`showcase::continue_from`). Refused after the core had it, the
+    /// game is as it started, its battery save and clock the same to the byte, or this core writes nothing any more and only
+    /// a new one goes on (`needs_fresh`).
+    pub fn adopt(&mut self, state: &[u8]) -> Result<(), String> {
+        let sram_at_start = self.memories_now();
+        let fresh = self.save_state();
+        let Err((reached, why)) = self.load_state_reached(state) else { return Ok(()) };
+        if reached {
+            self.back_to_start(fresh, sram_at_start.clone());
+            if self.memories_now() != sram_at_start {
+                self.back_to_start(None, sram_at_start.clone());
+            }
+            if self.memories_now() != sram_at_start {
+                self.needs_fresh.set(true);
+            }
+        }
+        Err(why)
     }
 
     /// The game as it started, after a state that must not stay: the snapshot taken before (`fresh`), else a reset with
@@ -1990,7 +2774,7 @@ impl Core {
         }
         self.reset();
         for (id, start) in [MEMORY_SAVE_RAM, MEMORY_RTC].into_iter().zip(sram_at_start) {
-            if let (Some(mem), Some(start)) = (memory_of(&mut self.lib, id), start) {
+            if let (Some(mem), Some(start)) = (memory_of(self.alive(), &mut self.lib, id), start) {
                 let n = mem.len().min(start.len());
                 mem[..n].copy_from_slice(&start[..n]);
             }
@@ -1999,11 +2783,9 @@ impl Core {
 
     /// The battery save and the cartridge clock as they are now (`back_to_start` puts them back after a reset).
     fn memories_now(&mut self) -> [Option<Vec<u8>>; 2] {
-        [MEMORY_SAVE_RAM, MEMORY_RTC].map(|id| memory_of(&mut self.lib, id).map(|m| m.to_vec()))
+        [MEMORY_SAVE_RAM, MEMORY_RTC].map(|id| memory_of(self.alive(), &mut self.lib, id).map(|m| m.to_vec()))
     }
 
-    /// Where this start's selected state is now (taken/retry, raw/compressed), including a rejected state. Earlier
-    /// copies successful resumes; Android preserves rejected states from this exact path for Load.
     /// Path to this session's battery save file (isolated per active patch when patched).
     pub fn sram_path(&self) -> &Path {
         &self.sram_path
@@ -2014,58 +2796,13 @@ impl Core {
         &self.rtc_path
     }
 
-    pub fn resumed_from(&self) -> Option<&Path> {
-        self.taken.as_ref().map(|(_, p)| p.as_path())
-    }
-
-    /// [`Core::resumed_from`] only when the state did load and stay (`Resumed`, `ResumedAgain`): a moment worth going back
-    /// to (Continue's freeze guard, `slots::untake`).
-    pub fn resumed_ok(&self) -> Option<&Path> {
-        self.taken.as_ref().filter(|(r, _)| matches!(r, Resume::Resumed | Resume::ResumedAgain)).map(|(_, p)| p.as_path())
-    }
-
-    /// Quit without saving (the pause menu's "Quit" with Continue where I quit off; the battery save is written as on
-    /// every exit, `write_sram` first): no new auto-resume state, and the one this session resumed from is not the next
-    /// start's either: it moves to `slots::retry_auto_path`, where nothing starts from it but Load still lists it as
-    /// Auto, so the next start is as if no moment had been kept. Nothing is moved when a state was written in the
-    /// session since (before a sleep): that is the newer resume point. A state that lost to a newer battery save
-    /// (`Resume::SaveIsNewer`) is dropped instead: it would lose again at every start. Its time is kept, so `resume`
-    /// still sees a battery save written in this session as the newer one and doesn't roll it back.
-    pub fn keep_resume_point(&mut self, auto: &Path) {
-        let Some((how, taken)) = self.taken.take() else { return };
-        if auto.exists() || !taken.exists() {
-            return;
-        }
-        match how {
-            // The older moment is not the next start's (Continue where I quit is off: the game starts as it would
-            // without one), but it stays for Load, under the name a state given up on has (`StateSet::pocket_core`).
-            Resume::Resumed | Resume::ResumedAgain => {
-                let raw = crate::state_file::legacy_path(auto);
-                let same_format = if crate::state_file::legacy_path(&taken).is_none() { raw.as_deref().unwrap_or(auto) } else { auto };
-                let retry = crate::slots::retry_auto_path(same_format);
-                if taken != retry {
-                    // If this fails the state stays where it was and the next start may continue from it, as before: an
-                    // inconvenience, never a loss.
-                    if let Err(e) = crate::state_file::move_file(&taken, &retry) {
-                        eprintln!("quit without saving: couldn't park {} for Load only: {e}", taken.display());
-                    }
-                }
-            }
-            Resume::SaveIsNewer => {
-                let _ = std::fs::remove_file(&taken);
-                let _ = std::fs::remove_file(crate::state_file::resolve(&crate::slots::preview_path(auto)));
-            }
-            Resume::NoState | Resume::Failed => {}
-        }
-    }
-
     /// From the start: the console's reset button. The battery save and cartridge clock stay as they are.
     pub fn restart(&mut self) {
         // ROCKNIX Gambatte resets its RTC base in retro_reset. A real cartridge's clock survives reset.
         // Copy the live memory (not the last disk flush), and reacquire its pointer after the reset.
-        let rtc = memory_of(&mut self.lib, MEMORY_RTC).map(|m| m.to_vec());
+        let rtc = memory_of(self.alive(), &mut self.lib, MEMORY_RTC).map(|m| m.to_vec());
         self.reset();
-        if let (Some(saved), Some(mem)) = (rtc, memory_of(&mut self.lib, MEMORY_RTC)) {
+        if let (Some(saved), Some(mem)) = (rtc, memory_of(self.alive(), &mut self.lib, MEMORY_RTC)) {
             if mem.len() == saved.len() {
                 mem.copy_from_slice(&saved);
             }
@@ -2074,11 +2811,25 @@ impl Core {
 
     /// retro_reset: the console's reset button.
     fn reset(&self) {
+        // A core with a thread of its own crashes on it or hangs: the player starts a new instance (`needs_fresh`).
+        if self.watched() {
+            self.needs_fresh.set(true);
+            return;
+        }
         self.invalidate_state_format();
+        // Yabause makes a new cheat list in retro_reset but keeps the old one's count, and then reads past the new one:
+        // the list is emptied first, and the codes are given again (`cheats_due`).
+        let cheats_again = self.name.eq_ignore_ascii_case("yabause") && self.handover.get() == Handover::Active;
+        if cheats_again {
+            self.reset_cheats();
+        }
         unsafe {
             if let Ok(f) = self.lib.get::<VoidFn>(b"retro_reset") {
                 f();
             }
+        }
+        if cheats_again {
+            self.cheats_due.set(true);
         }
     }
 
@@ -2124,7 +2875,7 @@ impl Core {
     fn notify_options(&self) {
         self.invalidate_state_format();
         // Outside the borrow: the core answers with SET_CORE_OPTIONS_DISPLAY calls.
-        if let Some(cb) = SHARED.with_borrow(|s| s.update_display) {
+        if let Some(cb) = SHARED.with_borrow(|s| s.update_display).filter(|_| self.alive()) {
             unsafe { cb() };
         }
         SHARED.with_borrow_mut(|s| s.opts.mark_dirty());
@@ -2195,12 +2946,24 @@ impl Core {
         SHARED.with_borrow(|s| s.opts.has_any_saved(crate::handheld_profile::ASPECT_OPTION_KEYS))
     }
 
+    /// The pads a game of `system` starts with, on Linux and Android: where `controls::analog_pad` says so, the analog
+    /// pad in every port; elsewhere player 1's port stays as the core has it and players 2 to 4 get the plain joypad.
+    /// Before the first frame, and again for a fresh instance of the core. Returns one line per port plugged, for the
+    /// log, and whether players 2 to 4 got a pad.
+    pub fn plug_pads(&self, system: &str) -> (Vec<String>, bool) {
+        let analog = crate::controls::analog_pad(system);
+        let first = analog.then(|| format!("player 1: {}", self.use_analog_pad()));
+        let others = self.plug_other_players(analog);
+        let multiplayer = !others.is_empty();
+        (first.into_iter().chain(others).collect(), multiplayer)
+    }
+
     /// Plugs an analog pad (DualShock-style) into player 1's port. The core's own list of controller
     /// types decides the device id (some cores use sub-classes of DEVICE_ANALOG). Cores whose standard
     /// pad has the sticks already (Dreamcast, N64: no type named "analog") get that one, the plain
     /// joypad, as RetroArch plugs in: Flycast without it has no controller and so no memory card.
     /// Returns the description of the pad chosen.
-    pub fn use_analog_pad(&self) -> String {
+    pub(crate) fn use_analog_pad(&self) -> String {
         let types = SHARED.with_borrow(|s| s.pad_types.clone());
         let (desc, id) = pad_for(&types, true);
         self.plug(0, id);
@@ -2210,7 +2973,7 @@ impl Core {
     /// Plugs a pad into the ports of players 2 to 4 that the core lists (SET_CONTROLLER_INFO), as RetroArch does at
     /// the start: the analog pad where player 1 has one (`analog`), else the plain joypad. Ports the core doesn't
     /// list keep what the core plugged in itself. Returns one line per port plugged, for the log.
-    pub fn plug_other_players(&self, analog: bool) -> Vec<String> {
+    pub(crate) fn plug_other_players(&self, analog: bool) -> Vec<String> {
         let ports = SHARED.with_borrow(|s| s.port_types.clone());
         ports
             .iter()
@@ -2227,6 +2990,9 @@ impl Core {
     }
 
     fn plug(&self, port: c_uint, device: c_uint) {
+        if !self.alive() {
+            return;
+        }
         unsafe {
             if let Ok(f) = self.lib.get::<unsafe extern "C" fn(c_uint, c_uint)>(b"retro_set_controller_port_device") {
                 f(port, device);
@@ -2246,29 +3012,167 @@ impl Core {
         self.memory(2).and_then(|m| m.get(offset).copied())
     }
 
-    /// Hands the core exactly these cheat codes (`retro_cheat_reset`, then `retro_cheat_set` for each, all enabled).
-    pub fn set_cheats(&self, codes: &[String]) {
+    /// Hands the core exactly these cheat codes (`retro_cheat_reset`, then `retro_cheat_set` for each, all enabled). None: takes
+    /// back what it was given, with one reset; a core that was given none isn't called.
+    ///
+    /// PPSSPP writes codes into a file of the player's (`vfs::guard_ppsspp`). It is given any only when this very library is on
+    /// the list of those proven to reach that file through our file interface alone (`cheats::psp_core_listed`), it took that
+    /// interface, and the private folder stands in for the player's; else it isn't called at all.
+    pub fn set_cheats(&self, codes: &[String]) -> CheatsSet {
+        self.set_cheats_if(codes, crate::cheats::psp_core_listed)
+    }
+
+    /// `set_cheats` with another list of PPSSPP libraries (tests: their core is built on the spot).
+    #[doc(hidden)]
+    pub fn set_cheats_if(&self, codes: &[String], listed: fn(&str) -> bool) -> CheatsSet {
+        let set = self.hand_cheats(codes, listed);
+        if self.psp_cheats.is_some() {
+            // Off, its default, PPSSPP works by a code once, when it is given. It asks for the option in its next frame, so its
+            // thread finds the whole file.
+            let hold = |value| SHARED.with_borrow_mut(|s| s.opts.hold(PSP_CHEATS_OPTION, value));
+            match set {
+                CheatsSet::On => hold(Some("enabled")),
+                CheatsSet::Off | CheatsSet::Locked | CheatsSet::Incomplete => hold(None),
+                CheatsSet::Unclear if codes.is_empty() => hold(None),
+                CheatsSet::Unclear | CheatsSet::Waits => {}
+            }
+        }
+        set
+    }
+
+    fn hand_cheats(&self, codes: &[String], listed: fn(&str) -> bool) -> CheatsSet {
+        self.cheats_due.set(false);
+        let before = self.look_at_handover();
+        if before == Handover::Unclear {
+            return CheatsSet::Unclear;
+        }
+        // A core that boots, or was just handed a moment, isn't called: it is asked again once it runs (`cheats_due`).
+        // So is YabaSanshiro before its graphics are there.
+        let waits = self.psp_cheats.is_some() && !self.takes_codes() || self.cheat_list_missing();
+        if codes.is_empty() {
+            if before == Handover::Active && waits {
+                self.cheats_due.set(true);
+                return CheatsSet::Waits;
+            }
+            if before == Handover::Active && self.alive() {
+                self.take_back_cheats();
+            }
+            return if self.look_at_handover() == Handover::Unclear { CheatsSet::Unclear } else { CheatsSet::Off };
+        }
+        let Some(psp) = &self.psp_cheats else {
+            if waits {
+                self.cheats_due.set(true);
+                return CheatsSet::Waits;
+            }
+            self.give_cheats(codes, 0);
+            return CheatsSet::On;
+        };
+        if psp.closed.get() {
+            return CheatsSet::Incomplete;
+        }
+        if !psp.loaded || !SHARED.with_borrow(|s| s.took_vfs) || !psp.listed(listed) {
+            return CheatsSet::Locked;
+        }
+        if waits {
+            self.cheats_due.set(true);
+            return CheatsSet::Waits;
+        }
+        if !crate::vfs::redirect_cheats() {
+            return CheatsSet::Locked;
+        }
+        if before == Handover::Never {
+            psp.refused_before.set(crate::vfs::cheat_refusals());
+        }
+        self.give_cheats(codes, PSP_FIRST_INDEX);
+        if self.look_at_handover() == Handover::Unclear {
+            return CheatsSet::Unclear;
+        }
+        let there = crate::vfs::private_cheats().unwrap_or_default();
+        let whole = codes.iter().enumerate().all(|(i, code)| {
+            let entry = psp_entry(PSP_FIRST_INDEX + i, code);
+            there.iter().any(|file| file.windows(entry.len()).any(|w| w == entry.as_bytes()))
+        });
+        if whole && self.alive() {
+            return CheatsSet::On;
+        }
+        eprintln!("cheats: the core didn't take every code");
+        psp.closed.set(true);
+        self.take_back_cheats();
+        if self.look_at_handover() == Handover::Unclear { CheatsSet::Unclear } else { CheatsSet::Incomplete }
+    }
+
+    /// Where the hand-over stands now. PPSSPP reads its cheat file again while the game runs: a refusal then counts too.
+    fn look_at_handover(&self) -> Handover {
+        let refused = |p: &PspCheats| crate::vfs::cheat_refusals() != p.refused_before.get();
+        if matches!(self.handover.get(), Handover::Active | Handover::Cleared) && self.psp_cheats.as_ref().is_some_and(refused) {
+            eprintln!("cheats: the core was refused a cheat file; it gets no more codes");
+            self.handover.set(Handover::Unclear);
+        }
+        self.handover.get()
+    }
+
+    /// Whether codes may go on working though nobody can take them back: only a new process is free of them.
+    pub fn cheats_unclear(&self) -> bool {
+        self.look_at_handover() == Handover::Unclear
+    }
+
+    /// The same, once: when it has come about.
+    pub fn cheats_turned_unclear(&self) -> bool {
+        self.cheats_unclear() && !self.unclear_said.replace(true)
+    }
+
+    /// Codes were asked for before the core could take them, and it can now.
+    pub fn cheats_due(&self) -> bool {
+        self.cheats_due.get() && if self.psp_cheats.is_some() { self.takes_codes() } else { !self.cheat_list_missing() }
+    }
+
+    /// YabaSanshiro makes its cheat list at its first `context_reset` (`YabauseInit`) and drops codes handed before.
+    fn cheat_list_missing(&self) -> bool {
+        self.name.eq_ignore_ascii_case("yabasanshiro") && self.first.borrow().is_some()
+    }
+
+    /// Whether the game is known to run, on from its start or from the moment it was handed.
+    fn takes_codes(&self) -> bool {
+        self.may_report() && self.ran.get() && !self.handed() && !self.needs_fresh()
+    }
+
+    /// The one reset that takes the codes back. PPSSPP says nothing when it couldn't write its file: what is in it counts.
+    fn take_back_cheats(&self) {
+        self.handover.set(Handover::Cleared);
+        self.reset_cheats();
+        let left = |file: &Vec<u8>| file.windows(3).any(|w| w == b"\n_C");
+        if self.psp_cheats.is_some() && crate::vfs::private_cheats().is_some_and(|files| files.iter().any(left)) {
+            eprintln!("cheats: the core still has its codes after the reset; it gets no more");
+            self.handover.set(Handover::Unclear);
+        }
+    }
+
+    fn reset_cheats(&self) {
+        // SAFETY: the core is alive (every caller asked).
         unsafe {
             if let Ok(reset) = self.lib.get::<VoidFn>(b"retro_cheat_reset") {
-                reset();
+                if self.alive() {
+                    reset();
+                }
             }
+        }
+    }
+
+    fn give_cheats(&self, codes: &[String], first: usize) {
+        if !self.alive() {
+            return;
+        }
+        self.handover.set(Handover::Active);
+        self.reset_cheats();
+        unsafe {
             let Ok(set) = self.lib.get::<unsafe extern "C" fn(c_uint, bool, *const c_char)>(b"retro_cheat_set") else { return };
-            // Snes9x and Nestopia copy each call into a 256-byte buffer. Long database groups are independent
-            // '+'-joined codes, so hand over their members separately instead of overflowing that buffer.
-            let codes: Vec<&str> = codes.iter().flat_map(|code| {
-                if (self.name.eq_ignore_ascii_case("snes9x") || self.name.eq_ignore_ascii_case("nestopia")) && code.len() >= 256 {
-                    code.split('+').collect::<Vec<_>>()
-                } else {
-                    vec![code.as_str()]
-                }
-            }).collect();
-            for (i, code) in codes.into_iter().enumerate() {
-                if (self.name.eq_ignore_ascii_case("snes9x") || self.name.eq_ignore_ascii_case("nestopia")) && code.len() >= 256 {
-                    eprintln!("cheats: {} code exceeds its 255-byte limit", self.name);
-                    continue;
-                }
+            let codes = codes.iter().flat_map(|code| crate::cheats::core_codes(&self.name, code));
+            for (i, code) in codes.enumerate() {
                 if let Ok(c) = CString::new(code) {
-                    set(i as c_uint, true, c.as_ptr());
+                    if !self.alive() || self.look_at_handover() == Handover::Unclear {
+                        return;
+                    }
+                    set((first + i) as c_uint, true, c.as_ptr());
                 }
             }
         }
@@ -2293,13 +3197,13 @@ impl Core {
 
     /// Number of discs the core knows about (0 when it has no disc control).
     pub fn disc_count(&self) -> u32 {
-        SHARED.with_borrow(|s| s.disk).map_or(0, |d| unsafe { (d.get_num_images)() })
+        SHARED.with_borrow(|s| s.disk).filter(|_| self.alive()).map_or(0, |d| unsafe { (d.get_num_images)() })
     }
 
     /// The disc in the drive (0-based, as the core says it) and how many discs the core knows; None without disc
     /// control. The pause menu's Disc row (`pocket_ui::disc`).
     pub fn disc(&self) -> Option<(u32, u32)> {
-        let d = SHARED.with_borrow(|s| s.disk)?;
+        let d = SHARED.with_borrow(|s| s.disk).filter(|_| self.alive())?;
         unsafe { Some(((d.get_image_index)(), (d.get_num_images)())) }
     }
 
@@ -2320,7 +3224,7 @@ impl Core {
     /// and `index` in the drive. Returns the confirmed index. When setting the disc is refused, the tray is closed again
     /// on the disc that was in, so the game goes on as before.
     pub fn change_disc(&self, index: u32) -> Result<u32, DiscChange> {
-        let Some(d) = SHARED.with_borrow(|s| s.disk) else { return Err(DiscChange::NoControl) };
+        let Some(d) = SHARED.with_borrow(|s| s.disk).filter(|_| self.alive()) else { return Err(DiscChange::NoControl) };
         unsafe {
             let count = (d.get_num_images)();
             if count < 2 || index >= count {
@@ -2358,7 +3262,7 @@ impl Core {
     /// Standard libretro feedback, immediately before the frame. The callback
     /// runs outside Shared's lock because a core may query its environment.
     pub fn audio_buffer_status(&self, active: bool, occupancy: u32, underrun_likely: bool) {
-        let callback = SHARED.with_borrow(|s| s.audio_buffer.and_then(|c| c.callback));
+        let callback = SHARED.with_borrow(|s| s.audio_buffer.and_then(|c| c.callback)).filter(|_| self.alive());
         if let Some(callback) = callback { unsafe { callback(active, occupancy.min(100), underrun_likely); } }
     }
 
@@ -2366,9 +3270,21 @@ impl Core {
     /// (GET_AUDIO_VIDEO_ENABLE) can skip drawing or mixing it. For frames that are never shown or heard:
     /// run-ahead's (`run_ahead`) and fast-forward's.
     pub fn run_with(&self, buttons: u16, enable: u32) -> (Option<Frame>, Vec<i16>, Option<AvInfo>, Option<Geometry>) {
-        if self.saves_blocked { return (None, Vec::new(), None, None); }
+        if self.saves_blocked() { return (None, Vec::new(), None, None); }
+        SHARED.with_borrow_mut(|s| s.buttons = buttons);
+        let (frame, mut audio, av, geometry) = self.run_core(enable);
+        // The sound of a boot nobody asked for, or from before the moment the core was handed.
+        if !self.may_report() {
+            audio.clear();
+        }
+        (frame, audio, av, geometry)
+    }
+
+    fn run_core(&self, enable: u32) -> (Option<Frame>, Vec<i16>, Option<AvInfo>, Option<Geometry>) {
+        if !self.alive() { return (None, Vec::new(), None, None); }
+        // Its first frame: no first graphics start after this.
+        self.first.borrow_mut().take();
         let frame_time = SHARED.with_borrow_mut(|s| {
-            s.buttons = buttons;
             s.av_skip = AV_ALL & !enable;
             // This frame's sound goes into the handed-back buffer (`recycle`), unless a threaded core already began it.
             if s.audio.is_empty() && s.audio.capacity() < s.spare_audio.capacity() {
@@ -2381,7 +3297,8 @@ impl Core {
             if let Some(FrameTime { callback: Some(cb), reference }) = frame_time {
                 cb(reference);
             }
-            if let Some(run) = self.fns.run {
+            if let Some(run) = self.fns.run.filter(|_| self.alive()) {
+                LIFE.run();
                 run();
             }
         }
@@ -2436,17 +3353,33 @@ impl Core {
     }
 }
 
+/// The end of a core, and the only one. One with a thread of its own is unloaded only when `calm` found that thread running
+/// and nothing woke it since; else everything of it stays as it is, and the player ends the process.
 impl Drop for Core {
     fn drop(&mut self) {
+        if !self.enter(Entry::Running) || (self.watched() && self.context_lost.get()) {
+            // What was copied out of it still reaches the card.
+            self.saver.wait();
+            std::mem::forget((std::mem::take(&mut self._game_data), std::mem::take(&mut self._game_path)));
+            return;
+        }
         let _ = self.write_sram();
-        unsafe {
-            if let Ok(f) = self.lib.get::<VoidFn>(b"retro_unload_game") {
-                f();
+        for step in [b"retro_unload_game".as_slice(), b"retro_deinit"] {
+            if !self.alive() {
+                return;
             }
-            if let Ok(f) = self.lib.get::<VoidFn>(b"retro_deinit") {
-                f();
+            // SAFETY: the core is loaded, and nothing calls into it after these two.
+            unsafe {
+                if let Ok(f) = self.lib.get::<VoidFn>(step) {
+                    f();
+                }
             }
         }
+        if self.psp_cheats.is_some() {
+            crate::vfs::forget_private_cheats();
+        }
+        // Unloaded in order: its library may go.
+        self.lib.stays = !self.alive();
     }
 }
 
@@ -2614,6 +3547,15 @@ pub(crate) fn build_stub_core(dir: &Path, name: &str, defines: &[&str]) -> PathB
     core
 }
 
+/// A start's Continue from the Auto at `auto`, as the players ask for it. What the session wrote or moved stays.
+#[cfg(test)]
+pub(crate) fn resume_at(core: &mut Core, auto: &Path) -> Resume {
+    let base = PathBuf::from(auto.to_str().unwrap().strip_suffix(".pstate.auto.z").expect("an Auto's name"));
+    let mut session = crate::moments::open(&base, base.parent().unwrap(), crate::moments::Rotates::No).begin(std::time::Duration::ZERO);
+    let boot = crate::resume_gate::Loaded::new(session.epochs());
+    core.resume(&mut session, &boot)
+}
+
 /// `Core::load` resets `hw_render`'s globals: tests that load a core hold this.
 #[cfg(test)]
 pub(crate) fn core_test_globals() -> std::sync::MutexGuard<'static, ()> {
@@ -2625,6 +3567,9 @@ mod resume_tests {
     //! Instant resume against the battery save, with a stub core built from C here: its battery save
     //! (SRAM) is part of its save state, as in most real cores, and `retro_run` moves the "game" on.
     use super::*;
+    use crate::frozen_phone::{kept, Aside};
+    use crate::moments::{self, Packed, Rotates, Session};
+    use crate::resume_gate::{Loaded, MomentSaved};
     use crate::testutil::TestDir;
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
@@ -2736,6 +3681,8 @@ bool retro_unserialize(const void *d, size_t n) {
         rom: PathBuf,
         state: PathBuf,
         save_ext: &'static str,
+        /// The run of the game that `start` began.
+        session: std::cell::RefCell<Option<Session>>,
     }
 
     impl Game {
@@ -2759,28 +3706,75 @@ bool retro_unserialize(const void *d, size_t n) {
             assert!(out.status.success(), "cc: {}", String::from_utf8_lossy(&out.stderr));
             let rom = dir.join("Game.gb");
             let state = crate::slots::auto_path(&dir.join("Game"));
-            Game { dir, core, rom, state, save_ext }
+            Game { dir, core, rom, state, save_ext, session: Default::default() }
+        }
+
+        fn base(&self) -> PathBuf {
+            self.dir.join("Game")
         }
 
         /// pocket-core's start: load the core and the game, read the battery save, resume.
         fn start(&self) -> (Core, Resume) {
             let mut core = Core::load(&self.core, &self.rom, &self.dir, &self.dir, &[]).unwrap();
             core.use_save_extension(self.save_ext);
-            let r = core.resume(&self.state);
+            let r = self.resume(&mut core);
             (core, r)
+        }
+
+        fn open(&self) -> Session {
+            self.session.take();
+            let mut session = moments::open(&self.base(), &self.dir, Rotates::No).begin(Duration::ZERO);
+            session.arrive();
+            session
+        }
+
+        /// `core` goes on from the moment on the card. The run before is over, however it ended.
+        fn resume(&self, core: &mut Core) -> Resume {
+            let mut session = self.open();
+            let boot = Loaded::new(session.epochs());
+            let r = core.resume(&mut session, &boot);
+            session.settled_behind();
+            self.session.replace(Some(session));
+            r
+        }
+
+        /// The session's Continue, as an exit or a sleep writes it. Under a raw name: what players before 0.2.1 did.
+        fn save_moment(&self, core: &Core, battery_unsaved: bool) {
+            let state = core.save_state().unwrap();
+            if crate::state_file::legacy_path(&self.state).is_none() {
+                std::fs::write(&self.state, &state).unwrap();
+                crate::slots::auto_written(&self.state);
+                return;
+            }
+            let mut session = self.session.take().unwrap_or_else(|| self.open());
+            let boot = Loaded::new(session.epochs());
+            let attempt = session.attempt(&boot).unwrap();
+            let done = session.save(attempt, &boot, Packed::new(&state, None).unwrap().battery_unsaved(battery_unsaved));
+            assert_eq!(done.saved(), MomentSaved::Written, "{done:?}");
+            self.session.replace(Some(session));
         }
 
         /// pocket-core's clean exit: battery save, then the auto-resume state.
         fn quit(&self, mut core: Core) {
             core.write_sram().unwrap();
-            crate::state_file::write(&self.state, &core.save_state().unwrap()).unwrap();
-            crate::slots::auto_written(&self.state);
+            self.save_moment(&core, false);
+            self.session.take();
         }
 
         /// pocket-core's quit without saving (`App::exit_without_saving`): battery save, no new auto-resume state.
         fn quit_without_saving(&self, mut core: Core) {
             core.write_sram().unwrap();
-            core.keep_resume_point(&self.state);
+            self.session.take().unwrap().park_for_load();
+        }
+
+        /// Where this start's moment went that it doesn't go on from.
+        fn aside(&self) -> Option<Aside> {
+            self.session.borrow().as_ref().and_then(Session::put_aside)
+        }
+
+        /// Whether one of the kept moments is exactly `bytes`.
+        fn keeps(&self, bytes: &[u8]) -> bool {
+            kept(&self.base()).iter().any(|p| std::fs::read(p).unwrap() == bytes)
         }
 
         fn taken(&self) -> PathBuf {
@@ -2802,8 +3796,8 @@ bool retro_unserialize(const void *d, size_t n) {
     }
 
 
-    /// Android device check 01.12.2026: a GBA file of zeros gave a white picture forever on armGBA and "couldn't start"
-    /// on mGBA. armGBA (the stub under its name, which starts anything) now refuses a blank file the same way, by path and
+    /// Android device check 01.12.2026: a GBA file of zeros gave a white picture forever on arqGBA and "couldn't start"
+    /// on mGBA. arqGBA (the stub under its name and its older one, armGBA, which starts anything) now refuses a blank file the same way, by path and
     /// by bytes; anything with content loads, and another core still gets every file.
     #[test]
     fn armgba_refuses_a_file_that_is_no_game_as_mgba_does() {
@@ -2812,8 +3806,9 @@ bool retro_unserialize(const void *d, size_t n) {
         gba[3] = 0xEA;
         let mut gb = vec![0u8; 0x400];
         gb[0x104..0x108].copy_from_slice(&[0xCE, 0xED, 0x66, 0x66]);
-        for (id, need_path) in [("armgba_path", 1), ("armgba_bytes", 0)] {
-            let flags = ["-DLIB_NAME=\"armGBA\"".to_string(), "-DCONTENT_EXTENSIONS=\"gba|gb|gbc|gba2|gb2|duck\"".to_string(),
+        for (id, name, need_path) in [("arqgba_path", "arqGBA", 1), ("arqgba_bytes", "arqGBA", 0),
+                                      ("armgba_path", "armGBA", 1), ("armgba_bytes", "armGBA", 0)] {
+            let flags = [format!("-DLIB_NAME=\"{name}\""), "-DCONTENT_EXTENSIONS=\"gba|gb|gbc|gba2|gb2|duck\"".to_string(),
                 format!("-DCONTENT_NEED_PATH={need_path}"), "-DCONTENT_BLOCK_EXTRACT=0".to_string()];
             let g = Game::built(id, "srm", &flags.each_ref().map(String::as_str));
             for (file, bytes, starts) in [("Zeros.gba", vec![0u8; 0x8000], false), ("Empty.gba", Vec::new(), false),
@@ -2823,12 +3818,12 @@ bool retro_unserialize(const void *d, size_t n) {
                 let rom = g.dir.join(file);
                 std::fs::write(&rom, &bytes).unwrap();
                 match Core::load(&g.core, &rom, &g.dir, &g.dir, &[]) {
-                    Ok(core) => { assert!(starts, "{id}: armGBA must not start {file}"); assert_eq!(core.name, "armGBA"); }
-                    Err(e) => { assert!(!starts, "{id}: {file} is a game: {e}"); assert!(e.contains("armGBA could not load"), "{e}"); }
+                    Ok(core) => { assert!(starts, "{id}: {name} must not start {file}"); assert_eq!(core.name, name); }
+                    Err(e) => { assert!(!starts, "{id}: {file} is a game: {e}"); assert!(e.contains(&format!("{name} could not load")), "{e}"); }
                 }
             }
         }
-        // Not armGBA: the check is its own, every other core decides for itself.
+        // Not arqGBA: the check is its own, every other core decides for itself.
         let g = Game::built("other_core", "srm", &["-DCONTENT_EXTENSIONS=\"gba\"", "-DCONTENT_NEED_PATH=0", "-DCONTENT_BLOCK_EXTRACT=0"]);
         let rom = g.dir.join("Zeros.gba");
         std::fs::write(&rom, vec![0u8; 0x8000]).unwrap();
@@ -3073,7 +4068,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         assert_eq!(sram(&mut core), "SAVE-A");
         let old = crate::state_file::legacy_path(&g.state).unwrap();
         assert_eq!(std::fs::read(crate::slots::taken_auto_path(&old)).unwrap(), raw);
-        assert_eq!(core.resumed_from(), Some(crate::slots::taken_auto_path(&old).as_path()), "what Earlier copies as the session start");
+        assert_eq!(g.session.borrow().as_ref().unwrap().origin(), Some(crate::slots::taken_auto_path(&old)), "what Earlier copies as the session start");
         assert!(!g.taken().exists(), "raw upgrade did no conversion write");
         g.quit(core);
         assert!(!old.exists() && !crate::slots::taken_auto_path(&old).exists());
@@ -3102,7 +4097,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         assert_eq!(resumed, Resume::SaveIsNewer);
         assert_eq!(sram(&mut core), "SAVE-C");
         let base = g.dir.join("Game");
-        let notice = crate::frozen_phone::after_resume(&base, resumed, core.resumed_from());
+        let notice = crate::frozen_phone::after_resume(&base, resumed, g.aside());
         assert!(notice.iter().any(|s| s.contains("slot 1")));
         assert_eq!(std::fs::read(crate::slots::state_path(&base, 0)).unwrap(), legacy,
             "Load must retain the actual rejected moment, not an older crash point");
@@ -3130,7 +4125,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         let (core, resumed) = g.start();
         assert_eq!(resumed, Resume::Failed);
         let base = g.dir.join("Game");
-        let note = crate::frozen_phone::after_resume(&base, resumed, core.resumed_from());
+        let note = crate::frozen_phone::after_resume(&base, resumed, g.aside());
         assert!(note.iter().any(|s| s.contains("slot 1")));
         g.quit(core);
         assert_eq!(std::fs::read(crate::slots::state_path(&base, 0)).unwrap(), rejected,
@@ -3148,7 +4143,6 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         let mut older = Core::load(&g.core, &g.rom, &g.dir, &g.dir, &[]).unwrap();
         older.use_save_extension(g.save_ext);
         assert!(!old.exists() && !crate::slots::taken_auto_path(&old).exists());
-        assert_eq!(older.resume(&old), Resume::NoState);
         assert_eq!(sram(&mut older), "SAVE-A");
         assert_eq!(position(&older), 0);
         set_sram(&mut older, b"SAVE-B");
@@ -3161,7 +4155,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         let (mut core, resumed) = g.start();
         assert_eq!((resumed, position(&core)), (Resume::Resumed, 23), "upgrade also reads the newer legacy quit");
         assert_eq!(sram(&mut core), "SAVE-B");
-        assert_eq!(std::fs::read(g.retry()).unwrap(), kept, "the older compressed one stays, for Load only");
+        assert!(g.keeps(&kept), "the older compressed one stays, for Load only");
         g.quit(core);
         assert!(!old.exists() && !crate::slots::taken_auto_path(&old).exists());
         assert_eq!(g.start().1, Resume::Resumed);
@@ -3174,7 +4168,6 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         let old = crate::state_file::legacy_path(&g.state).unwrap();
         let mut older = Core::load(&g.core, &g.rom, &g.dir, &g.dir, &[]).unwrap();
         older.use_save_extension(g.save_ext);
-        assert_eq!(older.resume(&old), Resume::NoState);
         play(&older, 23);
         older.write_sram().unwrap();
         std::fs::write(&old, older.save_state().unwrap()).unwrap();
@@ -3219,7 +4212,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         let (mut core, resumed) = g.start();
         assert_eq!(resumed, Resume::Failed);
         assert_eq!((position(&core), sram(&mut core).as_str()), (0, "SAVE-A"));
-        assert_eq!(std::fs::read(g.retry()).unwrap(), corrupt, "damaged input stays available for recovery");
+        assert!(g.keeps(&corrupt), "damaged input stays available for recovery");
         core.write_sram().unwrap();
         assert_eq!(g.saved(), "SAVE-A");
         assert_eq!(g.start().1, Resume::NoState, "no repeated damaged-state boot");
@@ -3267,7 +4260,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         first_session(&g);
         let mut state = crate::state_file::read(&g.state).unwrap();
         state[64 + 1] = 0xEE;
-        crate::state_file::write(&g.state, &state).unwrap();
+        crate::state_file::lay_out(&g.state, &state).unwrap();
         age(&g.state, 60);
         put_battery_save(&g, b"SAVE-B", 10);
         let (mut core, r) = g.start();
@@ -3340,7 +4333,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
             let mut core = Core::load(&g.core, &g.rom, &g.dir, &g.dir, &[]).unwrap();
             core.apply_state_policy("flycast");
             core.use_save_extension(g.save_ext);
-            let resume = core.resume(&g.state);
+            let resume = g.resume(&mut core);
             (core, resume)
         };
         let (mut core, _) = start();
@@ -3560,6 +4553,103 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         assert_eq!(core.write_sram(), Err(Trouble::Unwritable));
         assert_eq!(g.saved(), "SAVE-B");
         core.saver = crate::save_writer::SaveWriter::new();
+        core.saver.opened(&g.battery_save(), Basis::Bytes(std::fs::read(g.battery_save()).unwrap()));
+        core.saver.opened(&rtc_file(&g), std::fs::read(rtc_file(&g)).map_or(Basis::Absent, Basis::Bytes));
+    }
+
+    /// The file share, or a sync, puts another save (C) of the same length at the path while the game runs on from A, and then
+    /// the game saves B: C stays where it is and is what the next start reads, B is whole beside it, tail and all, and the
+    /// player hears of it. Every way a save goes to the card does that, the last one at the core's end too, and for the
+    /// cartridge's clock as for the save. Without C, B lies at the path and nothing beside it.
+    #[test]
+    fn a_save_put_there_meanwhile_stays_and_this_sessions_is_kept_beside_it() {
+        use crate::save_trouble::Trouble;
+        let _l = globals();
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Way { Flush, NoWorker, Now, ReadBack, End }
+        for way in [Way::Flush, Way::NoWorker, Way::Now, Way::ReadBack, Way::End] {
+            for (foreign_save, foreign_clock) in [(false, false), (true, false), (false, true), (true, true)] {
+                let at = format!("{way:?}, save {foreign_save}, clock {foreign_clock}");
+                let g = Game::built(&format!("foreign-{way:?}-{foreign_save}-{foreign_clock}"), "srm", &["-DRTC_SIZE=8"]);
+                let whole = |s: &[u8]| [s, &[b'-'; 58], &[b't'; 64]].concat();
+                std::fs::write(g.battery_save(), whole(b"SAVE-A")).unwrap();
+                std::fs::write(rtc_file(&g), b"CLOCK-0A").unwrap();
+                let (mut core, _) = g.start();
+                if way == Way::NoWorker {
+                    core.saver.lose_worker();
+                }
+                let arrive = || {
+                    if foreign_save { std::fs::write(g.battery_save(), whole(b"SAVE-C")).unwrap(); }
+                    if foreign_clock { std::fs::write(rtc_file(&g), b"CLOCK-0C").unwrap(); }
+                };
+                if way != Way::ReadBack { arrive(); }
+                set_sram(&mut core, b"SAVE-B");
+                set_rtc(&mut core, b"CLOCK-0B");
+                let conflict = foreign_save || foreign_clock;
+                match way {
+                    Way::Flush | Way::NoWorker => {
+                        core.write_sram_in_background();
+                        core.saver.wait();
+                        assert_eq!(core.save_trouble(), conflict.then_some(Trouble::Conflict), "{at}");
+                    }
+                    Way::Now => assert_eq!(core.write_sram(), if conflict { Err(Trouble::Conflict) } else { Ok(()) }, "{at}"),
+                    // It arrives between the write and the look at what the card has.
+                    Way::ReadBack => {
+                        core.write_sram().unwrap();
+                        arrive();
+                    }
+                    Way::End => {}
+                }
+                if way != Way::End {
+                    let seen = core.battery_on_card();
+                    assert_eq!(seen.as_ref().err().map(|(e, r)| (Trouble::of(e), *r)), conflict.then_some((Trouble::Conflict, true)), "{at}: {seen:?}");
+                }
+                drop(core);
+                let read = |p: PathBuf| std::fs::read(&p).map(|b| String::from_utf8_lossy(&b).into_owned()).ok();
+                let beside = |p: PathBuf| crate::fsutil::with_suffix(&p, ".conflict");
+                let text = |s: &[u8]| Some(String::from_utf8(whole(s)).unwrap());
+                assert_eq!(read(g.battery_save()), text(if foreign_save { b"SAVE-C" } else { b"SAVE-B" }), "{at}");
+                assert_eq!(read(beside(g.battery_save())), foreign_save.then(|| text(b"SAVE-B")).flatten(), "{at}");
+                assert_eq!(read(rtc_file(&g)).as_deref(), Some(if foreign_clock { "CLOCK-0C" } else { "CLOCK-0B" }), "{at}");
+                assert_eq!(read(beside(rtc_file(&g))).as_deref(), foreign_clock.then_some("CLOCK-0B"), "{at}");
+                let others = std::fs::read_dir(&*g.dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".save-")).count();
+                assert_eq!(others, 0, "{at}: nothing half done is left");
+                let (mut core, _) = g.start();
+                assert_eq!(sram(&mut core), if foreign_save { "SAVE-C" } else { "SAVE-B" }, "{at}: the next start");
+                assert_eq!(core.save_trouble(), None, "{at}: a conflict ends with its session");
+            }
+        }
+    }
+
+    /// The copy of the save before a write is the one that lay on the card, not one that never got there: with the card full for
+    /// a while, B is handed over and fails, and the write of C that gets through replaced A.
+    #[test]
+    fn the_older_saves_hold_what_was_on_the_card_not_what_was_on_its_way() {
+        let _l = globals();
+        let g = Game::new("history-confirmed", "srm");
+        let hist = g.dir.join("backup/pocket-ui-history");
+        first_session(&g);
+        let (mut core, _) = g.start();
+        core.set_history_roots(hist.clone(), g.dir.to_path_buf(), crate::save_history::Limits { min_free_bytes: 0, periodic_cooldown_secs: 0, ..Default::default() });
+        let kept = |core: &mut Core| {
+            core.wait_history();
+            let dir = crate::save_history::game_dir(&hist, &g.dir, &g.battery_save());
+            let mut all: Vec<String> = crate::save_history::list_entries(&hist, &g.dir, &g.battery_save()).iter()
+                .map(|e| String::from_utf8_lossy(&std::fs::read(dir.join(&e.stored)).unwrap()[..6]).into_owned()).collect();
+            all.sort();
+            all
+        };
+        set_sram(&mut core, b"SAVE-B");
+        core.write_sram().unwrap();
+        assert_eq!(kept(&mut core), ["SAVE-A"]);
+        crate::fsutil::card_refuses(&g.dir, libc::ENOSPC);
+        set_sram(&mut core, b"SAVE-C");
+        core.write_sram_in_background();
+        core.saver.wait();
+        crate::fsutil::card_works_again(&g.dir);
+        set_sram(&mut core, b"SAVE-D");
+        core.write_sram().unwrap();
+        assert_eq!((kept(&mut core), g.saved().as_str()), (vec!["SAVE-A".to_string(), "SAVE-B".to_string()], "SAVE-D"));
     }
 
     #[test]
@@ -3578,11 +4668,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
             // pocket-core's `save_auto`.
             let battery = core.write_sram();
             assert!(battery.is_err());
-            crate::state_file::write(&g.state, &core.save_state().unwrap()).unwrap();
-            crate::slots::auto_written(&g.state);
-            if noted {
-                crate::slots::battery_unsaved(&g.state, battery.is_err());
-            }
+            g.save_moment(&core, noted && battery.is_err());
             // The card is still failing when the process ends (`Drop` tries once more).
             drop(core);
             let (mut core, r) = g.start();
@@ -3593,6 +4679,115 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
             } else {
                 assert_eq!((r, sram(&mut core).as_str()), (Resume::SaveIsNewer, "SAVE-A"), "what the note prevents");
             }
+        }
+    }
+
+    /// Somebody else's save arrives while the game runs, with a save on the card at the start or none yet, and the exit's
+    /// moment is written after it. The next start plays from the save that lies there, whoever wrote the moment's note: one
+    /// that says so after any failed write, one that asks what the card has (pocket-core), or one that asks the writes
+    /// (Android's player). That goes for a full card too, which has no room for a copy.
+    #[test]
+    fn a_moment_never_wins_over_a_save_that_took_the_place_of_its_own() {
+        let _l = globals();
+        for before in [true, false] {
+            for (asks, full) in [(Asks::Nobody, false), (Asks::Nobody, true), (Asks::TheCard, false), (Asks::TheCard, true), (Asks::TheWrites, false), (Asks::TheWrites, true)] {
+                let at = format!("a save before: {before}, asks: {asks:?}, full: {full}");
+                let g = Game::new(&format!("noted-foreign-{before}-{asks:?}-{full}"), "srm");
+                if before {
+                    first_session(&g);
+                }
+                let (mut core, _) = g.start();
+                std::fs::write(g.battery_save(), b"SAVE-C").unwrap();
+                set_sram(&mut core, b"SAVE-B");
+                play(&core, 3);
+                if full {
+                    crate::fsutil::card_refuses(&g.dir, libc::ENOSPC);
+                }
+                let battery = core.write_sram();
+                assert!(battery.is_err(), "{at}");
+                let unsaved = match asks {
+                    Asks::Nobody => true,
+                    Asks::TheWrites => {
+                        let ours = core.newer_than_card(battery);
+                        assert!(!ours, "{at}: it isn't an older one of ours that lies there");
+                        ours
+                    }
+                    Asks::TheCard => {
+                        let seen = core.battery_on_card();
+                        assert!(seen.as_ref().is_err_and(|(_, theirs)| *theirs), "{at}: {seen:?}");
+                        false
+                    }
+                };
+                crate::fsutil::card_works_again(&g.dir);
+                g.save_moment(&core, unsaved);
+                if full {
+                    // The process ends with the card still full.
+                    crate::fsutil::card_refuses(&g.dir, libc::ENOSPC);
+                }
+                drop(core);
+                crate::fsutil::card_works_again(&g.dir);
+                let (mut core, r) = g.start();
+                assert_eq!((r, sram(&mut core).as_str()), (Resume::SaveIsNewer, "SAVE-C"), "{at}");
+                // It is the game's save from here on: a write over it that fails is this session's own again.
+                set_sram(&mut core, b"SAVE-D");
+                crate::fsutil::card_refuses(&g.dir, libc::ENOSPC);
+                let battery = core.write_sram();
+                assert!(core.newer_than_card(battery), "{at}");
+                crate::fsutil::card_works_again(&g.dir);
+                g.save_moment(&core, true);
+                crate::fsutil::card_refuses(&g.dir, libc::ENOSPC);
+                drop(core);
+                crate::fsutil::card_works_again(&g.dir);
+                let (mut core, r) = g.start();
+                assert_eq!((r, sram(&mut core).as_str()), (Resume::Resumed, "SAVE-D"), "{at}");
+                g.quit(core);
+                assert_eq!(g.saved(), "SAVE-D", "{at}");
+                let left = std::fs::read_dir(&*g.dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".save-")).count();
+                assert_eq!(left, 0, "{at}");
+            }
+        }
+    }
+
+    /// Who says whether a moment holds a newer battery save than the card.
+    #[derive(Clone, Copy, Debug)]
+    enum Asks { Nobody, TheCard, TheWrites }
+
+    /// A save that is there and can't be read (the battery save's or the clock's file) is never written over, so what is played
+    /// now isn't on the card: every write says so, and a quit that asks it can't report a success. The moment doesn't win over
+    /// the save once it can be read again.
+    #[test]
+    fn a_save_that_cant_be_read_is_never_reported_as_saved() {
+        use crate::save_trouble::Trouble;
+        let _l = globals();
+        for clock in [false, true] {
+            let g = Game::built(&format!("unreadable-quit-{clock}"), "srm", &["-DRTC_SIZE=8"]);
+            let (mut core, _) = g.start();
+            set_sram(&mut core, b"SAVE-A");
+            set_rtc(&mut core, b"CLOCK-01");
+            g.quit(core);
+            let file = if clock { rtc_file(&g) } else { g.battery_save() };
+            let before = std::fs::read(&file).unwrap();
+            UNREADABLE_SAVE.with(|p| *p.borrow_mut() = Some(file.clone()));
+            let (mut core, _) = g.start();
+            UNREADABLE_SAVE.with(|p| *p.borrow_mut() = None);
+            for played in [false, true] {
+                if played {
+                    set_sram(&mut core, b"SAVE-B");
+                    set_rtc(&mut core, b"CLOCK-02");
+                }
+                let battery = core.write_sram();
+                assert_eq!(battery, Err(Trouble::Unreadable), "clock: {clock}, played: {played}");
+                assert!(!core.newer_than_card(battery), "clock: {clock}, played: {played}");
+            }
+            assert_eq!(std::fs::read(&file).unwrap(), before, "clock: {clock}");
+            g.save_moment(&core, false);
+            drop(core);
+            let (mut core, r) = g.start();
+            if !clock {
+                assert_eq!((r, sram(&mut core).as_str()), (Resume::SaveIsNewer, "SAVE-A"));
+            }
+            assert_eq!(core.save_trouble(), None);
+            assert_eq!(std::fs::read(&file).unwrap(), before, "clock: {clock}");
         }
     }
 
@@ -3635,7 +4830,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         let source = Core::load(&g.core, &g.rom, &g.dir, &g.dir, &[]).unwrap();
         for _ in 0..20 { source.run(0); }
         let previous = source.save_state().unwrap();
-        crate::state_file::write(&g.state, &previous).unwrap();
+        crate::state_file::lay_out(&g.state, &previous).unwrap();
         drop(source);
         // Even root cannot replace this directory by a state file: deterministic rename failure.
         std::fs::create_dir(g.taken()).unwrap();
@@ -3643,9 +4838,9 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         let mut core = Core::load(&g.core, &g.rom, &g.dir, &g.dir, &[]).unwrap();
         let fresh = core.save_state().unwrap();
         assert_ne!(fresh, previous);
-        let resumed = core.resume(&g.state);
+        let resumed = g.resume(&mut core);
         assert_eq!(core.save_state().unwrap(), fresh, "unclaimed crash-inducing Auto must not be tried repeatedly");
-        assert_eq!(resumed, Resume::Failed);
+        assert_eq!(resumed, Resume::Unprotected);
         assert_eq!(crate::state_file::read(&g.state).unwrap(), previous, "the previous moment stays whole");
         assert!(crate::slots::take_battery_unsaved(&g.state), "an unattempted moment retains its battery provenance");
     }
@@ -3664,7 +4859,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         let (mut core, r) = g.start();
         assert_eq!(r, Resume::ResumedAgain);
         assert_eq!((position(&core), sram(&mut core).as_str()), (5, "SAVE-A"), "the quit point of session 1");
-        assert!(!g.taken().exists() && g.retry().exists());
+        assert!(!g.taken().exists() && !g.retry().exists() && kept(&g.base()).len() == 1, "under a name no start loads from");
     }
 
     #[test]
@@ -3684,7 +4879,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
     }
 
     #[test]
-    fn a_new_resume_state_clears_the_taken_ones() {
+    fn a_new_resume_state_clears_the_one_before_and_keeps_what_it_did_not_write() {
         let _l = globals();
         let g = Game::new("clear", "srm");
         first_session(&g);
@@ -3694,6 +4889,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         g.quit(core);
         assert!(g.state.exists());
         assert!(!g.taken().exists() && !g.retry().exists(), "about 40 MB each for a PSP game");
+        assert!(g.keeps(b"from an earlier crash") && kept(&g.base()).len() == 1, "nobody knows whose that is");
     }
 
     #[test]
@@ -3706,7 +4902,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         let (mut core, _) = g.start();
         play(&core, 3);
         core.write_sram().unwrap();
-        crate::state_file::write(&g.state, &core.save_state().unwrap()).unwrap();
+        g.save_moment(&core, false);
         age(&g.state, 30);
         set_sram(&mut core, b"SAVE-B");
         core.write_sram().unwrap();
@@ -3738,14 +4934,15 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
     }
 
     #[test]
-    fn quit_without_saving_drops_a_state_that_lost_to_a_newer_in_game_save() {
+    fn quit_without_saving_leaves_a_state_that_lost_to_a_newer_in_game_save_in_its_slot() {
         let _l = globals();
         let g = Game::new("nosave-lost", "srm");
         first_session(&g);
         put_battery_save(&g, b"SAVE-B", 30);
         let (core, r) = g.start();
         assert_eq!(r, Resume::SaveIsNewer, "the auto state is older than the in-game save");
-        // It would lose (and say so) at every start, so it is not kept at all, not even for Load.
+        assert_eq!(g.aside(), Some(Aside::Slot(0)));
+        // It would lose (and say so) at every start: it has a slot, where only Load reaches it.
         g.quit_without_saving(core);
         assert!(!g.state.exists() && !g.taken().exists() && !g.retry().exists());
         let (mut core, r) = g.start();
@@ -3825,21 +5022,22 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
     }
 
     #[test]
-    fn a_parking_that_fails_keeps_the_saved_moment_and_does_not_retry_without_a_claim() {
+    fn a_parking_that_fails_keeps_the_saved_moment_for_one_more_start() {
         let _l = globals();
         let g = Game::new("nosave-obstructed", "srm");
         first_session(&g);
-        let (mut core, r) = g.start();
+        let (core, r) = g.start();
         assert_eq!(r, Resume::Resumed);
         play(&core, 20);
         // Something is in the way of the retry name, so the rename fails.
         std::fs::create_dir_all(g.retry()).unwrap();
-        core.write_sram().unwrap();
-        core.keep_resume_point(&g.state);
-        assert!(g.taken().exists(), "the moment is still there");
+        let moment = std::fs::read(g.taken()).unwrap();
+        g.quit_without_saving(core);
+        assert_eq!(std::fs::read(g.taken()).unwrap(), moment, "the moment is still there");
+        // An inconvenience, never a loss: the next start goes on from it, once.
         let (core, r) = g.start();
-        assert_eq!((r, position(&core)), (Resume::Failed, 0), "a failed claim must not mutate the game");
-        assert!(g.taken().exists(), "the saved moment remains available for recovery");
+        assert_eq!((r, position(&core)), (Resume::ResumedAgain, 5));
+        assert!(g.keeps(&moment), "the saved moment remains available for recovery");
     }
 
     #[test]
@@ -3851,8 +5049,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         let (mut core, _) = g.start();
         play(&core, 3);
         core.write_sram().unwrap();
-        crate::state_file::write(&g.state, &core.save_state().unwrap()).unwrap();
-        crate::slots::auto_written(&g.state);
+        g.save_moment(&core, false);
         play(&core, 10);
         g.quit_without_saving(core);
         let (core, r) = g.start();
@@ -3863,7 +5060,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
     fn a_state_the_core_refuses_is_tried_once() {
         let _l = globals();
         let g = Game::new("broken", "srm");
-        crate::state_file::write(&g.state, b"not a state").unwrap();
+        crate::state_file::lay_out(&g.state, b"not a state").unwrap();
         assert_eq!(g.start().1, Resume::Failed);
         assert_eq!(g.start().1, Resume::NoState);
     }
@@ -3955,14 +5152,15 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         play(&core, 10);
         // The quit's moment reached the card cut off: a card that confirmed a flush it had not made.
         let whole = g.dir.join("whole.pstate.auto.z");
-        crate::state_file::write(&whole, &core.save_state().unwrap()).unwrap();
+        crate::state_file::lay_out(&whole, &core.save_state().unwrap()).unwrap();
         let bytes = std::fs::read(&whole).unwrap();
-        std::fs::write(&g.state, &bytes[..bytes.len() / 2]).unwrap();
+        let torn = &bytes[..bytes.len() / 2];
+        std::fs::write(&g.state, torn).unwrap();
         std::fs::remove_file(&whole).unwrap();
         drop(core);
         let (mut core, r) = g.start();
         assert_eq!((r, position(&core), sram(&mut core).as_str()), (Resume::ResumedAgain, 5, "SAVE-A"), "the moment the session started from");
-        assert!(!g.state.exists(), "the damaged one no player can load is gone, so Load doesn't list it as Where I quit");
+        assert!(!g.state.exists() && g.keeps(torn), "the damaged one is out of Continue's way, and nothing of it is lost");
         play(&core, 2);
         g.quit(core);
         assert_eq!(g.start().1, Resume::Resumed, "the next quit is a normal moment again");
@@ -3980,7 +5178,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         std::fs::write(&g.state, &newer).unwrap();
         let (core, r) = g.start();
         assert_eq!((r, position(&core)), (Resume::ResumedAgain, 5), "the moment before it");
-        assert_eq!(std::fs::read(&g.state).unwrap(), newer, "kept as it is");
+        assert!(g.keeps(&newer), "kept as it is");
     }
 
     #[test]
@@ -4007,22 +5205,20 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
     #[test]
     fn an_unreadable_battery_save_is_never_written_over() {
         use crate::save_trouble::Trouble;
-        use std::os::unix::fs::PermissionsExt;
-        if unsafe { libc::geteuid() } == 0 {
-            return; // root reads it anyway: no way to make the read fail here.
-        }
         let _l = globals();
         let g = Game::new("unreadable", "srm");
         put_battery_save(&g, b"SAVE-A", 60);
-        // A read that fails while writing still works: a failing card's worn sector, here a file we may not read.
-        std::fs::set_permissions(g.battery_save(), std::fs::Permissions::from_mode(0o200)).unwrap();
+        // A read that fails while writing still works: a failing card's worn sector, here `UNREADABLE_SAVE`.
+        UNREADABLE_SAVE.with(|p| *p.borrow_mut() = Some(g.battery_save()));
         let (mut core, _) = g.start();
         assert_eq!(core.save_trouble(), Some(Trouble::Unreadable), "the player is told, over the game and on the shelf");
         set_sram(&mut core, b"SAVE-X");
         core.write_sram_in_background();
-        assert_eq!(core.write_sram(), Ok(()), "not a failed write: nothing is written, the exit's note stays off");
+        let battery = core.write_sram();
+        assert_eq!(battery, Err(Trouble::Unreadable), "what was played is not on the card");
+        assert!(!core.newer_than_card(battery), "nothing is written, and the exit's note stays off");
         drop(core);
-        std::fs::set_permissions(g.battery_save(), std::fs::Permissions::from_mode(0o644)).unwrap();
+        UNREADABLE_SAVE.with(|p| *p.borrow_mut() = None);
         assert_eq!(g.saved(), "SAVE-A", "the player's save on the card is as it was");
         let (core, _) = g.start();
         assert_eq!(core.save_trouble(), None, "readable again: a normal start");
@@ -4037,20 +5233,19 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         first_session(&g);
         let base = g.dir.join("Game");
         let foreign = vec![9u8; 200];
-        crate::state_file::write(&g.state, &foreign).unwrap();
-        crate::state_file::write(&crate::slots::state_path(&base, 0), b"the player's slot 1").unwrap();
+        crate::state_file::lay_out(&g.state, &foreign).unwrap();
+        crate::state_file::lay_out(&crate::slots::state_path(&base, 0), b"the player's slot 1").unwrap();
         let (core, r) = g.start();
         assert_eq!(r, Resume::Failed);
-        let aside = crate::frozen_phone::set_aside_refused(&base, core.resumed_from());
-        assert_eq!(aside, Some(crate::frozen_phone::Aside::Slot(1)), "the first free slot; slot 1 stays the player's");
+        assert_eq!(g.aside(), Some(Aside::Slot(1)), "the first free slot; slot 1 stays the player's");
         g.quit(core);
         assert_eq!(std::fs::read(crate::slots::state_path(&base, 1)).unwrap(), foreign, "still there after the next quit");
         assert_eq!(std::fs::read(crate::slots::state_path(&base, 0)).unwrap(), b"the player's slot 1");
-        // A damaged one no player can load doesn't take a slot.
+        // A damaged one no player can load doesn't take a slot. It is kept all the same.
         std::fs::write(&g.state, b"PCKSTZ\x01\0 cut off").unwrap();
-        let (core, r) = g.start();
-        assert_eq!(r, Resume::Failed);
-        assert_eq!(crate::frozen_phone::set_aside_refused(&base, core.resumed_from()), None);
+        assert_eq!(g.start().1, Resume::Failed);
+        assert_eq!(g.aside(), Some(Aside::Kept));
+        assert!(g.keeps(b"PCKSTZ\x01\0 cut off"));
     }
 
     /// A DS game switching between its two cores (Runs on, or the 0.9.1 default: DSperate on the Snapdragon handhelds for a game
@@ -4087,20 +5282,19 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         first_session(&g);
         let base = g.dir.join("Game");
         let foreign = vec![9u8; 200];
-        crate::state_file::write(&g.state, &foreign).unwrap();
+        crate::state_file::lay_out(&g.state, &foreign).unwrap();
         std::fs::write(crate::slots::preview_path(&g.state), b"old picture").unwrap();
-        let (core, resumed) = g.start();
-        assert_eq!(resumed, Resume::Failed);
-        // A free slot exists, but converting the compressed rejected moment to it fails with ENOSPC.
-        crate::fsutil::fail_next_write();
-        let _ = crate::frozen_phone::set_aside_refused(&base, core.resumed_from());
-        // Space becomes available again; the next quit clears .taken.retry as it normally does.
+        // A free slot exists, but the raw copy for it doesn't fit on the card.
+        let full = |step: &'static str, _: &Path| (step == "write").then_some(libc::ENOSPC);
+        let ((core, resumed), _) = crate::fsutil::owned::steps::record(full, || g.start());
+        assert_eq!((resumed, g.aside()), (Resume::Failed, Some(Aside::Kept)));
+        // Space becomes available again.
         g.quit(core);
-        let kept = crate::frozen_phone::kept(&base);
+        let kept = kept(&base);
         assert_eq!(kept.len(), 1, "the promised old moment must survive the next successful quit");
         assert_eq!(crate::state_file::read(&kept[0]).unwrap(), foreign);
         assert_eq!(std::fs::read(crate::slots::preview_path(&kept[0])).unwrap(), b"old picture");
-        crate::frozen_phone::restore_kept(&base);
+        g.start();
         assert_eq!(std::fs::read(crate::slots::state_path(&base, 0)).unwrap(), foreign, "Load can reach it once space is available");
     }
 
@@ -4115,12 +5309,12 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
             std::fs::write(crate::slots::state_path(&base, n), format!("slot {n}")).unwrap();
         }
         // pocket-ui said this start isn't for that moment (`frozen::SKIP_RESUME_ENV`).
-        assert_eq!(crate::frozen_phone::set_aside_all(&base), Some(crate::frozen_phone::Aside::Kept), "every slot taken");
+        assert_eq!(g.open().set_all_aside(), Some(Aside::Kept), "every slot taken");
         let (core, r) = g.start();
         assert_eq!(r, Resume::NoState);
         g.quit(core);
         std::fs::remove_file(crate::slots::state_path(&base, 3)).unwrap();
-        crate::frozen_phone::restore_kept(&base);
+        g.start();
         assert_eq!(std::fs::read(crate::slots::state_path(&base, 3)).unwrap(), moment, "past the quit, into the slot freed later");
         assert_eq!(std::fs::read(crate::slots::state_path(&base, 0)).unwrap(), b"slot 0");
     }
@@ -4133,17 +5327,18 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         if let Some(dir) = std::env::var_os("POCKETUI_TEST_QUIT_DIR") {
             // The child: session 2 continues, saves in the game, plays on and quits as pocket-core does (`App::save_auto`).
             let dir = PathBuf::from(dir);
-            let state = crate::slots::auto_path(&dir.join("Game"));
             let mut core = Core::load(&dir.join("stub_libretro.so"), &dir.join("Game.gb"), &dir, &dir, &[]).unwrap();
-            assert_eq!(core.resume(&state), Resume::Resumed);
+            let mut session = moments::open(&dir.join("Game"), &dir, Rotates::No).begin(Duration::ZERO);
+            let boot = Loaded::new(session.epochs());
+            assert_eq!(core.resume(&mut session, &boot), Resume::Resumed);
+            session.settled_behind();
             set_sram(&mut core, b"SAVE-B");
             play(&core, 10);
             let battery = core.write_sram();
-            crate::fsutil::replace_file(&crate::slots::preview_path(&state), b"the moment's picture").unwrap();
-            crate::state_file::write(&state, &core.save_state().unwrap()).unwrap();
-            crate::slots::auto_written(&state);
-            crate::slots::battery_unsaved(&state, battery.is_err());
-            std::mem::forget(core);
+            let attempt = session.attempt(&boot).unwrap();
+            let new = Packed::new(&core.save_state().unwrap(), Some(b"the moment's picture".to_vec())).unwrap().battery_unsaved(battery.is_err());
+            assert_eq!(session.save(attempt, &boot, new).saved(), MomentSaved::Written);
+            std::mem::forget((core, session));
             return;
         }
         let _l = globals();
@@ -4173,22 +5368,28 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
             let (status, reached) = cut(&g, at);
             let step = reached.last().cloned().unwrap_or_default();
             assert_eq!(status.signal(), Some(libc::SIGKILL), "cut at {step}");
-            let on_card = std::fs::read(g.battery_save()).unwrap();
-            assert_eq!(on_card.len(), 64, "cut at {step}: the battery save is whole");
-            let on_card = g.saved();
+            // In the middle of its write it has no name of its own: the next start gives it one again.
+            let there = std::fs::read(g.battery_save()).ok();
+            let taken = !crate::slots::auto_path(&g.base()).exists();
             assert!(crate::fsutil::reap_temp_files(&g.dir, 0, Duration::ZERO).iter().all(|p| p.extension().is_some_and(|e| e == "tmp")));
             let (mut core, r) = g.start();
             let got = (r, position(&core), sram(&mut core));
+            let on_card = std::fs::read(g.battery_save()).unwrap();
+            assert_eq!(on_card.len(), 64, "cut at {step}: the battery save is whole");
+            assert!(there.is_none_or(|there| there == on_card), "cut at {step}: what was there stays");
+            let on_card = g.saved();
             let ok = match on_card.as_str() {
                 // The new battery save reached the card: the new moment with it, or a fresh start with it.
                 "SAVE-B" => got == (Resume::Resumed, 15, "SAVE-B".into()) || got == (Resume::SaveIsNewer, 0, "SAVE-B".into()),
-                // It didn't: the moment the session started from, with the save it had.
-                _ => got == (Resume::ResumedAgain, 5, "SAVE-A".into()),
+                // It didn't: the moment the session started from, with the save it had. Cut before the core got it, that is
+                // the first try.
+                _ => got == (Resume::ResumedAgain, 5, "SAVE-A".into()) || got == (Resume::Resumed, 5, "SAVE-A".into()) && !taken,
             };
             assert!(ok, "cut at {step}: card has {on_card}, the next start gave {got:?}");
             core.write_sram().unwrap();
             assert_eq!(g.saved(), on_card, "cut at {step}: the start never puts an older battery save back");
         }
+        println!("{} cuts, and each time the next start had a whole moment and the newest battery save", steps.len());
     }
 
     /// A battery save file bigger than the core's: gpSP's 128 KB GBA save (Mario Golf: 32 KB of game data, then
@@ -4196,6 +5397,33 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
     /// data in the tail (another core's layout or save type) switching cores lost it.
     fn other_cores_save(len: usize) -> Vec<u8> {
         (0..len).map(|i| (i * 7 + i / 251) as u8).collect()
+    }
+
+    /// A second card's 32 KB save for a core that asks for 128 KB, as gpSP and mGBA do: taken over means the core holds it. A
+    /// copy the core could not read is not taken over, and the other system's file is as it was either way.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_second_card_save_counts_once_the_core_holds_it() {
+        let _l = globals();
+        let g = Game::built("second-card", "srm", &["-DSRAM_SIZE=131072"]);
+        let games = g.dir.join("card/roms");
+        let rom = games.join("gba/Game.gba");
+        let theirs = g.dir.join("card/saves/gba/Game.srm");
+        for dir in [rom.parent().unwrap(), theirs.parent().unwrap()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let save = other_cores_save(32 << 10);
+        std::fs::write(&theirs, &save).unwrap();
+        let (mut core, _) = g.start();
+        for unreadable in [true, false] {
+            let _ = std::fs::remove_file(g.battery_save());
+            UNREADABLE_SAVE.with(|p| *p.borrow_mut() = unreadable.then(|| g.battery_save()));
+            let taken = core.take_over_card_save(&games, "gba", &rom, "gpsp").unwrap();
+            UNREADABLE_SAVE.with(|p| *p.borrow_mut() = None);
+            assert_eq!(taken.as_deref(), (!unreadable).then_some("saves/gba"));
+        }
+        assert_eq!(&core.memory(MEMORY_SAVE_RAM).unwrap()[..32 << 10], &save[..], "the core holds the save");
+        assert_eq!(std::fs::read(&theirs).unwrap(), save);
     }
 
     #[test]
@@ -4237,6 +5465,66 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         assert_eq!(sram(&mut core), "SAVE-C");
         drop(core);
         assert_eq!(std::fs::read(g.battery_save()).unwrap().len(), 128 << 10);
+    }
+
+    /// An import throws an old battery save away only when the player wrote the very bytes that lie there: a file that was
+    /// only loaded has no note, however often the player says `Ok`, and the note tells of the whole file, not of the
+    /// core's share of it.
+    #[test]
+    fn a_found_battery_save_is_never_the_players_own() {
+        use crate::save_import::tests::{zip, Phone, GBA};
+        use crate::save_import::Imported;
+        let _l = globals();
+        let name = format!("saves/{GBA}/Zelda.srm");
+        let stub = Game::built("found-battery", "srm", &["-DSRAM_SIZE=32768"]);
+        let start = |phone: &Phone| {
+            let rom = phone.dir.join("Zelda.gba");
+            std::fs::write(&rom, b"rom").unwrap();
+            let mut core = Core::load(&stub.core, &rom, &phone.dir, phone.dir.join(&name).parent().unwrap(), &[]).unwrap();
+            core.note_battery_saves(phone.dir.join(crate::save_import::NOTES).join(GBA));
+            core
+        };
+        let theirs = other_cores_save(32 << 10).into_iter().rev().collect::<Vec<u8>>();
+        let backup = zip(&[(&name, &theirs)]);
+
+        // As large as the core's memory, loaded, played and never changed.
+        let phone = Phone::new();
+        let found = other_cores_save(32 << 10);
+        phone.put(&name, &found);
+        let mut core = start(&phone);
+        play(&core, 5);
+        for _ in 0..2 {
+            assert_eq!(core.write_sram(), Ok(()));
+        }
+        drop(core);
+        assert!(!phone.dir.join(crate::save_import::NOTES).join(GBA).exists(), "nothing was written, so nothing is noted");
+        assert!(matches!(phone.import(&backup), Imported::Done(Some(_))));
+        assert_eq!(phone.read(&name).as_deref(), Some(&theirs[..]));
+        assert!(phone.kept("old").get(&name) == Some(&found), "a save the player never wrote is gone");
+
+        // Longer than the core's memory: the player writes all of it. Somebody cuts it to the core's share afterwards.
+        let phone = Phone::new();
+        phone.put(&name, &other_cores_save(128 << 10));
+        let mut core = start(&phone);
+        set_sram(&mut core, b"!");
+        assert_eq!(core.write_sram(), Ok(()));
+        drop(core);
+        let whole = phone.read(&name).unwrap();
+        assert_eq!((whole.len(), whole[0]), (128 << 10, b'!'));
+        let cut = whole[..32 << 10].to_vec();
+        phone.put(&name, &cut);
+        assert!(matches!(phone.import(&backup), Imported::Done(Some(_))), "a save that isn't what the player wrote is gone");
+        assert!(phone.kept("old").get(&name) == Some(&cut), "a save that isn't what the player wrote is gone");
+
+        // What the player wrote, all of it and unchanged since, makes way.
+        let phone = Phone::new();
+        phone.put(&name, &other_cores_save(128 << 10));
+        let mut core = start(&phone);
+        set_sram(&mut core, b"!");
+        assert_eq!(core.write_sram(), Ok(()));
+        drop(core);
+        assert!(matches!(phone.import(&backup), Imported::Done(None)));
+        assert_eq!(phone.read(&name).as_deref(), Some(&theirs[..]));
     }
 
     #[test]
@@ -4346,7 +5634,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         assert!(c2.write_sram_in_background());
         c2.wait_history();
         c2.write_sram().unwrap();
-        crate::state_file::write(&auto, &c2.save_state().unwrap()).unwrap();
+        crate::state_file::lay_out(&auto, &c2.save_state().unwrap()).unwrap();
         drop(c2);
         assert_eq!(g.saved(), "SAVE-B");
 
@@ -4379,7 +5667,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
 
         // Session 3: starting the game loads SAVE-A cleanly without resuming the older SAVE-B auto-state!
         let mut c3 = Core::load(&g.core, &g.rom, &g.dir, &g.dir, &[]).unwrap();
-        assert_eq!(c3.resume(&auto), Resume::NoState);
+        assert_eq!(g.resume(&mut c3), Resume::NoState);
         assert_eq!(sram(&mut c3), "SAVE-A");
         // saves_blocked prevents history capture.
         c3.set_history_roots(hist.clone(), g.dir.to_path_buf(), limits);
@@ -4389,6 +5677,519 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         assert!(c3.write_sram().is_err());
         c3.wait_history();
         assert_eq!(crate::save_history::list_entries(&hist, &g.dir, &g.battery_save()).len(), 2, "blocked session wrote no new history");
+    }
+}
+
+/// PPSSPP's cheats (`Core::set_cheats`) with a core that boots and writes its cheat file as 2.0.2 does.
+#[cfg(test)]
+pub(crate) mod psp_cheat_tests {
+    use super::*;
+    use crate::testutil::TestDir;
+    use std::collections::BTreeMap;
+
+    const CHEAT_ENTRY: i32 = 8;
+    const PLAYERS: &[u8] = b"_S ULUS-10000\n_C1 My own code\n_L 0x20000000 0x00000009\n";
+
+    /// Every file and folder below `root` with its bytes and inode.
+    fn tree(root: &Path) -> BTreeMap<PathBuf, (u64, Vec<u8>)> {
+        use std::os::unix::fs::MetadataExt;
+        let mut out = BTreeMap::new();
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let m = e.path().symlink_metadata().unwrap();
+                if m.is_dir() {
+                    dirs.push(e.path());
+                }
+                out.insert(e.path(), (m.ino(), if m.is_file() { std::fs::read(e.path()).unwrap() } else { Vec::new() }));
+            }
+        }
+        out
+    }
+
+    struct Psp {
+        dir: TestDir,
+        core: PathBuf,
+        before: BTreeMap<PathBuf, (u64, Vec<u8>)>,
+    }
+
+    fn yes(_: &str) -> bool {
+        true
+    }
+
+    fn codes(list: &[&str]) -> Vec<String> {
+        list.iter().map(|c| c.to_string()).collect()
+    }
+
+    impl Psp {
+        fn new(name: &str, defines: &[&str]) -> Psp {
+            let dir = TestDir::new(&format!("psp-cheats-{name}"));
+            let boot = include_str!("../tests/common/psp_boot.c");
+            let source: String = boot.lines().filter(|l| !l.starts_with("void retro_cheat_")).map(|l| format!("{l}\n")).collect::<String>().replace("    enter(INIT);\n", "    enter(INIT);\n    take_files();\n");
+            let source = source.replace("env(17, &changed);", "{ env(17, &changed); if (changed) read_options(); }");
+            let source = source.replace("static void context_reset(void) {", "static void take_files(void);\nstatic void read_options(void);\nstatic void context_reset(void) {") + include_str!("../tests/common/psp_cheats.c");
+            std::fs::write(dir.join("core.c"), source).unwrap();
+            let core = dir.join("ppsspp_libretro.so");
+            let out = std::process::Command::new("cc").args(["-shared", "-fPIC", "-w"]).args(defines).arg("-o").arg(&core).arg(dir.join("core.c")).arg("-lpthread").output().expect("a C compiler (cc)");
+            assert!(out.status.success(), "cc: {}", String::from_utf8_lossy(&out.stderr));
+            std::fs::write(dir.join("Game.iso"), b"game").unwrap();
+            let saves = dir.join("saves");
+            std::fs::create_dir_all(saves.join("PSP/Cheats")).unwrap();
+            std::fs::create_dir_all(saves.join("PSP/SAVEDATA")).unwrap();
+            std::fs::write(saves.join("PSP/Cheats/ULUS10000.ini"), PLAYERS).unwrap();
+            let before = tree(&saves);
+            Psp { dir, core, before }
+        }
+
+        fn load(&self) -> Core {
+            Core::load(&self.core, &self.dir.join("Game.iso"), &self.dir, &self.dir.join("saves"), &[]).unwrap()
+        }
+
+        /// Loaded, booted and running.
+        fn play(&self) -> Core {
+            let core = self.load();
+            self.boot(&core);
+            core
+        }
+
+        fn boot(&self, core: &Core) {
+            for _ in 0..200 {
+                core.run(0);
+                if core.boot_turn(std::time::Instant::now()) == Turn::Opened {
+                    return;
+                }
+            }
+            panic!("the stub never booted");
+        }
+
+        fn untouched(&self) {
+            assert_eq!(tree(&self.dir.join("saves")), self.before, "the player's folder is as it was, to the inode");
+        }
+    }
+
+    fn calls(core: &Core) -> u32 {
+        unsafe { core.lib.get::<unsafe extern "C" fn(i32) -> u32>(b"psp_calls").unwrap()(CHEAT_ENTRY) }
+    }
+
+    fn works_by(core: &Core, text: &str) -> bool {
+        let text = CString::new(text).unwrap();
+        unsafe { core.lib.get::<unsafe extern "C" fn(*const c_char) -> i32>(b"psp_works_by").unwrap()(text.as_ptr()) != 0 }
+    }
+
+    fn number(core: &Core, name: &str) -> i32 {
+        unsafe { core.lib.get::<unsafe extern "C" fn() -> i32>(name.as_bytes()).unwrap()() }
+    }
+
+    fn set(core: &Core, name: &str, value: i32) {
+        unsafe { core.lib.get::<unsafe extern "C" fn(i32)>(name.as_bytes()).unwrap()(value) }
+    }
+
+    const ONE: &str = "0x20000010 0x00000001";
+    const TWO: &str = "_L 0x20000020 0x00000002+_L 0x20000024 0x00000003";
+    const THREE: &str = "0x20000030+0x00000004";
+
+    #[test]
+    fn an_unproven_psp_core_gets_no_cheat_call() {
+        let _l = core_test_globals();
+        let psp = Psp::new("unproven", &[]);
+        let core = psp.play();
+        // Built so that it would write past our file interface: only the list keeps the player's file.
+        unsafe { core.lib.get::<unsafe extern "C" fn(i32)>(b"psp_own_way").unwrap()(1) };
+        for wanted in [codes(&[ONE, TWO]), codes(&[]), codes(&[ONE]), codes(&[])] {
+            let outcome = core.set_cheats(&wanted);
+            assert_eq!(outcome, if wanted.is_empty() { CheatsSet::Off } else { CheatsSet::Locked });
+            core.run(0);
+        }
+        assert_eq!(calls(&core), 0);
+        psp.untouched();
+        drop(core);
+
+        // On the list, but it never took the file interface.
+        let psp = Psp::new("no-interface", &["-DWITHOUT_VFS"]);
+        let core = psp.play();
+        assert_eq!(core.set_cheats_if(&codes(&[ONE]), yes), CheatsSet::Locked);
+        assert_eq!(calls(&core), 0);
+        psp.untouched();
+    }
+
+    #[test]
+    fn a_changed_byte_takes_a_psp_core_off_the_list() {
+        assert!(crate::cheats::psp_core_listed("cf6a3cc99fed1aad1ee94b4c44a2694a771a0a3cfbc6ef848c531b64e97766d6"));
+        for other in ["cf6a3cc99fed1aad1ee94b4c44a2694a771a0a3cfbc6ef848c531b64e97766d7", "fc98ad2120a005b1aa877e23734d8e71ba8c5fdc0e1b81cd500c6fc9973333aa", "2.0.2", ""] {
+            assert!(!crate::cheats::psp_core_listed(other), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn the_last_psp_code_off_is_one_private_reset() {
+        let _l = core_test_globals();
+        let psp = Psp::new("last-off", &[]);
+        let core = psp.load();
+        assert_eq!(core.set_cheats_if(&codes(&[ONE]), yes), CheatsSet::Waits, "its game doesn't run yet");
+        assert!(!core.cheats_due());
+        psp.boot(&core);
+        assert!(core.cheats_due(), "now it does");
+        assert_eq!(core.set_cheats_if(&[], yes), CheatsSet::Off);
+        assert_eq!(calls(&core), 0, "nothing was given, so nothing is taken back");
+
+        assert_eq!(core.set_cheats_if(&codes(&[ONE, TWO, THREE]), yes), CheatsSet::On);
+        assert_eq!(calls(&core), 4, "one reset, three codes");
+        for line in ["_L 0x20000010 0x00000001\n", "_L 0x20000020 0x00000002\n_L 0x20000024 0x00000003\n", "_L 0x20000030 0x00000004\n"] {
+            assert!(works_by(&core, line), "{line:?} is lost");
+        }
+        assert!(!works_by(&core, "My own code"), "the player's file rests");
+        psp.untouched();
+
+        // Off right after a Load: the core takes the moment up first.
+        let gate = core.gate.clone().unwrap();
+        gate.hand_over();
+        assert_eq!(core.set_cheats_if(&[], yes), CheatsSet::Waits);
+        assert_eq!((calls(&core), core.cheats_due()), (4, false));
+        gate.reopen();
+        assert!(core.cheats_due());
+
+        assert_eq!(core.set_cheats_if(&[], yes), CheatsSet::Off);
+        assert_eq!(calls(&core), 5, "exactly one reset");
+        assert!(works_by(&core, "_S ULUS10000\n") && !works_by(&core, "_L "), "no code is left");
+        assert_eq!(core.set_cheats_if(&[], yes), CheatsSet::Off);
+        assert_eq!(calls(&core), 5, "and no other");
+        // On again in the same game.
+        assert_eq!(core.set_cheats_if(&codes(&[THREE]), yes), CheatsSet::On);
+        assert!(works_by(&core, "0x00000004") && !works_by(&core, "0x00000001"));
+        psp.untouched();
+        let left = crate::vfs::private_cheats().unwrap();
+        assert_eq!(left.len(), 1);
+        drop(core);
+        assert!(crate::vfs::private_cheats().unwrap().is_empty(), "nothing stays in the temporary folder");
+    }
+
+    #[test]
+    fn a_half_given_psp_code_is_unclear_until_a_new_start() {
+        let _l = core_test_globals();
+        let psp = Psp::new("half", &[]);
+        let core = psp.play();
+        // The second code leads the core out of its cheat folder, which is refused.
+        assert_eq!(core.set_cheats_if(&codes(&[ONE, "0xE5CA9E00 0x00000001", THREE]), yes), CheatsSet::Unclear);
+        let given = calls(&core);
+        assert_eq!(given, 3, "the reset and two codes; the third isn't given any more");
+        assert!(core.cheats_unclear() && core.cheats_turned_unclear() && !core.cheats_turned_unclear(), "said once");
+        let first = crate::vfs::private_cheats().unwrap();
+        assert!(first.iter().any(|f| String::from_utf8_lossy(f).contains("0x20000010")), "the first code goes on working");
+        for wanted in [codes(&[]), codes(&[ONE]), codes(&[])] {
+            assert_eq!(core.set_cheats_if(&wanted, yes), CheatsSet::Unclear, "never called off");
+        }
+        assert_eq!(calls(&core), given, "not one more call");
+        psp.untouched();
+        drop(core);
+
+        let core = psp.play();
+        assert!(!core.cheats_unclear());
+        assert_eq!(core.set_cheats_if(&[], yes), CheatsSet::Off);
+        assert_eq!(calls(&core), 0);
+        assert!(!crate::vfs::cheats_redirected(), "without codes the player's own file counts again");
+        psp.untouched();
+    }
+
+    #[test]
+    fn a_refusal_later_in_the_game_makes_working_psp_codes_unclear() {
+        let _l = core_test_globals();
+        let psp = Psp::new("later", &[]);
+        let core = psp.play();
+        assert_eq!(core.set_cheats_if(&codes(&[ONE]), yes), CheatsSet::On);
+        assert!(!core.cheats_turned_unclear());
+        unsafe { core.lib.get::<unsafe extern "C" fn(*const c_char)>(b"psp_disc").unwrap()(c"../../SAVEDATA/X".as_ptr()) };
+        works_by(&core, "");
+        assert!(core.cheats_turned_unclear());
+        assert_eq!(core.set_cheats_if(&[], yes), CheatsSet::Unclear);
+        assert_eq!(calls(&core), 2);
+        psp.untouched();
+    }
+
+    #[test]
+    fn psp_codes_that_dont_arrive_whole_are_all_taken_back() {
+        let _l = core_test_globals();
+        let psp = Psp::new("incomplete", &[]);
+        let core = psp.play();
+        assert_eq!(core.set_cheats_if(&codes(&[ONE, "0xD10BF011 0x00000001"]), yes), CheatsSet::Incomplete);
+        assert_eq!(calls(&core), 4, "reset, two codes, reset");
+        assert!(!works_by(&core, "_L "));
+        assert_eq!(core.set_cheats_if(&codes(&[ONE]), yes), CheatsSet::Incomplete);
+        assert_eq!(core.set_cheats_if(&[], yes), CheatsSet::Off);
+        assert_eq!(calls(&core), 4, "no other hand-over in this process");
+        psp.untouched();
+    }
+
+    #[test]
+    fn psp_codes_chosen_before_the_start_keep_the_players_file_out_from_the_first_frame() {
+        let _l = core_test_globals();
+        let psp = Psp::new("ahead", &[]);
+        cheats_at_start();
+        let core = psp.load();
+        assert!(!crate::vfs::cheats_redirected(), "not on the list: the player's own file is read as ever");
+        assert!(works_by(&core, "My own code"));
+        psp.boot(&core);
+        drop(core);
+        cheats_at_start_if(yes);
+        let core = psp.load();
+        assert!(crate::vfs::cheats_redirected());
+        assert!(!works_by(&core, "My own code"));
+        assert_eq!(calls(&core), 0);
+        psp.boot(&core);
+        assert_eq!(core.set_cheats_if(&codes(&[ONE]), yes), CheatsSet::On);
+        psp.untouched();
+        drop(core);
+        // Said for one start only.
+        let core = psp.play();
+        assert!(!crate::vfs::cheats_redirected());
+        drop(core);
+    }
+
+    /// PPSSPP's own switch for cheats, off by default: on as long as codes are, whatever the player's option says, and unseen.
+    #[test]
+    fn psp_codes_switch_the_cores_cheats_on_only_while_they_are_on() {
+        let _l = core_test_globals();
+        let psp = Psp::new("option", &[]);
+        let core = psp.play();
+        let shown = || core.options_snapshot().1.iter().find(|o| o.key == PSP_CHEATS_OPTION).unwrap().current.clone();
+        let given = || {
+            core.run(0);
+            number(&core, "psp_cheats_on") != 0
+        };
+        assert_eq!((given(), core.set_cheats(&codes(&[ONE]))), (false, CheatsSet::Locked));
+        assert!(!given(), "nothing for a core that isn't given codes");
+        assert_eq!(core.set_cheats_if(&codes(&[ONE]), yes), CheatsSet::On);
+        assert_eq!((given(), shown().as_str()), (true, "disabled"));
+        assert_eq!(core.set_cheats_if(&[], yes), CheatsSet::Off);
+        assert!(!given());
+        // The player's own choice comes back.
+        assert!(core.set_option(PSP_CHEATS_OPTION, "enabled"));
+        assert!(given());
+        assert_eq!(core.set_cheats_if(&codes(&[ONE]), yes), CheatsSet::On);
+        assert!(given());
+        assert!(core.set_option(PSP_CHEATS_OPTION, "disabled"));
+        assert!(given(), "the codes are on");
+        assert_eq!(core.set_cheats_if(&[], yes), CheatsSet::Off);
+        assert!(!given());
+    }
+
+    /// A boot that never said it is ready: after its time the player may ask it for things, but nobody knows of a game yet.
+    #[test]
+    fn a_psp_core_that_never_showed_to_run_gets_no_codes() {
+        let _l = core_test_globals();
+        let psp = Psp::new("timed-out", &[]);
+        let core = psp.load();
+        set(&core, "psp_no_sound", 1);
+        let began = std::time::Instant::now();
+        for _ in 0..60 {
+            core.run(0);
+            assert_eq!(core.boot_turn(began), Turn::Going);
+        }
+        assert_eq!(core.boot_turn(began + crate::resume_gate::BOOT_LIMIT), Turn::TimedOut { handed: false });
+        assert!(core.may_report());
+        assert_eq!(core.set_cheats_if(&codes(&[ONE]), yes), CheatsSet::Waits);
+        core.run(0);
+        core.boot_turn(began + crate::resume_gate::BOOT_LIMIT);
+        assert_eq!((core.cheats_due(), calls(&core)), (false, 0));
+        set(&core, "psp_no_sound", 0);
+        for _ in 0..5 {
+            core.run(0);
+            core.boot_turn(began + crate::resume_gate::BOOT_LIMIT);
+        }
+        assert!(core.cheats_due(), "it runs after all");
+        assert_eq!(core.set_cheats_if(&codes(&[ONE]), yes), CheatsSet::On);
+        psp.untouched();
+    }
+
+    #[test]
+    fn a_reset_that_leaves_psp_codes_behind_is_unclear() {
+        let _l = core_test_globals();
+        let psp = Psp::new("full", &[]);
+        let core = psp.play();
+        assert_eq!(core.set_cheats_if(&codes(&[ONE]), yes), CheatsSet::On);
+        set(&core, "psp_full", 1);
+        assert_eq!(core.set_cheats_if(&[], yes), CheatsSet::Unclear);
+        assert_eq!(calls(&core), 3, "one reset, not tried again");
+        set(&core, "psp_full", 0);
+        assert_eq!(core.set_cheats_if(&[], yes), CheatsSet::Unclear);
+        assert_eq!(calls(&core), 3);
+        psp.untouched();
+    }
+
+    #[test]
+    fn a_psp_core_that_ends_in_a_cheat_call_is_called_no_more() {
+        let _l = core_test_globals();
+        let psp = Psp::new("ends", &[]);
+        let core = psp.play();
+        unsafe { core.lib.get::<unsafe extern "C" fn(i32, i32, i32)>(b"psp_ends").unwrap()(CHEAT_ENTRY, 2, 0) };
+        assert_ne!(core.set_cheats_if(&codes(&[ONE, TWO]), yes), CheatsSet::On);
+        assert!(core.ended());
+        core.set_cheats_if(&[], yes);
+        assert_eq!((calls(&core), number(&core, "psp_late")), (2, 0), "the reset, and the code it ended in");
+    }
+
+    #[test]
+    fn a_core_without_a_cheat_file_is_reset_once_too() {
+        let _l = core_test_globals();
+        let dir = TestDir::new("cheats-other-core");
+        std::fs::write(dir.join("Game.gb"), b"game").unwrap();
+        let source = "static unsigned calls; unsigned cheat_calls(void) { return calls; }\nvoid retro_cheat_reset(void) { calls++; }\nvoid retro_cheat_set(unsigned i, bool on, const char *c) { calls++; }\n";
+        std::fs::write(dir.join("stub.c"), format!("{}{source}", resume_tests::STUB)).unwrap();
+        let path = dir.join("other_libretro.so");
+        assert!(std::process::Command::new("cc").args(["-shared", "-fPIC", "-w", "-o"]).arg(&path).arg(dir.join("stub.c")).status().unwrap().success());
+        let core = Core::load(&path, &dir.join("Game.gb"), &dir, &dir, &[]).unwrap();
+        let calls = || unsafe { core.lib.get::<unsafe extern "C" fn() -> u32>(b"cheat_calls").unwrap()() };
+        assert_eq!((core.set_cheats(&[]), calls()), (CheatsSet::Off, 0));
+        assert_eq!((core.set_cheats(&codes(&["01FF57D8"])), calls()), (CheatsSet::On, 2));
+        assert_eq!((core.set_cheats(&[]), calls()), (CheatsSet::Off, 3));
+        assert_eq!((core.set_cheats(&[]), calls()), (CheatsSet::Off, 3));
+    }
+
+    /// A stand-in for YabaSanshiro and Yabause: it reads a code as their `CheatAddARCode` does and notes what it
+    /// understood. Like YabaSanshiro's it has no list before `stub_graphics` (its first `context_reset`), and `stub_left`
+    /// says how many codes it still had when it was reset.
+    fn saturn_stand_in(dir: &TestDir, name: &str) -> Core {
+        let source = r#"
+static char got[512]; static unsigned count, left; static int graphics;
+void stub_graphics(void) { graphics = 1; }
+unsigned stub_left(void) { return left; }
+const char *cheats_got(void) { return got; }
+void retro_cheat_reset(void) { got[0] = 0; count = 0; }
+void retro_cheat_set(unsigned i, bool on, const char *code) {
+    unsigned long address = 0; unsigned short value = 0;
+#ifdef NEEDS_GRAPHICS
+    if (!graphics) return;
+#endif
+    sscanf(code, "%08lX %04hX", &address, &value);
+    sprintf(got + strlen(got), "%08lX=%04X;", address, value);
+    count++;
+}
+"#;
+        std::fs::write(dir.join("Game.gb"), b"game").unwrap();
+        let stub = resume_tests::STUB.replace("void retro_reset(void) {", "static void note_left(void);\nvoid retro_reset(void) {\n    note_left();");
+        std::fs::write(dir.join("stub.c"), format!("{stub}{source}static void note_left(void) {{ left = count; }}\n")).unwrap();
+        let path = dir.join(&format!("{name}_libretro.so"));
+        let mut cc = std::process::Command::new("cc");
+        cc.args(["-shared", "-fPIC", "-w"]).arg(format!("-DLIB_NAME=\"{name}\""));
+        if name == "YabaSanshiro" {
+            cc.arg("-DNEEDS_GRAPHICS");
+        }
+        assert!(cc.arg("-o").arg(&path).arg(dir.join("stub.c")).status().unwrap().success());
+        Core::load(&path, &dir.join("Game.gb"), dir, dir, &[]).unwrap()
+    }
+
+    /// A stand-in for bsnes and bsnes-hd: as their `decodeSNES` it takes one code per call, in lower case, and
+    /// drops anything else without a word.
+    fn bsnes_stand_in(dir: &TestDir, name: &str) -> Core {
+        let source = r#"
+static char got[512];
+const char *cheats_got(void) { return got; }
+void retro_cheat_reset(void) { got[0] = 0; }
+void retro_cheat_set(unsigned i, bool on, const char *code) {
+    size_t n = strlen(code);
+    const char *mark = n == 8 ? "........" : n == 9 && code[4] == '-' ? "....-...." : n == 9 && code[6] == '=' ? "......=.." : NULL;
+    if (!mark) return;
+    for (size_t at = 0; at < n; at++)
+        if (mark[at] == '.' && !strchr("0123456789abcdef", code[at])) return;
+    strcat(got, code); strcat(got, ";");
+}
+"#;
+        std::fs::write(dir.join("Game.gb"), b"game").unwrap();
+        std::fs::write(dir.join("stub.c"), format!("{}{source}", resume_tests::STUB)).unwrap();
+        let path = dir.join("bsnes_libretro.so");
+        let mut cc = std::process::Command::new("cc");
+        cc.args(["-shared", "-fPIC", "-w"]).arg(format!("-DLIB_NAME=\"{name}\""));
+        assert!(cc.arg("-o").arg(&path).arg(dir.join("stub.c")).status().unwrap().success());
+        Core::load(&path, &dir.join("Game.gb"), dir, dir, &[]).unwrap()
+    }
+
+    #[test]
+    fn bsnes_gets_every_snes_code_the_way_it_reads_one() {
+        let _l = core_test_globals();
+        // Joined and in capitals, as most of the database is; Game Genie; the database's `ADDRESS:VALUE`.
+        let list = codes(&["7E0DBF63+7E0019AB", "DD32-6DAD", "7E0DBE:0F"]);
+        for name in ["bsnes", "bsnes-hd beta"] {
+            let dir = TestDir::new("cheats-bsnes");
+            let core = bsnes_stand_in(&dir, name);
+            assert_eq!(core.set_cheats(&list), CheatsSet::On);
+            assert_eq!(got(&core), "7e0dbf63;7e0019ab;dd32-6dad;7e0dbe=0f;", "{name}");
+        }
+    }
+
+    /// The graphics a hardware core's player makes before the first frame.
+    fn graphics(core: &Core) {
+        let ready = unsafe { *core.lib.get::<unsafe extern "C" fn()>(b"stub_graphics").unwrap() };
+        core.first_context().unwrap().start(|| unsafe { ready() }).unwrap();
+    }
+
+    fn got(core: &Core) -> String {
+        let got = unsafe { std::ffi::CStr::from_ptr(core.lib.get::<unsafe extern "C" fn() -> *const std::ffi::c_char>(b"cheats_got").unwrap()()) };
+        got.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn a_saturn_core_gets_every_pair_of_a_code_with_its_whole_value() {
+        let _l = core_test_globals();
+        let list = codes(&["1605C942+270F", "160E1000+0001+160E1002+0002", "160b9cb200fb+160be37e00fb", "36017CD907"]);
+        let pairs = "1605C942=270F;160E1000=0001;160E1002=0002;160B9CB2=00FB;160BE37E=00FB;36017CD9=0007;";
+        for name in ["YabaSanshiro", "Yabause"] {
+            let dir = TestDir::new("cheats-saturn-core");
+            let core = saturn_stand_in(&dir, name);
+            if name == "YabaSanshiro" {
+                graphics(&core);
+            }
+            assert_eq!(core.set_cheats(&list), CheatsSet::On);
+            assert_eq!(got(&core), pairs, "{name}");
+        }
+        // Any other core gets each code as the database writes it.
+        let dir = TestDir::new("cheats-saturn-other");
+        let core = saturn_stand_in(&dir, "Other");
+        assert_eq!(core.set_cheats(&list), CheatsSet::On);
+        assert_eq!(got(&core), "1605C942=0270;160E1000=0000;160B9CB2=00FB;36017CD9=0007;");
+    }
+
+    #[test]
+    fn yabasanshiro_gets_its_cheats_once_its_graphics_are_there() {
+        let _l = core_test_globals();
+        let dir = TestDir::new("cheats-saturn-late");
+        let core = saturn_stand_in(&dir, "YabaSanshiro");
+        let list = codes(&["1605C942+270F"]);
+        assert_eq!((core.set_cheats(&list), core.cheats_due()), (CheatsSet::Waits, false), "it would drop them now");
+        graphics(&core);
+        assert!(core.cheats_due(), "now it takes them");
+        assert_eq!((core.set_cheats(&list), core.cheats_due()), (CheatsSet::On, false));
+        assert_eq!(got(&core), "1605C942=270F;");
+    }
+
+    #[test]
+    fn yabause_is_emptied_before_a_restart_and_given_its_cheats_again() {
+        let _l = core_test_globals();
+        let dir = TestDir::new("cheats-saturn-reset");
+        let mut core = saturn_stand_in(&dir, "Yabause");
+        let list = codes(&["1605C942+270F+1605C944+270F"]);
+        assert_eq!(core.set_cheats(&list), CheatsSet::On);
+        core.restart();
+        let left = unsafe { core.lib.get::<unsafe extern "C" fn() -> u32>(b"stub_left").unwrap()() };
+        assert_eq!((left, core.cheats_due()), (0, true), "codes left in a list it makes anew");
+    }
+
+    /// The way of a Saturn cheat on Android: the handheld view's list, the player's page, the switch, the core.
+    #[test]
+    fn a_saturn_cheat_goes_from_android_s_database_to_the_core() {
+        let _l = core_test_globals();
+        let dir = TestDir::new("cheats-saturn-android");
+        let data = dir.join("data");
+        let pack = crate::cheat_data::android_pack(&data);
+        std::fs::create_dir_all(pack.parent().unwrap()).unwrap();
+        let file = b"cheat0_desc = \"Money\"\ncheat0_code = \"1605C942+270F+1605C944+270F\"\n".to_vec();
+        std::fs::write(&pack, crate::cheat_pack::build(&[("Sega - Saturn", vec![("Game.cht".into(), file)])])).unwrap();
+        let core = saturn_stand_in(&dir, "YabaSanshiro");
+        assert!(crate::cheats::android_player_core(&core.name), "the player has a Cheats page for it");
+        graphics(&core);
+        let text = crate::android_handheld::launch_cheats(&data, "saturn", &dir.join("Game.chd"), false);
+        let mut menu = crate::cheats::CheatMenu::from_text("saturn", dir.join("on.json"), &text).expect("a Cheats page");
+        assert!(menu.press(0));
+        assert_eq!(core.set_cheats(&menu.codes()), CheatsSet::On);
+        assert_eq!(got(&core), "1605C942=270F;1605C944=270F;");
     }
 }
 
@@ -4565,7 +6366,7 @@ static unsigned char wram[0x800];
 void *retro_get_memory_data(unsigned id) { return id == 2 ? wram : NULL; }
 size_t retro_get_memory_size(unsigned id) { return id == 2 ? sizeof wram : 0; }
 void *stub_wram(void) { return wram; }
-/* Snes9x's fixed per-call buffer; keep the submitted codes to prove a long group loses nothing. */
+/* The fixed per-call buffer of Snes9x, Nestopia and PicoDrive; keep the submitted codes to prove a long group loses nothing. */
 static char applied_cheats[8192];
 static bool cheat_overflow;
 void retro_cheat_reset(void) { applied_cheats[0] = 0; cheat_overflow = false; }
@@ -4696,18 +6497,34 @@ void stub_frame(unsigned w, unsigned h, size_t pitch, unsigned bpp) {
         let _l = globals();
         let stub = Stub::new("long-cheats");
         let mut core = stub.load();
-        for name in ["Snes9x", "Nestopia"] {
+        for name in ["Snes9x", "Nestopia", "PicoDrive"] {
             core.name = name.into();
             let code = vec!["7E1F8A03"; 40].join("+");
             core.set_cheats(std::slice::from_ref(&code));
             unsafe {
                 let applied: unsafe extern "C" fn() -> *const c_char = hook(&core, "stub_cheats");
                 let overflow: unsafe extern "C" fn() -> bool = hook(&core, "stub_cheat_overflow");
-                assert!(!overflow(), "a database group must never overflow Snes9x's 256-byte buffer");
+                assert!(!overflow(), "{name}: a database group must never overflow the core's 256-byte buffer");
                 assert_eq!(CStr::from_ptr(applied()).to_str().unwrap(), code, "every member of the cheat remains active");
                 core.set_cheats(&[]);
                 assert_eq!(CStr::from_ptr(applied()).to_bytes(), b"", "All off clears every member too");
             }
+        }
+    }
+
+    #[test]
+    fn a_cheat_too_long_for_the_core_s_buffer_is_left_out() {
+        let _l = globals();
+        let stub = Stub::new("over-long-cheat");
+        let mut core = stub.load();
+        core.name = "PicoDrive".into();
+        let long = "F".repeat(300);
+        core.set_cheats(&[format!("FF0000:0001+{long}+FF0002:0002"), long.clone()]);
+        unsafe {
+            let applied: unsafe extern "C" fn() -> *const c_char = hook(&core, "stub_cheats");
+            let overflow: unsafe extern "C" fn() -> bool = hook(&core, "stub_cheat_overflow");
+            assert!(!overflow(), "never more than the buffer holds");
+            assert_eq!(CStr::from_ptr(applied()).to_str().unwrap(), "FF0000:0001+FF0002:0002");
         }
     }
 
@@ -4875,6 +6692,30 @@ void stub_frame(unsigned w, unsigned h, size_t pitch, unsigned bpp) {
             assert!(!f.swap, "a hold does not also swap");
             core.run(mapping.translate(f.raw) | f.buttons);
             assert_eq!(read(0, DEVICE_JOYPAD, 0, joypad::R3 as c_uint), 0, "release reaches the core");
+        }
+    }
+
+    /// A PlayStation game starts with a DualShock in the ports the core lists, on Linux and Android alike; a system
+    /// without sticks leaves player 1's port to the core. Android's player is built without `hostsys`, so the rule both
+    /// follow has to name the systems `hostsys` marks `analog`.
+    #[test]
+    fn a_playstation_game_starts_with_a_dualshock() {
+        let _l = globals();
+        for (system, first, second) in [("psx", 517, 517), ("snes", 99, 1)] {
+            let stub = Stub::new(&format!("pads-{system}"));
+            let core = stub.load();
+            unsafe {
+                let info: unsafe extern "C" fn() -> bool = hook(&core, "stub_controller_info");
+                let plugged: unsafe extern "C" fn(c_uint) -> c_uint = hook(&core, "stub_plugged");
+                assert!(info());
+                assert!(core.plug_pads(system).1, "{system}: players 2 and 3 have a pad");
+                assert_eq!((plugged(0), plugged(1)), (first, second), "{system}: player 1 and 2");
+            }
+        }
+        for known in crate::hostsys::SYSTEMS {
+            for name in known.names {
+                assert_eq!(crate::controls::analog_pad(name), known.analog, "{name}");
+            }
         }
     }
 
@@ -5490,8 +7331,7 @@ void stub_frame(unsigned w, unsigned h, size_t pitch, unsigned bpp) {
                 core.run(0);
             }
             core.apply_state_policy(&crate::frozen_phone::core_of(library));
-            let auto = crate::slots::auto_path(base);
-            let resumed = core.resume(&auto);
+            let resumed = resume_at(&mut core, &crate::slots::auto_path(base));
             (core, resumed)
         };
         let fake08 = stub.dir.join("libfake08_libretro.so");
@@ -5499,7 +7339,7 @@ void stub_frame(unsigned w, unsigned h, size_t pitch, unsigned bpp) {
         for (library, name) in [(&fake08, "Cart"), (&stub.core, "Game")] {
             let base = stub.dir.join(name);
             let auto = crate::slots::auto_path(&base);
-            crate::state_file::write(&auto, &[0u8; 80]).unwrap();
+            crate::state_file::lay_out(&auto, &[0u8; 80]).unwrap();
             let before = std::fs::read(&auto).unwrap();
             let (mut core, resumed) = start(library, &base);
             let unsafe_states = library == &fake08;
@@ -5519,8 +7359,6 @@ void stub_frame(unsigned w, unsigned h, size_t pitch, unsigned bpp) {
                 assert!(!crate::slots::taken_auto_path(&auto).exists() && !crate::slots::retry_auto_path(&auto).exists());
                 assert_eq!(tried, [false; 7], "no save, load, rewind, run-ahead or size check");
                 assert_eq!(calls(&core), (0, 0), "the core never serialized or unserialized");
-                core.keep_resume_point(&auto);
-                assert_eq!(std::fs::read(&auto).unwrap(), before, "a quit leaves it alone too");
             } else {
                 assert_eq!(resumed, Resume::Resumed);
                 assert_eq!(tried, [true; 7]);
@@ -5606,8 +7444,8 @@ void stub_frame(unsigned w, unsigned h, size_t pitch, unsigned bpp) {
         core.apply_state_policy("ppsspp");
         // Continue itself, from a file on the card, as the player starts it.
         let auto = crate::slots::auto_path(&reader.dir.join("Game"));
-        crate::state_file::write(&auto, &saved).unwrap();
-        assert_eq!(core.resume(&auto), Resume::Resumed, "Continue works from the shorter state");
+        crate::state_file::lay_out(&auto, &saved).unwrap();
+        assert_eq!(resume_at(&mut core, &auto), Resume::Resumed, "Continue works from the shorter state");
         assert_eq!((unsafe { calls() }, unsafe { last() }), (1, PLACEHOLDER), "the core was given the whole size it asked");
         for _ in 0..3 {
             core.run(0);

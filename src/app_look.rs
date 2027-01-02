@@ -227,10 +227,16 @@ impl App {
     }
 }
 
-/// The colours, font and button symbols in use (Settings → Look → Theme and Style, Controls → Buttons): the previews are
+/// The colours, font, room decorations and button symbols in use (Settings → Look → Theme and Style, Controls → Buttons): the previews are
 /// painted again when one changes.
 pub(crate) fn style_mark() -> u32 {
-    pocket_ui::button_prompts::get() as u32 | (pocket_ui::palette::colours() as u32) << 4 | (pocket_ui::font_style::get() as u32) << 8 | (pocket_ui::font_style::effective_letters() as u32) << 12
+    let luggage = pocket_ui::palette::era_now() == Some(pocket_ui::era_room::Era::NightExpress)
+        && pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::Decorations);
+    pocket_ui::button_prompts::get() as u32
+        | (pocket_ui::palette::colours() as u32) << 4
+        | (pocket_ui::font_style::get() as u32) << 8
+        | (pocket_ui::font_style::effective_letters() as u32) << 12
+        | (luggage as u32) << 16
 }
 
 /// What the previews were painted with: appearance, language, text size and the corner's clock ("14:02", None while the

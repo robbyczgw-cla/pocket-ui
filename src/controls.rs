@@ -35,13 +35,22 @@ const LABELS: [&str; 16] = ["B", "Y", "Select", "Start", "D-pad up", "D-pad down
 pub const MENU_ORDER: [u8; 16] = [8, 0, 9, 1, 10, 11, 12, 13, 14, 15, 2, 3, 4, 5, 6, 7];
 
 /// Systems whose games need an analog stick. Everything else has no use for it, so the stick is a D-pad there.
-/// PS1 is in the list because pocket-core plugs a DualShock into it (`hostsys`): the sticks go to the core.
+/// PS1 is in the list because its games start with a DualShock (`analog_pad`): the sticks go to the core.
 /// ScummVM moves its cursor with the left stick; DOSBox Pure maps it to the game's joystick, mouse or keys.
 /// Phone games (FreeJ2ME-Plus on RetroArch) take the left stick as the number keys 2 4 6 8, the D-pad being the arrows.
 const ANALOG_SYSTEMS: &[&str] = &["psx", "n64", "dreamcast", "psp", "gamecube", "wii", "3ds", "ps2", "naomi", "atomiswave", "scummvm", "pc", "j2me"];
 
 pub fn stick_dpad_default(system: &str) -> bool {
     !ANALOG_SYSTEMS.contains(&system)
+}
+
+/// Systems whose games start with the analog pad plugged in, on Linux and Android (`Core::plug_pads`): a DualShock on
+/// PlayStation, which also brings rumble. These are the systems `hostsys` marks `analog`; Android's player is built
+/// without `hostsys`.
+const ANALOG_PAD_SYSTEMS: &[&str] = &["psx", "n64", "dreamcast", "psp", "naomi", "atomiswave"];
+
+pub fn analog_pad(system: &str) -> bool {
+    ANALOG_PAD_SYSTEMS.contains(&system)
 }
 
 /// Systems whose games can't be played without a stick (Mario 64 walks only with it). PS1 games play on the D-pad,

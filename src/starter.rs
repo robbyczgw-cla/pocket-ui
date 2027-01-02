@@ -121,6 +121,28 @@ pub fn size_label(bytes: u64) -> String {
 /// dArkOS's games folders read only (deploy/darkos/start.sh), so it adds no game to them.
 pub const NOT_IN_DARKOS: &str = "The starter pack isn't available on dArkOS (pocket-ui only reads dArkOS's folders). Copy games into EASYROMS instead.";
 
+/// Android without a network: Wi-Fi is set up in Android's settings, pocket-ui has no page for it there.
+pub const ANDROID_OFFLINE: &str = "This device is offline. Connect to Wi-Fi in Android's settings, then try again.";
+
+/// The folder of the pack's games on Android where no games folder takes them (`destination`), in the app's own shared
+/// storage: written without any permission, kept until the app is removed, and a real path the player can open.
+pub const OWN_DIR: &str = "starter-games";
+
+/// Where a game of `system` goes. `folders`: the system's folders the shelf reads, in order. One of the player's own that
+/// can be written takes it. Never one under `placeholders` (`android_handheld::picked`): it only stands for a folder read
+/// through Android, and the next look at that folder removes every file it doesn't list. Else `<own>/<system>`.
+pub fn destination(system: &str, folders: &[PathBuf], placeholders: &Path, own: Option<&Path>, writable: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    folders.iter().find(|f| !f.starts_with(placeholders) && writable(f)).cloned().or_else(|| own.map(|own| own.join(system)))
+}
+
+/// `path`, or the nearest folder above it that exists, takes new files.
+pub fn writable(path: &Path) -> bool {
+    let Some(there) = path.ancestors().find(|p| p.exists()) else { return false };
+    let Ok(c) = std::ffi::CString::new(there.as_os_str().as_encoded_bytes()) else { return false };
+    // SAFETY: a NUL-terminated path, only read.
+    unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
+}
+
 /// Why a game was not added. `message` is what the page says: calm, and what to do about it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Failure {
@@ -141,6 +163,7 @@ pub enum Failure {
 impl Failure {
     pub fn message(&self) -> String {
         match self {
+            Failure::Offline if crate::device::android_profile() => ANDROID_OFFLINE.into(),
             Failure::Offline if crate::device::no_wifi_chip() => crate::device::NEEDS_NETWORK.into(),
             Failure::Offline => "This Pocket is offline. Connect to Wi-Fi in Settings and try again.".into(),
             Failure::NoSpace { free, need } => format!("Not enough space on the SD card: {} MB free, {} MB needed.", free / 1_048_576, need.div_ceil(1_048_576)),
@@ -288,7 +311,12 @@ fn install_inner(game: &Game, env: &Env, fetch: Fetch, progress: &dyn Fn(u64), c
 /// Which games of the pack are on the card: for each system, its folder (None: the shelf has no such system), and the
 /// ids of the games whose file is there.
 pub fn scan(folders: &BTreeMap<String, PathBuf>) -> BTreeMap<String, bool> {
-    games().iter().filter_map(|g| folders.get(&g.system).map(|d| (g.id.clone(), on_card(d, &g.file.name_on_disk).is_some()))).collect()
+    scan_all(&folders.iter().map(|(s, d)| (s.clone(), vec![d.clone()])).collect())
+}
+
+/// [`scan`] with every folder a system has: a game in any of them is there.
+pub fn scan_all(folders: &BTreeMap<String, Vec<PathBuf>>) -> BTreeMap<String, bool> {
+    games().iter().filter_map(|g| folders.get(&g.system).map(|dirs| (g.id.clone(), dirs.iter().any(|d| on_card(d, &g.file.name_on_disk).is_some())))).collect()
 }
 
 #[cfg(test)]
@@ -402,6 +430,55 @@ mod tests {
             let g = p.games.iter().find(|g| g.id == id).unwrap_or_else(|| panic!("{id} in the pack"));
             assert!(g.description.ends_with("No sound in this game."), "{id}: {}", g.description);
         }
+    }
+
+    /// Android: with only a folder read through Android (`picked`), a starter game goes to the pack's own folder. There it
+    /// outlives the next look at the picked folder and a restart, and the shelf's system list names it. Under `picked` the
+    /// next look removed it.
+    #[test]
+    fn on_android_a_starter_game_outlives_the_next_look_at_a_picked_folder() {
+        use crate::android_handheld::picked;
+        let data = temp("android-data");
+        let shared = temp("android-shared");
+        let tree = "content://com.android.externalstorage.documents/tree/primary%3AROMs";
+        let mut index = picked::Index::default();
+        picked::sync(&data, &mut index, tree, &[]).unwrap();
+        index.save(&data).unwrap();
+        let placeholders = data.join(picked::DIR);
+        let mirror = std::fs::read_dir(&placeholders).unwrap().next().unwrap().unwrap().path().join("gb");
+        let own = shared.join(OWN_DIR);
+        let dest = destination("gb", &[mirror.clone()], &placeholders, Some(&own), writable).expect("a place");
+        assert_eq!(dest, own.join("gb"));
+        let game = game_of(b"rom");
+        let work = temp("android-work");
+        let Outcome::Added(path) = install(&game, &env(&dest, &work), &serve(b"rom".to_vec()), &|_| {}).unwrap() else { panic!("added") };
+        crate::android_first_start::keep_folder(&data, &own);
+        // The view comes back to the front, twice, and starts again: the folder is read from its file.
+        for _ in 0..2 {
+            picked::sync(&data, &mut index, tree, &[]).unwrap();
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"rom");
+        let roots = crate::android_first_start::kept_folders(&data);
+        assert_eq!(roots, [own.clone()]);
+        let shelf = crate::play_route_cfg::es_systems(&roots);
+        assert!(shelf.contains(&format!("<path>{}</path>", dest.display())), "the shelf reads it: {shelf}");
+        // The page knows it is there, whichever of the system's folders has it.
+        let first = games().iter().find(|g| g.system == "gb").unwrap();
+        std::fs::write(dest.join(&first.file.name_on_disk), b"x").unwrap();
+        let there = scan_all(&BTreeMap::from([("gb".to_string(), vec![mirror, dest])]));
+        assert!(there[&first.id]);
+    }
+
+    /// The player's own folder first where files can be written, never a placeholder folder, and no place at all while the
+    /// app's shared storage is away.
+    #[test]
+    fn a_starter_game_goes_to_the_players_folder_where_it_can_be_written() {
+        let (own, roms, picked) = (Path::new("/own"), PathBuf::from("/sd/ROMs/gb"), PathBuf::from("/data/picked/ROMs-1/gb"));
+        let to = |folders: &[PathBuf], own, can: bool| destination("gb", folders, Path::new("/data/picked"), own, |_| can);
+        assert_eq!(to(&[picked.clone(), roms.clone()], Some(own), true), Some(roms.clone()));
+        assert_eq!(to(&[picked.clone(), roms], Some(own), false), Some(own.join("gb")));
+        assert_eq!(to(&[picked.clone()], Some(own), true), Some(own.join("gb")));
+        assert_eq!(to(&[picked], None, true), None);
     }
 
     #[test]

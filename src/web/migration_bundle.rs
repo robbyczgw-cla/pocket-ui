@@ -13,7 +13,7 @@
 //!   members of SRAM+RTC pairs transactionally before moving either aside, rolls back partial data
 //!   writes on error, and reports live reload failures honestly.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
@@ -31,7 +31,9 @@ use super::{saves, zip, Edit};
 use crate::card_save_import::{
     copy_psp_savedir_in_dir, copy_save_pair_in_dir, copy_single_file_in_dir, FileCopyOutcome, PairCopyOutcome, PspDirCopyOutcome,
 };
+use crate::curator::store;
 use crate::fsutil::dirfd::{sync_dirs_checked, DirFd, EntryKind, PublishNoReplace};
+use crate::moments::outside;
 use crate::{migration_data, play_log};
 
 /// Schema version stored in `manifest.json`.
@@ -62,6 +64,8 @@ thread_local! {
     static FAIL_MOVE_ASIDE_ERRNO: std::cell::Cell<i32> = const { std::cell::Cell::new(libc::EIO) };
     /// Optional test failpoint matching `fname` right after `rename_replace_within` in `write_atomic_data_in_dir`.
     static FAIL_AFTER_DATA_RENAME_FILE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// What happens between the copy of the old saves and the first new one.
+    static AFTER_COPY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Export limits matching the import limits enforced by `POST /api/migration/bundle`.
@@ -298,7 +302,10 @@ fn collect_export_data(
         }
         // Every file passes the same filter as on `POST /api/migration/bundle`, so what is exported can be imported, and
         // nothing pocket-ui doesn't know leaves the device in it.
-        let bytes = clean_data_entry(&rel, &bytes)?;
+        let mut bytes = clean_data_entry(&rel, &bytes)?;
+        if name == crate::curator::prefs::FILE {
+            bytes = with_not_shelves(bytes, data_dir)?;
+        }
         if seen.insert(rel.to_ascii_lowercase()) {
             cleaned.push(zip::MemoryEntry {
                 name: format!("data/{rel}"),
@@ -636,6 +643,30 @@ fn clean_data_entry(rel: &str, bytes: &[u8]) -> Result<Vec<u8>, BundleError> {
         migration_data::clean(rel, bytes)
     };
     cleaned.map_err(|why| BundleError::bad(format!("data/{rel} is invalid: {why}")))
+}
+
+/// Where a bundle has the smart shelves with exclusions: a field of `data/curator.json`. Versions without them drop a field they
+/// don't know, and would refuse the whole bundle for a file they don't know.
+const NOT_SHELVES: &str = "not_shelves";
+
+/// The cleaned `curator.json` of a bundle with this device's smart shelves that `curator.json` itself can't have.
+fn with_not_shelves(curator: Vec<u8>, data_dir: &Path) -> Result<Vec<u8>, BundleError> {
+    let failed = |e: String| BundleError::bad(format!("data/{} is invalid: {e}", store::FILE));
+    let shelves = store::portable(data_dir).map_err(|e| failed(e.to_string()))?;
+    if shelves.is_empty() {
+        return Ok(curator);
+    }
+    let mut all: Value = serde_json::from_slice(&curator).map_err(|e| failed(e.to_string()))?;
+    all[NOT_SHELVES] = Value::Array(shelves);
+    serde_json::to_vec(&all).map_err(|e| failed(e.to_string()))
+}
+
+/// The smart shelves [`with_not_shelves`] put into a bundle's `curator.json`; None from a version that knows none, which says
+/// nothing about those here.
+fn not_shelves(curator: &[u8]) -> Result<Option<Vec<serde_json::Map<String, Value>>>, BundleError> {
+    let all: Value = serde_json::from_slice(curator).unwrap_or_default();
+    let shelves = all.get(NOT_SHELVES).map(store::from_portable).transpose();
+    shelves.map_err(|why| BundleError::bad(format!("data/{} is invalid: {why}", crate::curator::prefs::FILE)))
 }
 
 // --- ZIP parsing and streaming disk-staging for POST /api/migration/bundle ----------------------------------
@@ -985,6 +1016,8 @@ struct StagedBundle {
     data: Vec<StagedData>,
     /// The device it comes from kept its saves in a folder of their own. A bundle that doesn't say: it has such saves only then.
     own_saves: bool,
+    /// What its `curator.json` had for `smart-shelves.json` ([`not_shelves`]).
+    not_shelves: Option<Vec<serde_json::Map<String, Value>>>,
 }
 
 fn parse_and_stage_bundle(
@@ -1094,6 +1127,7 @@ fn parse_and_stage_bundle(
     let mut actual_total: u64 = 0;
     let mut saves_out = Vec::new();
     let mut data_out = Vec::new();
+    let mut shelves_out = None;
     let mut own_saves = true;
     let mut in_buf = vec![0u8; 64 * 1024];
     let mut out_buf = vec![0u8; 64 * 1024];
@@ -1242,6 +1276,9 @@ fn parse_and_stage_bundle(
                 play_log::check_whole(&bytes).and_then(|()| play_log::decode(&bytes).map(drop)).map_err(|why| BundleError::bad(format!("data/{rel} is invalid: {why}")))?;
             }
             let cleaned = clean_data_entry(rel, &bytes)?;
+            if rel.eq_ignore_ascii_case(crate::curator::prefs::FILE) {
+                shelves_out = not_shelves(&bytes)?;
+            }
             if cleaned != bytes {
                 restage(stage_fd, &stage_name, &cleaned)
                     .map_err(|err| BundleError::io(format!("Could not stage data/{rel}: {err}")))?;
@@ -1260,6 +1297,7 @@ fn parse_and_stage_bundle(
         saves: saves_out,
         data: data_out,
         own_saves,
+        not_shelves: shelves_out,
     })
 }
 
@@ -1328,6 +1366,17 @@ impl SaveUnit {
         }
     }
 
+    /// The game whose lock covers it (`moments::outside`). None for a memory card of a whole console and for the PSP's saves.
+    fn base(&self, roots: &Roots, storage: &Path) -> Option<PathBuf> {
+        let file = match self {
+            SaveUnit::Single { file, .. } => file,
+            SaveUnit::Pair { sram, .. } => sram,
+            SaveUnit::Slot { .. } => return None,
+        };
+        let saves = roots.saves.clone().filter(|_| self.use_own()).unwrap_or_else(|| storage.join("roms"));
+        outside::base_of_save(&roots.states, &saves, &file.dst_abs)
+    }
+
     /// What it is called in the log.
     fn label(&self) -> &str {
         match self {
@@ -1344,6 +1393,21 @@ impl SaveUnit {
             SaveUnit::Pair { sram, .. } => sram.dst_abs.parent().is_some_and(on_read_only),
             SaveUnit::Slot { parent_abs, name, .. } => on_read_only(parent_abs) || on_read_only(&parent_abs.join(name)),
         }
+    }
+}
+
+/// What lies in a unit's place.
+#[derive(Debug, Default, PartialEq)]
+struct Lies {
+    /// Path, size and time of every file that makes way.
+    replaced: Vec<(String, u64, u64)>,
+    /// It is the very save that would come: this many files.
+    same: Option<usize>,
+}
+
+impl Lies {
+    fn back_up(&mut self, path: String, bytes: u64, modified: u64) {
+        self.replaced.push((path, bytes, modified));
     }
 }
 
@@ -2073,6 +2137,35 @@ impl Drop for DataRollbackGuard {
     }
 }
 
+/// Whether the `.bak` of `fname` is one pocket-ui reads. One the card gives no answer about may be, and so may one that is larger
+/// than what is read here: the app itself has no such limit.
+fn has_good_copy(dst_dir: &DirFd, fname: &str) -> bool {
+    match dst_dir.find_entry_ci(OsStr::new(&format!("{fname}.bak"))) {
+        Ok(Some(entry)) if entry.kind == EntryKind::File => {
+            let read = dst_dir.open_file_read(&entry.name).and_then(|(f, _)| {
+                let mut bytes = Vec::new();
+                f.take(MAX_DATA_FILE_BYTES + 1).read_to_end(&mut bytes).map(|_| bytes)
+            });
+            read.map_or(true, |bytes| bytes.len() as u64 > MAX_DATA_FILE_BYTES || crate::backup::readable(fname, &bytes))
+        }
+        Ok(_) => false,
+        Err(_) => true,
+    }
+}
+
+/// The first free name to keep a damaged `fname` under, as `fsutil::keep_damaged` names them.
+fn free_damaged_name(dst_dir: &DirFd, fname: &str) -> Result<String, BundleError> {
+    for n in 1..=99 {
+        let name = if n == 1 { format!("{fname}.damaged") } else { format!("{fname}.damaged-{n}") };
+        match dst_dir.find_entry_ci(OsStr::new(&name)) {
+            Ok(None) => return Ok(name),
+            Ok(Some(_)) => {}
+            Err(e) => return Err(BundleError::io(format!("Could not inspect data folder: {e}"))),
+        }
+    }
+    Err(BundleError::io(format!("Could not keep the damaged {fname}: too many are kept already.")))
+}
+
 fn write_atomic_data_in_dir(
     dst_dir: &DirFd,
     created: &[DirFd],
@@ -2117,7 +2210,12 @@ fn write_atomic_data_in_dir(
     // Write both `.bak` (durable user backup) and a private rollback snapshot atomically before replacing.
     let mut rollback_tmp_name: Option<String> = None;
     if let Some(prev) = existing {
-        let bak_name = format!("{fname}.bak");
+        // A damaged file is no last good copy: while there is one, that stays, and the damaged one goes beside it.
+        let bak_name = if !crate::backup::readable(fname, &prev) && has_good_copy(dst_dir, fname) {
+            free_damaged_name(dst_dir, fname)?
+        } else {
+            format!("{fname}.bak")
+        };
         let (bak_tmp, mut bf, _) = dst_dir
             .create_temp_file(".pocket-bundle-bak", 0o644)
             .map_err(|e| BundleError::io(format!("Could not back up {fname}: {e}")))?;
@@ -2353,6 +2451,13 @@ fn restore_inner(
     } else {
         SystemsHere::new()
     };
+    // From here to the App's reload nobody else replaces the settings, and while a restore or a reset does, nothing of the bundle
+    // comes in: half of it would be lost with the old files, or lie among the restored ones.
+    let _writing = crate::backup::try_writing(&ctx.shared.data_dir).ok_or_else(|| BundleError {
+        status: 409,
+        message: crate::backup::BUSY.into(),
+        unwritable: false,
+    })?;
     // Switched off here, the play history takes nothing in, whatever the bundle's own settings say.
     let takes_history = crate::curator::prefs::shares_history(&ctx.shared.data_dir);
     if takes_history && staged.data.iter().any(|d| d.rel == play_log::FILE) && play_log::place_refused(&ctx.shared.data_dir) {
@@ -2406,25 +2511,20 @@ fn restore_inner(
                 let mut backup_seen: HashSet<String> = HashSet::new();
                 let mut skip_unit: Vec<bool> = vec![false; save_units.len()];
 
-                for (idx, unit) in save_units.iter().enumerate() {
+                let look = |unit: &SaveUnit| -> Result<Lies, BundleError> {
                     let root_fd = own_saves_fd.as_ref().filter(|_| unit.use_own()).unwrap_or(&storage_fd);
-                    let mut back_up = |path: String, bytes: u64, modified: u64| {
-                        if backup_seen.insert(path.clone()) {
-                            to_backup.push(crate::backup_saves::Item { path, stored: String::new(), bytes, modified, sha256: None });
-                        }
-                    };
+                    let mut found = Lies::default();
                     match unit {
                         SaveUnit::Slot { parent_rel, parent_backup, name, files, .. } => {
-                            let Some(savedata) = open_existing_dir(root_fd, parent_rel)? else { continue };
-                            let Some(old) = inspect_slot(&savedata, name)? else { continue };
+                            let Some(savedata) = open_existing_dir(root_fd, parent_rel)? else { return Ok(found) };
+                            let Some(old) = inspect_slot(&savedata, name)? else { return Ok(found) };
                             if same_slot(&savedata, &old, files)? {
-                                skip_unit[idx] = true;
-                                skipped += files.len();
-                                continue;
+                                found.same = Some(files.len());
+                                return Ok(found);
                             }
                             // The whole slot, also what the new one has no file for.
                             for (rel, bytes, modified) in &old.saves {
-                                back_up(format!("{parent_backup}/{}/{}", old.name, rel.display()), *bytes, *modified);
+                                found.back_up(format!("{parent_backup}/{}/{}", old.name, rel.display()), *bytes, *modified);
                             }
                         }
                         SaveUnit::Single { file, stale_rtc, .. } => {
@@ -2449,14 +2549,13 @@ fn restore_inner(
                                 {
                                     // The same save with another clock beside it is not the same: the clock has to go.
                                     if same && clock.is_none() {
-                                        skip_unit[idx] = true;
-                                        skipped += 1;
+                                        found.same = Some(1);
                                     } else {
-                                        back_up(beside(&actual_name), existing_len, mtime);
+                                        found.back_up(beside(&actual_name), existing_len, mtime);
                                     }
                                 }
                                 if let Some((actual_rtc, len, mtime)) = clock {
-                                    back_up(beside(&actual_rtc), len, mtime);
+                                    found.back_up(beside(&actual_rtc), len, mtime);
                                 }
                             }
                         }
@@ -2481,25 +2580,41 @@ fn restore_inner(
                                 let sram_same = ex_sram.as_ref().is_some_and(|(_, _, _, same)| *same);
                                 let rtc_same = ex_rtc.as_ref().is_some_and(|(_, _, _, same)| *same);
                                 if sram_same && rtc_same {
-                                    skip_unit[idx] = true;
-                                    skipped += 2;
+                                    found.same = Some(2);
                                 } else {
                                     if let Some((actual, len, mtime, _)) = ex_sram {
-                                        back_up(beside(&sram.backup_rel, &actual), len, mtime);
+                                        found.back_up(beside(&sram.backup_rel, &actual), len, mtime);
                                     }
                                     if let Some((actual, len, mtime, _)) = ex_rtc {
-                                        back_up(beside(&rtc.backup_rel, &actual), len, mtime);
+                                        found.back_up(beside(&rtc.backup_rel, &actual), len, mtime);
                                     }
                                 }
                             }
                         }
                     }
+                    Ok(found)
+                };
+                let mut looked = Vec::with_capacity(save_units.len());
+                for (idx, unit) in save_units.iter().enumerate() {
+                    let found = look(unit)?;
+                    if let Some(files) = found.same {
+                        skip_unit[idx] = true;
+                        skipped += files;
+                    }
+                    for (path, bytes, modified) in &found.replaced {
+                        if backup_seen.insert(path.clone()) {
+                            to_backup.push(crate::backup_saves::Item { path: path.clone(), stored: String::new(), bytes: *bytes, modified: *modified, sha256: None });
+                        }
+                    }
+                    looked.push(found);
                 }
 
                 if stop() {
                     return Err(BundleError::io("A game started. Nothing was changed."));
                 }
 
+                // What the copy of each of them holds.
+                let mut copied: HashMap<String, Option<String>> = HashMap::new();
                 if !to_backup.is_empty() {
                     let made = crate::backup_saves::create(
                         &storage,
@@ -2521,10 +2636,16 @@ fn restore_inner(
                             "Existing saves could not be backed up completely, so nothing was changed.",
                         ));
                     }
+                    copied.extend(made.manifest.items.iter().map(|i| (i.path.clone(), i.sha256.clone())));
                     backup_name = made
                         .dir
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned());
+                }
+
+                #[cfg(test)]
+                if let Some(between) = AFTER_COPY.with(|t| t.borrow_mut().take()) {
+                    between();
                 }
 
                 // Step 2: Apply each non-skipped save unit atomically directly from `stage_fd`.
@@ -2534,6 +2655,23 @@ fn restore_inner(
                     }
                     if stop() {
                         return Err(BundleError::io("A game started during restore."));
+                    }
+                    // Under the game's lock, and only over what is in the copy: a save that was written since stays.
+                    let _lock = match unit.base(&ctx.roots, &storage) {
+                        Some(base) => match outside::lock_soon(&outside::data_dir(), &base) {
+                            Ok(Some(lock)) => Some(lock),
+                            Ok(None) => return Err(BundleError::io(crate::save_copy::SAVES_IN_USE)),
+                            Err(e) => return Err(BundleError::io(format!("Could not restore {}: {e}", unit.label()))),
+                        },
+                        None => None,
+                    };
+                    let as_copied = |path: &String| {
+                        let copy = copied.get(path).and_then(Option::as_ref);
+                        copy.is_some_and(|sha| crate::signed_data::sha256_file(&storage.join(path)).is_ok_and(|now| now.eq_ignore_ascii_case(sha)))
+                    };
+                    let now = look(unit)?;
+                    if now != looked[idx] || !now.replaced.iter().all(|(path, ..)| as_copied(path)) {
+                        return Err(BundleError::io(format!("{} changed during the restore, so it stays as it is.", unit.label())));
                     }
                     let root_fd = own_saves_fd.as_ref().filter(|_| unit.use_own()).unwrap_or(&storage_fd);
                     let dir_rel = match unit {
@@ -2668,7 +2806,11 @@ fn restore_inner(
         let data_root_fd = DirFd::open_root_allow_mount(&ctx.shared.data_dir)
             .map_err(|e| BundleError::io(format!("Could not open data folder: {e}")))?;
 
+        // Until this is through no sync reads the smart shelves, which may all go back.
+        let _shelves = store::writing(&ctx.shared.data_dir)
+            .map_err(|e| BundleError::io(format!("Could not write {}: {e}", store::FILE)))?;
         let mut data_rollback = DataRollbackGuard::new();
+        let mut not_shelves = staged.not_shelves;
         let mut history = None;
         for item in &staged.data {
             if stop() {
@@ -2702,7 +2844,17 @@ fn restore_inner(
                     BundleError::io(format!("Could not read staged data/{}: {e}", item.rel))
                 })?;
             let _ = item.size;
-            if write_atomic_data_in_dir(&dst_dir, &created, fname, &bytes, &mut data_rollback)? {
+            // Two files here, one in the bundle; the shelves only the first one can have go first, as in every save.
+            let mut changed = false;
+            if let Some(shelves) = not_shelves.take_if(|_| item.rel.eq_ignore_ascii_case(crate::curator::prefs::FILE)) {
+                let file = store::brought_back(shelves, &ctx.shared.data_dir)
+                    .map_err(|e| BundleError::io(format!("Could not restore {}: {e}", store::FILE)))?;
+                if let Some(file) = file {
+                    changed = write_atomic_data_in_dir(&dst_dir, &created, store::FILE, &file, &mut data_rollback)?;
+                }
+            }
+            changed |= write_atomic_data_in_dir(&dst_dir, &created, fname, &bytes, &mut data_rollback)?;
+            if changed {
                 imported_data += 1;
             } else {
                 skipped += 1;
@@ -3070,6 +3222,66 @@ mod tests {
         assert_eq!(j2["imported_data"], 0);
         assert_eq!(j2["skipped"], 11);
         assert!(j2["backup"].is_null());
+    }
+
+    /// A browser sends a bundle while a backup is being put back, with the old files gone and the new ones not in yet: it hears
+    /// that, nothing of the bundle is on the card, the restore is whole, and the same bundle goes in afterwards.
+    #[test]
+    fn restore_guard_a_bundle_waits_for_a_restore_of_the_settings() {
+        use crate::backup::{self, Reason};
+        let dst = rig("bundle-while-restoring", false);
+        let (data, root) = (dst.root.join("data"), dst.root.join("backups"));
+        fs::write(data.join("favorites.json"), r#"[{"system":"gba","name":"Old","path":"/roms/gba/Old.gba"}]"#).unwrap();
+        let old = backup::create(&data, &root, Reason::Manual, 1_792_744_800, "1.1.0").unwrap();
+        fs::write(data.join("favorites.json"), r#"[{"system":"gba","name":"Now","path":"/roms/gba/Now.gba"}]"#).unwrap();
+        fs::write(dst.root.join("roms/gba/Pokemon.srm"), "HERE").unwrap();
+        let item = |name, data| RawZipItem { name, data, deflate: false, unix_mode: 0o100_644, declared_uncompressed: None };
+        let bundle = build_raw_zip(&[
+            item("manifest.json", br#"{"version":1,"saves":1,"data":2}"#),
+            item("saves/roms/gba/Pokemon.srm", b"SENT"),
+            item("data/favorites.json", br#"[{"system":"gba","name":"Sent","path":"/roms/gba/Sent.gba"}]"#),
+            item("data/sounds.json", br#"{"on":true,"volume":7}"#),
+        ]);
+        let (cookie, csrf) = dst.pair();
+        let send = || dst.req("POST", "/api/migration/bundle", &[("Cookie", &cookie), ("X-CSRF-Token", &csrf)], &bundle);
+        let has = |name: &str| fs::read_to_string(data.join("favorites.json")).is_ok_and(|t| t.contains(name));
+
+        let (at_gap, gap) = std::sync::mpsc::channel();
+        let (go_on, waits) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|s| {
+            let restoring = s.spawn(|| {
+                backup::at_step::once("old-files-gone", move || {
+                    at_gap.send(()).unwrap();
+                    let _ = waits.recv();
+                });
+                backup::restore(&data, &old.dir, &root, 1_792_748_400, "1.1.0")
+            });
+            gap.recv().unwrap();
+            let heard = send();
+            drop(go_on);
+            let restored = restoring.join().unwrap();
+            assert_eq!((heard.status, heard.json()["error"].as_str()), (409, Some(backup::BUSY)));
+            let before = restored.unwrap();
+            assert!(fs::read_to_string(before.dir.join("favorites.json")).unwrap().contains("Now"));
+        });
+        assert!(has("Old") && !data.join("sounds.json").exists(), "the restored files and nothing else");
+        assert_eq!(fs::read(dst.root.join("roms/gba/Pokemon.srm")).unwrap(), b"HERE");
+        assert!(dst.edits.lock().unwrap().is_empty(), "the App reads nothing again");
+
+        // Now it goes in, and until the App has read it again no restore begins.
+        let (during, to) = (std::sync::Arc::new(std::sync::Mutex::new(None)), data.clone());
+        let seen = during.clone();
+        *dst.shared.edits.lock().unwrap() = Some(Box::new(move |_, tx| {
+            *seen.lock().unwrap() = Some(backup::try_writing(&to).is_some());
+            tx.send(Ok(())).is_ok()
+        }));
+        let sent = send();
+        assert_eq!(sent.status, 200, "{}", String::from_utf8_lossy(&sent.body));
+        assert_eq!(*during.lock().unwrap(), Some(false));
+        assert!(has("Sent") && data.join("sounds.json").exists());
+        assert_eq!(fs::read(dst.root.join("roms/gba/Pokemon.srm")).unwrap(), b"SENT");
+        let before = backup::restore(&data, &old.dir, &root, 1_792_752_000, "1.1.0").unwrap();
+        assert!(has("Old") && fs::read_to_string(before.dir.join("favorites.json")).unwrap().contains("Sent"), "and it can be undone");
     }
 
     #[test]
@@ -4238,6 +4450,98 @@ mod tests {
         assert_eq!(files_below(&back.root.join("saves")), files_below(&src.root.join("saves")));
     }
 
+    /// Smart shelves with exclusions move to another Pocket in a field of `curator.json`, the only file older versions let through.
+    /// A bundle from one of those leaves the shelves here alone, and one that can't be restored to its end changes none.
+    #[test]
+    fn shelves_with_exclusions_move_and_an_older_bundle_leaves_them() {
+        use crate::curator::{lens::Lens, prefs::Prefs};
+        let not: Lens = serde_json::from_str(r#"{"picks":{},"exclude":{"family":["sports"]}}"#).unwrap();
+        let src = rig("bundle-not-src", false);
+        let data = |rig: &crate::web::tests::Rig| rig.root.join("data");
+        let add = |dir: &Path, name: &str, lens: &Lens| Prefs::load(dir).edit(dir, |p| { p.add_shelf(name, lens.clone()); }).unwrap();
+        let shown = |dir: &Path| Prefs::load(dir).shelves.into_iter().map(|s| (s.name, s.lens.excludes())).collect::<BTreeMap<_, _>>();
+        let all = |shelves: &[(&str, bool)]| shelves.iter().map(|(n, x)| (n.to_string(), *x)).collect::<BTreeMap<_, _>>();
+        fs::create_dir_all(data(&src)).unwrap();
+        add(&data(&src), "Racing", &Lens::default());
+        add(&data(&src), "Calm", &not);
+        let zip = export(&src);
+        let files: BTreeMap<String, Vec<u8>> = zip::tests::read_back(&zip).into_iter().collect();
+        assert!(!files.contains_key("data/smart-shelves.json"), "an older version refuses a file it doesn't know");
+        let curator: Value = serde_json::from_slice(&files["data/curator.json"]).unwrap();
+        assert_eq!((curator["shelves"].as_array().unwrap().len(), curator[NOT_SHELVES].as_array().unwrap().len()), (1, 1));
+
+        let dst = rig("bundle-not-dst", false);
+        import(&dst, &zip);
+        let want = all(&[("Racing", false), ("Calm", true)]);
+        assert_eq!(shown(&data(&dst)), want);
+        assert!(!fs::read_to_string(data(&dst).join("curator.json")).unwrap().contains(NOT_SHELVES));
+        assert_eq!(import(&dst, &zip)["imported_data"], 0, "a second time nothing changes");
+        import(&dst, &bundle(&[("data/curator.json", br#"{"shelves":[{"name":"Old","lens":{"picks":{}},"pinned":true}]}"#)]));
+        assert_eq!(shown(&data(&dst)), all(&[("Old", false), ("Calm", true)]));
+
+        let body = br#"{"shelves":[],"not_shelves":[{"name":"Other","picks":{},"exclude":{"family":["rpg"]},"pinned":true}]}"#;
+        FAIL_AFTER_DATA_RENAME_FILE.with(|t| *t.borrow_mut() = Some("curator.json".into()));
+        let (refused, _) = restore_here(&dst, &bundle(&[("data/curator.json", body)]));
+        FAIL_AFTER_DATA_RENAME_FILE.with(|t| *t.borrow_mut() = None);
+        assert_eq!(refused, 500);
+        assert_eq!(shown(&data(&dst)), all(&[("Old", false), ("Calm", true)]), "all of it or nothing");
+        assert!(store::settled(&data(&dst)).is_some());
+    }
+
+    /// The files here are damaged and their last good copies are all there is to read: a bundle that comes through brings its own and
+    /// keeps the copies, one that is refused leaves the shelves as they were shown.
+    #[test]
+    fn a_bundle_never_replaces_the_only_readable_copy() {
+        use crate::curator::{lens::Lens, prefs::Prefs};
+        let not: Lens = serde_json::from_str(r#"{"picks":{},"exclude":{"family":["sports"]}}"#).unwrap();
+        let body = br#"{"shelves":[{"name":"New","lens":{"picks":{}},"pinned":true}],"not_shelves":[{"name":"Other","picks":{},"exclude":{"family":["rpg"]},"pinned":true}]}"#;
+        for refused in [true, false] {
+            let dst = rig("bundle-only-copy", false);
+            let data = dst.root.join("data");
+            fs::create_dir_all(&data).unwrap();
+            Prefs::load(&data).edit(&data, |p| (p.add_shelf("Racing", Lens::default()), p.add_shelf("Calm", not.clone()))).unwrap();
+            let files = ["curator.json", store::FILE];
+            let good = files.map(|f| fs::read(data.join(f)).unwrap());
+            for (file, good) in files.iter().zip(&good) {
+                fs::write(data.join(format!("{file}.bak")), good).unwrap();
+                fs::write(data.join(file), &good[..good.len() / 2]).unwrap();
+            }
+            let shown = || Prefs::load(&data).shelves.into_iter().map(|s| s.name).collect::<std::collections::BTreeSet<_>>();
+            let had = shown();
+            assert_eq!(had, ["Calm", "Racing"].map(String::from).into());
+            if refused {
+                FAIL_AFTER_DATA_RENAME_FILE.with(|t| *t.borrow_mut() = Some("curator.json".into()));
+            }
+            let (status, _) = restore_here(&dst, &bundle(&[("data/curator.json", body)]));
+            FAIL_AFTER_DATA_RENAME_FILE.with(|t| *t.borrow_mut() = None);
+            assert_eq!(status, if refused { 500 } else { 200 });
+            for (file, good) in files.iter().zip(&good) {
+                assert!(fs::read(data.join(format!("{file}.bak"))).unwrap() == *good, "{file}: its readable copy, refused {refused}");
+                assert!(fs::read(data.join(format!("{file}.damaged"))).unwrap() == good[..good.len() / 2], "{file}: what was damaged is kept too");
+            }
+            assert_eq!(shown(), if refused { had } else { ["New", "Other"].map(String::from).into() });
+        }
+    }
+
+    /// A last good copy larger than a bundle's files may be is still the only one to read beside a damaged file: it stays.
+    #[test]
+    fn a_bundle_never_replaces_a_large_readable_copy() {
+        let dst = rig("bundle-large-copy", false);
+        let data = dst.root.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let mut good = br#"[{"system":"gba","name":"Kept","path":"/roms/gba/Kept.gba"}]"#.to_vec();
+        good.resize(MAX_DATA_FILE_BYTES as usize + 1, b' ');
+        assert!(crate::backup::readable("favorites.json", &good));
+        fs::write(data.join("favorites.json.bak"), &good).unwrap();
+        fs::write(data.join("favorites.json"), br#"[{"system":"#).unwrap();
+        let new = br#"[{"system":"gba","name":"New","path":"/roms/gba/New.gba"}]"#;
+        let (status, _) = restore_here(&dst, &bundle(&[("data/favorites.json", new)]));
+        assert_eq!(status, 200);
+        assert!(fs::read(data.join("favorites.json.bak")).unwrap() == good, "the copy that can be read is gone");
+        assert_eq!(fs::read(data.join("favorites.json.damaged")).unwrap(), br#"[{"system":"#);
+        assert!(fs::read_to_string(data.join("favorites.json")).unwrap().contains("New"));
+    }
+
     /// Two saves of one game in a bundle: the one the old device played with takes the place, whole, and the other is kept.
     #[test]
     fn two_saves_of_one_game_never_mix_and_none_is_lost() {
@@ -4678,5 +4982,43 @@ mod tests {
         assert_eq!(status, 400, "{answer}");
         assert!(!dst.root.join("roms/gba/New.srm").exists());
         assert_eq!(fs::read(dst.root.join("data/play-log.bin")).unwrap(), own);
+    }
+
+    /// The saves of a bundle wait for their game like every other writer.
+    #[test]
+    fn a_bundle_waits_for_a_games_lock() {
+        let zip = bundle(&[("saves/roms/gba/A.srm", b"NEW"), ("saves/roms/gba/A.rtc", b"NEW-CLOCK")]);
+        let dst = rig("bundle-lock", false);
+        put(&dst.root, "roms/gba/A.srm", b"OLD");
+        let roms = dst.root.join("roms");
+        crate::moments::tests::locks::waits("bundle", &outside::data_dir(), &roms.join("savestates/gba/A"), &[&roms.join("gba")], &mut || restore_here(&dst, &zip).0 == 200);
+        assert_eq!(fs::read(roms.join("gba/A.srm")).unwrap(), b"NEW");
+        // On the memory stick no single game is known: nothing to wait for.
+        assert_eq!(restore_here(&dst, &bundle(&[("saves/roms/psp/PSP/SAVEDATA/ULUS1/DATA.BIN", b"D"), ("saves/roms/psp/PSP/SAVEDATA/ULUS1/PARAM.SFO", b"S")])).0, 200);
+    }
+
+    /// Only what was copied away is replaced: a save written since then, as long as before, stays.
+    #[test]
+    fn a_save_written_after_its_copy_is_not_replaced() {
+        for name in ["A.srm", "A.rtc"] {
+            let dst = rig("bundle-drift", false);
+            put(&dst.root, "roms/gba/A.srm", b"OLD");
+            put(&dst.root, "roms/gba/A.rtc", b"OLD-CLOCK");
+            let zip = bundle(&[("saves/roms/gba/A.srm", b"NEW"), ("saves/roms/gba/A.rtc", b"NEW-CLOCK")]);
+            let at = dst.root.join("roms/gba").join(name);
+            let later = fs::read(&at).unwrap().to_ascii_lowercase();
+            let (to, bytes, time) = (at.clone(), later.clone(), fs::metadata(&at).unwrap().modified().unwrap());
+            AFTER_COPY.with(|t| {
+                *t.borrow_mut() = Some(Box::new(move || {
+                    fs::write(&to, bytes).unwrap();
+                    fs::File::options().write(true).open(&to).unwrap().set_modified(time).unwrap();
+                }))
+            });
+            let (status, answer) = restore_here(&dst, &zip);
+            assert_ne!(status, 200, "{name}: {answer}");
+            assert_eq!(fs::read(&at).unwrap(), later, "{name}");
+            let other = if name == "A.srm" { ("A.rtc", &b"OLD-CLOCK"[..]) } else { ("A.srm", &b"OLD"[..]) };
+            assert_eq!(fs::read(dst.root.join("roms/gba").join(other.0)).unwrap(), other.1, "{name}: the pair stays one");
+        }
     }
 }

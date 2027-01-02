@@ -369,7 +369,7 @@ pub fn rule_cmd(output: &str) -> String {
 /// Puts the shelf's window on its output and the focus there, so that games open there too. ROCKNIX's rules name
 /// EmulationStation's window, not pocket-ui's, and the shelf could open on the other screen.
 pub fn main_cmd(output: &str) -> String {
-    format!(r#"[app_id="{own}"] move container to output {output}; focus output {output}"#, own = crate::control::OWN_APP_ID)
+    format!(r#"{own} move container to output {output}; focus output {output}"#, own = crate::control::OWN_WINDOW)
 }
 
 /// The sway commands from `from` to `to`, each sent on its own (a command whose criteria find nothing ends its line).
@@ -710,7 +710,7 @@ mod tests {
             rule_cmd("DSI-1"),
             r#"for_window [app_id="pocket-ui-second"] move container to output DSI-1; for_window [app_id="pocket-ui-second"] fullscreen enable; no_focus [app_id="pocket-ui-second"]"#
         );
-        assert_eq!(main_cmd("DSI-2"), r#"[app_id="pocket-ui"] move container to output DSI-2; focus output DSI-2"#);
+        assert_eq!(main_cmd("DSI-2"), format!("{} move container to output DSI-2; focus output DSI-2", crate::control::OWN_WINDOW));
     }
 
     /// ROCKNIX's rule for the emulators' second windows must not catch ours (it would move and power it on its own).

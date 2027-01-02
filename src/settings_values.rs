@@ -38,6 +38,8 @@ pub enum Wifi {
     /// The device has no Wi-Fi chip (the RG28XX).
     Absent,
     NotConnected,
+    /// The radio just came on, or the Pocket woke (`NetState::connecting`).
+    Connecting,
     /// Connected; the network's name when NetworkManager gave it.
     Connected(Option<String>),
 }
@@ -48,6 +50,7 @@ impl Wifi {
             Wifi::Off => "Off".into(),
             Wifi::Absent => "None on this device".into(),
             Wifi::NotConnected => "Not connected".into(),
+            Wifi::Connecting => "Connecting…".into(),
             Wifi::Connected(Some(name)) => name.clone(),
             Wifi::Connected(None) => "Connected".into(),
         }
@@ -171,6 +174,8 @@ pub fn read(hw: &dyn Hw, net: &Arc<NetState>, data_dir: &Path, connected: bool) 
         Wifi::Absent
     } else if radio_of(net).is_off() {
         Wifi::Off
+    } else if net.connecting() {
+        Wifi::Connecting
     } else {
         Wifi::NotConnected
     };
@@ -414,8 +419,8 @@ mod tests {
         }
         assert_eq!(page("On"), "On >");
         assert_eq!(page(""), ">", "nothing known yet: the plain arrow");
-        let wifi = [Wifi::Off, Wifi::NotConnected, Wifi::Connected(Some("Home net".into())), Wifi::Connected(None)];
-        assert_eq!(wifi.map(|w| w.label()), ["Off", "Not connected", "Home net", "Connected"]);
+        let wifi = [Wifi::Off, Wifi::NotConnected, Wifi::Connecting, Wifi::Connected(Some("Home net".into())), Wifi::Connected(None)];
+        assert_eq!(wifi.map(|w| w.label()), ["Off", "Not connected", "Connecting…", "Home net", "Connected"]);
     }
 
     #[test]
@@ -477,11 +482,24 @@ mod tests {
         assert!(f.pcs.is_some_and(|n| n >= 1), "our list, and ROCKNIX's host if this machine has one");
         let on = Arc::new(MockHw::new(MockState { wifi: true, ..MockState::default() }));
         let net = NetState::inline(Arc::new(crate::net_state::HwNet::new(on.clone())));
-        assert_eq!(read(&*on, &net, &dir, false).wifi, Some(Wifi::NotConnected), "on, but no network");
+        assert_eq!(read(&*on, &net, &dir, false).wifi, Some(Wifi::NotConnected), "on, but no network: maybe for long");
+        let fake = crate::net_state::fake::FakeNet::new(Radio::On);
+        let net = NetState::inline(fake.clone());
+        for (radio, says) in [(Radio::On, Wifi::NotConnected), (Radio::Off(crate::net_state::Cause::Manager), Wifi::Off), (Radio::On, Wifi::Connecting)] {
+            fake.script().radio = radio;
+            net.poll();
+            assert_eq!(read(&*on, &net, &dir, false).wifi, Some(says), "{radio:?}");
+        }
+        net.long_up();
+        assert_eq!(read(&*on, &net, &dir, false).wifi, Some(Wifi::NotConnected), "it found no network");
+        // After a wake the network is on its way back, though the radio looks as before the sleep.
+        net.woke();
+        assert_eq!(read(&*on, &net, &dir, false).wifi, Some(Wifi::Connecting));
         assert!(matches!(read(&*on, &net, &dir, true).wifi, Some(Wifi::Connected(_))));
         // The row says what the shared picture says: off by NetworkManager's switch counts, as on the other screens.
         let fake = crate::net_state::fake::FakeNet::new(Radio::Off(crate::net_state::Cause::Manager));
         let net = NetState::inline(fake);
-        assert_eq!(read(&*on, &net, &dir, false).wifi, Some(Wifi::Off));
+        net.woke();
+        assert_eq!(read(&*on, &net, &dir, false).wifi, Some(Wifi::Off), "a radio that is off connects to nothing");
     }
 }

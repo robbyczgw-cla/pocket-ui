@@ -1,9 +1,10 @@
-//! The update tour (0.9.0): what is new since the version last seen, once after an update, over the shelf, in at most
-//! three pages instead of one card per feature ("one consistent tour, short, skippable, nothing
+//! The update tour (0.9.0): what is new since the version last seen, once after an update, over the shelf, in a few
+//! short pages ("one consistent tour, short, skippable, nothing
 //! switches on silently").
 //!
 //! It reads only the feature registry (`features::FEATURES`, docs/dev/tour.md): a feature with a switch or several values
-//! is a *choice*, one without is a line on "Also new". The pages:
+//! is a *choice*, one without is a line on "Also new". The news named in `CARDS` come first, one to a page with its
+//! picture; those pages are apart from the three below.
 //!
 //! 1. **The showpiece**: the first choice (the one named in `SHOWPIECE` when it is new, else the newest), its preview large,
 //!    its values as pills, a line for the value chosen.
@@ -66,6 +67,12 @@ pub enum LowerTourPreview {
     },
 }
 
+/// The news of 1.1 that get a card of their own, the most important first: a picture, the name and one line. The ones
+/// a device does not have are left out, and the next move up.
+pub const CARDS: &[&str] = &["night_express_110", "pocket_media_110", "lens_110", "box_art_110", "saturn_cheats_110", "restart_110", "fast_forward_110", "box_backs_110", "romm_110"];
+/// At most this many cards; the rest of `CARDS` is left out.
+pub const MAX_CARDS: usize = 6;
+
 /// At most this many choices (one large, two as rows).
 pub const MAX_CHOICES: usize = 3;
 /// At most this many lines on "Also new".
@@ -76,7 +83,7 @@ pub const VALUE_LINES: &[(&str, &[&str])] = &[
     (
         "look_100",
         &[
-            "Cases lined up on a wooden shelf. Pull any case out to see its box art.",
+            "Cases lined up on a wooden shelf. Up and Down switch consoles.",
             "Games lined up on a shelf, showing the selected game's box art.",
             "One big case at a time, zero clutter.",
             "List on the left, details on the right.",
@@ -190,6 +197,8 @@ pub fn big_preview_rect(cw: i32, top: i32, limit: i32, under: i32, id: &str) -> 
 /// One page of the tour.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Page {
+    /// One piece of news (`CARDS`): its picture, name and line.
+    Card(usize),
     /// A choice with its preview large.
     Big(usize),
     /// One or two choices as rows.
@@ -203,7 +212,8 @@ pub fn is_choice(f: &Feature) -> bool {
     (f.switch.is_some() || f.values.is_some()) && !LINE_ONLY.contains(&f.id)
 }
 
-/// The pages for the features due (`features::due_all`, newest first): never an empty page, at most three.
+/// The pages for the features due (`features::due_all`, newest first), never an empty one: the cards first (`CARDS`, at
+/// most `MAX_CARDS`), then at most three pages for everything else.
 pub fn pages(due: &[usize]) -> Vec<Page> {
     // Each feature once, registry indices only.
     let mut due_once: Vec<usize> = Vec::new();
@@ -212,7 +222,14 @@ pub fn pages(due: &[usize]) -> Vec<Page> {
             due_once.push(i);
         }
     }
-    let due = &due_once[..];
+    let mut out: Vec<Page> = CARDS.iter().filter_map(|id| due_once.iter().copied().find(|&i| FEATURES[i].id == *id)).take(MAX_CARDS).map(Page::Card).collect();
+    due_once.retain(|&i| !CARDS.contains(&FEATURES[i].id));
+    out.extend(grouped(&due_once));
+    out
+}
+
+/// The pages of what has no card of its own: never more than three.
+fn grouped(due: &[usize]) -> Vec<Page> {
     let mut choices: Vec<usize> = due.iter().copied().filter(|i| is_choice(&FEATURES[*i])).collect();
     if let Some(p) = SHOWPIECE.iter().find_map(|id| choices.iter().position(|i| FEATURES[*i].id == *id)) {
         let s = choices.remove(p);
@@ -328,7 +345,7 @@ impl UpdateTour {
         match self.pages.get(self.at)? {
             Page::Big(i) => Some(*i),
             Page::Pair(l) => l.get(self.row).copied(),
-            Page::Also(_) => None,
+            Page::Card(_) | Page::Also(_) => None,
         }
     }
 
@@ -358,10 +375,14 @@ impl UpdateTour {
                 total,
             };
         }
+        let card = match self.pages.get(self.at) {
+            Some(Page::Card(i)) => Some(&FEATURES[*i]),
+            _ => None,
+        };
         LowerTourPreview::Companion {
             version: self.version.clone(),
-            feature_id: None,
-            title: "Also new",
+            feature_id: card.map(|f| f.id),
+            title: card.map_or("Also new", |f| f.title),
             detail: None,
             enabled: None,
             step,
@@ -488,7 +509,7 @@ impl UpdateTour {
         c.clear(pal().void);
         let mut hits = Hits::default();
         let Some(page) = self.pages.get(self.at).cloned() else { return hits };
-        let short_big = c.h <= 768 && matches!(page, Page::Big(_));
+        let short_big = c.h <= 768 && matches!(page, Page::Big(_) | Page::Card(_));
         let header_y = if short_big { 54 } else { 72 };
         text.draw(c, Face::Body, 28, MARGIN, header_y, pal().dust, &format!("New in pocket-ui {}", self.version));
         if self.pages.len() > 1 {
@@ -503,7 +524,7 @@ impl UpdateTour {
             Page::Big(_) => vec![("< >", "Change"), ("A", a)],
             Page::Pair(l) if l.len() > 1 => vec![("< >", "Change"), ("Up/Down", "Choose"), ("A", a)],
             Page::Pair(_) => vec![("< >", "Change"), ("A", a)],
-            Page::Also(_) => vec![("A", a)],
+            Page::Card(_) | Page::Also(_) => vec![("A", a)],
         };
         if self.at == 0 {
             keys.push(("B", "Skip"));
@@ -515,6 +536,7 @@ impl UpdateTour {
         }
         let limit = crate::kit::hint_bar_top(c.h) - 16;
         match page {
+            Page::Card(i) => self.paint_card(c, text, i, limit),
             Page::Big(i) => self.paint_big(c, text, i, limit, &mut hits),
             // Alone on a square screen a row left the lower half of the page empty: the choice stands large there too.
             Page::Pair(l) if l.len() == 1 && c.h >= c.w => self.paint_big(c, text, l[0], limit, &mut hits),
@@ -607,6 +629,49 @@ impl UpdateTour {
         for l in &place_lines {
             text.draw(c, Face::Body, 22, MARGIN, y, pal().quiet, l);
             y += crate::type_scale::line(22, if short { 6 } else { 8 });
+        }
+    }
+
+    /// One piece of news: its name, one line, its picture as large as the page allows and where to find it.
+    fn paint_card(&mut self, c: &mut Canvas, text: &mut Text, i: usize, limit: i32) {
+        let f = &FEATURES[i];
+        let w = c.w - 2 * MARGIN;
+        let short = c.h <= 768;
+        let title_y = if short { 136 } else { 160 };
+        let title_sizes: &[u32] = if short { &[56, 48, 42] } else { &[67, 56, 48] };
+        let tpx = title_px(text, Face::Title, f.title, w, title_sizes);
+        let title = text.fit(Face::Title, tpx, f.title, w);
+        text.draw(c, Face::Title, tpx, MARGIN, title_y, pal().chalk, &title);
+        let line = features::line_in(f, crate::device::android_profile());
+        // Whole, in smaller type before it is cut.
+        let (px, lines) = [28u32, 24]
+            .into_iter()
+            .find_map(|px| Some((px, text.wrap_prose(Face::Body, px, line, w))).filter(|(_, l)| l.len() <= 3))
+            .unwrap_or_else(|| (21, text.wrap_prose_at_most(Face::Body, 21, line, w, 3)));
+        let step = crate::type_scale::line(px, if short { 8 } else { 12 });
+        let mut y = title_y + if short { 12 } else { 18 } + crate::type_scale::px(px) as i32;
+        for l in &lines {
+            text.draw(c, Face::Body, px, MARGIN, y, pal().soft, l);
+            y += step;
+        }
+        let top = y - crate::type_scale::px(px) as i32 + if short { 14 } else { 20 };
+        let place_lines = text.wrap_prose_at_most(Face::Body, 22, f.place_here(), w, 2);
+        let place_step = crate::type_scale::line(22, if short { 6 } else { 8 });
+        let gap = if short { 10 } else { 16 };
+        let under = gap + place_lines.len() as i32 * place_step;
+        let (x, py, pw, ph) = big_preview_rect(c.w, top, limit, under, f.id);
+        crate::shares::mark("tour-preview-room", MARGIN, top, w, (limit - under - top).max(0));
+        let mut y = top;
+        if ph > 0 {
+            crate::shares::mark("tour-preview", x, py, pw, ph);
+            let img = self.preview(i, text, pw, ph, false).clone();
+            c.blit_scaled(&img, x, py, pw, ph);
+            y = py + ph;
+        }
+        y += gap + crate::type_scale::px(22) as i32;
+        for l in &place_lines {
+            text.draw(c, Face::Body, 22, MARGIN, y, pal().dust, l);
+            y += place_step;
         }
     }
 
@@ -945,10 +1010,11 @@ mod tests {
         // Many choices: one large, two as rows, the rest as lines; never more than MAX_ALSO lines.
         let all: Vec<usize> = (0..FEATURES.len()).filter(|i| FEATURES[*i].todo.is_none()).collect();
         let p = pages(&all);
-        assert!(p.len() <= 3, "{p:?}");
+        let cards = p.iter().filter(|p| matches!(p, Page::Card(_))).count();
+        assert!(cards <= MAX_CARDS && p.len() - cards <= 3, "{p:?}");
         for page in &p {
             match page {
-                Page::Big(_) => {}
+                Page::Card(_) | Page::Big(_) => {}
                 Page::Pair(l) => assert!((1..=2).contains(&l.len())),
                 Page::Also(l) => assert!((1..=MAX_ALSO).contains(&l.len())),
             }
@@ -1372,6 +1438,18 @@ mod tests {
         let old = pages(&features::due_all(Some("0.8.3"), "1.0.0"));
         assert_eq!(old[0], Page::Big(idx("look_100")));
         assert!(matches!(&old[1], Page::Pair(l) if l.len() == 2 && l[0] == idx("pocket_tv_100")), "{old:?}");
+    }
+
+    /// The cards stand first in `CARDS`' order, six at most; what an older version missed follows them.
+    #[test]
+    fn the_1_1_cards_come_first_in_their_order_and_six_at_most() {
+        let all: Vec<usize> = CARDS.iter().rev().map(|id| idx(id)).collect();
+        assert_eq!(pages(&all), CARDS[..MAX_CARDS].iter().map(|id| Page::Card(idx(id))).collect::<Vec<_>>());
+        let older = [idx("look_100"), idx("night_express_110"), idx("search")];
+        assert_eq!(pages(&older), vec![Page::Card(idx("night_express_110")), Page::Big(idx("look_100")), Page::Also(vec![idx("search")])]);
+        let mut t = UpdateTour::new("1.1.0", &[idx("restart_110"), idx("night_express_110")], Switches::default()).expect("cards");
+        assert_eq!([t.press(Button::East), t.press(Button::East)], [Out::Stay, Out::Done]);
+        assert!(t.take_switches().is_none(), "a card switches nothing");
     }
 
     /// The names and lines of the 1.0 choices are those of their Settings pages, in their order, and each value has a picture

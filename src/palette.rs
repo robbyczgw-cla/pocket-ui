@@ -245,8 +245,8 @@ pub fn scoped<R>(t: u8, f: impl FnOnce() -> R) -> R {
     out
 }
 
-/// Settings → Look → **Theme** (called Colours until 0.9.1): fifteen sets shared across Barlow and Retro (eleven colour
-/// sets and four rooms), each with dark and light palettes and matching Cabinet wood, plates and slot light. Cocoa is
+/// Settings → Look → **Theme** (called Colours until 0.9.1): sixteen sets shared across Barlow and Retro (eleven colour
+/// sets and five rooms), each with dark and light palettes and matching Cabinet wood, plates and slot light. Cocoa is
 /// the default (`DARK`/`LIGHT` in Barlow, `retro::COCOA` in Retro; legacy `"warm"` in settings.json migrates to Cocoa);
 /// Pea brings monochrome handheld greens to both styles; OLED Black keeps true `#000000` panels with warm ivory ink;
 /// the four console sets lean on classic handheld/console colours without their names; Rose, Berry, Lagoon and Honey
@@ -287,10 +287,11 @@ pub enum Colours {
     TwoThousands,
     /// Cherry wood shelves and a lakeside cabin (`era_room`).
     Firefly,
+    NightExpress,
 }
 
 impl Colours {
-    pub const ALL: [Colours; 15] = [
+    pub const ALL: [Colours; 16] = [
         Colours::Cocoa,
         Colours::Pea,
         Colours::OledBlack,
@@ -306,6 +307,7 @@ impl Colours {
         Colours::Nineties,
         Colours::TwoThousands,
         Colours::Firefly,
+        Colours::NightExpress,
     ];
 
     /// The value on the Theme row, identical in Barlow and Retro.
@@ -326,6 +328,7 @@ impl Colours {
             Colours::Nineties => "90s",
             Colours::TwoThousands => "2000s",
             Colours::Firefly => "Firefly",
+            Colours::NightExpress => "Night Express",
         }
     }
 
@@ -348,6 +351,7 @@ impl Colours {
             Colours::Nineties => "A 90s late evening: slate walls, a desk lamp, a hi-fi.",
             Colours::TwoThousands => "A 2000s studio: sky-pearl walls, brushed aluminium, a lava lamp.",
             Colours::Firefly => "Cherry wood and a cabin by the lake.",
+            Colours::NightExpress => "A seat by the window on a mountain train.",
         }
     }
 
@@ -358,6 +362,7 @@ impl Colours {
             Colours::Nineties => Some(crate::era_room::Era::Nineties),
             Colours::TwoThousands => Some(crate::era_room::Era::TwoThousands),
             Colours::Firefly => Some(crate::era_room::Era::Firefly),
+            Colours::NightExpress => Some(crate::era_room::Era::NightExpress),
             _ => None,
         }
     }
@@ -398,7 +403,7 @@ impl Colours {
         }
     }
 
-    /// `POCKETUI_COLOURS=cocoa|pea|oled-black|indigo-cube|grey-brick|green-x|blue-station|rose|berry|lagoon|honey|eighties|nineties|two-thousands|firefly`
+    /// `POCKETUI_COLOURS=cocoa|pea|oled-black|indigo-cube|grey-brick|green-x|blue-station|rose|berry|lagoon|honey|eighties|nineties|two-thousands|firefly|night-express`
     /// (`warm` is accepted as an alias for `cocoa`): overrides settings.json for snapshots and tests.
     pub fn from_env() -> Option<Colours> {
         let v = std::env::var("POCKETUI_COLOURS").ok()?;
@@ -423,6 +428,7 @@ impl Colours {
             Colours::Nineties => &NINETIES,
             Colours::TwoThousands => &TWO_THOUSANDS,
             Colours::Firefly => &FIREFLY,
+            Colours::NightExpress => &NIGHT_EXPRESS,
         }
     }
 }
@@ -978,6 +984,34 @@ pub const BLUE_STATION: Scheme = Scheme {
     lamp: 0xcfe0ff,
 };
 
+/// Night Express. Bottle green lacquer, brass fittings and burgundy velvet.
+pub const NIGHT_EXPRESS: Scheme = Scheme {
+    dark: Palette {
+        void: 0x062b31, spine: 0x143835, label: 0xffc66b, ink: 0x1b2527,
+        chalk: 0xfff3cd, dust: 0xa9dad7, keycap: 0x325755, alert: 0xff947f,
+        on_alert: 0x1b2527, label_dust: 0x523128, off: 0x588582,
+        text: 0xfff3cd, soft: 0xfff3cd, quiet: 0xb9dbcf, pill: 0x124346,
+        chip: 0xffc66b, band: 0x17574e, select: 0xffc66b, amber: 0xffbd4e,
+        star: 0xffbd4e, split_bg: 0x0b3335, split_dim: 0xbce1d7,
+        on_wash: 0xfff7e6, t: 0,
+    },
+    light: Palette {
+        void: 0xfff2d6, spine: 0xf3ddbf, label: 0x823044, ink: 0xfff5dd,
+        chalk: 0x103538, dust: 0x26555a, keycap: 0xe9c99c, alert: 0x9b2828,
+        on_alert: 0xfff5dd, label_dust: 0xffeac8, off: 0xaf907e,
+        text: 0x103538, soft: 0x103538, quiet: 0x4d4c38, pill: 0xd0e3d6,
+        chip: 0x823044, band: 0xa6d1bc, select: 0x823044, amber: 0x924020,
+        star: 0xa34c1e, split_bg: 0xf6e7c9, split_dim: 0x37534b,
+        on_wash: 0x103538, t: 255,
+    },
+    wood: [0x984829, 0xd28148],
+    stain: 218,
+    holder: 0xb86a3f,
+    card: 0xffdfa1,
+    card_ink: 0x412034,
+    lamp: 0xffbc50,
+};
+
 /// Firefly: cherry boards, a spruce enamel hint bar and brass keys. The focus changes
 /// from lamplight on deep violet to a berry red label on warm paper.
 pub const FIREFLY: Scheme = Scheme {
@@ -1528,7 +1562,7 @@ mod tests {
         assert!(low.is_empty(), "below 4.5:1:\n{}", low.join("\n"));
     }
 
-    /// Settings → Look → Style → Retro's palettes (`retro`, all 15 unified themes), dark and light: every pair above at WCAG AA,
+    /// Settings → Look → Style → Retro's palettes (`retro`, all 16 unified themes), dark and light: every pair above at WCAG AA,
     /// plus the text Retro puts in its windows (the hint bar, the pause menu, notices, quick settings), and the frame's
     /// line and the selection bar at 3:1 against the page (WCAG's non-text contrast).
     #[test]
@@ -1602,7 +1636,7 @@ mod tests {
         assert_eq!(Colours::Cocoa.step_on(true, false), Colours::Pea);
         assert_eq!(Colours::Cocoa.step_on(true, true), Colours::Pea);
         assert_eq!(Colours::Pea.step_on(true, false), Colours::OledBlack);
-        assert_eq!(Colours::Cocoa.step_on(false, false), Colours::Firefly);
+        assert_eq!(Colours::Cocoa.step_on(false, false), Colours::NightExpress);
         // The Mobile view doesn't offer the era sets (it paints no room); Android's handheld view does, as Linux.
         assert_eq!(Colours::Cocoa.step_on(false, true), Colours::Honey);
         assert_eq!(Colours::BlueStation.step_on(true, true), Colours::Rose);
@@ -1675,7 +1709,7 @@ mod tests {
     fn every_theme_looks_like_itself() {
         let tell = |s: &Scheme| [s.dark.chip, s.dark.band, s.dark.amber, s.light.void, s.light.chip, s.light.band, s.light.amber];
         // Two older pairs sit closer and are told apart otherwise: Pea and Grey Brick by the greens
-        // `all_fifteen_themes_are_distinct_and_consistent_across_styles` measures, OLED Black and 80s by the 80s room.
+        // `all_sixteen_themes_are_distinct_and_consistent_across_styles` measures, OLED Black and 80s by the 80s room.
         // They keep their own floor, so neither comes any closer.
         let floor = |a: Colours, b: Colours| match (a, b) {
             (Colours::Pea, Colours::GreyBrick) => 14.0,
@@ -1699,6 +1733,7 @@ mod tests {
     fn nineties_and_two_thousands_are_distinct_with_high_contrast_focus() {
         let band_of = |w: &crate::era_room::WallSpec| match w.lower {
             crate::era_room::Lower::Panels { band, .. }
+            | crate::era_room::Lower::Window { band, .. }
             | crate::era_room::Lower::Lake { band, .. }
             | crate::era_room::Lower::Grooves { band, .. }
             | crate::era_room::Lower::Tint { band, .. } => band,
@@ -1732,11 +1767,11 @@ mod tests {
         assert_eq!((DARK.chalk, DARK.dust, DARK.keycap, DARK.alert), (CHALK, DUST, KEYCAP, ALERT));
     }
 
-    /// All 15 unified themes stay distinct across both Barlow and Retro (unique `page_key` across all 60
+    /// All 16 unified themes stay distinct across both Barlow and Retro (unique `page_key` across all 64
     /// style/theme/appearance combinations, unique light page colours, dark/light luminance bounds, perceptual
     /// separation of Pea vs Grey Brick and Green X) and preserve the active theme when switching Style.
     #[test]
-    fn all_fifteen_themes_are_distinct_and_consistent_across_styles() {
+    fn all_sixteen_themes_are_distinct_and_consistent_across_styles() {
         use crate::font_style::{for_this_thread, FontStyle, RetroLetters};
         let lab = |c: u32| -> [f64; 3] {
             let lin = |s: u32| {
@@ -1788,7 +1823,7 @@ mod tests {
                 assert_eq!(pal(), rs.dark);
             }
         }
-        assert_eq!(all_keys.len(), Colours::ALL.len() * 4, "60 unique style/theme/appearance cache keys");
+        assert_eq!(all_keys.len(), Colours::ALL.len() * 4, "64 unique style/theme/appearance cache keys");
 
         // Pea is perceptually distinct from both Grey Brick and Green X in Barlow.
         assert!(delta_e(PEA.light.void, GREY_BRICK.light.void) >= 8.0);

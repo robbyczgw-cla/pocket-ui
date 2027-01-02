@@ -17,9 +17,10 @@
 //! load earlier<n>|started<n> <time> (Earlier, see `load_earlier`),
 //! reload (settings), set <key> <value>, disc next | disc <n> (multi-disc games: the pause menu's Disc row reads what
 //! `pocket_ui::disc::FILE` says, see `publish_discs`), cheats (read the game's switched-on
-//! cheats again, see `cheats`), hardcore on|off (RetroAchievements' Hardcore switched during the game, `switch_hardcore`), quit, quit nosave (the pause menu's "Quit without saving": the battery save but no
-//! new auto-resume state, see `App::exit_without_saving`), quit handoff (the game switcher: `quit`, and a line on
-//! pocket-ui's pipe once the save is done, see `fast_switch`). `pocket-core --rumble-test` shakes the motor through the path a core's
+//! cheats again, see `cheats`), hardcore on|off (RetroAchievements' Hardcore switched during the game, `switch_hardcore`), quit <kind> <number>
+//! (`core_command::Quit`: what is saved, and whether the game may stay when that isn't confirmed on the card; the answer
+//! carries the number, see `exit_receipt` and `App::end_session`; `quit handoff` also puts a line on pocket-ui's pipe once
+//! the save is done, see `fast_switch`). `pocket-core --rumble-test` shakes the motor through the path a core's
 //! rumble takes (see `rumble`).
 //! When a game cannot start, the reason goes to /tmp/pocket-core.error for pocket-ui to show (`notice`).
 //! While the game's saves (`.srm`, and `.rtc` for a cartridge clock) don't reach the card, a line shows over the game and
@@ -50,8 +51,9 @@
 //! [colour|cabinet]` draws a built-in frame around a game picture (no effects; Ambient is GPU only), `--export-frame <system> <w> <h> <dir>`
 //! writes it as a frame pack (a template for frame designers, see docs/FRAMES.md).
 
-use pocket_ui::core_command::{Command as CoreCommand, Load as CoreLoad, Quit};
-use std::num::NonZeroU32;
+use pocket_ui::save_trouble::STILL_STARTING;
+use pocket_ui::core_command::{Command as CoreCommand, Load as CoreLoad, Order, Quit};
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -65,13 +67,14 @@ use glutin_winit::{DisplayBuilder, GlWindow};
 use pocket_ui::audio::Audio;
 use pocket_ui::controls::{self, Mapping, StickPad};
 use pocket_ui::core_options::{self, CoreOptionsFile};
-use pocket_ui::exit_receipt;
+use pocket_ui::exit_receipt::{self, Again};
 use pocket_ui::extras::Extras;
 use pocket_ui::hostsys;
 use pocket_ui::hotkeys::Action;
 use pocket_ui::hw_render::{self, HwContext};
 use pocket_ui::rewind_pace::{frame_ms, Load};
 use pocket_ui::rewind_recorder::{frame_hash, Back, Played};
+use pocket_ui::resume_gate::MomentSaved;
 use pocket_ui::libretro::{joypad, Core, Frame, Resume, AV_ALL, AV_VIDEO};
 use pocket_ui::options::GameSettings;
 use pocket_ui::overlay::{Hud, Overlay};
@@ -133,13 +136,8 @@ fn frame_dirs() -> Vec<PathBuf> {
 static TERMINATE: AtomicBool = AtomicBool::new(false);
 static PROGRESS: std::sync::LazyLock<Arc<pocket_ui::exit_guard::Progress>> = std::sync::LazyLock::new(pocket_ui::exit_guard::Progress::new);
 
-static RECOVERY_MOMENT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
-
-fn remember_resumed_moment(core: &Core, resumed: Resume) {
-    if matches!(resumed, Resume::Resumed | Resume::ResumedAgain) {
-        *RECOVERY_MOMENT.lock().unwrap() = core.resumed_from().map(Path::to_path_buf);
-    }
-}
+/// The stall guard's way to this session's Continue, from the start of the game on.
+static RESCUE: std::sync::Mutex<Option<pocket_ui::moments::Rescue>> = std::sync::Mutex::new(None);
 
 fn spawn_progress_watchdog(limits: pocket_ui::exit_guard::Limits) {
     PROGRESS.watch(limits, Duration::from_millis(100), &TERMINATE, || {
@@ -151,15 +149,11 @@ fn spawn_progress_watchdog(limits: pocket_ui::exit_guard::Limits) {
         });
         // A successfully loaded crash retry normally retires from Continue. If this process itself stalls,
         // make that known-good source available again. Never replace an Auto, a slot or a newer taken state.
-        if let Some(from) = RECOVERY_MOMENT.lock().unwrap().as_ref() {
-            if let Some(name) = from.as_os_str().as_encoded_bytes().strip_suffix(b".retry") {
-                use std::os::unix::ffi::OsStrExt;
-                let to = Path::new(std::ffi::OsStr::from_bytes(name));
-                let _ = pocket_ui::fsutil::rename_no_replace(from, to);
-            }
+        if let Some(rescue) = RESCUE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            rescue.offer_again();
         }
         pocket_ui::fast_switch::saving(false);
-        let _ = std::fs::write(ERROR_FILE, pocket_ui::i18n::tr("The game stopped responding. Your previous saved moment is kept."));
+        let _ = std::fs::write(error_file(), pocket_ui::i18n::tr("The game stopped responding. Your previous saved moment is kept."));
         eprintln!("stall guard: game stopped responding; previous saved moment kept");
         unsafe { libc::_exit(0) };
     });
@@ -173,11 +167,14 @@ const CORE_STATE_LIMIT: Duration = Duration::from_secs(20);
 static CORE_CALLS: std::sync::LazyLock<Arc<pocket_ui::exit_guard::CoreCalls>> = std::sync::LazyLock::new(pocket_ui::exit_guard::CoreCalls::new);
 
 /// During the exit save: ends the process if the core doesn't answer within `limit`, instead of leaving the game
-/// unquittable. The battery save is on the card by then. The newest moment already written (a slot, an Earlier state, the
-/// state the session started from) becomes the one the next start resumes from (`slots::resume_from_written`).
-fn spawn_exit_watchdog(limit: Duration, states: PathBuf) {
+/// unquittable. The battery save is on the card by then. The newest moment this session itself wrote (a slot, Before load,
+/// an Earlier state) becomes the one the next start resumes from (`moments::Rescue::promote`); without one the state the
+/// session started from is tried once more.
+///
+/// `boot`: how far the core itself is. A moment of a core that never said it runs is never made the Continue here.
+fn spawn_exit_watchdog(limit: Duration, rescue: pocket_ui::moments::Rescue, boot: pocket_ui::resume_gate::CoreBoot, token: NonZeroU64) {
     CORE_CALLS.watch(limit, Duration::from_millis(500), move |taken| {
-        let kept = slots::resume_from_written(&states);
+        let kept = rescue.promote(&boot);
         println!(
             "exit save: the core did not hand over its state within {} s; no new quit state; fallback: {}",
             taken.as_secs(),
@@ -185,7 +182,7 @@ fn spawn_exit_watchdog(limit: Duration, states: PathBuf) {
         );
         pocket_ui::fast_switch::saving(false);
         // No new moment: pocket-ui's power off must not take this end for a confirmed save (`exit_receipt`).
-        exit_receipt::write_to(&exit_receipt::file(), &exit_receipt::Receipt { pgid: exit_receipt::own_pgid(), verdict: exit_receipt::Verdict::Failed(None), alive: false });
+        exit_receipt::write_exit(&exit_receipt::file(), &exit_receipt::Receipt { pgid: exit_receipt::own_pgid(), verdict: exit_receipt::Verdict::Failed(None), alive: false }, token);
         // Not `exit`: the core's destructors would wait for the same thing.
         unsafe { libc::_exit(0) };
     });
@@ -271,16 +268,8 @@ impl Stats {
     }
 }
 
-/// A successful battery flush and a successfully written moment are separate outcomes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MomentSaved {
-    Written,
-    Unavailable,
-    Failed,
-    /// The game looked stuck: the Continue it had stays (`pocket_ui::freeze_guard`).
-    Kept,
-}
-
+/// A successful battery flush and a successfully written moment are separate outcomes, and neither `Kept` nor `Untouched` is
+/// a save of now.
 #[derive(Clone, Copy, Debug)]
 struct AutoSaveOutcome {
     moment: MomentSaved,
@@ -288,7 +277,11 @@ struct AutoSaveOutcome {
 }
 
 impl AutoSaveOutcome {
-    fn complete(self) -> bool { self.moment != MomentSaved::Failed && self.battery.is_none() }
+    /// Everything there was to save is on the card, read back. A core without states has only its battery save.
+    fn saved(self) -> bool { matches!(self.moment, MomentSaved::Written | MomentSaved::Unavailable) && self.battery.is_none() }
+
+    /// Nothing failed: nothing to tell the player.
+    fn quiet(self) -> bool { self.moment != MomentSaved::Failed && self.battery.is_none() }
 }
 
 /// The running core's id (`core_options::core_id` of the library pocket-core was started with: "armgba", "gpsp").
@@ -398,6 +391,8 @@ struct App {
     /// Woken from sleep and running: the next frame swapped is the first after the wake (`core-frame wake` in the
     /// trace, for `latency.py measure --wake`).
     woke_frame: bool,
+    /// The start had a word about a second card's save (`card_save`): the first game's line about HOME waits for the next one.
+    card_said: bool,
     /// Buttons held when the game resumed (the one that closed the menu); hidden from the core until
     /// released. Per player.
     held_mask: [u16; players::MAX],
@@ -425,6 +420,12 @@ struct App {
     inject_release: Vec<(u16, Instant)>,
     /// Frames to run before loading the auto-resume state (3D cores need their GL context first).
     resume_in: Option<u32>,
+    /// The start's moment hasn't been decided yet, for a core that says itself when it can have it (`Core::boot_turn`).
+    moment_due: bool,
+    /// The game ends for a new start of it, without a save: this instance of the core can't go on and can't be reset.
+    fresh: Option<Again>,
+    /// The last order answered with "the game stays": asked again with the same number, it gets the same answer.
+    stayed: Option<(NonZeroU64, exit_receipt::Verdict)>,
     /// RetroAchievements for this game, when an account is signed in (`pocket_ui::achievements`).
     cheevos: Option<pocket_ui::achievements::session::Session>,
     /// RetroAchievements' Hardcore for this game (`pocket_ui::achievements::hardcore`): chosen, and the session runs. Its
@@ -463,8 +464,8 @@ struct App {
     paused_at: Option<Instant>,
     /// Continue's freeze guard (`pocket_ui::freeze_guard`): a picture that stands still while buttons get no answer.
     freeze: pocket_ui::freeze_guard::Watch,
-    /// The Continue this session found is Previous quit already (`slots::rotate_prev`): once per session.
-    prev_kept: bool,
+    /// The only way to this game's Continue (`pocket_ui::moments`), opened before the core loaded.
+    session: pocket_ui::moments::Session,
     /// Set by the background audio route watcher when headphones/Bluetooth disconnect during play.
     headphones_disconnected: Arc<AtomicBool>,
     /// Live watcher for wired jack and Bluetooth/USB headphone disconnects while this game runs.
@@ -479,11 +480,12 @@ impl App {
     /// to show (`fail`), instead of an abort that leaves nothing behind (K5).
     fn create_gfx(&mut self, el: &ActiveEventLoop) {
         if let Err(e) = self.try_create_gfx(el) {
-            fail(&format!("The graphics couldn't start: {e}"));
+            let msg = format!("The graphics couldn't start: {e}");
+            if self.core.watched() { fail_at_once(&msg) } else { fail(&msg) }
         }
     }
 
-    fn try_create_gfx(&mut self, el: &ActiveEventLoop) -> Result<(), String> { #[cfg(feature = "brick")] if std::env::var_os("POCKET_CORE_SOFTWARE").is_some() { self.soft = Some(pocket_ui::soft_screen::SoftScreen::new(el)?); if hw_render::requested().is_some() { let g = self.core.av.geometry; self.brick_gles = Some(pocket_ui::brick_gles::BrickGles::new((g.max_width, g.max_height))?); } return Ok(()); }
+    fn try_create_gfx(&mut self, el: &ActiveEventLoop) -> Result<(), String> { #[cfg(feature = "brick")] if std::env::var_os("POCKET_CORE_SOFTWARE").is_some() { self.soft = Some(pocket_ui::soft_screen::SoftScreen::new(el)?); if hw_render::requested().is_some() { let g = self.core.av.geometry; self.brick_gles = Some(pocket_ui::brick_gles::BrickGles::new((g.max_width, g.max_height), self.core.first_context().ok_or("the graphics have started already")?)?); } return Ok(()); }
         // No GPU driver (the RG556 today) or forced software rendering: CPU copy into a wl_shm window, without EGL.
         // Confirmed missing render node takes precedence over POCKET_CORE_SOFTWARE so retry suppression still holds.
         #[cfg(not(feature = "brick"))]
@@ -551,7 +553,7 @@ impl App {
             Some(_) => {
                 let g = self.core.av.geometry;
                 if pocket_ui::startup::n64_start_pending() { pocket_ui::startup::mark("hardware context setup"); }
-                Some(HwContext::new(&display, &config, &context, &surface, handle, (g.max_width, g.max_height))?)
+                Some(HwContext::new(&display, &config, &context, &surface, handle, (g.max_width, g.max_height), self.core.first_context().ok_or("the graphics have started already")?)?)
             }
             None => None,
         };
@@ -579,7 +581,7 @@ impl App {
             let ready = match path {
                 DrawPath::Gl { ready } => ready,
                 DrawPath::Soft => match (self.last_frame.as_ref(), self.boot_wait.as_mut()) {
-                    (None, _) => false,
+                    (None, _) => self.brick_on_gpu(),
                     (Some(frame), Some(wait)) => {
                         wait.see(frame_lit(frame), Instant::now());
                         true
@@ -597,7 +599,7 @@ impl App {
             let launch = pocket_ui::startup::since_launch_ms().map_or(String::new(), |ms| format!(", {ms:.0} ms after the game was started in pocket-ui"));
             println!("first frame after {:?}{launch} ({} ms)", started.elapsed(), pocket_ui::startup::report(*started));
             // The very first game on this card: the one thing nothing else says, how to get out.
-            if pocket_ui::first_game::tell_once(&data_dir()) {
+            if !self.card_said && pocket_ui::first_game::tell_once(&data_dir()) {
                 self.hud.note(pocket_ui::first_game::NOTE);
             }
         }
@@ -668,6 +670,14 @@ impl App {
         self.quiet_picture = self.hud.quiet();
         #[cfg(feature = "brick")] self.sync_brick_direct();
         #[cfg(feature = "brick")] if self.brick_gles.as_ref().is_some_and(|h| h.direct()) { self.brick_direct_show(); return; }
+        // The bridge has the picture already (`BrickGles::on_gpu`): its settings and what is over it still go out from here.
+        #[cfg(feature = "brick")]
+        if self.soft.is_some() && self.brick_on_gpu() {
+            self.sync_brick_picture();
+            self.picture_out(DrawPath::Soft);
+            self.sync_brick_hud();
+            return;
+        }
         if self.soft.is_some() && self.last_frame.is_some() {
             #[cfg(feature = "brick")]
             {
@@ -835,6 +845,16 @@ impl App {
         pocket_ui::touch::pointer_for(&self.video_src.0, at, (w, h), picture, &layouts)
     }
 
+    /// Test aid (`press`): the RetroPad `bits` as buttons of a controller, for the shortcuts.
+    fn hotkey_press(&mut self, bits: u16, pressed: bool) {
+        let mut keys = self.ex.hotkeys.lock().unwrap();
+        for button in pocket_ui::pad::Button::ALL {
+            if controls::retropad(button.bit()) & bits != 0 {
+                keys.feed(&pocket_ui::pad::PadEvent::Button { source: 0, button, pressed });
+            }
+        }
+    }
+
     /// Each player's buttons as the console's (the Controls mapping, the left stick as D-pad, buttons still held from
     /// the pause menu hidden until let go) and their sticks, player 1 first (`players::Inputs`). The mapping is the
     /// same for every player.
@@ -845,6 +865,8 @@ impl App {
         // picture (a Bluetooth controller isn't turned with it).
         let turn = self.video.orientation.turns();
         let changed = self.input.take_seat_changes();
+        // A button chosen for fast-forward or rewind is no button of the game's.
+        let reserved = self.ex.hotkeys.lock().unwrap().reserved();
         for p in 0..players::MAX {
             if changed & (1 << p) != 0 {
                 self.toggled[p] = Default::default();
@@ -853,7 +875,7 @@ impl App {
             let s = self.input.sticks(p);
             let turn = if self.input.is_pocket(p) { turn } else { 0 };
             let (lx, ly) = if self.mapping.stick_dpad { s.left() } else { (0.0, 0.0) };
-            let raw = controls::turn_buttons(self.input.buttons(p) | self.stick_pad[p].update(lx, ly), turn);
+            let raw = controls::turn_buttons(self.input.buttons(p) | self.stick_pad[p].update(lx, ly), turn) & !reserved;
             // Buttons still held from the pause menu reach the game only after they were let go. With the screen off
             // nothing reaches it: what is held then stays held back until it is let go.
             self.held_mask[p] = if self.dark { raw } else { self.held_mask[p] & raw };
@@ -918,8 +940,10 @@ impl App {
         let missed = self.pacer.missed();
         let resting = self.pacer.resting();
         if !self.inject_release.is_empty() {
-            for (bit, _) in self.inject_release.iter().filter(|(_, t)| *t <= now) {
-                self.input.inject(*bit, false);
+            let due: Vec<u16> = self.inject_release.iter().filter(|(_, t)| *t <= now).map(|(bit, _)| *bit).collect();
+            for bit in due {
+                self.input.inject(bit, false);
+                self.hotkey_press(bit, false);
             }
             self.inject_release.retain(|(_, t)| *t > now);
         }
@@ -1003,6 +1027,8 @@ impl App {
         let back = turn.back && due > 0;
         let ff = if back || self.dark || due == 0 { None } else { self.ex.fast_forward() };
         self.ex.power.set_fast_forward(ff.is_some());
+        self.ex.power.set_heavy_picture(pocket_ui::power::baseos_heavy_picture(self.video.effect, self.view));
+        self.ex.catch_up();
         // The pacing line: what ran, the core's time, whether the game stood still (then it isn't judged).
         let (mut ran, mut core_time, mut judged) = (0u32, Duration::ZERO, true);
         // Plain play (no fast-forward, rewind or run-ahead): the frames whose turn tells the pacer what a frame costs.
@@ -1030,7 +1056,7 @@ impl App {
                 return;
             }
             ran = 1;
-        } else if pocket_ui::startup::stands_still(self.hold, self.hold_still || self.hold_pause, self.resume_in.is_some()) {
+        } else if pocket_ui::startup::stands_still(self.hold, self.hold_still || self.hold_pause, self.start_open()) {
             // "Where was I?": the game stands at its moment while its card is read; nothing runs, nothing is missed.
             judged = false;
         } else {
@@ -1103,7 +1129,7 @@ impl App {
                 let (f, s, a, g) = self.core.run_with(buttons, enable);
                 if first { pocket_ui::startup::mark("first retro_run returned"); }
                 // Achievements look at the game's memory after every emulated frame.
-                if let Some(cheevos) = self.cheevos.as_mut() {
+                if let Some(cheevos) = self.cheevos.as_mut().filter(|_| self.core.may_report()) {
                     cheevos.frame();
                 }
                 // Several frames in one refresh (75 Hz cores): all their sound is kept. Fast-forward drops it anyway.
@@ -1218,6 +1244,11 @@ impl App {
             Some(h) => {
                 let seen_before = h.frames_seen();
                 h.hold_off(self.dark || self.hold || self.crt_on);
+                if let Some(soft) = self.soft.as_ref().filter(|_| h.wants_window()) {
+                    h.offer(soft.window(), self.brick_picture.drawn(), self.shown_at.is_some());
+                }
+                let look = &self.hud.look;
+                h.set_gain(if pocket_ui::soft_screen::tinted(look) { look.multipliers() } else { pocket_ui::brick_gl::NO_GAIN });
                 let out = h.frame((self.core.av.geometry.max_width, self.core.av.geometry.max_height));
                 tick_resume_on_hw_frame(&mut self.resume_in, h.frames_seen() > seen_before);
                 self.rendered |= h.frames_seen() > 0;
@@ -1225,7 +1256,7 @@ impl App {
             }
             None => frame,
         };
-        if frame.is_some() {
+        if frame.is_some() || self.brick_on_gpu() {
             let shown_before = std::mem::replace(&mut self.last_frame, frame);
             self.core.recycle(shown_before, Vec::new());
         }
@@ -1248,7 +1279,7 @@ impl App {
         if let Some(audio) = self.audio.as_mut() {
             let steady_play = steady_base && self.pacer.steady_pacing(due, ran, core_time, now.elapsed());
             audio.set_steady_pacing(steady_play);
-            if back || ff.is_some() || self.hold {
+            if back || ff.is_some() || self.hold || !self.core.may_report() {
                 audio.push(&vec![0; if samples.is_empty() { self.nominal_samples } else { samples.len() }]);
             } else {
                 if !samples.is_empty() {
@@ -1338,7 +1369,7 @@ impl App {
     /// The game ran `ran` frames in the refresh begun at `turn`: rewind takes its state if one is due and fits
     /// (`rewind_recorder`), and says it when it has to stop for this game. True when the core was asked for its state.
     fn rewind_played(&mut self, turn: Instant, ran: u32, ran_ahead: bool, fast_forward: bool, display_wait_ms: f32) -> bool {
-        if !self.ex.cfg.rewind {
+        if !self.ex.cfg.rewind || !self.core.state_ready() {
             return false;
         }
         let load = Load {
@@ -1363,6 +1394,14 @@ impl App {
         core_renders_in_gl(self.gfx.as_ref().is_some_and(|g| g.hw.is_some()), self.uses_brick_gles())
     }
 
+    /// The newest picture went to the bridge in GPU memory: `last_frame` is empty then, `hw_snapshot` reads it.
+    fn brick_on_gpu(&self) -> bool {
+        #[cfg(feature = "brick")]
+        { self.brick_gles.as_ref().is_some_and(|h| h.on_gpu()) }
+        #[cfg(not(feature = "brick"))]
+        { false }
+    }
+
     fn uses_brick_gles(&self) -> bool {
         #[cfg(feature = "brick")]
         { self.brick_gles.is_some() }
@@ -1374,7 +1413,8 @@ impl App {
     /// a refusal shows as a notice.
     fn run_ahead_ready(&mut self) -> bool {
         if self.ex.ahead.needs_admit() {
-            let hw = self.hw_rendered();
+            // A core that has to run on from every state before it gives the next one can't be a frame ahead of itself.
+            let hw = self.hw_rendered() || self.core.watched();
             self.ex.ahead.admit(self.core.has_states(), hw, self.core.serialization_quirks());
             if let Some(n) = self.ex.ahead.take_notice() {
                 self.hud.toast(n);
@@ -1403,8 +1443,7 @@ impl App {
             self.rendered = true;
             let (fw, fh) = hw.size();
             video.copy_texture(hw.texture(), w.min(fw), h.min(fh), hw.request.bottom_left_origin);
-            // Instant resume for 3D cores waits until they present frames with their GL context:
-            // PPSSPP boots on a thread and hangs on a state loaded before that.
+            // Instant resume for 3D cores waits until they present frames with their GL context.
             if let Some(n) = self.resume_in.as_mut() {
                 *n = n.saturating_sub(1);
             }
@@ -1420,6 +1459,87 @@ impl App {
             self.resume_in = None;
             self.resume();
         }
+        self.boot_turn();
+    }
+
+    /// Whether what this start goes on from is still open: nothing of the game is anyone's progress yet.
+    fn start_open(&self) -> bool {
+        self.resume_in.is_some() || self.moment_due || self.core.handed()
+    }
+
+    /// Nothing was played: no picture since the core was ready, no moment in it, whole or in part, and no other end under way.
+    fn nothing_played(&self) -> bool {
+        (self.resume_in.is_some() || self.moment_due) && !self.core.handed() && !self.core.needs_fresh() && self.fresh.is_none()
+    }
+
+    /// Cheats that waited until the core could take them: one that boots once it runs, YabaSanshiro once its graphics
+    /// are there.
+    fn give_due_cheats(&mut self) {
+        if self.core.cheats_due() && !self.start_open() && !self.hardcore() {
+            if let Some(line) = self.apply_cheats().trouble() {
+                self.hud.note(line);
+            }
+        }
+    }
+
+    /// After each refresh, with the core's context current: a core that says itself how far it is gets its moment, runs on from
+    /// it, or never will.
+    fn boot_turn(&mut self) {
+        use pocket_ui::resume_gate::Turn;
+        if self.fresh.is_some() {
+            return;
+        }
+        if !self.core.watched() {
+            self.give_due_cheats();
+            return;
+        }
+        match self.core.boot_turn(Instant::now()) {
+            Turn::Going => {}
+            Turn::Opened | Turn::TimedOut { handed: false } => {
+                if std::mem::take(&mut self.moment_due) {
+                    self.resume();
+                }
+            }
+            Turn::Settled => {
+                let resumed = self.core.settle(&mut self.session);
+                self.resumed(resumed);
+            }
+            Turn::TimedOut { handed: true } => {
+                let resumed = self.core.give_up_moment(&mut self.session);
+                self.resumed(resumed);
+            }
+            // The game or the core ended itself: main's end finds it so (`Core::ended`). Its files are as they were.
+            Turn::Died => println!("the core ended the game"),
+        }
+        if self.core.needs_fresh() {
+            self.start_fresh(Again::Refused);
+        }
+        // The game runs, on from its moment or from its start: now this core can be given codes.
+        self.give_due_cheats();
+        // It reads its cheat file again while it runs, and may be refused then.
+        if self.core.cheats_turned_unclear() {
+            println!("cheats: unclear");
+            let none_wanted = pocket_ui::cheats::active_codes(&data_dir(), &self.video_src.0, &self.video_src.1).is_empty();
+            self.say_unclear(none_wanted);
+            self.hud.note(if none_wanted { pocket_ui::cheats::STILL_ON } else { pocket_ui::cheats::NOT_ALL });
+        }
+    }
+
+    /// Only a new process goes on with this game. Nothing is saved from here on.
+    fn start_fresh(&mut self, how: Again) {
+        if self.fresh.is_none() {
+            println!("this core can't go on: a new start of the game ({how:?})");
+            self.fresh = Some(how);
+        }
+    }
+
+    /// A state can't be asked for or handed over yet: said over the game.
+    fn still_starting(&mut self) -> bool {
+        let starting = self.core.watched() && !self.core.may_report();
+        if starting {
+            self.hud.toast(STILL_STARTING);
+        }
+        starting
     }
 
     /// Save-state preview of a hardware-rendered core, read back from the renderer's texture.
@@ -1520,31 +1640,43 @@ impl App {
         Ok(data)
     }
 
-    /// Writes a state and its preview image here, before returning (the exit, sleep and Before load states; slot saves
-    /// go to the writer thread, `save_slot`). Err(None): the core handed over no state; Err(Some): it didn't reach the
-    /// card (full, read-only, failing), the file there stays as it was.
-    fn save_to(&self, path: &Path) -> Result<(), Option<std::io::Error>> {
-        self.save_to_with(path, false)
-    }
-
-    /// [`save_to`](Self::save_to) for the exit and sleep saves: the state is read back from the card after the write
-    /// (`state_writer::write_checked`); Err(Some(InvalidData)) when the card holds something else (`exit_receipt`).
-    fn save_to_checked(&self, path: &Path) -> Result<(), Option<std::io::Error>> {
-        self.save_to_with(path, true)
-    }
-
-    fn save_to_with(&self, path: &Path, checked: bool) -> Result<(), Option<std::io::Error>> {
+    /// The exit's and the sleep's moment: the running state with its picture becomes Continue, read back from the card
+    /// (`moments::Session::save`), or the one before it stays. Why not, as far as the card says it.
+    fn save_moment(&mut self, battery_unsaved: bool) -> (MomentSaved, Option<pocket_ui::save_trouble::Trouble>) {
         let t0 = Instant::now();
-        let data = self.take_state()?;
+        // Begun before the core is asked: a core that hangs in its answer leaves the attempt to the exit watchdog.
+        let attempt = match self.session.attempt(&self.boot()) {
+            Ok(a) => a,
+            Err((moment, why)) => {
+                if let Some(why) = &why {
+                    eprintln!("exit save: the older moment couldn't be put away: {why}");
+                }
+                return (moment, why.map(|w| w.trouble()));
+            }
+        };
+        let Ok(state) = self.take_state() else {
+            return (if self.core.has_states() { MomentSaved::Failed } else { MomentSaved::Unavailable }, None);
+        };
         // Hardware-rendered cores leave no frame in memory: their preview is read back from the GPU.
         let hw_frame = if self.last_frame.is_none() { self.hw_snapshot() } else { None };
-        let preview = self.last_frame.as_ref().or(hw_frame.as_ref());
-        let written = if checked { pocket_ui::state_writer::write_checked(path, &data, preview) } else { pocket_ui::state_writer::write(path, &data, preview) };
-        match &written {
-            Ok(()) => println!("saved {} ({} KB, {:.0} ms)", path.display(), data.len() / 1024, t0.elapsed().as_secs_f32() * 1000.0),
-            Err(e) => eprintln!("not saved {}: {e}", path.display()),
+        let picture = self.last_frame.as_ref().or(hw_frame.as_ref()).and_then(pocket_ui::timeline::encode_png);
+        let new = match pocket_ui::moments::Packed::new(&state, picture).map(|n| n.battery_unsaved(battery_unsaved)) {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("exit save: {e}");
+                return (MomentSaved::Failed, Some(pocket_ui::save_trouble::Trouble::of(&e)));
+            }
+        };
+        let done = self.session.save(attempt, &self.boot(), new);
+        if done.saved() == MomentSaved::Written {
+            println!("saved {} ({} KB, {:.0} ms)", slots::auto_path(&self.states).display(), state.len() / 1024, t0.elapsed().as_secs_f32() * 1000.0);
         }
-        written.map_err(Some)
+        (done.saved(), done.trouble())
+    }
+
+    /// Whether the core has the moment this start found, or may still get it.
+    fn boot(&self) -> pocket_ui::resume_gate::CoreBoot {
+        self.core.boot(self.session.epochs())
     }
 
     /// Tells the pause menu what the core offers: its options with their values, its button names, the layout in use.
@@ -1675,17 +1807,17 @@ impl App {
         PROGRESS.busy(was);
     }
 
-    /// The state the Cabinet's TV run handed over (`showcase`): loaded instead of a fresh start, for a game that has
-    /// nothing of its own (`showcase::may_continue`, asked again here: a save may have come since). False: the usual
-    /// start, and no still hold.
+    /// The state the Cabinet's TV run handed over (`showcase`): loaded instead of a fresh start, for a game that nobody has
+    /// played (asked again here, with the game's moments held: a save may have come since). False: the usual start, and no
+    /// still hold.
     fn continue_showcase(&mut self, state: &Path) -> bool {
         let (system, rom) = (self.video_src.0.clone(), self.video_src.1.clone());
-        let outcome = if pocket_ui::showcase::may_continue(&system, &rom) {
-            pocket_ui::showcase::continue_from(&self.core, state, Duration::from_millis(1500))
+        let core_so = std::env::args_os().nth(1).map(PathBuf::from).unwrap_or_default();
+        let outcome = if self.active_patches.is_empty() {
+            pocket_ui::showcase::continue_from(&mut self.core, &data_dir(), &system, &rom, &core_so, state, Duration::from_millis(1500))
         } else {
-            Err("the game has a save of its own".into())
+            Err(pocket_ui::fsutil::log_line("it plays with a patch").into())
         };
-        pocket_ui::showcase::clear(&[state]);
         match outcome {
             Ok(()) => {
                 println!("showcase: continued from the TV");
@@ -1698,11 +1830,21 @@ impl App {
             }
             Err(e) => {
                 println!("showcase: not continued: {e}");
-                self.hold_pause = false;
-                self.fade_in = Default::default();
+                self.without_showcase(state);
+                if self.core.needs_fresh() {
+                    self.start_fresh(Again::Refused);
+                    return true;
+                }
                 false
             }
         }
+    }
+
+    /// This start doesn't go on from the TV: no still hold and no soft sound for it.
+    fn without_showcase(&mut self, state: &Path) {
+        pocket_ui::showcase::clear(&[state]);
+        self.hold_pause = false;
+        self.fade_in = Default::default();
     }
 
     fn resume_moment(&mut self) {
@@ -1724,19 +1866,22 @@ impl App {
         self.drain_state_writes();
         slots::clear_undo(&self.states);
         self.undo_mem = None;
+        // A on the Cabinet's playing TV: the game goes on from where the TV was (`showcase`), where a start may go on from
+        // anything at all.
+        let mut from_tv = std::env::var_os(pocket_ui::showcase::STATE_ENV).map(PathBuf::from);
+        use pocket_ui::frozen::{SKIP_RESUME_ENV, START_OVER_ENV, WITHOUT_CONTINUE_ENV};
+        if self.hardcore() || [SKIP_RESUME_ENV, START_OVER_ENV, WITHOUT_CONTINUE_ENV].iter().any(|k| std::env::var_os(k).is_some()) {
+            if let Some(state) = from_tv.take() {
+                self.without_showcase(&state);
+            }
+        }
         if self.hardcore() {
             self.start_hardcore();
             return;
         }
-        // A on the Cabinet's playing TV: the game goes on from where the TV was (`showcase`).
-        if let Some(state) = std::env::var_os(pocket_ui::showcase::STATE_ENV).map(PathBuf::from) {
-            if self.continue_showcase(&state) {
-                return;
-            }
-        }
         let path = slots::auto_path(&self.states);
-        // A moment set aside while every slot was taken goes into the first free one (`frozen_phone::set_aside`).
-        pocket_ui::frozen_phone::restore_kept(&self.states);
+        // A moment set aside while every slot was taken goes into the first free one.
+        self.session.arrive();
         // A line from the shelf about this start (`frozen::at_launch`).
         let note = pocket_ui::ds::note_for_current(&self.states, if self.core.name=="DSperate" {"dsperate"} else {""})
             .map(str::to_string)
@@ -1751,7 +1896,7 @@ impl App {
                 self.hold = false;
             }
             // The moment of another file or emulator: not this start's, and kept where no later Quit removes it.
-            let aside = pocket_ui::frozen_phone::set_aside_all(&self.states);
+            let aside = self.session.set_all_aside();
             println!("not resumed: {} is not for this file; set aside: {aside:?}", path.display());
             match (aside, &note) {
                 (Some(a), Some(note)) => self.note_aside(note, a),
@@ -1762,13 +1907,43 @@ impl App {
         }
         // The pause menu's From the start, with core options that need a new start (`core_reload`): this process is that start.
         // The moment stays on the card until the next Quit replaces it, as when `restart` starts over in the running core.
-        if std::env::var_os(pocket_ui::frozen::START_OVER_ENV).is_some() {
+        if let Some(how) = std::env::var_os(pocket_ui::frozen::START_OVER_ENV) {
             self.hold = false;
+            // The start before this one met a moment the core refused: whatever is left of it isn't gone on from either.
+            if how == Again::Refused.word() {
+                let aside = self.session.set_all_aside();
+                println!("a new start after a refused moment; set aside: {aside:?}");
+                return;
+            }
+            self.session.leave();
             println!("started over in a new start: {} stays until the next quit", path.display());
             return;
         }
-        let resumed = self.core.resume(&path);
-        remember_resumed_moment(&self.core, resumed);
+        // pocket-ui asked and the player chose to play without the Continue that can't be protected now: nobody loads it.
+        if std::env::var_os(pocket_ui::frozen::WITHOUT_CONTINUE_ENV).is_some() {
+            self.hold = false;
+            self.session.without();
+            println!("not resumed: {} can't be protected, it stays", path.display());
+            return;
+        }
+        if from_tv.is_some_and(|state| self.continue_showcase(&state)) {
+            return;
+        }
+        let boot = self.boot();
+        let resumed = self.core.resume(&mut self.session, &boot);
+        if resumed != Resume::Handed {
+            self.resumed(resumed);
+        }
+    }
+
+    /// What became of the start's moment. Nothing about it is told or shown before.
+    fn resumed(&mut self, resumed: Resume) {
+        let path = slots::auto_path(&self.states);
+        // The shelf's look was fine and the card says no now. Whether the game goes on without the moment is the player's to say.
+        if let Some(question) = pocket_ui::frozen::ask(resumed, self.session.blocked()) {
+            println!("not resumed: {} can't be protected, it stays", path.display());
+            fail(&question);
+        }
         // A stale preview can outlive its state, or the core can refuse it / keep a newer battery save. A reminder
         // hold is only for a successfully continued moment, never a fresh boot behind an invisible card.
         if self.hold_still && !matches!(resumed, Resume::Resumed | Resume::ResumedAgain) {
@@ -1787,9 +1962,9 @@ impl App {
         // Earlier: where this session began is the state it continued from, copied on the writer's thread.
         if matches!(resumed, Resume::Resumed | Resume::ResumedAgain) && self.ex.cfg.timeline {
             // The file it now has: an upgrade's first start takes the older player's raw Auto under its own names.
-            let fallback = if resumed == Resume::Resumed { slots::taken_auto_path(&path) } else { slots::retry_auto_path(&path) };
-            let from = self.core.resumed_from().map_or(fallback, Path::to_path_buf);
-            self.timeline.submit_copy(&self.states, pocket_ui::timeline::Kind::Started, &from, &slots::preview_path(&path));
+            if let Some(from) = self.session.origin() {
+                self.timeline.submit_copy(&self.states, pocket_ui::timeline::Kind::Started, &from, &slots::preview_path(&slots::auto_root(&from)));
+            }
         }
         match resumed {
             Resume::Resumed => println!("loaded {}\nresumed", path.display()),
@@ -1800,36 +1975,32 @@ impl App {
             }
             Resume::Failed => {
                 println!("couldn't resume from {}", path.display());
-                // The core refused a moment it could read (another core's, an older version's): into a free slot, as on a
-                // phone, so the next Quit doesn't remove it with the retired ones (`slots::auto_written`). One that can't
-                // be read stays where `resume` left it.
-                match pocket_ui::frozen_phone::set_aside_refused(&self.states, self.core.resumed_from()) {
-                    Some(a) => {
-                        println!("set aside: {a:?}");
-                        self.note_aside(pocket_ui::frozen::REFUSED, a);
-                    }
-                    None => self.hud.note(pocket_ui::frozen::REFUSED),
-                }
+                // The core refused a moment it could read (another core's, an older version's), or nobody can read it: in a
+                // free slot or kept beside them, as on a phone, so no Quit removes it.
+                self.aside_from_start(pocket_ui::frozen::REFUSED);
             }
             Resume::SaveIsNewer => {
                 println!("not resumed: the battery save is newer than the resume state of {}", path.display());
                 // Game Boy consoles share the in-game save between armGBA and the other cores, so a switch makes it newer
-                // than a core's own moment as a matter of course: that moment goes into a free slot (Load has it) instead
-                // of being dropped at the next Quit (`Core::keep_resume_point`).
-                let aside = if pocket_ui::armgba::is_system(&self.video_src.0) {
-                    pocket_ui::frozen_phone::set_aside_refused(&self.states, self.core.resumed_from())
-                } else {
-                    None
-                };
-                match aside {
-                    Some(a) => {
-                        println!("set aside: {a:?}");
-                        self.note_aside("In-game save is newer: not resumed", a);
-                    }
-                    None => self.hud.toast("In-game save is newer: not resumed"),
-                }
+                // than a core's own moment as a matter of course: that moment goes into a free slot (Load has it).
+                self.aside_from_start("In-game save is newer: not resumed");
             }
+            Resume::Unprotected => {
+                println!("not resumed: {} can't be protected, it stays", path.display());
+                self.hud.note(pocket_ui::frozen_phone::UNPROTECTED);
+            }
+            Resume::NotReady | Resume::Handed => println!("not resumed: the core isn't ready"),
             Resume::NoState => {}
+        }
+    }
+
+    /// Why the start didn't go on from its moment, and where that is now.
+    fn aside_from_start(&mut self, why: &str) {
+        let aside = self.session.put_aside();
+        println!("set aside: {aside:?}");
+        match aside {
+            Some(a) => self.note_aside(why, a),
+            None => self.hud.note(why.to_string()),
         }
     }
 
@@ -1845,8 +2016,8 @@ impl App {
         if self.hold_still {
             self.hold = false;
         }
-        let auto = slots::auto_path(&self.states);
-        let kept = slots::auto_candidates(&auto, false).iter().any(|p| p.exists());
+        self.session.leave();
+        let kept = self.session.has_continue();
         println!("not resumed: hardcore{}", if kept { ", the moment stays" } else { "" });
         if kept {
             self.hud.note(pocket_ui::achievements::hardcore::STARTED_FRESH);
@@ -1872,6 +2043,13 @@ impl App {
     /// `hardcore on|off` (pause menu → Achievements): on starts the game again, as RetroAchievements asks (pocket-ui asked
     /// first), and takes the cheats out; off gives states, rewind and cheats back at once.
     fn switch_hardcore(&mut self, on: bool) {
+        // Codes that can't be taken back: no Hardcore in this process. The new one starts in it (pocket-ui has kept the choice),
+        // from the game's start and with an empty cheat folder.
+        if on && self.core.cheats_unclear() {
+            println!("hardcore on: with a new start, this one may still have cheats");
+            self.start_over();
+            return;
+        }
         match self.cheevos.as_mut() {
             Some(a) => a.set_hardcore(on),
             // The host tests drive the rules without a session (`hardcore_rules`).
@@ -1884,14 +2062,42 @@ impl App {
         self.hardcore = on;
         println!("hardcore {}", if on { "on" } else { "off" });
         if on {
-            self.core.set_cheats(&[]);
+            let _ = self.core.set_cheats(&[]);
             self.pixel_live.cheats = 0;
             self.start_over();
             self.hud.toast(pocket_ui::achievements::hardcore::RESTARTED);
         } else {
-            let n = pocket_ui::cheats::apply(&self.core, &data_dir(), &self.video_src.0, &self.video_src.1);
-            self.pixel_live.cheats = n;
+            self.apply_cheats();
             self.hud.toast(pocket_ui::achievements::hardcore::OFF_NOW);
+        }
+    }
+
+    /// Gives the core the cheats the game has switched on now, and notes what came of it.
+    fn apply_cheats(&mut self) -> pocket_ui::cheats::Applied {
+        let applied = pocket_ui::cheats::apply(&self.core, &data_dir(), &self.video_src.0, &self.video_src.1);
+        println!("cheats: {} on ({:?})", applied.on(), applied.outcome);
+        self.note_cheats(applied);
+        applied
+    }
+
+    fn note_cheats(&mut self, applied: pocket_ui::cheats::Applied) {
+        self.pixel_live.cheats = applied.on();
+        if applied.outcome == pocket_ui::libretro::CheatsSet::Unclear {
+            // Said by the line of this change already.
+            let _ = self.core.cheats_turned_unclear();
+            self.say_unclear(applied.wanted == 0);
+        }
+        if applied.on() > 0 && pocket_ui::vfs::cheats_redirected() && pocket_ui::vfs::player_keeps_cheats() {
+            self.hud.note(pocket_ui::cheats::OWN_FILE_RESTS);
+        }
+    }
+
+    /// Tells pocket-ui that only a new start is free of the codes: for when it goes back to the game, and at once with none
+    /// switched on, as its menu may be closed by now.
+    fn say_unclear(&self, none_wanted: bool) {
+        pocket_ui::cheats::say_unclear(Some(exit_receipt::own_pgid()));
+        if none_wanted {
+            pocket_ui::fast_switch::announce_cheats_stay();
         }
     }
 
@@ -1910,7 +2116,7 @@ impl App {
         self.drain_state_writes();
         if self.core.saves_blocked() {
             let trouble = pocket_ui::save_trouble::Trouble::Unwritable;
-            pocket_ui::save_trouble::report_moment(&save_runtime_file(ERROR_FILE), false, Some(trouble));
+            pocket_ui::save_trouble::report_moment(&error_file(), false, Some(trouble));
             return AutoSaveOutcome { moment: MomentSaved::Failed, battery: Some(trouble) };
         }
         // Written, then read back from the card: what the exit save's receipt confirms (`exit_receipt`). One put there
@@ -1943,62 +2149,33 @@ impl App {
         }
         // Continue's freeze guard: a game that looks stuck keeps the Continue it had (a Quit gives the one this session
         // started from back to Continue, `save_exit`), and the shelf says so. Only when there is one to keep.
-        let resumable = slots::auto_candidates(&path, false).iter().any(|p| p.is_file()) || self.core.resumed_ok().is_some_and(Path::is_file);
-        if self.freeze.stuck() && resumable {
+        if self.freeze.stuck() && self.session.has_continue() {
             println!("freeze guard: stuck ({}), the Continue stays", self.freeze.line());
             pocket_ui::freeze_guard::note_kept(&save_runtime_file(pocket_ui::freeze_guard::KEPT_FILE), true);
             let outcome = AutoSaveOutcome { moment: MomentSaved::Kept, battery: battery.err().or(self.core.save_trouble()) };
-            pocket_ui::save_trouble::report_moment(&save_runtime_file(ERROR_FILE), outcome.complete(), self.hud.save_trouble);
+            pocket_ui::save_trouble::report_moment(&error_file(), outcome.quiet(), self.hud.save_trouble);
             return outcome;
         }
-        // The Continue this session found becomes Previous quit once the new one is on the card, once a session (a
-        // sleep's save, then the Quit's).
-        let mut prev = if self.prev_kept { None } else { slots::prepare_prev(&path) };
-        let moment = match self.save_to_checked(&path) {
-            Ok(()) => {
+        // A core that hasn't been handed its moment yet has played nothing: that moment is still the right one, and asking such
+        // a core for a state now can hang it. One that has it and hasn't run on from it yet is no save either way.
+        let (moment, trouble) = if self.nothing_played() { (MomentSaved::Untouched, None) } else { self.save_moment(!replaced && self.core.newer_than_card(battery)) };
+        let moment = if moment == MomentSaved::Untouched && !self.nothing_played() { MomentSaved::Failed } else { moment };
+        match moment {
+            MomentSaved::Written => {
                 pocket_ui::freeze_guard::note_kept(&save_runtime_file(pocket_ui::freeze_guard::KEPT_FILE), false);
-                // The battery note belongs to the new Auto at once, before Previous quit's files move.
-                slots::battery_unsaved(&path, battery.is_err() && !replaced);
-                if let Some(plan) = prev.take() {
-                    slots::commit_prev(&path, plan);
-                }
-                self.prev_kept = true;
-                slots::auto_written(&path);
                 self.flash_frame_light();
-                MomentSaved::Written
             }
-            // In place, but its folder's sync failed (`fsutil::is_after_rename`): no confirmed moment, and the one before it is
-            // no longer under the name. It is kept as Previous quit, for Load.
-            Err(Some(e)) if pocket_ui::fsutil::is_after_rename(&e) => {
-                eprintln!("exit save: {}: {e}", path.display());
-                slots::battery_unsaved(&path, battery.is_err() && !replaced);
-                if let Some(plan) = prev.take() {
-                    slots::commit_prev(&path, plan);
-                }
-                self.prev_kept = true;
-                self.note_save_trouble(Some(pocket_ui::save_trouble::Trouble::of(&e)));
-                MomentSaved::Failed
-            }
-            // The moment didn't reach the card (a full one: a 4 MB state that no longer fits beside an 8 KB battery save), or it
-            // didn't read back as written (`state_file::write_checked`; the file before it stays).
-            // The previous moment stays; the player hears of it, over the game and on the shelf after a Quit, instead of
-            // finding an older moment at the next start.
-            Err(Some(e)) => {
-                self.note_save_trouble(Some(pocket_ui::save_trouble::Trouble::of(&e)));
-                MomentSaved::Failed
-            }
-            Err(None) if !self.core.has_states() => MomentSaved::Unavailable,
-            Err(None) => MomentSaved::Failed,
-        };
-        // Not written: the Continue and Previous quit stay as they were.
-        if let Some(plan) = prev.take() {
-            slots::abort_prev(plan);
+            // The moment didn't reach the card (a full one: a 4 MB state that no longer fits beside an 8 KB battery save), or
+            // the card didn't confirm it. The one before it is still there; the player hears of it, over the game and on the
+            // shelf after a Quit, instead of finding an older moment at the next start.
+            MomentSaved::Failed if trouble.is_some() => self.note_save_trouble(trouble),
+            _ => {}
         }
         let outcome = AutoSaveOutcome { moment, battery: battery.err().or(self.core.save_trouble()) };
-        if !outcome.complete() {
+        if !outcome.quiet() {
             self.hud.note(pocket_ui::save_trouble::MOMENT_FAILED);
         }
-        pocket_ui::save_trouble::report_moment(&save_runtime_file(ERROR_FILE), outcome.complete(), self.hud.save_trouble);
+        pocket_ui::save_trouble::report_moment(&error_file(), outcome.quiet(), self.hud.save_trouble);
         outcome
     }
 
@@ -2011,19 +2188,11 @@ impl App {
         // pocket-ui's sleep (`sleep::autosave_confirmed`): this moment on the card, written and read back. Only a new moment
         // counts (a system without states, a frozen game's kept Continue: no spot of now).
         let verdict = match outcome.moment {
-            MomentSaved::Written if outcome.complete() => exit_receipt::Verdict::Saved,
+            MomentSaved::Written if outcome.saved() => exit_receipt::Verdict::Saved,
             MomentSaved::Kept => exit_receipt::Verdict::Frozen,
             _ => exit_receipt::Verdict::Failed(outcome.battery.or(self.hud.save_trouble)),
         };
         exit_receipt::write_answer(&exit_receipt::autosave_file(), &exit_receipt::Receipt { pgid: exit_receipt::own_pgid(), verdict, alive: true }, token);
-    }
-
-    fn save_for_handoff(&mut self) -> AutoSaveOutcome {
-        let outcome = self.save_exit();
-        if outcome.complete() {
-            pocket_ui::fast_switch::request();
-        }
-        outcome
     }
 
     /// Whether the game's saves reach the card (`pocket_ui::save_trouble`): the line over the game and pocket-ui's
@@ -2043,22 +2212,20 @@ impl App {
         }
     }
 
-    /// The exit save: the auto state, and "Before load" ends with the session.
-    fn save_exit(&mut self) -> AutoSaveOutcome {
-        let outcome = self.save_exit_moment();
-        self.end_undo();
-        outcome
-    }
-
     /// "Before load" ends with the session.
     fn end_undo(&mut self) {
         slots::clear_undo(&self.states);
         self.undo_mem = None;
     }
 
-    /// The exit save without ending "Before load": `quit confirm` may keep the session (`end_session`).
-    fn save_exit_moment(&mut self) -> AutoSaveOutcome {
+    /// The exit save for the order `token`. The session goes on as it was until the end is decided (`end_session`).
+    fn save_exit_moment(&mut self, token: NonZeroU64) -> AutoSaveOutcome {
         pocket_ui::fast_switch::saving(true);
+        // A moment on its way into the core: the core runs on from it first, or never will.
+        if self.core.handed() {
+            let resumed = self.core.settle_now(&mut self.session);
+            self.resumed(resumed);
+        }
         // Slot saves still on their way, before the watchdog's clock starts (its fallback picks the newest written one).
         self.drain_state_writes();
         // For the device test of a slow card (`quit::still_saving`): the save takes this much longer.
@@ -2068,80 +2235,105 @@ impl App {
         let limit = std::env::var("POCKET_TEST_CORE_STATE_LIMIT_S").ok().and_then(|m| m.parse().ok()).map_or(CORE_STATE_LIMIT, Duration::from_secs);
         // Other cores may legitimately serialize for longer; standalone emulators
         // do not use this path at all. Android's native player is separate too.
-        if !self.core.saves_blocked() && self.core.name == "PPSSPP" {
-            spawn_exit_watchdog(limit, self.states.clone());
+        if !self.core.saves_blocked() && self.core.watched() {
+            spawn_exit_watchdog(limit, self.session.rescue(), self.boot(), token);
         }
         let outcome = self.save_auto();
-        // A stuck game's Quit (`freeze_guard`): the Continue this session started from is the next start's again.
-        if outcome.moment == MomentSaved::Kept {
-            slots::untake(&slots::auto_path(&self.states), self.core.resumed_ok());
-        }
         CORE_CALLS.stop();
         pocket_ui::fast_switch::saving(false);
         outcome
     }
 
-    /// The pause menu's "Quit" with Continue where I quit off: the battery save as on every exit, but no new auto state.
-    /// The one this session resumed from is left for Load, not for the next start (`Core::keep_resume_point`); one
-    /// older than the battery save written now doesn't roll it back (`Core::resume`).
-    fn exit_without_saving(&mut self) -> exit_receipt::Verdict {
-        self.drain_state_writes();
-        *RECOVERY_MOMENT.lock().unwrap() = None;
+    /// The battery save alone, confirmed on the card: Continue is off, or the player gives the rest up.
+    fn save_battery(&mut self) -> Option<pocket_ui::save_trouble::Trouble> {
         pocket_ui::fast_switch::saving(true);
+        self.drain_state_writes();
         let battery = self.core.write_sram().and_then(|()| self.core.battery_on_card().map_err(|(e, _)| pocket_ui::save_trouble::Trouble::of(&e)));
         self.album_finish();
-        self.note_save_trouble(battery.err().or(self.core.save_trouble()));
-        if !self.core.saves_blocked() {
-            self.core.keep_resume_point(&slots::auto_path(&self.states));
-        }
-        self.end_undo();
+        let trouble = battery.err().or(self.core.save_trouble());
+        self.note_save_trouble(trouble);
         pocket_ui::fast_switch::saving(false);
-        match battery.err().or(self.core.save_trouble()) {
-            None => exit_receipt::Verdict::Saved,
-            Some(t) => exit_receipt::Verdict::Failed(Some(t)),
-        }
+        trouble
     }
 
-    /// The end of a session that pocket-ui (or SIGTERM, the window, SELECT + START) asked for: the exit save of its kind,
-    /// then its receipt for pocket-ui (`exit_receipt`). True when the process goes on to end; false when `quit confirm`
-    /// found the save not confirmed and keeps the game, paused, for pocket-ui's question (`sleep`, the power off), or
-    /// `quit relaunch` has no moment the next start would come back to (`core_reload`).
-    fn end_session(&mut self, exit: Quit) -> bool {
-        let asks = matches!(exit, Quit::Confirm | Quit::Relaunch);
-        let outcome = match exit {
+    /// The end of a session that someone asked for: what has to be saved for that `order`, once, and the answer
+    /// (`exit_receipt`). True when the process goes on to end. False when the save isn't confirmed and the order was a wish: the
+    /// game stays, paused, everything as it was, and waits for the player (`stays`).
+    fn end_session(&mut self, order: Order) -> bool {
+        use exit_receipt::Verdict;
+        let token = order.token.unwrap_or_else(exit_receipt::new_token);
+        // Asked again because the answer didn't arrive: the same one, without another try.
+        if let Some((_, verdict)) = self.stayed.filter(|(t, _)| *t == token) {
+            self.stays(order, token, verdict);
+            return false;
+        }
+        let trouble = |app: &App, o: AutoSaveOutcome| Verdict::Failed(o.battery.or(app.hud.save_trouble));
+        let verdict = match order.kind {
             // A new start would lose what was played since the last in-game save: nothing is written, the game stays.
-            Quit::Relaunch if self.hardcore() || self.core.saves_blocked() || !self.core.has_states() => {
-                Err(exit_receipt::Verdict::Failed(self.hud.save_trouble))
+            Quit::Relaunch if self.hardcore() || self.core.saves_blocked() || !self.core.has_states() => Verdict::Failed(self.hud.save_trouble),
+            Quit::SkipResume => self.save_battery().map_or(Verdict::Saved, |t| Verdict::Failed(Some(t))),
+            Quit::Discard => {
+                self.save_battery();
+                Verdict::Discarded
             }
-            Quit::Save => Ok(self.save_exit()),
-            Quit::SkipResume => Err(self.exit_without_saving()),
-            Quit::ForSwitch => Ok(self.save_for_handoff()),
-            Quit::Confirm | Quit::Relaunch => Ok(self.save_exit_moment()),
+            _ => {
+                let o = self.save_exit_moment(token);
+                match o.moment {
+                    MomentSaved::Kept => Verdict::Frozen,
+                    // A new start of the same game has to come back to a moment: there is none.
+                    MomentSaved::Untouched | MomentSaved::Unavailable if order.kind == Quit::Relaunch => trouble(self, o),
+                    MomentSaved::Untouched if o.battery.is_none() => Verdict::Unplayed,
+                    _ if o.saved() => Verdict::Saved,
+                    // Why, as far as the player can act on it (the line over the game says the same).
+                    _ => trouble(self, o),
+                }
+            }
         };
-        let verdict = match outcome {
-            // The power off's quit of a game that looked frozen: the Continue before it stays, and the player is asked (a
-            // Quit from the pause menu goes as it always did, the shelf saying the Continue stayed).
-            Ok(o) if asks && o.moment == MomentSaved::Kept => exit_receipt::Verdict::Frozen,
-            Ok(o) if exit == Quit::Relaunch && o.moment != MomentSaved::Written => exit_receipt::Verdict::Failed(o.battery.or(self.hud.save_trouble)),
-            Ok(o) if o.complete() => exit_receipt::Verdict::Saved,
-            // Why, as far as the player can act on it (the line over the game says the same).
-            Ok(o) => exit_receipt::Verdict::Failed(o.battery.or(self.hud.save_trouble)),
-            Err(v) => v,
-        };
-        let keep = asks && verdict != exit_receipt::Verdict::Saved;
-        if keep {
-            println!("exit save not confirmed ({verdict:?}): the game stays, paused, for pocket-ui's answer");
-            // Paused for real now: a Hardcore pause still waiting (`pause_wait`) would take the next `resume` for itself and
-            // leave the game paused after Keep playing.
-            self.pause_wait = false;
+        let done = matches!(verdict, Verdict::Saved | Verdict::Discarded | Verdict::Unplayed);
+        if !done && !order.kind.ends_anyway() {
+            self.stays(order, token, verdict);
+            return false;
+        }
+        // The end is decided: only now anything of the session is cleared away.
+        match (order.kind, verdict) {
+            (Quit::SkipResume, _) if !self.core.saves_blocked() => {
+                // The stall guard doesn't bring back what this Quit parks.
+                *RESCUE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                self.session.park_for_load();
+            }
+            // A stuck game (`freeze_guard`), or a save the player gave up: the Continue this session started from is the next
+            // start's again.
+            (_, Verdict::Frozen | Verdict::Discarded) => self.session.give_back(),
+            _ => {}
+        }
+        if verdict != Verdict::Unplayed {
+            self.end_undo();
+        }
+        if order.kind == Quit::ForSwitch && verdict == Verdict::Saved && order.token.is_some() {
+            pocket_ui::fast_switch::request();
+        }
+        exit_receipt::write_exit(&exit_receipt::file(), &exit_receipt::Receipt { pgid: exit_receipt::own_pgid(), verdict, alive: false }, token);
+        true
+    }
+
+    /// The game stays after `order`: paused for pocket-ui's question, or, with nobody to ask it, going on with a line about it.
+    fn stays(&mut self, order: Order, token: NonZeroU64, verdict: exit_receipt::Verdict) {
+        println!("exit save not confirmed ({verdict:?}): the game stays");
+        self.stayed = Some((token, verdict));
+        pocket_ui::fast_switch::saving(false);
+        // Paused for real now: a Hardcore pause still waiting (`pause_wait`) would take the next `resume` for itself and
+        // leave the game paused after Keep playing.
+        self.pause_wait = false;
+        exit_receipt::write_exit(&exit_receipt::file(), &exit_receipt::Receipt { pgid: exit_receipt::own_pgid(), verdict, alive: true }, token);
+        // The pipe's word counts also where the answer couldn't be written.
+        if pocket_ui::fast_switch::announce_stays(token) || self.paused || order.token.is_some() {
             self.paused = true;
             self.paused_at.get_or_insert_with(Instant::now);
             self.timeline.stop();
-        } else if asks {
-            self.end_undo();
+            self.core.boot_rests();
+        } else if let Some(a) = &self.audio {
+            a.pause(false);
         }
-        exit_receipt::write_to(&exit_receipt::file(), &exit_receipt::Receipt { pgid: exit_receipt::own_pgid(), verdict, alive: keep });
-        !keep
     }
 
     fn save_slot(&mut self, slot: usize) {
@@ -2150,6 +2342,9 @@ impl App {
         }
         if self.core.saves_blocked() {
             self.hud.toast(slots::transaction::RECOVERY_MESSAGE);
+            return;
+        }
+        if self.still_starting() {
             return;
         }
         // The serialize here; the preview, the file and its sync on the writer's thread (`state_writer`): a 40 MB PSP
@@ -2284,6 +2479,9 @@ impl App {
         if self.hardcore_refuses(pocket_ui::achievements::hardcore::NO_LOAD) {
             return false;
         }
+        if self.still_starting() {
+            return false;
+        }
         // A slot saved a moment ago may still be on its way to the card: the load reads the new one. When that save
         // failed, the player hears so first ("Couldn't save slot 2") and the older state is not loaded behind it.
         // Also when a frame already showed that toast: the first Load after a failed save says so
@@ -2302,6 +2500,15 @@ impl App {
             return false;
         }
         self.toggled.iter_mut().for_each(controls::HoldToggle::clear);
+        // Where I quit gets its mark first, as at a start: another program's Auto could be there by now.
+        let handover = match self.session.before_load(path) {
+            Ok(h) => h,
+            Err(why) => {
+                eprintln!("not loaded {}: {why}", path.display());
+                self.hud.note(pocket_ui::frozen_phone::UNPROTECTED);
+                return false;
+            }
+        };
         // The state to load: Before load's copy here while it is the newest (`undo_mem`), else the file (also in a
         // recovery, an older Before load file must not stand in for the copy here).
         let data = match self.undo_mem.as_ref() {
@@ -2333,6 +2540,7 @@ impl App {
                 }
             }
         };
+        handover.done(matches!(loaded, slots::Loaded::Loaded));
         let mut ok = false;
         let msg = match loaded {
             slots::Loaded::Unreadable => {
@@ -2386,6 +2594,10 @@ impl App {
             return;
         }
         self.toggled.iter_mut().for_each(controls::HoldToggle::clear);
+        if self.core.watched() {
+            self.start_fresh(Again::Over);
+            return;
+        }
         self.core.restart();
         println!("started over");
         if let Some(a) = self.cheevos.as_mut() {
@@ -2469,6 +2681,10 @@ impl App {
 
     /// Takes a state for Earlier: the serialize here, the rest on the writer's thread.
     fn timeline_capture(&mut self, at: pocket_ui::timeline::Moment) {
+        // In play never with frames in between that nobody sees; the next refresh is soon enough.
+        if !self.core.may_report() || at == pocket_ui::timeline::Moment::InPlay && !self.core.state_ready() {
+            return;
+        }
         let t0 = Instant::now();
         let Some(state) = self.core.save_state() else {
             self.timeline.failed();
@@ -2697,8 +2913,8 @@ impl App {
         let _ = self.status.offer(now);
     }
 
-    /// Runs commands from pocket-ui between frames; returns how to quit when one says so.
-    fn handle_commands(&mut self) -> Option<Quit> {
+    /// Runs commands from pocket-ui between frames; returns the order when one asks for the end.
+    fn handle_commands(&mut self) -> Option<Order> {
         let cmds: Vec<String> = self.early.take().into_iter().chain(self.commands.try_iter()).collect();
         // Loads, options, cheats, the pause: the game may have changed from outside (`RunAhead::forget`). Pixel Path's
         // requests, night volume steps and audio diagnostics do not disturb run-ahead.
@@ -2763,6 +2979,7 @@ impl App {
                 }
                 // Paused already (or asleep): it draws nothing, so it says so again.
                 CoreCommand::Pause => { PROGRESS.answered(); pocket_ui::fast_switch::announce_paused(); },
+                CoreCommand::Resume if self.core.needs_fresh() => self.start_fresh(Again::Refused),
                 CoreCommand::Resume if self.core.saves_blocked() => self.hud.toast(slots::transaction::RECOVERY_MESSAGE),
                 CoreCommand::Resume if self.pause_wait => self.pause_wait = false,
                 CoreCommand::Resume if self.paused => {
@@ -2869,6 +3086,10 @@ impl App {
                     if woke.was_sleeping {
                         #[cfg(feature = "brick")]
                         self.ex.dark(false);
+                        #[cfg(feature = "brick")]
+                        if let Some(h) = self.brick_gles.as_mut() {
+                            h.awake();
+                        }
                         // Woken into the pause menu on BaseOS: the stream stays closed for the menu's sounds until resume.
                         #[cfg(feature = "brick")]
                         if let Some(a) = &self.audio {
@@ -2911,14 +3132,8 @@ impl App {
                 CoreCommand::Cheats if self.hardcore_refuses(pocket_ui::achievements::hardcore::NO_CHEATS) => {}
                 CoreCommand::Hardcore(on) => self.switch_hardcore(on),
                 CoreCommand::Cheats => {
-                    let n = pocket_ui::cheats::apply(&self.core, &data_dir(), &self.video_src.0, &self.video_src.1);
-                    println!("cheats: {n} on");
-                    self.pixel_live.cheats = n;
-                    self.hud.toast(match n {
-                        0 => "Cheats off".to_string(),
-                        1 => "1 cheat on".to_string(),
-                        n => format!("{n} cheats on"),
-                    });
+                    let line = self.apply_cheats().line();
+                    self.hud.toast(line);
                 }
                 // "look <warmth> <contrast> [<night light kelvin> [<extra dim>]]": the colour temperature changed (Select + Vol),
                 // a step of the night light's fade (0 or no number: it is off), or the brightness went below the backlight.
@@ -2966,6 +3181,8 @@ impl App {
                 // "axis lx 0.8" holds a stick position (lx ly rx ry, -1..1; 0 lets go).
                 CoreCommand::Press(button, ms) => {
                     self.input.inject(button, true);
+                    // As a pad's press for the shortcuts too (the release below lets go of both).
+                    self.hotkey_press(button, true);
                     self.inject_release.push((button, Instant::now() + Duration::from_millis(ms)));
                 }
                 // "achievement-demo": an unlock card and its sound as a real unlock shows them (screenshots, sound checks).
@@ -3002,9 +3219,9 @@ impl App {
                     }
                     #[cfg(feature = "brick")] if !kids_picture { self.brick_picture.changed(key, value); }
                 }
-                CoreCommand::Quit(exit) => {
-                    self.publish_status(Some(exit));
-                    return Some(exit);
+                CoreCommand::Quit(order) => {
+                    self.publish_status(Some(order.kind));
+                    return Some(order);
                 }
                 _ => {}
             }
@@ -3164,9 +3381,40 @@ impl App {
         // The pad still reaches us behind the pause menu; the quit combo is for play only, on one controller.
         let combo = !self.paused && !self.sleeping && !self.dark && self.input.one_player_holds((1 << joypad::SELECT) | (1 << joypad::START));
         self.exit_since = if combo { self.exit_since.or(Some(Instant::now())) } else { None };
-        TERMINATE.load(Ordering::SeqCst)
-            || self.exit_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(1))
+        self.exit_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(1))
             || self.bench.is_some_and(|d| self.stats.started.elapsed() >= d)
+    }
+}
+
+/// The end asked for in the game itself (the window closed, SELECT + START): a wish like the pause menu's, with a number of its
+/// own.
+const OWN_WISH: Order = Order { kind: Quit::Save, token: None };
+
+impl App {
+    /// The core ended the game, or only a new start of it goes on: the process ends without another call for a save.
+    fn ends_by_itself(&self) -> bool {
+        self.core.ended() || self.fresh.is_some()
+    }
+
+    /// Ends the game for `order`, or stays.
+    fn leave(&mut self, el: &ActiveEventLoop, order: Order) {
+        PROGRESS.exiting();
+        self.publish_status(Some(order.kind));
+        // Fade out now: the exit save stalls for a while (16-40 MB states of 3D cores), which
+        // would otherwise cut the sound off mid-sample.
+        if let Some(a) = &self.audio {
+            a.pause(true);
+        }
+        if self.bench.is_none() && !self.end_session(order) {
+            PROGRESS.stays();
+            // The player's own keys are let go before they count again.
+            self.exit_since = None;
+            self.publish_status(None);
+            return;
+        }
+        self.publish_status(Some(order.kind));
+        pocket_ui::fast_switch::mark("exit save done");
+        el.exit();
     }
 }
 
@@ -3191,13 +3439,15 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         if let WindowEvent::CloseRequested = event {
             pocket_ui::fast_switch::mark("quit received (window closed)");
-            PROGRESS.exiting();
-            self.publish_status(Some(Quit::Save));
-            // The same exit save and receipt as a Quit (`end_session`; a plain Quit never keeps the game).
-            self.end_session(Quit::Save);
-            self.publish_status(Some(Quit::Save));
-            pocket_ui::fast_switch::mark("exit save done");
-            el.exit();
+            self.leave(el, OWN_WISH);
+        }
+    }
+
+    /// The window's connection ends with the event loop: what the bridge has of a 3D core's pictures goes back before that.
+    #[cfg(feature = "brick")]
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if let Some(h) = self.brick_gles.as_mut() {
+            h.end_handover();
         }
     }
 
@@ -3216,32 +3466,29 @@ impl ApplicationHandler for App {
             if let Some(a) = self.cheevos.as_mut() {
                 a.idle();
             }
+            self.core.boot_rests();
             self.timeline_quiet();
         }
         // Commands save and load states, which takes seconds: no frame (`exit_guard::Limits`).
         PROGRESS.busy(true);
         let signalled = TERMINATE.load(Ordering::SeqCst);
-        let exit = if self.should_exit() { Some(Quit::Save) } else { self.handle_commands() };
-        if let Some(exit) = exit {
+        let exit = if signalled {
+            // The system ends us: one try at saving, then the end.
+            Some(Order { kind: Quit::Forced, token: None })
+        } else if self.should_exit() {
+            Some(OWN_WISH)
+        } else {
+            self.handle_commands()
+        };
+        if self.ends_by_itself() {
             PROGRESS.exiting();
-            self.publish_status(Some(exit));
-            // Fade out now: the exit save stalls for a while (16-40 MB states of 3D cores), which
-            // would otherwise cut the sound off mid-sample.
-            if let Some(a) = &self.audio {
-                a.pause(true);
-            }
+            el.exit();
+            return;
+        }
+        if let Some(order) = exit {
             // Why, in the log: pocket-ui's command, or a signal (SIGTERM: pocket-ui's escalation, a parent that died).
             pocket_ui::fast_switch::mark(if signalled { "quit received (SIGTERM)" } else { "quit received" });
-            // The switcher's quit: the same exit save; the hand-over line follows once the system is back (`main`).
-            if self.bench.is_none() && !self.end_session(exit) {
-                // `quit confirm` with a save the card didn't confirm: the game stays, paused, and waits for pocket-ui.
-                PROGRESS.stays();
-                self.publish_status(None);
-                return;
-            }
-            self.publish_status(Some(exit));
-            pocket_ui::fast_switch::mark("exit save done");
-            el.exit();
+            self.leave(el, order);
             return;
         }
         // A frame, or the pause waiting for its next command: a Pause or Quit is due within `Limits::unanswered`.
@@ -3254,6 +3501,11 @@ impl ApplicationHandler for App {
         if !self.paused && !self.sleeping {
             let before = self.status_snapshot(None);
             self.step();
+            if self.ends_by_itself() {
+                PROGRESS.exiting();
+                el.exit();
+                return;
+            }
             // The hold or save health can change in a frame. Unchanged frames allocate and write nothing.
             if before != self.status_snapshot(None) {
                 self.publish_status(None);
@@ -3462,8 +3714,11 @@ fn handle_wake_command(
     WakeOutcome { was_dark, was_sleeping }
 }
 
-/// Where the reason a game could not start is left for pocket-ui to show.
-const ERROR_FILE: &str = pocket_ui::notice::ERROR_FILE;
+/// Where the reason a game could not start is left for pocket-ui to show (`notice::error_file`, redirected like the
+/// other runtime files).
+fn error_file() -> PathBuf {
+    save_runtime_file(&pocket_ui::notice::error_file().to_string_lossy())
+}
 
 /// What the process was doing while a core loaded a game that took long. A PlayStation disc on the Brick's card took 111 s to the first
 /// frame (2026-11-02) with the main thread in disk wait and nothing in the log to say where: from the third second on, every five
@@ -3519,11 +3774,77 @@ impl LoadWatch {
     }
 }
 
-/// Reports why the game cannot start (log and ERROR_FILE) and exits.
+/// Reports why the game cannot start (log and [`error_file`]) and exits.
 fn fail(msg: &str) -> ! {
     eprintln!("{msg}");
-    let _ = std::fs::write(ERROR_FILE, msg);
+    let _ = std::fs::write(error_file(), msg);
     std::process::exit(1);
+}
+
+/// `fail`, without the C library's exit handlers: they would meet a thread of the core.
+fn fail_at_once(msg: &str) -> ! {
+    use std::io::Write;
+    eprintln!("{msg}");
+    let _ = std::fs::write(error_file(), msg);
+    let _ = std::io::stdout().flush();
+    unsafe { libc::_exit(1) }
+}
+
+/// A game of the second slot's card that starts without a save though another system's is there, which the shelf asked
+/// about: takes a copy of that one when it is plainly this game's (`Core::take_over_card_save`). The line for the player,
+/// also when the game starts without it.
+#[cfg(target_os = "linux")]
+fn card_save(core: &mut Core, data: &Path, system: &str, rom: &Path, core_id: &str, patches: &[PathBuf]) -> Option<String> {
+    use pocket_ui::{foreign_save, frozen};
+    let games = pocket_ui::library::games_card_root().filter(|g| rom.starts_with(g) && system != "psp")?;
+    // A game played here before goes on from its Continue moment, as a start of it on the shelf sees it.
+    let played = pocket_ui::recents::Recents::load(data).list.into_iter().find(|r| r.path == rom).map(|r| {
+        frozen::Game { system: system.into(), path: rom.into(), emulator: "pocket-core".into(), core: core_id.into(), mark: r.frozen, patches: patches.to_vec() }
+    });
+    if !foreign_save::unread(&games, system, rom, patches, played.as_ref()) {
+        return None;
+    }
+    // A patched game keeps saves of its own, which are no other system's.
+    if patches.is_empty() {
+        match core.take_over_card_save(&games, system, rom, core_id) {
+            Ok(Some(from)) => {
+                println!("second card: copied the save from {from}");
+                return Some(format!("Took over the save from {from}"));
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("second card: the save was not copied: {e}"),
+        }
+    }
+    println!("second card: the game starts without the other system's save");
+    Some("The card's save was not taken over. The original is unchanged.".into())
+}
+
+/// The lock of the game's moments. Never let go: it ends with the process, after every writer that may still be at work, and
+/// stays with this one when the launcher is started again meanwhile.
+static GAME_LOCK: std::sync::OnceLock<pocket_ui::save_copy::GameLock> = std::sync::OnceLock::new();
+
+/// The PSP's saves, held like [`GAME_LOCK`].
+static PSP_SAVES: std::sync::OnceLock<pocket_ui::backup_saves::psp::Playing> = std::sync::OnceLock::new();
+
+/// How long a start waits for whoever is at the game's moments: an earlier run of it that is still saving, or a Continue
+/// that comes from RomM or a backup right now. Shorter than any limit of the progress watchdog.
+const MOMENTS_WAIT: Duration = Duration::from_secs(10);
+
+/// The lock of the moments at `states`. Without it no game starts: its Quit could meet another writer's.
+fn hold_moments(data: &Path, states: &Path) -> pocket_ui::save_copy::GameLock {
+    let until = Instant::now() + MOMENTS_WAIT;
+    loop {
+        let tried = pocket_ui::moments::outside::lock(data, states);
+        match tried {
+            Ok(Some(lock)) => return lock,
+            _ if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => fail(&pocket_ui::i18n::tr(pocket_ui::save_copy::SAVES_IN_USE)),
+            Err(e) => {
+                eprintln!("no lock for {}: {e}", states.display());
+                fail(&pocket_ui::i18n::tr(pocket_ui::save_trouble::Trouble::of(&e).line()))
+            }
+        }
+    }
 }
 
 /// When main began, and whether the first frame has been shown: for the start time line in the log.
@@ -3531,6 +3852,16 @@ static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 static FIRST_SWAP: AtomicBool = AtomicBool::new(false);
 
 fn main() {
+    // Pocket Media's jailed worker: before anything else, on the first thread. It touches none of a game's files.
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).is_some_and(|a| a == pocket_ui::pocket_media_worker::worker::WORKER_ARG) {
+        pocket_ui::addons::loader::run_worker();
+    }
+    // The process a film or music of Pocket Media plays in.
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).is_some_and(|a| a == pocket_ui::pocket_media_host::host::HOST_ARG) {
+        std::process::exit(pocket_ui::pocket_media_host::host::run(pocket_ui::pocket_media_host::host::PRODUCT));
+    }
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version") {
         println!("pocket-core {}", pocket_ui::update::app_version());
@@ -3586,12 +3917,12 @@ fn main() {
     let started = Instant::now();
     // Speed guard: the game's process has started (POCKETUI_TRACE, docs/LATENCY.md).
     pocket_ui::mark!("core-start");
-    let _ = std::fs::remove_file(ERROR_FILE);
+    let _ = std::fs::remove_file(error_file());
     // A Disc row file this game left in a run that crashed (`publish_discs` writes it anew).
     pocket_ui::disc::forget(Path::new(&args[2]));
     // A panic aborts (Cargo.toml); the hook still leaves crash.log and the reason for pocket-ui to show.
     let data = data_dir();
-    pocket_ui::crash::install("pocket-core", data.clone(), Some(PathBuf::from(ERROR_FILE)));
+    pocket_ui::crash::install("pocket-core", data.clone(), Some(error_file()));
     // Single read/parse of settings.json for all launch-time fields (language, style, boot screen, audio, clock).
     let launch_cfg = pocket_ui::settings::LaunchConfig::load(&data);
     pocket_ui::i18n::set(launch_cfg.language);
@@ -3613,7 +3944,14 @@ fn main() {
         println!("n64 start: process pid={} core={} since_request_ms={since}", std::process::id(),
             core_options::core_id(Path::new(&args[1])));
     }
-    let active_patches = pocket_ui::softpatch::active_patches_for_launch(&data_dir(), &rom);
+    // What it plays, read once: from here on nothing looks at the patch files again.
+    let active_patches = match pocket_ui::softpatch::Edition::for_player(&data, &rom) {
+        Ok(edition) => {
+            edition.hold(true);
+            edition.files
+        }
+        Err(why) => fail(&why.words()),
+    };
     let save_stem = pocket_ui::softpatch::save_stem(&rom, &active_patches);
     let states = pocket_ui::slots::base_for_core_patched(&system, &rom, &core_options::core_id(Path::new(&args[1])), &active_patches);
 
@@ -3680,15 +4018,28 @@ fn main() {
     // PSP: standalone PPSSPP's memory stick for every game, also in a subfolder or on TF2 (`hostsys::psp_memory_stick`).
     let save_dir = if system == "psp" && !pocket_ui::device::darkos_port() { hostsys::psp_memory_stick(&rom, &bios_dir).unwrap_or(save_dir) } else { save_dir };
     #[cfg(feature = "brick")] let save_dir = std::env::var_os("POCKET_CORE_SAVE_DIR").map(|d| PathBuf::from(d).join(&system)).inspect(|d| { let _ = std::fs::create_dir_all(d); }).unwrap_or(save_dir);
-    // Every start settles the 0.9 hack beside the game first, the Original's too (`softpatch::legacy_stack`).
-    let legacy_patches = pocket_ui::softpatch::legacy_stack(&rom);
-    if !legacy_patches.is_empty() {
-        let migrate_core = core_options::core_id(Path::new(&args[1]));
-        let legacy_states = pocket_ui::slots::base_for_core_at(&system, &rom, &migrate_core);
-        let hack_states = pocket_ui::slots::apply_patch_key(legacy_states.clone(), &legacy_patches);
-        let migrated = pocket_ui::softpatch::migrate_legacy(&data_dir(), &rom, &migrate_core, &legacy_patches, Some(&save_dir), Some((&legacy_states, &hack_states)), None);
-        if migrated.saves_copied > 0 || migrated.states_copied > 0 {
-            println!("softpatch: migrated {} saves and {} state files from pre-0.10 layout", migrated.saves_copied, migrated.states_copied);
+    // Before the first look at this game's moments: from here to the end of the process nobody else moves or replaces them.
+    let game_lock = GAME_LOCK.get_or_init(|| hold_moments(&data, &states));
+    // A PSP save is a folder that a backup puts back as a whole: finished before this game looks into it, and none begins
+    // while it runs.
+    if system == "psp" {
+        match pocket_ui::backup_saves::psp::play(&data, MOMENTS_WAIT) {
+            Ok(held) => _ = PSP_SAVES.set(held),
+            Err(why) => fail(&pocket_ui::i18n::tr(&why)),
+        }
+    }
+    // Files of 0.9 that the game and the patch beside it both wrote into: read by neither until it is said whose they are
+    // (`softpatch::Shared`). pocket-ui asked before this start; one from elsewhere has nobody to ask.
+    {
+        use pocket_ui::softpatch::{Answers, Ownership, Shared};
+        let old_core = core_options::core_id(Path::new(&args[1]));
+        let states = pocket_ui::slots::base_for_core_at(&system, &rom, &old_core);
+        let stack = if pocket_ui::softpatch::is_patchable(&rom, &[]) { pocket_ui::softpatch::legacy_stack(&rom) } else { Vec::new() };
+        let shared = Shared { data: &data, rom: &rom, core: &old_core, stack: &stack, saves: &save_dir, states: &states };
+        match shared.settle(Answers::default(), None, Some(game_lock)) {
+            Ownership::Clear => {}
+            Ownership::Unclear(_) => fail(pocket_ui::softpatch::UNSORTED),
+            Ownership::InProgress | Ownership::Failed(_) => fail(pocket_ui::softpatch::UNSORTED_NOW),
         }
     }
     let settings = GameSettings::load(&data, &system, &rom);
@@ -3767,6 +4118,9 @@ fn main() {
     // Settings → Playing → Console boot screen: a start that loads no moment runs the console's own boot screen when the player's
     // BIOS file is there (the core's load-time options, so decided here); the file's name for a note when it isn't.
     let auto = pocket_ui::slots::auto_path(&states);
+    // What this session has to know of the card before its core runs is read beside the core's load. A bench run writes no
+    // moment and never waits for it.
+    let opening = pocket_ui::moments::open(&states, &data, pocket_ui::moments::Rotates::in_player(false));
     let mut boot_ran = false;
     let boot_missing = match pocket_ui::boot_screen::for_start(&pocket_ui::boot_screen::Start {
         on: launch_cfg.boot_screen,
@@ -3818,17 +4172,29 @@ fn main() {
         #[cfg(feature = "brick")]
         let load_log = watch_load();
         if pocket_ui::startup::n64_start_pending() { pocket_ui::startup::mark("loading core and game"); }
-        let loaded = Core::load_with_layers(core_so, &content, &system_dir, &save_dir, &option_layers, &active_patches);
+        // Asked early only for PPSSPP, which reads its cheat file while it boots.
+        if core_id == "ppsspp"
+            && !pocket_ui::achievements::hardcore::at_start(&data_dir(), &system, &rom)
+            && !pocket_ui::cheats::active_codes(&data_dir(), &system, &rom).is_empty()
+        {
+            pocket_ui::libretro::cheats_at_start();
+        }
+        let loaded = Core::start(core_so, &content, &system_dir, &save_dir, &option_layers, &active_patches);
         #[cfg(feature = "brick")]
         load_log.done();
         loaded
     };
     let mut core = match loaded {
         Ok(c) => c,
-        Err(e) => fail(&e),
+        Err(pocket_ui::libretro::StartError::Failed(e)) => fail(&e),
+        // Its loader may still be at work: nothing of the process is taken down any more.
+        Err(pocket_ui::libretro::StartError::Abandoned { line, .. }) => fail_at_once(&line),
     };
+    core.on_progress(|| PROGRESS.progressed());
     PROGRESS.checkpoint();
     pocket_ui::startup::mark("core");
+    let session = opening.begin(if bench.is_some() { Duration::ZERO } else { pocket_ui::moments::PREV_WAIT });
+    *RESCUE.lock().unwrap_or_else(|e| e.into_inner()) = Some(session.rescue());
     if pocket_ui::startup::n64_start_pending() {
         let option = |key| core.option_value(key).unwrap_or_else(|| "?".into());
         println!("n64 start: options rdp={} rsp={} resolution={} threaded={} shader_storage={} texture_cache={} mesa_shader_cache_disable={}",
@@ -3851,13 +4217,12 @@ fn main() {
             core.states_vary_in_size();
         }
     }
+    #[cfg(target_os = "linux")]
+    let card_save = card_save(&mut core, &data, &system, &rom, &core_options::core_id(core_so), &active_patches);
     // GBA and the other HOST_CORES systems have no `HostSystem`: the core decides (`state_policy`, shared with Android).
     core.apply_state_policy(&core_options::core_id(core_so));
-    if host.is_some_and(|h| h.analog) {
-        println!("player 1: {}", core.use_analog_pad());
-    }
-    // Players 2 to 4 get a pad in the ports the core lists, as RetroArch plugs them in (couch co-op, `players`).
-    for line in core.plug_other_players(host.is_some_and(|h| h.analog)) {
+    // Player 1's analog pad where the system has one, and a pad in the other ports the core lists (couch co-op).
+    for line in core.plug_pads(&system).0 {
         println!("{line}");
     }
     println!(
@@ -3870,12 +4235,16 @@ fn main() {
     let kids_on = pocket_ui::kids::Config::load(&data).on;
     // The CPU is this game's only once the game before (a port's session, a handed-over pocket-core) has put it back:
     // its caps would otherwise be noted as the system's (`power::Lease`). Held until the
-    // restore at the end; uncontended it is one `flock`.
+    // restore at the end; uncontended it is one `flock`. Without it nothing is changed until it is free (`Extras::catch_up`).
     let perf_lease = pocket_ui::power::Lease::for_game("pocket-core");
-    Power::system().recover();
+    // A native port's GPU floor that couldn't be put back is this game's to undo, on Battery too.
+    let mut power = Power::system().with_system(&system);
+    let port_note = [Path::new(pocket_ui::port_perf::RESTORE_FILE)];
+    power.start_after(perf_lease.as_ref(), &port_note);
     // Game rumble for every game (Settings > Controls): off wins over this game's Rumble row.
     pocket_ui::rumble::load_games_rumble(&data);
-    let mut ex = Extras::new(&values, Power::system().with_system(&system));
+    let mut ex = Extras::new(&values, power);
+    ex.keep_lease(perf_lease, Path::new(pocket_ui::power::LEASE_FILE), &port_note);
     // Run-ahead looks at the core's RetroArch info file and the system when it is switched on (`run_ahead`).
     ex.ahead.set_core(core_so, &system);
     // The Brick's F1 and F2 do what Settings > Lights & buttons say (quick save and load unless chosen otherwise).
@@ -4022,6 +4391,7 @@ fn main() {
         boot_wait: (boot_ran && pocket_ui::startup::held() && pocket_ui::crt_on::wanted()).then(pocket_ui::boot_screen::Wait::default),
         boot_wait_buf: Vec::new(),
         woke_frame: false,
+        card_said: false,
         held_mask: [0; players::MAX],
         ds_pad: [pocket_ui::ds_pad::Pad::default(); players::MAX],
         toggled: Default::default(),
@@ -4034,12 +4404,15 @@ fn main() {
         rotate_override: arg("--rotate").and_then(|r| r.parse().ok()),
         inject_release: Vec::new(),
         resume_in: None,
+        moment_due: false,
+        fresh: None,
+        stayed: None,
         cheevos: None,
         hardcore: false,
         pause_wait: false,
         chime: Default::default(),
         shots: None,
-        state_writer: pocket_ui::state_writer::StateWriter::start(),
+        state_writer: pocket_ui::state_writer::StateWriter::start_noting(session.captures()),
         slot_failed: Vec::new(),
         undo_mem: None,
         loaded_with_undo: false,
@@ -4050,10 +4423,10 @@ fn main() {
         pixel_window: Default::default(),
         pixel_live: Default::default(),
         discs: None,
-        timeline: Default::default(),
+        timeline: pocket_ui::timeline::Timeline::noting(session.captures()),
         paused_at: None,
         freeze: Default::default(),
-        prev_kept: false,
+        session,
         headphones_disconnected,
         _disconnect_watch: disconnect_watch,
         #[cfg(feature = "brick")]
@@ -4072,18 +4445,21 @@ fn main() {
     // Instant resume: continue exactly where the last session ended (not in bench runs). A 3D core
     // gets its state once it has presented frames with its GL context (see `hw_frame`).
     if bench.is_none() {
-        if hw_render::requested().is_some() {
+        if app.core.watched() {
+            app.moment_due = true;
+        } else if hw_render::requested().is_some() {
             app.resume_in = Some(resume_delay(&core_id));
         } else {
             app.resume();
         }
     }
     // Hardcore: the game's switched-on cheats wait until Hardcore is off.
-    let cheats = if app.hardcore() { 0 } else { pocket_ui::cheats::apply(&app.core, &data, &app.video_src.0, &app.video_src.1) };
-    if cheats > 0 {
-        println!("cheats: {cheats} on");
+    pocket_ui::cheats::say_unclear(None);
+    if !app.hardcore() {
+        if let Some(line) = app.apply_cheats().trouble() {
+            app.hud.note(line);
+        }
     }
-    app.pixel_live.cheats = cheats;
     // The colour temperature chosen on the shelf (display.json, written by pocket-ui when it draws the Soft look), and
     // the night light by the clock (its own file and the same function pocket-ui uses; only the Soft backend is drawn here).
     let mut look = pocket_ui::display::Look::load(&data);
@@ -4100,6 +4476,12 @@ fn main() {
     // pocket-ui's word that this game plays with something else than chosen or usual (`swap_note`): never a quiet swap.
     if let Some(swap) = std::env::var(pocket_ui::swap_note::ENV).ok().filter(|s| !s.trim().is_empty()) {
         app.hud.note(swap);
+    }
+    // Last, so no other line of the start takes its place.
+    #[cfg(target_os = "linux")]
+    if let Some(line) = card_save {
+        app.hud.note(line);
+        app.card_said = true;
     }
     if app.write_snapshot() {
         app.core.take_snapshot_dirty();
@@ -4118,15 +4500,28 @@ fn main() {
     pocket_ui::fast_switch::mark("event loop left");
     // The Disc row's file ends with the game (a game started meanwhile keeps its own).
     pocket_ui::disc::forget(&app.video_src.1);
-    let mut hw_context_ok = true;
+    // A core with a thread of its own is taken down only when that thread is known to run, with its context current. Else
+    // nothing in it is called any more, and the process ends around it.
+    let calm = {
+        if let Some(Gfx { surface, hw: Some(hw), .. }) = app.gfx.as_ref() {
+            hw.make_current(surface);
+        }
+        app.core.calm()
+    };
+    let mut hw_context_ok = calm == pocket_ui::libretro::Calm::Proven;
+    if !hw_context_ok {
+        eprintln!("the core can't be unloaded ({calm:?}); the process ends without it");
+        app.core.lose_context();
+    }
     #[cfg(feature = "brick")]
-    if let Some(h) = app.brick_gles.as_mut() {
+    if let Some(h) = app.brick_gles.as_mut().filter(|_| hw_context_ok) {
         hw_context_ok &= h.destroy();
     }
     // Drain our frontend context before tearing down the core's shared context (a swap does not
     // guarantee GPU completion), then run context_destroy with the core's context current so
     // retro_unload_game (when `core` drops below) sees RetroArch's order.
-    if let Some(gfx) = app.gfx.as_mut() {
+    let core_there = calm == pocket_ui::libretro::Calm::Proven;
+    if let Some(gfx) = app.gfx.as_mut().filter(|_| core_there) {
         hw_context_ok &= drain_frontend_and_destroy_hw(
             gfx,
             |g| {
@@ -4156,7 +4551,7 @@ fn main() {
         }
     }
     // The next game (a hand-over starts it right after the line below) may note the CPU now.
-    drop(perf_lease);
+    app.ex.let_go();
     pocket_ui::rumble::stop();
     pocket_ui::fast_switch::mark("cpu, fan and rumble back");
     // Fast switching (`fast_switch`): the exit save is on the card and the CPU, fan and rumble are back, so pocket-ui
@@ -4181,6 +4576,13 @@ fn main() {
     if let Some(line) = app.timeline.report() {
         println!("{line}");
     }
+    // pocket-ui starts the game again once this process is gone.
+    if let Some(how) = app.fresh {
+        let asked = pocket_ui::fast_switch::PocketCoreGroup::of(exit_receipt::own_pgid()).is_some_and(|g| exit_receipt::ask_again(&exit_receipt::again_file(), &g, how));
+        if !asked {
+            let _ = std::fs::write(error_file(), pocket_ui::i18n::tr(exit_receipt::START_AGAIN));
+        }
+    }
     if let Some(a) = &app.audio {
         // Bursts: underruns less than 0.2 s apart count as one stall, "time s ×count".
         let mut bursts: Vec<(f32, u32, f32)> = Vec::new();
@@ -4200,10 +4602,21 @@ fn main() {
     // then drain any GL work from unload/deinit, destroy GL/EGL before its native window, and
     // close the sound stream. If the core's GL context could not be activated above, flush SRAM
     // without running core unload/deinit against a missing or wrong GL context.
+    // A window that never resumed may still have an audio opener on another thread.
+    let audio_ready = app.audio_opening.is_none();
+    if !core_there {
+        // Its thread may be in the middle of a picture: window, GL and core stay as they are.
+        app.core.finish_writes();
+        pocket_ui::vfs::forget_private_cheats();
+        let _ = app.audio.take().is_none_or(Audio::close);
+        PROGRESS.stop();
+        end_after_teardown(false, false);
+    }
     let (window, gfx, audio) = (app.window.take(), app.gfx.take(), app.audio.take());
     #[cfg(feature = "brick")]
     let brick_gles = app.brick_gles.take();
     struct LiveTeardown {
+        gl_released: bool,
         app: Option<App>,
         gfx: Option<Gfx>,
         window: Option<Window>,
@@ -4217,7 +4630,7 @@ fn main() {
         }
         fn final_hw_finish(&mut self) {
             if let Some(Gfx { surface, hw: Some(hw), .. }) = self.gfx.as_ref() {
-                hw.finish(surface);
+                self.gl_released = hw.finish(surface);
             }
         }
         fn flush_sram_without_unload(&mut self) {
@@ -4229,7 +4642,15 @@ fn main() {
         fn drop_gl(&mut self) {
             #[cfg(feature = "brick")]
             drop(self.brick_gles.take());
-            drop(self.gfx.take());
+            if let Some(gfx) = self.gfx.take() {
+                // Both glutin contexts share the same display and API. Release whichever is current
+                // on this thread (EGL_NO_SURFACE, EGL_NO_CONTEXT) before destroying either or the window.
+                if let Err(e) = gfx.context.make_not_current_in_place() {
+                    eprintln!("game: could not release the graphics context: {e}");
+                    self.gl_released = false;
+                }
+                drop(gfx);
+            }
         }
         fn drop_window(&mut self) {
             drop(self.window.take());
@@ -4237,6 +4658,7 @@ fn main() {
         }
     }
     let mut teardown = LiveTeardown {
+        gl_released: true,
         app: Some(app),
         gfx,
         window,
@@ -4244,7 +4666,7 @@ fn main() {
         brick_gles,
     };
     finish_teardown_after_destroy(hw_context_ok, &mut teardown);
-    drop(audio);
+    let sound_closed = audio.is_none_or(Audio::close) && audio_ready;
     pocket_ui::fast_switch::mark("torn down");
     PROGRESS.stop();
     if !hw_context_ok {
@@ -4253,8 +4675,16 @@ fn main() {
         std::mem::forget(teardown);
         unsafe { libc::_exit(0) };
     }
+    let gl_released = teardown.gl_released;
     drop(teardown);
-    end_after_teardown();
+    end_after_teardown(gl_released, sound_closed);
+}
+
+/// Whether pocket-ui may take this game for ended before its process has: the core was unloaded with its GL context there,
+/// the sound device is closed (pocket-ui opens it next), and the exit save's receipt says it is on the card. Anything else
+/// (a lost context, a hanging sound server, a save that failed, an end without an exit save) ends with the process.
+fn may_announce_closed(hw_context_ok: bool, sound_closed: bool, receipt: Option<exit_receipt::Receipt>) -> bool {
+    hw_context_ok && sound_closed && receipt.is_some_and(|r| r.saved() && !r.alive)
 }
 
 /// Ends the process once the teardown above is done, without the C library's exit handlers. The Wayland connection
@@ -4262,14 +4692,16 @@ fn main() {
 /// EGL there (`eglTerminate` → `wl_proxy_destroy`) and wrote into the freed display, a crash on quitting Mario Kart DS
 /// with a save (02.12.2026; the save was already on the card). Everything of ours is closed and written by now; printed
 /// lines are flushed first.
-fn end_after_teardown() -> ! {
+fn end_after_teardown(gl_released: bool, sound_closed: bool) -> ! {
     use std::io::Write;
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
-    unsafe {
-        libc::fflush(std::ptr::null_mut());
-        libc::_exit(0)
+    // A core can leave buffered writes behind at unload. Never release the shelf before they finish.
+    let flushed = unsafe { libc::fflush(std::ptr::null_mut()) } == 0;
+    if flushed && may_announce_closed(gl_released, sound_closed, exit_receipt::last_word(&exit_receipt::file(), exit_receipt::own_pgid())) {
+        pocket_ui::fast_switch::announce_closed();
     }
+    unsafe { libc::_exit(0) }
 }
 
 /// Drains the frontend's GL context (which samples the core's shared texture and draws the final
@@ -4333,21 +4765,6 @@ fn frame_lit(frame: &Frame) -> bool {
     pocket_ui::boot_screen::lit(&rgba)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn quit_commands() {
-        let words = |c: &'static str| c.split_whitespace().collect::<Vec<_>>();
-        assert_eq!(Quit::from_command(&words("quit")), Some(Quit::Save));
-        assert_eq!(Quit::from_command(&words(pocket_ui::control::QUIT_WITHOUT_SAVING)), Some(Quit::SkipResume));
-        // A garbled line is no quit at all, least of all a saving one.
-        assert_eq!(Quit::from_command(&words("quit later")), None);
-        assert_eq!(Quit::from_command(&words("quitnosave")), None);
-        assert_eq!(Quit::from_command(&words(pocket_ui::fast_switch::QUIT_FOR_SWITCH)), Some(Quit::ForSwitch));
-    }
-}
 
 /// The pause menu's picture and Picture preview without GL (`soft_screen`: the Brick, RG556 without a GPU render node,
 /// or `POCKET_CORE_SOFTWARE`): the last frame placed with the same aspect ratio and rotation as `SoftScreen::show`.
@@ -4367,14 +4784,15 @@ impl App {
             return;
         }
         #[cfg(feature = "brick")]
-        if self.brick_picture.on && self.last_frame.is_some() {
+        if self.brick_picture.on && (self.last_frame.is_some() || self.brick_on_gpu()) {
             self.sync_brick_picture();
             if self.brick_picture.on && pocket_ui::brick_picture::send_preview(seq, (sw, sh), (w, h)) {
                 println!("preview {seq}: {w}x{h} by the bridge's GPU in {:.1} ms", t0.elapsed().as_secs_f32() * 1000.0);
                 return;
             }
         }
-        let Some(frame) = self.last_frame.as_ref() else {
+        let read = if self.last_frame.is_none() { self.hw_snapshot() } else { None };
+        let Some(frame) = self.last_frame.as_ref().or(read.as_ref()) else {
             println!("preview {seq}: no picture of the game yet");
             return;
         };
@@ -4410,14 +4828,15 @@ impl App {
         // With the GPU's picture path the bridge draws the background with the shaders and the frame (a Picture choice just made shows
         // behind the menu at once); the settings go out first.
         #[cfg(feature = "brick")]
-        if self.brick_picture.on && self.last_frame.is_some() {
+        if self.brick_picture.on && (self.last_frame.is_some() || self.brick_on_gpu()) {
             self.sync_brick_picture();
             if self.brick_picture.on && pocket_ui::brick_picture::send_shot(seq, sw, sh) {
                 println!("menu shot {seq}: {sw}x{sh} by the bridge's GPU in {:.1} ms", t0.elapsed().as_secs_f32() * 1000.0);
                 return;
             }
         }
-        let Some(frame) = self.last_frame.as_ref() else { return };
+        let read = if self.last_frame.is_none() { self.hw_snapshot() } else { None };
+        let Some(frame) = self.last_frame.as_ref().or(read.as_ref()) else { return };
         let mut px = vec![0u32; sw as usize * sh as usize];
         #[cfg(not(feature = "brick"))]
         let rect = {
@@ -4445,12 +4864,16 @@ impl App {
 #[cfg(feature = "brick")]
 #[derive(Default)]
 struct BrickPicture {
-    /// The GPU path was asked for and the bridge took it.
+    /// The bridge draws the pictures: it has the GPU path and took the settings.
     on: bool,
-    /// Asked once; a bridge that said no (no GPU) is not asked again.
-    asked: bool,
+    /// Whether it has the GPU path; None until it said so. A bridge that said no is not asked again.
+    gpu: Option<bool>,
+    /// The settings had no usable answer: when to ask again, and for how long.
+    patience: pocket_ui::brick_picture::Patience,
     /// The Picture settings by key; None until read, and again after the menu saved or restored them.
     values: Option<std::collections::BTreeMap<String, String>>,
+    /// Changes that came while `values` was None: over what is read then.
+    early: std::collections::BTreeMap<String, String>,
     /// What was last sent: the aspect's bits and the turns, and whether the values changed since.
     sent: Option<(u32, u32)>,
     stale: bool,
@@ -4466,17 +4889,72 @@ struct BrickPicture {
 
 #[cfg(feature = "brick")]
 impl BrickPicture {
+    /// Whether the bridge draws this game's picture; None while it has not said so.
+    fn drawn(&self) -> Option<bool> {
+        if self.on { Some(true) } else { self.gpu.filter(|has| !has) }
+    }
+
     fn changed(&mut self, key: &str, value: &str) {
-        if let Some(v) = self.values.as_mut().filter(|v| v.contains_key(key)) {
-            v.insert(key.to_string(), value.to_string());
-            self.stale = true;
-            self.generation += 1;
-            println!("brick picture: {key} = {value}");
+        match self.values.as_mut() {
+            Some(v) if v.contains_key(key) => {
+                v.insert(key.to_string(), value.to_string());
+            }
+            Some(_) => return,
+            // Not read yet: kept for `settings`, which drops what is no Picture setting.
+            None => {
+                self.early.insert(key.to_string(), value.to_string());
+            }
+        }
+        self.stale = true;
+        self.generation += 1;
+        println!("brick picture: {key} = {value}");
+    }
+
+    /// The Picture settings, read with `load` the first time, with what changed before that over them.
+    fn settings(&mut self, load: impl FnOnce() -> std::collections::BTreeMap<String, String>) -> std::collections::BTreeMap<String, String> {
+        let early = std::mem::take(&mut self.early);
+        let values = self.values.get_or_insert_with(load);
+        for (key, value) in early {
+            if let Some(v) = values.get_mut(&key) {
+                *v = value;
+            }
+        }
+        values.clone()
+    }
+
+    /// How long to wait for the bridge's answer to the settings for this aspect and turn; None when it has them, or was late a moment ago.
+    fn due(&self, shown: (u32, u32), now: Instant) -> Option<Duration> {
+        if self.sent == Some(shown) && !self.stale {
+            return None;
+        }
+        self.patience.next(now)
+    }
+
+    /// The bridge's answer to the settings for `shown`. A late one changes nothing: whoever draws now goes on, and the settings go out again.
+    fn answered(&mut self, shown: (u32, u32), answer: pocket_ui::brick_picture::Answer, now: Instant) {
+        use pocket_ui::brick_picture::Answer;
+        self.patience.heard(answer, now);
+        match answer {
+            Answer::Yes => {
+                self.on = true;
+                self.sent = Some(shown);
+                self.stale = false;
+            }
+            Answer::No => {
+                println!("brick picture: the bridge took no settings, back to the CPU copy");
+                self.on = false;
+                self.gpu = Some(false);
+            }
+            Answer::Late => {
+                println!("brick picture: no answer from the bridge yet, the settings go out again");
+                self.stale = true;
+            }
         }
     }
 
     fn reload(&mut self) {
         self.values = None;
+        self.early.clear();
         self.stale = true;
         self.generation += 1;
     }
@@ -4488,7 +4966,7 @@ impl App {
     /// GPU path; without it `draw` hands the same texts to the CPU copy, which blends them in itself (`soft_hud`).
     fn sync_brick_hud(&mut self) {
         // Only where it can be seen: `tell_once` marks it told. The bridge draws it with the GPU path, the CPU copy without it.
-        if !std::mem::replace(&mut self.brick_picture.first_shown, true) && pocket_ui::first_game::tell_once(&data_dir()) {
+        if !std::mem::replace(&mut self.brick_picture.first_shown, true) && !self.card_said && pocket_ui::first_game::tell_once(&data_dir()) {
             self.hud.note(pocket_ui::first_game::NOTE);
         }
         if !self.brick_picture.on {
@@ -4506,40 +4984,40 @@ impl App {
         bp.hud_sent = texts;
     }
 
-    /// Before a picture goes out: asks the bridge for the GPU path once, and tells it again whenever the settings, the aspect or the turn changed.
+    /// Before a picture goes out: asks the bridge for the GPU path until it says yes or no, and tells it again whenever the settings, the
+    /// aspect or the turn changed. The CPU copy draws until it has answered.
     fn sync_brick_picture(&mut self) {
         let bp = &mut self.brick_picture;
-        if !bp.asked {
-            bp.asked = true;
-            bp.on = pocket_ui::brick_picture::shaders_available();
-            println!("brick picture: shaders and frames {}", if bp.on { "on the GPU" } else { "off, the CPU copy" });
+        if bp.gpu.is_none() {
+            bp.gpu = pocket_ui::brick_picture::shaders_answer();
+            if let Some(on) = bp.gpu {
+                println!("brick picture: shaders and frames {}", if on { "on the GPU" } else { "off, the CPU copy" });
+            }
         }
-        if !bp.on {
+        if bp.gpu != Some(true) {
             return;
         }
         let aspect = Self::display_aspect(&self.core, &self.video_src.0);
         let turns = self.rotate_override.unwrap_or_else(|| self.core.rotation());
-        if bp.sent == Some((aspect.to_bits(), turns)) && !bp.stale {
-            return;
-        }
-        bp.sent = Some((aspect.to_bits(), turns));
-        bp.stale = false;
+        let shown = (aspect.to_bits(), turns);
+        let Some(timeout) = self.brick_picture.due(shown, Instant::now()) else { return };
         let request = self.brick_request(aspect, turns);
-        let bp = &mut self.brick_picture;
-        let took = pocket_ui::brick_picture::send(&request);
+        let answer = pocket_ui::brick_picture::send(&request, timeout);
+        self.brick_picture.answered(shown, answer, Instant::now());
         if let Some(soft) = self.soft.as_mut() {
-            soft.set_native(took);
+            soft.set_native(self.brick_picture.on);
         }
-        if !took {
-            println!("brick picture: the bridge took no settings, back to the CPU copy");
-            bp.on = false;
+        if self.brick_picture.gpu == Some(false) {
+            if let Some(h) = self.brick_gles.as_mut() {
+                h.picture_refused();
+            }
         }
     }
 
     /// The Picture settings of this game as the bridge's renderer reads them (`brick_picture::Request`), read once.
     fn brick_request(&mut self, aspect: f32, turns: u32) -> pocket_ui::brick_picture::Request {
         let (system, rom) = (&self.video_src.0, &self.video_src.1);
-        let values = self.brick_picture.values.get_or_insert_with(|| pocket_ui::brick_picture::values(&data_dir(), system, rom, pocket_ui::kids::Config::load(&data_dir()).on)).clone();
+        let values = self.brick_picture.settings(|| pocket_ui::brick_picture::values(&data_dir(), system, rom, pocket_ui::kids::Config::load(&data_dir()).on));
         pocket_ui::brick_picture::Request { system: system.clone(), aspect, turns, frames_dirs: frame_dirs(), values }
     }
 
@@ -4620,6 +5098,19 @@ mod teardown_tests {
     }
 
     #[test]
+    fn closed_goes_out_only_after_a_whole_teardown_with_a_confirmed_save() {
+        use super::exit_receipt::{Receipt, Verdict};
+        let receipt = |verdict, alive| Some(Receipt { pgid: 7, verdict, alive });
+        assert!(super::may_announce_closed(true, true, receipt(Verdict::Saved, false)));
+        assert!(!super::may_announce_closed(false, true, receipt(Verdict::Saved, false)), "lost GL context: the core was not unloaded");
+        assert!(!super::may_announce_closed(true, false, receipt(Verdict::Saved, false)), "a hanging sound server still holds the device");
+        assert!(!super::may_announce_closed(true, true, None), "no exit save ran");
+        assert!(!super::may_announce_closed(true, true, receipt(Verdict::Failed(None), false)), "the save is not on the card");
+        assert!(!super::may_announce_closed(true, true, receipt(Verdict::Frozen, false)));
+        assert!(!super::may_announce_closed(true, true, receipt(Verdict::Saved, true)), "a game that was kept");
+    }
+
+    #[test]
     fn external_and_screen_off_wakes_reset_pacer_without_catch_up_burst() {
         use std::time::{Duration, Instant};
 
@@ -4672,9 +5163,6 @@ mod teardown_tests {
 
     #[test]
     fn resume_delay_matches_per_core_3d_bootstrap_needs() {
-        // PPSSPP needs a longer GE/display bootstrap window than N64/Dreamcast, but still well under 30 frames.
-        assert_eq!(super::resume_delay("ppsspp"), 18);
-        assert!(super::resume_delay("ppsspp") < 30);
         // N64 and Dreamcast cores are ready quickly (~5 frames).
         for fast in ["mupen64plus_next", "mupen64plus", "parallel_n64", "arq_n64", "flycast", "nodosumi"] {
             assert_eq!(super::resume_delay(fast), 5, "{fast}");
@@ -4694,10 +5182,10 @@ mod teardown_tests {
 
     #[test]
     fn resume_in_ticks_on_direct_brick_frames_after_early_claim() {
-        // PPSSPP needs 18 frames before auto-resume while Brick claims direct mode after 8 frames:
+        // A core may need 10 frames before auto-resume while Brick claims direct mode after 8 frames:
         // direct frames (returning None from BrickGles::frame) still increment `frames_seen` and must decrement `resume_in`.
-        let mut resume_in = Some(super::resume_delay("ppsspp"));
-        for _ in 0..18 {
+        let mut resume_in = Some(super::resume_delay("kronos"));
+        for _ in 0..10 {
             super::tick_resume_on_hw_frame(&mut resume_in, true);
         }
         assert_eq!(resume_in, Some(0));
@@ -4718,10 +5206,10 @@ fn tick_resume_on_hw_frame(resume_in: &mut Option<u32>, frame_presented: bool) {
     }
 }
 
-/// Frames a 3D hardware-rendered core runs after GL context setup before auto-resume loads its state.
+/// Frames a 3D hardware-rendered core runs after GL context setup before auto-resume loads its state. A core that boots on a
+/// thread of its own says so itself (`App::boot_turn`).
 fn resume_delay(core_id: &str) -> u32 {
     match core_id {
-        "ppsspp" => 18,
         "mupen64plus_next" | "mupen64plus" | "parallel_n64" | "arq_n64" | "flycast" | "nodosumi" => 5,
         _ => 10,
     }
@@ -4760,6 +5248,10 @@ mod hardcore_rules;
 #[cfg(test)]
 #[path = "pocket_core/core_contract.rs"]
 mod core_contract;
+
+#[cfg(all(test, feature = "brick"))]
+#[path = "pocket_core/brick_picture_start.rs"]
+mod brick_picture_start;
 
 #[cfg(all(test, feature = "brick"))]
 #[path = "pocket_core/ritual_render.rs"]

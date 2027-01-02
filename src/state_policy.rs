@@ -37,6 +37,14 @@ pub fn core_pads_short_states(core_id: &str) -> bool {
     matches!(core_id, "flycast" | "ppsspp")
 }
 
+/// Cores that boot, and run, on a thread of their own that a save or a load stops and starts, and that a size query stops
+/// until the next of them (`resume_gate`). They are handed a moment only once that thread runs, measured only together
+/// with the save or load it is for, never reset in place and never unloaded while the thread may be anywhere
+/// (libretro/libretro.cpp of 1.20.4 and 2.0.2).
+pub fn core_boots_on_its_own_thread(core_id: &str) -> bool {
+    core_id == "ppsspp"
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -10,7 +10,7 @@ use pocket_ui::gfx::Canvas;
 use pocket_ui::pad::Button;
 use pocket_ui::palette::*;
 use pocket_ui::tailscale::{self, Login, Prefs, Snapshot, State, Status, Tools};
-use pocket_ui::tailscale_page::{Action, Event, Row, TailscalePage, View, ROWS};
+use pocket_ui::tailscale_page::{Action, Event, Row, TailscalePage, View, rows};
 use pocket_ui::text::Face;
 use pocket_ui::touch::Area;
 
@@ -30,14 +30,10 @@ pub(crate) struct TailscaleUi {
     wired: bool,
 }
 
-fn boot_enabled_file(file: &Path) -> bool {
-    std::fs::read_to_string(file).is_ok_and(|cfg| tailscale::boot_enabled(&cfg))
-}
-
 impl TailscaleUi {
     pub fn load(data_dir: &Path) -> TailscaleUi {
         let tools = Tools::default();
-        let on = boot_enabled_file(&tools.system_cfg);
+        let on = tailscale::switched_on(&tools);
         TailscaleUi {
             prefs: Prefs::load(data_dir),
             tools,
@@ -223,7 +219,10 @@ impl App {
             _ => None,
         };
         let mut page = TailscalePage::new(None);
-        page.event(Event::Poll(snap));
+        // "opening": the page before its first poll has answered.
+        if mode != "opening" {
+            page.event(Event::Poll(snap));
+        }
         match mode {
             "login" => {
                 page.sel = 1;
@@ -291,14 +290,14 @@ impl App {
         let (top, right) = (pocket_ui::kit::header_bottom(c.h) + 12, c.w - pad);
         // Rows give way a little before the status panel runs into the footer (Large text at 1024x768 with the three
         // facts of a connection): never below what a row of this type needs.
-        let n = ROWS.len() as i32;
+        let n = rows().len() as i32;
         let (full, floor) = (pocket_ui::type_scale::row(54, font), pocket_ui::type_scale::row(44, font));
         // The state under "Status" once per frame: the panel's height here and its paint below agree (a busy line's dots
         // move on every 400 ms).
         let status = self.tailscale_status(c, page);
         let panel_h = tailscale_panel(c, page, status.2).0;
         let row = ((foot_top + 8 - panel_h - 4 - top) / n).clamp(floor, full);
-        for (i, r) in ROWS.iter().enumerate() {
+        for (i, r) in rows().iter().enumerate() {
             let y = top + i as i32 * row;
             self.hits.row(Area::new(pad, y, right - pad, row), i);
             let base = y + row / 2 + pocket_ui::type_scale::mid(font);
@@ -314,9 +313,9 @@ impl App {
             let value = if i == page.sel && *r == pocket_ui::tailscale_page::Row::Switch { format!("‹ {value} ›") } else { value };
             pocket_ui::kit::row_value(c, &mut self.text, font, right - NU_BTN_PAD, base, &value, i == page.sel);
         }
-        self.hits.list(page.sel, ROWS.len(), 0.0, row as f32);
+        self.hits.list(page.sel, rows().len(), 0.0, row as f32);
 
-        self.paint_tailscale_details(c, page, status, top + ROWS.len() as i32 * row + 14, foot_top);
+        self.paint_tailscale_details(c, page, status, top + rows().len() as i32 * row + 14, foot_top);
     }
 
     /// The paragraphs of help that fit whole between the baseline `y` and `limit`, as (size, lines): all of them at the
@@ -360,9 +359,9 @@ impl App {
     }
 
     /// Below the list: the status, and what to do or what the Pocket is called.
-    /// The state the panel shows under "Status", its colour, and how much lower than the design (44 px under the
-    /// label, plus `cjk_rise`) it has to stand to keep clear of the label (`Text::step_under`; 0 for Latin text).
-    fn tailscale_status(&mut self, c: &Canvas, page: &TailscalePage) -> (String, u32, i32) {
+    /// The state the panel shows under "Status", its colour, how much lower than the design (44 px under the label,
+    /// plus `cjk_rise`) it stands, and how far all of the panel's content moves down (`kit::state_panel_shift`).
+    fn tailscale_status(&mut self, c: &Canvas, page: &TailscalePage) -> (String, u32, i32, i32) {
         let (left, right) = (NU_PAD + NU_BTN_PAD, c.w - NU_PAD - NU_BTN_PAD);
         let snap = page.snap.clone().unwrap_or_default();
         let (status, color) = match (&page.error, page.busy) {
@@ -380,11 +379,15 @@ impl App {
         let shown = self.text.translated(&status).to_string();
         let rise = self.text.cjk_rise(Face::Title, 44, &shown);
         let label = self.text.translated("Status").to_string();
-        let step = self.text.step_under((Face::Body, 24, &label), (Face::Title, 44, &shown), 44, 6);
-        (status, color, step - 44 - rise)
+        // With no design step it answers the ink's own reach plus air: the state keeps that air under "Status" too,
+        // not only no overlap (Large text on 640x480 left them touching).
+        let clear = self.text.step_under((Face::Body, 24, &label), (Face::Title, 44, &shown), 0, 8);
+        let under = if pocket_ui::kit::short_screen(c.h) { 22 } else { 30 } + pocket_ui::type_scale::grow(44) - rise;
+        let shift = pocket_ui::kit::state_panel_shift(&mut self.text, &label, under);
+        (status, color, (clear - 44 - rise).max(0), shift)
     }
 
-    fn paint_tailscale_details(&mut self, c: &mut Canvas, page: &TailscalePage, (status, color, lower): (String, u32, i32), y0: i32, limit: i32) {
+    fn paint_tailscale_details(&mut self, c: &mut Canvas, page: &TailscalePage, (status, color, lower, shift): (String, u32, i32, i32), y0: i32, limit: i32) {
         let left = NU_PAD + NU_BTN_PAD;
         let right = c.w - NU_PAD - NU_BTN_PAD;
         let snap = page.snap.clone().unwrap_or_default();
@@ -395,14 +398,14 @@ impl App {
         pocket_ui::kit::panel(c, NU_PAD, y0 - 10, c.w - 2 * NU_PAD, panel_h);
         // What follows the panel starts this far under it.
         let below = y0 - 10 + panel_h + if short { 24 } else { 40 };
-        self.text.draw(c, Face::Body, 24, left, y0 + 20, pal().dust, "Status");
+        self.text.draw(c, Face::Body, 24, left, y0 + 20 + shift, pal().dust, "Status");
         // Hanzi, hangul and stacked marks stand taller than capitals, and the label's own reach below its line grows
         // with the type: the state goes down by what it needs to stay clear of "Status" (`Text::step_under`).
         let shown = self.text.translated(&status).to_string();
         let rise = self.text.cjk_rise(Face::Title, 44, &shown);
-        self.text.draw(c, Face::Title, 44, left, y0 + 64 + rise + lower, color, &status);
+        self.text.draw(c, Face::Title, 44, left, y0 + 64 + rise + lower + shift, color, &status);
 
-        let mut y = y0 + if short { 102 } else { 110 } + pocket_ui::type_scale::grow(44) + lower;
+        let mut y = y0 + if short { 102 } else { 110 } + pocket_ui::type_scale::grow(44) + lower + shift;
         let status = snap.status.as_ref().filter(|_| snap.state() == State::Connected);
         if let Some(s) = status {
             // Wider on a wide screen's page, as its type is ("Dispositivos" in Large ran into its value), and as wide as the
@@ -435,6 +438,8 @@ impl App {
             y += 44;
         }
         let lines: &[&str] = match snap.state() {
+            // Before the first answer only "Looking" stands there: nothing is known yet, not even that it is installed.
+            _ if page.snap.is_none() => &[],
             State::NotInstalled => &["This system image has no Tailscale."],
             State::NoNetwork if pocket_ui::device::no_wifi_chip() => &[pocket_ui::device::NEEDS_NETWORK],
             State::NoNetwork => &["Tailscale connects once you're online. Connect to Wi-Fi or a hotspot in Settings › Connections."],
@@ -556,7 +561,7 @@ mod file_source_tests {
         for (label, bytes) in crate::file_faults::faults(b"tailscale.up=1\n") {
             let _ = std::fs::remove_file(&file);
             if let Some(bytes) = bytes { std::fs::write(&file, bytes).unwrap(); }
-            let on = boot_enabled_file(&file);
+            let on = tailscale::switched_on(&Tools { system_cfg: file.clone(), paperplane: None, ..Tools::default() });
             if label == "valid" { assert!(on); }
             if label == "missing" { assert!(!on); }
         }

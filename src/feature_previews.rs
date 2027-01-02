@@ -184,6 +184,105 @@ fn spine(c: &mut Canvas, text: &mut Text, y: i32, name: &str, note: &str, system
     text.draw_right(c, Face::Body, 28, MARGIN + w - 28, y + 47, pal().dust, note);
 }
 
+// ---- the news of 1.1 ------------------------------------------------------------------------------------------
+
+/// The Night Express room as it stands behind the shelf: the train window, the table under it, the suitcase and the
+/// station clock at a fixed time.
+pub fn night_express(c: &mut Canvas, _text: &mut Text) {
+    use crate::cabinet_art::blit;
+    use crate::era_room::{self, night_express as express, Era};
+    let day = pal().is_light();
+    let Some(spec) = era_room::spec(Era::NightExpress, day) else {
+        c.clear(pal().void);
+        return;
+    };
+    let board = H * 82 / 100;
+    blit(c, &era_room::wall(spec, c.w, c.h, board, None, None, express::BLOCK), 0, 0, 256, (0, c.h));
+    blit(c, &express::table(c.w, c.h - board, day), 0, board, 256, (0, c.h));
+    let [bag, clock] = express::Luggage::default().pieces(day, Some("10:08"));
+    blit(c, &bag, 12 * express::BLOCK, c.h - bag.h - 8 * express::BLOCK, 256, (0, c.h));
+    blit(c, &clock, c.w - clock.w - 16 * express::BLOCK, board - clock.h, 256, (0, c.h));
+}
+
+/// Pocket Media playing a film: its picture, the name, the bar and the times.
+pub fn pocket_media(c: &mut Canvas, text: &mut Text) {
+    palette::scoped(0, || {
+        c.clear(pal().void);
+        text.draw(c, Face::Title, 67, MARGIN, 130, pal().chalk, "Pocket Media");
+        let scene = sample_scene(280, 160);
+        blit_nearest(c, &scene, (W - 4 * 280) / 2, 180, 4);
+        let (x, y, w) = (60, 930, W - 120);
+        text.draw(c, Face::Title, 50, x, y - 30, pal().chalk, "Sample film");
+        crate::retro::pill(c, x, y, w, 20, 10, pal().keycap);
+        crate::retro::pill(c, x, y, w * 2 / 5, 20, 10, pal().label);
+        text.draw(c, Face::Body, 44, x, y + 80, pal().chalk, "18:42");
+        text.draw_right(c, Face::Body, 44, x + w, y + 80, pal().dust, "46:10");
+    });
+}
+
+/// A page of the pause menu over a made-up game, its words large: a heading and a few rows, the one the card is about
+/// selected.
+fn pause_panel(c: &mut Canvas, text: &mut Text, title: &str, rows: &[(&str, &str)], sel: usize) {
+    palette::scoped(0, || {
+        blit_nearest(c, &sample_scene(310, 270), 0, 0, 4);
+        c.darken_rect(0, 0, W, H, 150);
+        let (x, w, row, font) = (60, W - 120, 124, 52u32);
+        let h = 190 + rows.len() as i32 * row + 40;
+        let y = (H - h) / 2;
+        c.round_rect(x, y, w, h, 32, pal().void);
+        let title = text.fit(Face::Title, 72, title, w - 120);
+        text.draw(c, Face::Title, 72, x + 60, y + 120, pal().chalk, &title);
+        for (i, (name, value)) in rows.iter().enumerate() {
+            let ry = y + 180 + i as i32 * row;
+            let base = ry + row / 2 + crate::type_scale::mid(font);
+            let on = i == sel;
+            if on {
+                crate::kit::selection(c, x + 24, ry, w - 48, row);
+            }
+            text.draw(c, Face::Body, font, x + 60, base, if on { pal().ink } else { pal().text }, name);
+            crate::kit::row_value(c, text, font, x + w - 60, base, value, on);
+        }
+    });
+}
+
+/// Pause menu › Options › Cheats of a Saturn game.
+pub fn saturn_cheats(c: &mut Canvas, text: &mut Text) {
+    pause_panel(c, text, "Cheats", &[("Infinite lives", "On"), ("Stage select", "Off"), ("All off", "")], 0);
+}
+
+/// Pause menu › Options with Restart game selected.
+pub fn restart_game(c: &mut Canvas, text: &mut Text) {
+    use crate::pause_options::Entry;
+    let rows = [(Entry::Picture.label(), ">"), (Entry::Controls.label(), ">"), (Entry::Restore.label(), ""), (Entry::RestartGame.label(), "")];
+    pause_panel(c, text, "Options", &rows, 3);
+}
+
+/// Pause menu › Options › Speed, rumble, fan with the fast-forward and rewind buttons.
+pub fn fast_forward(c: &mut Canvas, text: &mut Text) {
+    use crate::pause_options::Entry;
+    let rows = [(Entry::FastForwardButton.label(), "R2"), (Entry::FastForwardMode.label(), "Hold"), (Entry::Rewind.label(), "On"), (Entry::RewindButton.label(), "L2")];
+    pause_panel(c, text, "Speed, rumble, fan", &rows, 0);
+}
+
+/// A cover as it was, dimmed, beside the same cover as it is now: the covers that grew.
+pub fn bigger_covers(c: &mut Canvas, text: &mut Text) {
+    c.clear(pal().void);
+    let art = sample_scene(130, 170);
+    let floor = 950;
+    for (x, k, old) in [(65, 3, true), (525, 5, false)] {
+        let (w, h) = (130 * k, 170 * k);
+        let y = floor - h;
+        c.rect(x - 10, y - 10, w + 20, h + 20, if old { pal().spine } else { pal().label });
+        blit_nearest(c, &art, x, y, k);
+        if old {
+            c.darken_rect(x, y, w, h, 140);
+        }
+    }
+    let name = "Sample game";
+    let tw = text.width(Face::Title, 67, name);
+    text.draw(c, Face::Title, 67, 525 + (130 * 5 - tw) / 2, 1040, pal().chalk, name);
+}
+
 // ---- Curator --------------------------------------------------------------------------------------------------
 
 pub fn lens(c: &mut Canvas, text: &mut Text) {
@@ -872,14 +971,14 @@ fn stand_props(c: &mut Canvas, board: i32, k: i32, props: &[Option<&crate::syste
     }
 }
 
-/// Room companion as the update tour shows each value: the pet asleep on a Firefly shelf between the moon lamp, a plant
+/// Room companion as the update tour shows each value: the pet asleep on a Firefly shelf between the lantern, a plant
 /// and the cocoa mug; Off leaves its place empty and the rest stands as it was.
 pub fn companion_with(c: &mut Canvas, pet: Option<crate::room_props::Pet>) {
     let (board, k) = (H * 80 / 100, 7);
     firefly_wall(c, board, k);
     let plant = prop_sprite(include_bytes!("../assets/media/props/plant.png"));
     let cocoa = prop_sprite(include_bytes!("../assets/media/props/cocoa.png"));
-    let lamp = prop_sprite(include_bytes!("../assets/media/props/lamp_moon.png"));
+    let lamp = prop_sprite(crate::media::Prop::room_lamp(crate::era_room::Era::Firefly, pal().is_light()).png());
     let sleeping = pet.map(|p| p.resting());
     stand_props(c, board, k, &[Some(&lamp), Some(&plant), sleeping, Some(&cocoa)], 6 * k);
 }
@@ -889,13 +988,13 @@ pub fn companion(c: &mut Canvas, _text: &mut Text) {
     companion_with(c, Some(crate::room_props::Pet::Cat));
 }
 
-/// The Firefly theme: the lake at night (by day on the light page) behind the cherry wood shelf, its moon lamp, a plant
+/// The Firefly theme: the lake at night (by day on the light page) behind the cherry wood shelf, its lantern, a plant
 /// and the mug.
 pub fn firefly(c: &mut Canvas, _text: &mut Text) {
     let (board, k) = (H * 80 / 100, 6);
     firefly_wall(c, board, k);
     let cocoa = prop_sprite(include_bytes!("../assets/media/props/cocoa.png"));
-    let lamp = prop_sprite(include_bytes!("../assets/media/props/lamp_moon.png"));
+    let lamp = prop_sprite(crate::media::Prop::room_lamp(crate::era_room::Era::Firefly, pal().is_light()).png());
     let plant = prop_sprite(include_bytes!("../assets/media/props/plant.png"));
     stand_props(c, board, k, &[Some(&lamp), None, Some(&plant), Some(&cocoa)], 8 * k);
 }

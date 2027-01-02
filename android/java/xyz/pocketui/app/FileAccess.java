@@ -11,6 +11,12 @@ final class FileAccess {
     private FileAccess() {}
 
     /**
+     * Before Android 11, after "Don't ask again" Android answers the storage question with no and shows no dialog: it was
+     * asked before, and Android wants no reason shown for it either. Then only the app's settings page can allow it.
+     */
+    static boolean onlyInSettings(boolean askedBefore, boolean rationale) { return askedBefore && !rationale; }
+
+    /**
      * `sdk`: the device's Android; `target`: the app's target SDK; `readGranted`: its storage permission; `allFiles`: its
      * All files access op (AppOpsManager mode, -1 before Android 11); `allFilesGranted`: its MANAGE_EXTERNAL_STORAGE
      * permission, which counts when the op is MODE_DEFAULT (as Environment.isExternalStorageManager reads it). Up to Android

@@ -275,6 +275,7 @@ fn shot_theme(
     state: &str,
     look: &str,
     colours: &str,
+    appearance: &str,
     size: &str,
     extras: serde_json::Value,
 ) -> Shot {
@@ -285,7 +286,7 @@ fn shot_theme(
         .unwrap_or_else(|| serde_json::json!({}));
     json["theme"] = serde_json::json!(look);
     json["colours"] = serde_json::json!(colours);
-    json["appearance"] = serde_json::json!("dark");
+    json["appearance"] = serde_json::json!(appearance);
     json["seasons"] = serde_json::json!("off");
     json["onboarded"] = serde_json::json!(true);
     json["extras"] = extras;
@@ -316,7 +317,7 @@ fn shot_theme(
 }
 
 /// Structural pixel guard across every theme (Firefly, 80s, 90s, 2000s, Cocoa, Pea): with Decorations Off,
-/// zero shelf props, bookends, earned milestones, or era room lamps (including Firefly's MoonLamp) are painted
+/// zero shelf props, bookends, earned milestones, or era room lamps (including Firefly's lantern) are painted
 /// on Shelf, Cabinet, or the lower dual-screen console deck.
 #[test]
 fn decorations_off_hides_all_props_and_lamps_across_all_themes() {
@@ -359,9 +360,9 @@ fn decorations_off_hides_all_props_and_lamps_across_all_themes() {
 
     // 1. Shelf look across all themes: props & bookend appear with Decorations On, and 0 sprite pixels remain right of the cases when Off.
     for colours in ["firefly", "eighties", "nineties", "two-thousands", "cocoa", "pea"] {
-        let on_s = shot_theme(&tmp, &lib, &data, &stub, "shelf:snes:shelf:games:0", "shelf", colours, "1024x768", deco_on.clone());
-        let off_s = shot_theme(&tmp, &lib, &data, &stub, "shelf:snes:shelf:games:0", "shelf", colours, "1024x768", deco_off.clone());
-        let off_new_s = shot_theme(&tmp, &lib, &data_new, &stub, "shelf:snes:shelf:games:0", "shelf", colours, "1024x768", deco_off.clone());
+        let on_s = shot_theme(&tmp, &lib, &data, &stub, "shelf:snes:shelf:games:0", "shelf", colours, "dark", "1024x768", deco_on.clone());
+        let off_s = shot_theme(&tmp, &lib, &data, &stub, "shelf:snes:shelf:games:0", "shelf", colours, "dark", "1024x768", deco_off.clone());
+        let off_new_s = shot_theme(&tmp, &lib, &data_new, &stub, "shelf:snes:shelf:games:0", "shelf", colours, "dark", "1024x768", deco_off.clone());
         let prop_zone = (on_s.w * 75 / 100, on_s.h * 56 / 100, on_s.w * 95 / 100, on_s.h * 86 / 100);
         let removed = diff_count(&on_s, &off_s, prop_zone);
         assert!(removed > 300, "{colours} shelf: Decorations Off must remove shelf props/bookend (diff {removed})");
@@ -370,36 +371,39 @@ fn decorations_off_hides_all_props_and_lamps_across_all_themes() {
         assert!(off_s.same_below_clock(&off_new_s), "{colours} shelf: Decorations Off must ignore play history");
     }
 
-    // 2. Cabinet look across all era themes (Firefly MoonLamp + 80s/90s/2000s lamps) and Cocoa/Pea.
+    // 2. Cabinet look across all era themes (Firefly lantern + 80s/90s/2000s lamps) and Cocoa/Pea.
     for colours in ["firefly", "eighties", "nineties", "two-thousands", "cocoa", "pea"] {
-        let on_c = shot_theme(&tmp, &lib, &data, &stub, "shelf:snes:cabinet:games:0", "cabinet", colours, "1280x720", deco_on.clone());
-        let off_c = shot_theme(&tmp, &lib, &data, &stub, "shelf:snes:cabinet:games:0", "cabinet", colours, "1280x720", deco_off.clone());
-        let off_new_c = shot_theme(&tmp, &lib, &data_new, &stub, "shelf:snes:cabinet:games:0", "cabinet", colours, "1280x720", deco_off.clone());
+        let on_c = shot_theme(&tmp, &lib, &data, &stub, "shelf:snes:cabinet:games:0", "cabinet", colours, "dark", "1280x720", deco_on.clone());
+        let off_c = shot_theme(&tmp, &lib, &data, &stub, "shelf:snes:cabinet:games:0", "cabinet", colours, "dark", "1280x720", deco_off.clone());
+        let off_new_c = shot_theme(&tmp, &lib, &data_new, &stub, "shelf:snes:cabinet:games:0", "cabinet", colours, "dark", "1280x720", deco_off.clone());
         let shelf_props_zone = (on_c.w * 48 / 100, on_c.h * 56 / 100, on_c.w * 92 / 100, on_c.h * 88 / 100);
         let removed_shelf = diff_count(&on_c, &off_c, shelf_props_zone);
         assert!(removed_shelf > 300, "{colours} cabinet: Decorations Off must remove shelf props/bookends (diff {removed_shelf})");
         assert!(off_c.same_below_clock(&off_new_c), "{colours} cabinet: Decorations Off must ignore play history");
         if matches!(colours, "firefly" | "eighties" | "nineties" | "two-thousands") {
-            // Top showcase board beside the console/TV where the era room lamp (e.g. Firefly MoonLamp) sits.
+            // Top showcase board beside the console/TV where the era room lamp (e.g. Firefly lantern) sits.
             let lamp_zone = (on_c.w * 54 / 100, on_c.h * 28 / 100, on_c.w * 80 / 100, on_c.h * 54 / 100);
             let removed_lamp = diff_count(&on_c, &off_c, lamp_zone);
             assert!(removed_lamp > 1000, "{colours} cabinet: Decorations Off must remove the era room lamp & glow (diff {removed_lamp})");
             if colours == "firefly" {
-                let orb_zone = (on_c.w * 58 / 100, on_c.h * 34 / 100, on_c.w * 72 / 100, on_c.h * 54 / 100);
-                let bright_lamp = |(r, g, b): (u8, u8, u8)| r > 220 && g > 190 && b > 100;
-                let on_bright = on_c.count(orb_zone, bright_lamp);
-                let off_bright = off_c.count(orb_zone, bright_lamp);
-                assert!(on_bright > 500 && off_bright < 150, "firefly cabinet: MoonLamp orb pixels must vanish with Decorations Off (on={on_bright}, off={off_bright})");
+                let day = |extras| shot_theme(&tmp, &lib, &data, &stub, "shelf:snes:cabinet:games:0", "cabinet", colours, "light", "1280x720", extras);
+                let (unlit, bare) = (day(deco_on.clone()), day(deco_off.clone()));
+                let glass = diff_count(&unlit, &bare, lamp_zone);
+                assert!(glass > 300 && removed_lamp > 2 * glass, "the lantern stays by day without its halo ({glass} vs {removed_lamp})");
+                let flame = |(r, g, b): (u8, u8, u8)| r > 230 && g > 180 && b < 140;
+                let fire = on_c.count(lamp_zone, flame).saturating_sub(off_c.count(lamp_zone, flame));
+                let cold = unlit.count(lamp_zone, flame).saturating_sub(bare.count(lamp_zone, flame));
+                assert!(fire > 40 && cold < 10, "only the night lantern burns ({fire} vs {cold} amber pixels)");
             }
         }
     }
 
-    // 3. Dual-screen lower console deck in Firefly: MoonLamp & glow on the left of the desk vanish with Decorations Off.
-    let on_deck = shot_theme(&tmp, &lib, &data, &stub, "second:game:gb:zelda:device=rgdsplus", "cabinet", "firefly", "1024x768", deco_on);
-    let off_deck = shot_theme(&tmp, &lib, &data, &stub, "second:game:gb:zelda:device=rgdsplus", "cabinet", "firefly", "1024x768", deco_off);
+    // 3. Dual-screen lower console deck in Firefly: lantern & glow on the left of the desk vanish with Decorations Off.
+    let on_deck = shot_theme(&tmp, &lib, &data, &stub, "second:game:gb:zelda:device=rgdsplus", "cabinet", "firefly", "dark", "1024x768", deco_on);
+    let off_deck = shot_theme(&tmp, &lib, &data, &stub, "second:game:gb:zelda:device=rgdsplus", "cabinet", "firefly", "dark", "1024x768", deco_off);
     let desk_lamp_zone = (0, on_deck.h * 20 / 100, on_deck.w * 28 / 100, on_deck.h * 82 / 100);
     let removed_deck = diff_count(&on_deck, &off_deck, desk_lamp_zone);
-    assert!(removed_deck > 400, "firefly lower deck: Decorations Off must remove MoonLamp & glow (diff {removed_deck})");
+    assert!(removed_deck > 400, "firefly lower deck: Decorations Off must remove lantern & glow (diff {removed_deck})");
 }
 
 /// A plain square in one colour, as a PNG a player might copy.

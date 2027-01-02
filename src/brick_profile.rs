@@ -312,7 +312,7 @@ pub fn standalone() -> bool {
 /// headset route file), not ROCKNIX's: the standalone Brick card and BaseOS on the H700. Whether the board has a radio
 /// at all is the helper's presence in the stand-in root (`system_ctl::RealHw::has_bluetooth`).
 pub fn card_bluetooth() -> bool {
-    (crate::device::brick() && standalone()) || crate::baseos::host()
+    crate::card_host::here_or_own_brick()
 }
 
 /// Whether the card carries an SMB server for file sharing: its `smbd` stand-in lies in the fake root (`POCKETUI_HW_ROOT`, `usr/bin/smbd`).
@@ -326,7 +326,7 @@ pub fn file_sharing() -> bool {
 /// A card of our own (the Brick's, BaseOS's) without an SMB server (`file_sharing`): the switch and the background keeper
 /// never ask for a server that isn't there. BaseOS ships none. Pages ask `wifi::has_file_sharing`, which includes this.
 pub fn sharing_missing() -> bool {
-    (crate::device::brick() || crate::baseos::host()) && !file_sharing()
+    crate::card_host::here_or_brick() && !file_sharing()
 }
 
 /// Whether evdev device `name` is the Brick's pad. **Read on the Brick with the owner (2026-11-02, `input` stage):** A 305, B 304,
@@ -348,22 +348,24 @@ pub fn has_nodosumi_core() -> bool {
     crate::store::core_path("nodosumi").is_file()
 }
 
-/// Whether the running host ships the 31-core ARM64 bundle (`deploy/brick/es_systems.cfg`).
+/// Cards with their own libretro cores and BIOS requirements.
 fn uses_card_cores() -> bool {
-    (crate::device::brick() && standalone()) || crate::baseos::host()
+    crate::card_host::here_or_own_brick()
 }
 
-/// Additional software cores built for our standalone card (Brick and BaseOS).
+/// Optional cores on PaperPlane depend on the bundle installed on the card.
 pub fn additional_core(system: &str) -> Option<&'static str> {
     if !uses_card_cores() {
         return None;
     }
-    let on_baseos = crate::baseos::host();
+    let baseos = crate::baseos::host();
+    let card_host = crate::card_host::here();
+    let installed = |core| crate::store::core_path(core).is_file();
     additional_core_for(
         system,
-        on_baseos && crate::store::core_path("genesis_plus_gx").is_file(),
-        on_baseos && crate::store::core_path("yabasanshiro").is_file(),
-        on_baseos,
+        card_host && matches!(system, "segacd" | "megacd" | "megacdjp") && installed("genesis_plus_gx"),
+        card_host && system == "saturn" && installed("yabasanshiro"),
+        baseos || (card_host && matches!(system, "mame" | "arcade") && installed("mame2003_plus")),
     )
 }
 
@@ -419,7 +421,7 @@ fn additional_core_for(system: &str, has_genesis_plus_gx: bool, has_yabasanshiro
 /// Settings > Screen frames follows the same answer. With `POCKET_BRICK_GL=1` and a working GPU they all come back.
 pub fn picture_rows_out() -> bool {
     // The dArkOS and BaseOS hosts use the same bridge without `--gl` until GL is enabled.
-    (crate::device::brick() || crate::darkos::host() || crate::baseos::host()) && !crate::brick_picture::shaders_available()
+    (crate::card_host::here_or_brick() || crate::darkos::host()) && !crate::brick_picture::shaders_available()
 }
 
 /// Picture choices that are heavy for the Brick's GPU (GE8300, 786 432 pixels a picture; docs/BRICK-SHADERS.md has the counts and the
@@ -521,6 +523,9 @@ pub fn core_for(core: &'static str) -> &'static str {
     if crate::baseos::host() {
         return core_on_baseos(core, crate::store::core_path("genesis_plus_gx").is_file());
     }
+    if crate::paperplane::host() {
+        return core_in_bundle(core, |c| crate::store::core_path(c).is_file());
+    }
     if !crate::device::brick() {
         return core;
     }
@@ -535,6 +540,18 @@ fn core_on_baseos(core: &'static str, has_genesis_plus_gx: bool) -> &'static str
         "mgba" => "gpsp",
         other => other,
     }
+}
+
+/// `core_for` on PaperPlaneOS, whose core bundle is a package of its own: `core` where the bundle has it, else the one
+/// there that plays the same games. With neither it stays `core`, and the start says which one is missing.
+fn core_in_bundle(core: &'static str, installed: impl Fn(&str) -> bool) -> &'static str {
+    let spare = match core {
+        "mgba" => "gpsp",
+        "nestopia" => "fceumm",
+        "genesis_plus_gx" | "gearsystem" => "picodrive",
+        _ => return core,
+    };
+    if !installed(core) && installed(spare) { spare } else { core }
 }
 
 /// `core_for` on a Brick, `standalone` or with NextUI's card.
@@ -721,6 +738,108 @@ mod tests {
             assert_eq!(play("dreamcast.emulator=pocket-core\ndreamcast.core=flycast"), "flycast");
             assert_eq!(play("dreamcast.emulator=pocket-core\ndreamcast.core=nodosumi"),
                 if installed { "nodosumi" } else { "flycast" });
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn paperplane_selects_installed_alternatives() {
+        let extras = ["genesis_plus_gx", "yabasanshiro", "mame2003_plus"];
+        crate::paperplane::check_hosts_with_cores(&extras, |host| {
+            let card = matches!(host, "paperplane" | "baseos");
+            for (system, core) in [("segacd", extras[0]), ("saturn", extras[1]), ("arcade", extras[2])] {
+                // The Brick's own card has none of them and stays with its usual cores.
+                let usual = (host == "brick-card").then(|| additional_core_on_card(system).unwrap());
+                assert_eq!(additional_core(system), card.then_some(core).or(usual), "{system}");
+            }
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn paperplane_uses_card_cores_and_requires_system_card_three() {
+        crate::paperplane::check_hosts(|host| {
+            let card = matches!(host, "paperplane" | "baseos" | "brick-card");
+            assert_eq!(uses_card_cores(), card);
+            assert_eq!(additional_core("pcenginecd"), card.then_some("beetle_pce_fast"));
+            assert_eq!(additional_core("segacd"), card.then_some("picodrive"));
+            assert_eq!(additional_core("saturn"), card.then_some("yabause"));
+            assert_eq!(additional_core("arcade"), match host {
+                "paperplane" | "brick-card" => Some("fbneo"),
+                "baseos" => Some("mame2003_plus"),
+                _ => None,
+            });
+            let dir = TestDir::new("card-bios");
+            std::fs::write(dir.join("syscard2.pce"), b"old").unwrap();
+            assert_eq!(start_bios("pcenginecd", &dir).map(|(_, files)| files), card.then_some(&["syscard3.pce"][..]));
+            std::fs::write(dir.join("syscard3.pce"), b"new").unwrap();
+            assert!(start_bios("pcenginecd", &dir).is_none());
+        });
+    }
+
+    /// Which of its folders `core_follows_bundle` gave the host it starts.
+    #[cfg(target_os = "linux")]
+    const BUNDLE: &str = "PAPERPLANE_TEST_BUNDLE";
+
+    /// PaperPlaneOS: a game's usual core stays wherever the bundle has it, and the one that plays the same games steps in only
+    /// where it is missing. With neither, the start names the usual one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn core_follows_bundle() {
+        let pairs = [("mgba", "gpsp"), ("nestopia", "fceumm"), ("genesis_plus_gx", "picodrive"), ("gearsystem", "picodrive")];
+        // Each bundle is a folder of this test's own, filled before the hosts start and only read by them.
+        let dir = TestDir::new("core-bundle");
+        for (bundle, usual, spare) in [("both", true, true), ("usual", true, false), ("spare", false, true), ("none", false, false)] {
+            let folder = dir.join(bundle);
+            std::fs::create_dir(&folder).unwrap();
+            for (core, other) in pairs {
+                for c in [usual.then_some(core), spare.then_some(other)].into_iter().flatten() {
+                    std::fs::write(folder.join(format!("{c}_libretro.so")), b"core").unwrap();
+                }
+            }
+            crate::paperplane::check_hosts_with(|cmd, _| { cmd.env("POCKETUI_CORES", &folder).env(BUNDLE, bundle); }, |host| {
+                let bundle = std::env::var(BUNDLE).unwrap();
+                for (core, spare) in pairs {
+                    match host {
+                        "paperplane" => assert_eq!(core_for(core), if bundle == "spare" { spare } else { core }, "{core} with {bundle}"),
+                        "linux" | "darkos" => assert_eq!(core_for(core), core, "{core} with {bundle}"),
+                        _ => {}
+                    }
+                }
+                // These two never look at PaperPlaneOS's rule.
+                match host {
+                    "baseos" => assert_eq!((core_for("mgba"), core_for("gearsystem")), ("gpsp", "gearsystem")),
+                    "brick-card" => assert_eq!((core_for("mgba"), core_for("gearsystem")), ("gpsp", "picodrive")),
+                    _ => assert_eq!(core_for("snes9x"), "snes9x"),
+                }
+            });
+        }
+    }
+
+    /// The host tests write only into folders of their own: a core folder and a test case already in the environment (a card
+    /// mounted for a run by hand) stay byte for byte as they are, and the tests still check every host.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn host_tests_leave_a_core_folder_from_outside_alone() {
+        let card = TestDir::new("someone-elses-cores");
+        let cores = ["mgba", "gpsp", "nestopia", "fceumm", "genesis_plus_gx", "gearsystem", "picodrive", "flycast"];
+        for core in cores {
+            std::fs::write(card.join(format!("{core}_libretro.so")), format!("the player's own {core}")).unwrap();
+        }
+        let listing = || {
+            let mut v: Vec<_> = std::fs::read_dir(&*card).unwrap().map(|e| e.unwrap().path()).map(|p| (p.clone(), std::fs::read(p).unwrap())).collect();
+            v.sort();
+            v
+        };
+        let before = listing();
+        for test in ["core_follows_bundle", "paperplane_selects_installed_alternatives"] {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("brick_profile::tests::{test}"), "--nocapture"])
+                .env("PAPERPLANE_TEST_CASE", "paperplane").env("POCKETUI_HOST", "paperplane")
+                .env("POCKETUI_CORES", &*card).output().unwrap();
+            let log = String::from_utf8_lossy(&out.stdout);
+            assert!(listing() == before, "{test} changed a folder that isn't its own");
+            assert!(out.status.success() && log.contains("1 passed"), "{test}: {log}{}", String::from_utf8_lossy(&out.stderr));
         }
     }
 

@@ -1,9 +1,9 @@
 # Captured Linux input corpus
 
-These descriptors are device evidence, not generic stand-ins. `src/input_corpus_tests.rs` loads each file and
+These descriptors are device evidence, not generic stand-ins. `tests/button_layout.rs` loads each file and
 runs every advertised key and axis through the production evdev decoder, controller merging/game input,
-both menu layouts and hotkeys. The ordinary library gate runs the public devices. The private full gate
-also runs `cargo test --features brick --lib input_corpus_tests`, so the built-in Brick is covered.
+both menu layouts and hotkeys. The ordinary gate runs the public devices. The private full gate
+also runs `cargo test --features brick --test button_layout input_corpus_tests::`, so the built-in Brick is covered.
 
 | Fixture | Source | What is covered |
 |---|---|---|

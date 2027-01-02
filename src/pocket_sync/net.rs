@@ -639,6 +639,41 @@ impl Store {
         }
     }
 
+    /// The data folder whose `locks/` holds game locks for this Pocket (`POCKETUI_DATA` when set, `<data>` when `dir`
+    /// is `<data>/pocket-sync`, or `dir` itself for standalone stores outside the app's data folder).
+    fn lock_data_dir(&self) -> PathBuf {
+        #[cfg(test)]
+        {
+            crate::moments::outside::data_dir()
+        }
+        #[cfg(not(test))]
+        {
+            if let Some(d) = std::env::var_os("POCKETUI_DATA") {
+                return PathBuf::from(d);
+            }
+            if self.dir.file_name().is_some_and(|n| n == "pocket-sync") {
+                if let Some(parent) = self.dir.parent() {
+                    return parent.to_path_buf();
+                }
+            }
+            self.dir.clone()
+        }
+    }
+
+    /// The lock of the game that `rel` is a save of: from before it is compared until its record is written, no player, no
+    /// import and no other writer has it. None: somebody does, and nothing may come in now.
+    fn hold_game(&self, rel: &str) -> Option<crate::save_copy::GameLock> {
+        use crate::moments::outside;
+        let base = self.layout.states_base(rel)?;
+        match outside::lock_soon(&self.lock_data_dir(), &base) {
+            Ok(lock) => lock,
+            Err(e) => {
+                eprintln!("pocket sync: {rel} is not free: {e}");
+                None
+            }
+        }
+    }
+
     fn sha_now(&self, rel: &str) -> Option<String> {
         match self.probe_save(rel) {
             SaveProbe::Present { sha, .. } => Some(sha),
@@ -852,7 +887,10 @@ impl Store {
     }
 
     fn clear_copies(&self, rel: &str) {
-        for (p, _) in self.copies(rel) {
+        // Kept for the next time when the game is in use: the copies hurt nobody.
+        let copies = self.copies(rel);
+        let Some(_game) = copies.first().and_then(|_| self.hold_game(rel)) else { return };
+        for (p, _) in copies {
             if let Some(name) = p.file_name() {
                 if let Ok(bytes) = std::fs::read(&p) {
                     let sub = Path::new(rel).parent().unwrap_or(Path::new(""));
@@ -1866,6 +1904,7 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
                 if store.sync_blocked() || (no_rtc && has_rtc_sidecar(&store.layout, &rel)) {
                     return None;
                 }
+                let _game = store.hold_game(&rel)?;
                 let r = v.0.get_mut(&rel).filter(|r| r.asking.is_some())?;
                 store.add_copy(&rel, body, e.mtime, &peer.id).ok()?;
                 Some(offered(r, &e))
@@ -1958,6 +1997,7 @@ fn put_one(
         return Err((409, "game mismatch".into()));
     }
 
+    let Some(_game) = store.hold_game(&rel) else { return Err((423, "busy".into())) };
     let probe = store.probe_save(&rel);
     match probe {
         SaveProbe::Unreadable(_) => {
@@ -2448,6 +2488,10 @@ fn pull_many(store: &Store, c: &Conn, steps: &[super::Step], rep: &mut Report, b
                     continue;
                 }
                 let mtime = f["mtime"].as_u64().unwrap_or(r.mtime);
+                let Some(_game) = store.hold_game(to) else {
+                    rep.failed.push(to.clone());
+                    continue;
+                };
                 let write_ok = match (l, store.probe_save(to)) {
                     (None, SaveProbe::Missing) => {
                         !super::collides(&store.layout, to) && store.write_new_no_replace(to, bytes, mtime).unwrap_or(false)
@@ -2563,6 +2607,7 @@ fn apply(store: &Store, c: &Conn, step: &super::Step) -> Result<(), SyncError> {
                     {
                         return None;
                     }
+                    let _game = store.hold_game(&to)?;
                     let write_ok = match (l, store.probe_save(&to)) {
                         (None, SaveProbe::Missing) => {
                             !super::collides(&store.layout, &to) && store.write_new_no_replace(&to, &bytes, mtime).unwrap_or(false)
@@ -2596,6 +2641,7 @@ fn apply(store: &Store, c: &Conn, step: &super::Step) -> Result<(), SyncError> {
             let mtime = h.get("x-pocket-mtime").and_then(|m| m.parse().ok()).unwrap_or(r.mtime);
             let whole = store
                 .versions(|vs| {
+                    let _game = store.hold_game(&l.rel)?;
                     if store.sync_blocked() || store.sha_now(&l.rel).as_deref() != Some(l.sha.as_str()) {
                         return None;
                     }

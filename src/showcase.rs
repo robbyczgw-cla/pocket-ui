@@ -15,8 +15,10 @@
 //! its state ([`hand_state`]) and the picture it stopped at ([`hand_frame`]) and ends; the picture grows out of the TV
 //! to where the game will draw it, and pocket-core, held still until then (`startup::HOLD_PAUSE`), continues from the
 //! state ([`STATE_ENV`], [`continue_from`]) with its sound fading in ([`FadeIn`]). Only for a game with nothing of its
-//! own yet ([`may_continue`]: no battery save, no moment) on the same core and not sealed in its film ([`usual_way`]); any other
-//! starts the usual way.
+//! own yet and no patch ([`untouched`]), on the core and from the very run that the TV played ([`Origin`]), and not sealed
+//! in its film ([`usual_way`]); any other starts the usual way. Each of the three processes asks for itself, right before
+//! what it does: pocket-ui before the signal and again before it starts the game, the run before it writes anything, the
+//! game before its core sees a byte.
 //!
 //! The run is not a `pocket-core` to the system ([`PROCESS`], [`command`]): `pidof pocket-core` never sees it.
 
@@ -27,6 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::cabinet_art::Pic;
+use crate::fsutil::log_line;
 
 /// How long the player rests on a game before the TV turns on.
 pub const DWELL: Duration = Duration::from_millis(2000);
@@ -91,6 +94,9 @@ pub fn signal_handover(child: &mut std::process::Child) -> bool {
 /// the first argument and the program file) and pocket-ui's own look at running games never take it for a game.
 pub const PROCESS: &str = "pocket-showcase";
 
+/// Holds the process id of whoever started the TV's player, for [`end_with_parent`].
+const STARTER: &str = "POCKETUI_SHOWCASE_STARTER";
+
 /// A command that runs `bin` (pocket-core) as [`PROCESS`], with the copy of the program it runs: kept until spawned.
 pub struct Spawn {
     pub cmd: std::process::Command,
@@ -103,51 +109,88 @@ pub struct Spawn {
 pub fn command(bin: &Path) -> Spawn {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
-    let image = program_image(bin);
+    let image = program_in_memory(bin, c"pocket-showcase").ok();
     let mut cmd = match &image {
         Some(fd) => std::process::Command::new(format!("/proc/self/fd/{}", fd.as_raw_fd())),
         None => std::process::Command::new(bin),
     };
-    cmd.arg0(PROCESS);
+    cmd.arg0(PROCESS).env(STARTER, std::process::id().to_string());
     Spawn { cmd, _image: image }
 }
 
 /// The web demo has no memory files (and no pocket-core, so no showcase runs there).
-#[cfg(target_os = "emscripten")]
-fn program_image(_bin: &Path) -> Option<std::os::fd::OwnedFd> {
-    None
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub fn program_in_memory(_bin: &Path, _name: &std::ffi::CStr) -> std::io::Result<std::os::fd::OwnedFd> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
-/// `bin` copied into a memory file named [`PROCESS`], read-only: exec refuses a file still open for writing (ETXTBSY).
-#[cfg(not(target_os = "emscripten"))]
-fn program_image(bin: &Path) -> Option<std::os::fd::OwnedFd> {
-    use std::os::fd::FromRawFd;
+/// `bin` copied into a memory file called `name`, sealed so that it stays what it is now. The descriptor can only read:
+/// exec refuses a file still open for writing (ETXTBSY).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn program_in_memory(bin: &Path, name: &std::ffi::CStr) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::io::Error;
+    use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::fs::OpenOptionsExt;
-    // SAFETY: memfd_create returns a new descriptor or -1; the File takes ownership of it.
-    let fd = unsafe { libc::memfd_create(c"pocket-showcase".as_ptr(), libc::MFD_CLOEXEC) };
-    if fd < 0 {
-        return None;
+    const SEALS: libc::c_int = libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+    const MFD_EXEC: libc::c_uint = 0x10;
+    let flags = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING;
+    let mut fd = crate::syscalls::memfd_create(name, flags | MFD_EXEC);
+    // Kernels before 6.3 don't know the flag and let every memory file run.
+    if fd < 0 && Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
+        fd = crate::syscalls::memfd_create(name, flags);
     }
+    if fd < 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: a new descriptor; the File takes ownership of it.
     let mut file = unsafe { File::from_raw_fd(fd) };
-    std::io::copy(&mut File::open(bin).ok()?, &mut file).ok()?;
-    let ro = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_CLOEXEC).open(format!("/proc/self/fd/{fd}")).ok()?;
-    drop(file);
-    Some(ro.into())
+    std::io::copy(&mut File::open(bin)?, &mut file)?;
+    // SAFETY: fcntl on a descriptor of this function's own.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, SEALS) } < 0 {
+        return Err(Error::last_os_error());
+    }
+    let ro = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_CLOEXEC).open(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+    // SAFETY: as above. A file that can't be sealed at all answers -1, which would have every bit set.
+    let sealed = unsafe { libc::fcntl(ro.as_raw_fd(), libc::F_GET_SEALS) };
+    if sealed < 0 || sealed & SEALS != SEALS {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    Ok(ro.into())
 }
+
+/// Which run plays what: the run itself (the name of its frame file), the game and its core, each with the file's identity
+/// on the card. Fixed before the run starts, and only for a game that is [`untouched`]; what the run hands over carries it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Origin(String);
+
+impl Origin {
+    /// Of the run with the frame file `out` (or its `hand_state`), as everything is now. Err: why nobody may go on from it.
+    pub fn of(data: &Path, out: &Path, system: &str, rom: &Path, core: &Path) -> Result<Origin, &'static str> {
+        use std::os::unix::fs::MetadataExt;
+        untouched(data, system, rom)?;
+        let run = out.file_stem().ok_or(UNREADABLE)?;
+        let file = |p: &Path| -> Result<String, &'static str> {
+            let p = p.canonicalize().map_err(|_| UNREADABLE)?;
+            let m = std::fs::metadata(&p).map_err(|_| UNREADABLE)?;
+            Ok(format!("{p:?} {} {} {} {}.{}", m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
+        };
+        Ok(Origin(format!("{run:?} {} {} {}", crate::region_pairs::own_system(system, rom), file(rom)?, file(core)?)))
+    }
+}
+
+const UNREADABLE: &str = log_line("what lies beside it can't be read");
 
 /// Why A on the playing TV starts the game the usual way (insertion scene, the film's tear) instead of going on with
-/// the TV's run: None when it may go on. `may`: the game has nothing of its own yet ([`may_continue`]); `same_core`:
-/// it starts on the core the run played; `sealed`: it is still in the shop's film (Sealed new games), which tears off
-/// at the first start and must never be skipped (Brick, 14.11.2026: Golden Sun went straight into its name entry).
-pub fn usual_way(may: bool, same_core: bool, sealed: bool) -> Option<&'static str> {
-    if sealed {
-        Some("its film tears off first")
-    } else if !may {
-        Some("it has a save of its own")
-    } else if !same_core {
-        Some("another core")
-    } else {
-        None
+/// the TV's run: None when it may go on. `began`: what the run was started as ([`Origin::of`]); `now`: the same question
+/// for the game and the core that are about to start; `sealed`: it is still in the shop's film (Sealed new games), which
+/// tears off at the first start and must never be skipped (Brick, 14.11.2026: Golden Sun went straight into its name entry).
+pub fn usual_way(began: Option<&Origin>, now: &Result<Origin, &'static str>, sealed: bool) -> Option<&'static str> {
+    match (began, now) {
+        _ if sealed => Some(log_line("its film tears off first")),
+        (_, Err(why)) => Some(why),
+        (None, _) => Some(log_line("the TV began with a game that isn't new")),
+        (Some(began), Ok(now)) if began != now => Some(log_line("the TV plays another game, core or run")),
+        _ => None,
     }
 }
 
@@ -180,26 +223,78 @@ pub fn save_dir(system: &str, rom: &Path) -> PathBuf {
     rom.parent().map_or_else(|| PathBuf::from("/storage/roms/misc"), Path::to_path_buf)
 }
 
-/// Whether A may go on with the TV's run: the game has nothing of its own yet, no battery save and no moment. The
-/// run's state carries the game's memory, a save among it, so it must never stand in for one the player has.
-pub fn may_continue(system: &str, rom: &Path) -> bool {
+/// Whether the game is one that nobody has played yet, in any edition: no patch lies beside it or is chosen for it, and
+/// there is no battery save, no moment and no unfinished write of one, its own or a patched edition's, whichever core's.
+/// The run's state carries the game's memory, a save among it, so it must never stand in for one the player has. What
+/// can't be read counts as there.
+pub fn untouched(data: &Path, system: &str, rom: &Path) -> Result<(), &'static str> {
+    const PATCH: &str = log_line("there is a patch for it");
+    const SAVED: &str = log_line("it has a save of its own");
     let system = crate::region_pairs::own_system(system, rom);
-    let Some(stem) = rom.file_stem().and_then(|s| s.to_str()) else { return false };
+    let (Some(stem), Some(beside)) = (rom.file_stem().and_then(|s| s.to_str()), rom.parent()) else { return Err(UNREADABLE) };
+    let patches = beside.join(crate::softpatch::PATCHES_DIR);
+    if [patches.join(stem), patches].iter().any(|dir| names_in(dir).is_none()) {
+        return Err(UNREADABLE);
+    }
+    if !crate::softpatch::find_all(rom).is_empty() {
+        return Err(PATCH);
+    }
+    match crate::softpatch::Edition::chosen(data, rom) {
+        Ok(edition) if edition.files.is_empty() => {}
+        Ok(_) => return Err(PATCH),
+        Err(_) => return Err(log_line("the patch chosen for it isn't there")),
+    }
     let dir = save_dir(system, rom);
-    if crate::game_files::SAVE_EXTS.iter().any(|e| dir.join(format!("{stem}.{e}")).exists()) {
-        return false;
+    let save = |e: &&str| dir.join(format!("{stem}.{e}"));
+    let on_the_way: Vec<String> = crate::game_files::SAVE_EXTS.iter().map(|e| crate::fsutil::way_prefix(&save(&e))).collect();
+    let saves = names_in(&dir).ok_or(UNREADABLE)?;
+    let is_save = |rest: &str| crate::game_files::SAVE_EXTS.contains(&rest.split('.').next().unwrap_or_default());
+    if crate::game_files::SAVE_EXTS.iter().any(|e| save(e).exists())
+        || saves.iter().any(|n| belongs(n, stem).is_some_and(is_save) || on_the_way.iter().any(|w| n.starts_with(&w.to_ascii_lowercase())))
+    {
+        return Err(SAVED);
     }
     // armGBA's moments sit apart (`armgba::state_base`): a moment there is the game's own too.
     let base = crate::slots::base_at(system, rom);
     let bases = if system == "psx" {
         vec![base.clone(), crate::frozen_phone::swanstation_state_base(&base, crate::frozen_phone::SWANSTATION_CORE)]
-    } else if crate::armgba::is_system(system) {
-        crate::armgba::bases(system, &base)
     } else {
-        vec![base]
+        crate::armgba::bases(system, &base)
     };
-    // Every Continue a start would try, also one set aside after a crash (`slots::auto_candidates`, without the retry).
-    bases.iter().all(|base| crate::slots::auto_candidates(&crate::slots::auto_path(base), false).iter().all(|p| !p.exists()))
+    for base in bases {
+        let (Some(dir), Some(name)) = (base.parent(), base.file_name().and_then(|n| n.to_str())) else { return Err(UNREADABLE) };
+        // Every Continue a start would try, also one set aside after a crash (`slots::auto_candidates`), every slot, and
+        // Earlier.
+        let moments = names_in(dir).ok_or(UNREADABLE)?;
+        if moments.iter().any(|n| belongs(n, name).is_some_and(|rest| rest.starts_with("pstate")))
+            || crate::slots::auto_candidates(&crate::slots::auto_path(&base), true).iter().any(|p| p.exists())
+            || !crate::timeline::entries(&base).is_empty()
+        {
+            return Err(SAVED);
+        }
+    }
+    Ok(())
+}
+
+/// The names in `dir` in small letters (the cards' file systems don't tell the cases apart); none where there is no such
+/// folder. None: it is there and can't be read.
+fn names_in(dir: &Path) -> Option<Vec<String>> {
+    match std::fs::read_dir(dir) {
+        Ok(list) => list.map(|e| Some(e.ok()?.file_name().to_string_lossy().to_ascii_lowercase())).collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+        Err(_) => None,
+    }
+}
+
+/// What follows the game's name `stem` in a file `name` (of [`names_in`]) of the game or one of its patched editions, also
+/// one that is hidden while it is written.
+fn belongs<'a>(name: &'a str, stem: &str) -> Option<&'a str> {
+    let stem = stem.to_ascii_lowercase();
+    let name = name.strip_prefix('.').unwrap_or(name);
+    let rest = name.strip_prefix(stem.as_str()).and_then(|r| r.strip_prefix('.'));
+    let end = name.find(".patch-").map(|i| i + ".patch-".len() + 8);
+    let edition = end.and_then(|end| Some((name.get(..end)?, name.get(end..)?))).filter(|(s, _)| crate::softpatch::is_patch_save_stem(s, &stem));
+    edition.and_then(|(_, r)| r.strip_prefix('.')).or(rest)
 }
 
 /// Removes the files and folders of a run (its frame file, its hand-over, its save folder) that may or may not be
@@ -214,47 +309,81 @@ pub fn clear(paths: &[&Path]) {
     }
 }
 
-/// pocket-core: loads the state the TV's run handed over (`path`, waited for up to `wait`; it is gone afterwards).
-pub fn continue_from(core: &crate::libretro::Core, path: &Path, wait: Duration) -> Result<(), String> {
+/// What a run hands over is not wanted after all: removed once it is there, off the frame.
+pub fn discard(state: PathBuf) {
+    std::thread::spawn(move || {
+        let t = Instant::now();
+        while !state.exists() && t.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        clear(&[&state]);
+    });
+}
+
+/// pocket-core: the game goes on from the state that the TV's run handed over (`path`, waited for up to `wait`; it is gone
+/// afterwards), if it is that run's and the game is still [`untouched`]. The caller holds the game's moments. Err: the game
+/// is as it started, or its core says that it isn't and writes nothing any more (`Core::needs_fresh`).
+pub fn continue_from(core: &mut crate::libretro::Core, data: &Path, system: &str, rom: &Path, core_so: &Path, path: &Path, wait: Duration) -> Result<(), String> {
     let t = Instant::now();
     while !path.exists() && t.elapsed() < wait {
         std::thread::sleep(Duration::from_millis(5));
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
     clear(&[path]);
-    core.load_state(&bytes)
+    let bytes = bytes?;
+    let (from, state) = signed(&bytes, STATE_MAGIC).ok_or(log_line("not a run's state"))?;
+    if Origin::of(data, path, system, rom, core_so)?.0.as_bytes() != from {
+        return Err(log_line("another game's, core's or run's").into());
+    }
+    core.adopt(state)
+}
+
+const STATE_MAGIC: &[u8; 4] = b"PSHS";
+const FRAME_MAGIC: &[u8; 4] = b"PSHL";
+
+/// `what` with the run it is from in front.
+fn sign(magic: &[u8; 4], origin: &Origin, what: &[u8]) -> Vec<u8> {
+    let from = origin.0.as_bytes();
+    [&magic[..], &(from.len() as u32).to_le_bytes(), from, what].concat()
+}
+
+/// The run and what it signed ([`sign`]).
+fn signed<'a>(b: &'a [u8], magic: &[u8; 4]) -> Option<(&'a [u8], &'a [u8])> {
+    let b = b.strip_prefix(magic)?;
+    let len = u32::from_le_bytes(b.get(..4)?.try_into().ok()?) as usize;
+    b[4..].split_at_checked(len)
 }
 
 /// Writes the hand-over: the state, then the picture (its file there means both are).
-fn write_hand(out: &Path, state: &[u8], img: &crate::image::Image) -> std::io::Result<()> {
+fn write_hand(out: &Path, origin: &Origin, state: &[u8], img: &crate::image::Image) -> std::io::Result<()> {
     let put = |to: PathBuf, bytes: &[u8]| -> std::io::Result<()> {
         let part = to.with_extension("part");
         std::fs::write(&part, bytes)?;
         std::fs::rename(&part, &to)
     };
-    put(hand_state(out), state)?;
-    let mut b = Vec::with_capacity(12 + img.px.len() * 4);
-    b.extend_from_slice(b"PSHL");
+    put(hand_state(out), &sign(STATE_MAGIC, origin, state))?;
+    let mut b = Vec::with_capacity(8 + img.px.len() * 4);
     b.extend_from_slice(&img.w.to_le_bytes());
     b.extend_from_slice(&img.h.to_le_bytes());
     for p in &img.px {
         b.extend_from_slice(&p.to_le_bytes());
     }
-    put(hand_frame(out), &b)
+    put(hand_frame(out), &sign(FRAME_MAGIC, origin, &b))
 }
 
-/// The picture a run stopped at (`hand_frame`), 0RGB.
-pub fn read_hand_frame(path: &Path) -> Option<crate::image::Image> {
+/// The picture the run `origin` stopped at (`hand_frame`), 0RGB.
+pub fn read_hand_frame(path: &Path, origin: &Origin) -> Option<crate::image::Image> {
     let b = std::fs::read(path).ok()?;
-    if b.len() < 12 || &b[..4] != b"PSHL" {
+    let (from, b) = signed(&b, FRAME_MAGIC)?;
+    if from != origin.0.as_bytes() || b.len() < 8 {
         return None;
     }
-    let w = u32::from_le_bytes(b[4..8].try_into().ok()?);
-    let h = u32::from_le_bytes(b[8..12].try_into().ok()?);
-    if w == 0 || h == 0 || w > 4096 || h > 4096 || b.len() != 12 + (w * h * 4) as usize {
+    let w = u32::from_le_bytes(b[..4].try_into().ok()?);
+    let h = u32::from_le_bytes(b[4..8].try_into().ok()?);
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || b.len() != 8 + (w * h * 4) as usize {
         return None;
     }
-    let px = b[12..].chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let px = b[8..].chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
     Some(crate::image::Image { w, h, px })
 }
 
@@ -467,9 +596,8 @@ extern "C" fn on_hand(_: libc::c_int) {
 
 /// The layered core options pocket-core starts this game with: user `opt.*` over system options, device-tier defaults,
 /// and matched game profile. The same layers keep handed-over save states compatible with the full session.
-fn options_for(core_so: &Path, system: &str, rom: &Path) -> crate::core_options::OptionLayers {
-    let data = PathBuf::from(std::env::var("POCKETUI_DATA").unwrap_or_else(|_| "/storage/.config/pocket-ui".into()));
-    let settings = crate::options::GameSettings::load(&data, system, rom);
+fn options_for(data: &Path, core_so: &Path, system: &str, rom: &Path) -> crate::core_options::OptionLayers {
+    let settings = crate::options::GameSettings::load(data, system, rom);
     let saved = crate::core_options::saved_from(&settings.values);
     let core_id = crate::core_options::core_id(core_so);
     let mut recommended: Vec<(String, String)> = crate::hostsys::find(system)
@@ -477,7 +605,7 @@ fn options_for(core_so: &Path, system: &str, rom: &Path) -> crate::core_options:
         .iter()
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
         .collect();
-    let rom_id = crate::game_profiles::RomIdentity::from_path(system, rom, Some(&data));
+    let rom_id = crate::game_profiles::RomIdentity::from_path(system, rom, Some(data));
     let resolved = crate::game_profiles::resolve(system, &core_id, &rom_id, crate::device_tier::here(), crate::game_profiles::Capabilities::here());
     recommended.extend(resolved.tier_owned_pairs());
     crate::core_options::OptionLayers {
@@ -486,6 +614,24 @@ fn options_for(core_so: &Path, system: &str, rom: &Path) -> crate::core_options:
         game_profile: resolved.game_owned_pairs(),
         saved,
     }
+}
+
+/// Gone with pocket-ui: SIGTERM once the process that started this one has ended, and the end itself two seconds later
+/// where a core never looks. Not `PR_SET_PDEATHSIG`: the kernel ties that to the thread that started the process, and
+/// pocket-ui starts the TV's player from one that ends right after.
+#[cfg(target_os = "linux")]
+fn end_with_parent() {
+    // SAFETY: getppid, getpid, kill and _exit take no pointers.
+    // As the starter named itself: by now it may be gone and this process somebody else's child.
+    let parent = std::env::var(STARTER).ok().and_then(|p| p.parse().ok()).unwrap_or_else(|| unsafe { libc::getppid() });
+    std::thread::spawn(move || {
+        while unsafe { libc::getppid() } == parent {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+        std::thread::sleep(Duration::from_secs(2));
+        unsafe { libc::_exit(0) };
+    });
 }
 
 /// `pocket-core --showcase <core.so> <rom> --system S --out FILE --size WxH [--seconds N]`: plays the game without a
@@ -502,16 +648,16 @@ pub fn headless(args: &[String]) -> i32 {
     let rom = PathBuf::from(rom);
     let system = arg("--system").unwrap_or_else(|| rom.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or("misc").to_string());
     unsafe {
-        // Behind the shelf, always; gone with pocket-ui; quiet on TERM.
+        // Behind the shelf, always; quiet on TERM.
         libc::setpriority(libc::PRIO_PROCESS, 0, 10);
-        #[cfg(target_os = "linux")]
-        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
         #[cfg(target_os = "linux")]
         libc::prctl(libc::PR_SET_NAME, c"pocket-showcase".as_ptr());
         libc::signal(libc::SIGTERM, on_term as extern "C" fn(libc::c_int) as libc::sighandler_t);
         libc::signal(libc::SIGINT, on_term as extern "C" fn(libc::c_int) as libc::sighandler_t);
         libc::signal(libc::SIGUSR1, on_hand as extern "C" fn(libc::c_int) as libc::sighandler_t);
     }
+    #[cfg(target_os = "linux")]
+    end_with_parent();
     // An empty save folder of its own: the game starts fresh, and nothing of the player's is read or written.
     let saves = std::env::temp_dir().join(format!("pocket-showcase-{}", std::process::id()));
     if let Err(e) = std::fs::create_dir_all(&saves) {
@@ -519,7 +665,10 @@ pub fn headless(args: &[String]) -> i32 {
         return 1;
     }
     let bios = crate::hostsys::bios_dir();
-    let layers = options_for(Path::new(&core_so), &system, &rom);
+    let data = PathBuf::from(std::env::var("POCKETUI_DATA").unwrap_or_else(|_| "/storage/.config/pocket-ui".into()));
+    let layers = options_for(&data, Path::new(&core_so), &system, &rom);
+    // Before the core gets the game: what it plays from here on is this, whatever comes or goes on the card.
+    let origin = Origin::of(&data, Path::new(&out), &system, &rom, Path::new(&core_so));
     let content = crate::hostsys::content_path(&system, &rom);
     let patches = if content.as_os_str().is_empty() { Vec::new() } else { crate::softpatch::find(&content) };
     let t0 = Instant::now();
@@ -569,8 +718,14 @@ pub fn headless(args: &[String]) -> i32 {
         // A on the TV: the game's memory and the picture it is at, for pocket-core to go on from (`continue_from`).
         // The picture is the one the TV shows: the state is taken after the frame it came from.
         if HAND.load(Ordering::Relaxed) {
-            if let (Some(f), Some(state)) = (&last, core.save_state()) {
-                handed = write_hand(Path::new(&out), &state, &image_of(f)).is_ok();
+            let now = Origin::of(&data, Path::new(&out), &system, &rom, Path::new(&core_so));
+            match (&origin, usual_way(origin.as_ref().ok(), &now, false)) {
+                (Ok(origin), None) if patches.is_empty() => {
+                    if let (Some(f), Some(state)) = (&last, core.save_state()) {
+                        handed = write_hand(Path::new(&out), origin, &state, &image_of(f)).is_ok();
+                    }
+                }
+                (_, why) => eprintln!("showcase: not handed over: {}", why.unwrap_or("it plays with a patch")),
             }
             break;
         }
@@ -633,14 +788,15 @@ mod tests {
         let live = std::fs::read(&path).unwrap();
         drop(writer);
         let out = d.join("handover");
-        write_hand(&out, b"state", &crate::image::Image { w:3, h:2, px:vec![0x123456;6] }).unwrap();
+        let run = Origin("a run".into());
+        write_hand(&out, &run, b"state", &crate::image::Image { w:3, h:2, px:vec![0x123456;6] }).unwrap();
         let hand = std::fs::read(hand_frame(&out)).unwrap();
         for (is_hand, seed) in [(false, live), (true, hand)] {
             for (label, bytes) in crate::file_faults::faults(&seed) {
                 let _ = std::fs::remove_file(&path);
                 if let Some(bytes) = bytes { std::fs::write(&path, bytes).unwrap(); }
                 if is_hand {
-                    let got = read_hand_frame(&path);
+                    let got = read_hand_frame(&path, &run);
                     if label == "valid" { let pic=got.unwrap(); assert_eq!((pic.w,pic.h,pic.px.len()),(3,2,6)); }
                 } else {
                     let mut reader=Reader::new(&path); let got=reader.take();
@@ -735,13 +891,65 @@ mod tests {
         let d = crate::testutil::TestDir::new("showcase-saves");
         let rom = d.join("Showcase Saves Game.gba");
         std::fs::write(&rom, b"rom").unwrap();
-        assert!(may_continue("gba", &rom), "nothing of its own: the TV's game goes on");
-        for ext in ["srm", "sav", "rtc"] {
-            let save = d.join(format!("Showcase Saves Game.{ext}"));
+        let data = d.join("data");
+        let new = || untouched(&data, "gba", &rom).is_ok();
+        assert!(new(), "nothing of its own: the TV's game goes on");
+        // Another game whose name only begins the same, and the game's own picture, say nothing about it.
+        for other in ["Showcase Saves Game 2.srm", "Showcase Saves.srm", "Showcase Saves Game.png", "Showcase Saves Game Deluxe.patch-0011aaff.srm"] {
+            std::fs::write(d.join(other), b"other").unwrap();
+        }
+        assert!(new(), "another game's save is not this one's");
+        for name in ["srm", "sav", "rtc", "SRM", "patch-0011aaff.srm", "patch-0011aaff.rtc", "srm.conflict"] {
+            let save = d.join(format!("Showcase Saves Game.{name}"));
             std::fs::write(&save, b"save").unwrap();
-            assert!(!may_continue("gba", &rom), "{ext}: it starts the usual way, with its save");
+            assert!(!new(), "{name}: it starts the usual way, with its save");
             std::fs::remove_file(&save).unwrap();
         }
+        let unfinished = d.join(format!("{}next-none-0011aaff0011aaff", crate::fsutil::way_prefix(&d.join("Showcase Saves Game.srm"))));
+        std::fs::write(&unfinished, b"save").unwrap();
+        assert!(!new(), "a save whose write was cut off");
+        std::fs::remove_file(&unfinished).unwrap();
+        // A patch in each of its places, one chosen that isn't there, and a list of the choices that can't be read.
+        for patch in ["Showcase Saves Game.ips", "patches/Showcase Saves Game.bps", "patches/Showcase Saves Game/Hard.ups"] {
+            let patch = d.join(patch);
+            std::fs::create_dir_all(patch.parent().unwrap()).unwrap();
+            std::fs::write(&patch, b"PATCHEOF").unwrap();
+            assert!(!new(), "{}", patch.display());
+            std::fs::remove_file(&patch).unwrap();
+        }
+        assert!(crate::softpatch::set_selected_choice(&data, &rom, Some("Showcase Saves Game.ips")));
+        assert!(!new(), "a patch was chosen for it");
+        assert!(crate::softpatch::set_selected_choice(&data, &rom, None));
+        assert!(new());
+        std::fs::write(data.join("softpatches.json"), b"{").unwrap();
+        assert!(!new(), "nobody knows what is chosen for it");
+    }
+
+    /// What was handed over goes on only as the very run, game and core it is from.
+    #[test]
+    fn a_hand_over_belongs_to_one_run_of_one_game_on_one_core() {
+        let d = crate::testutil::TestDir::new("showcase-origin");
+        let file = |name: &str| { let p = d.join(name); std::fs::write(&p, name).unwrap(); p };
+        let (rom, core) = (file("Origin Game.gb"), file("a_libretro.so"));
+        let of = |run: &str, rom: &Path, core: &Path| Origin::of(&d.join("data"), &d.join(run), "gb", rom, core);
+        let run = of("run-1.frame", &rom, &core).unwrap();
+        assert_eq!(usual_way(Some(&run), &of("run-1.state", &rom, &core), false), None, "its state is the run's");
+        for (what, now) in [
+            ("another run", of("run-2.frame", &rom, &core)),
+            ("another game", of("run-1.frame", &file("Origin Other.gb"), &core)),
+            ("another core", of("run-1.frame", &rom, &file("b_libretro.so"))),
+            ("no core", of("run-1.frame", &rom, &d.join("gone_libretro.so"))),
+        ] {
+            assert!(usual_way(Some(&run), &now, false).is_some(), "{what}");
+        }
+        let save = file("Origin Game.srm");
+        let now = of("run-1.frame", &rom, &core);
+        assert!(now.is_err() && usual_way(Some(&run), &now, false).is_some(), "it has a save of its own by now");
+        std::fs::remove_file(save).unwrap();
+        // While the first one is still there: a freed file's number would go to the next one.
+        std::fs::write(d.join("put here"), b"Origin Game.gb").unwrap();
+        std::fs::rename(d.join("put here"), &rom).unwrap();
+        assert!(usual_way(Some(&run), &of("run-1.frame", &rom, &core), false).is_some(), "another file under the game's name");
     }
 
     #[test]
@@ -749,12 +957,21 @@ mod tests {
         let d = crate::testutil::TestDir::new("showcase-hand");
         let out = d.join("pocket-showcase-1.frame");
         let img = crate::image::Image { w: 3, h: 2, px: vec![1, 2, 3, 4, 5, 0xabcdef] };
-        write_hand(&out, b"state", &img).unwrap();
-        assert_eq!(std::fs::read(hand_state(&out)).unwrap(), b"state");
-        let back = read_hand_frame(&hand_frame(&out)).unwrap();
+        let run = Origin("a run".into());
+        write_hand(&out, &run, b"state", &img).unwrap();
+        let state = std::fs::read(hand_state(&out)).unwrap();
+        assert_eq!(signed(&state, STATE_MAGIC), Some((&b"a run"[..], &b"state"[..])));
+        for cut in 0..13 {
+            assert_eq!(signed(&state[..cut], STATE_MAGIC), None, "{cut} bytes name no run");
+        }
+        assert!(read_hand_frame(&hand_frame(&out), &Origin("another run".into())).is_none(), "another run's picture");
+        let back = read_hand_frame(&hand_frame(&out), &run).unwrap();
         assert_eq!((back.w, back.h, back.px), (3, 2, img.px));
-        std::fs::write(hand_frame(&out), b"PSHL\x03\0\0\0").unwrap();
-        assert!(read_hand_frame(&hand_frame(&out)).is_none(), "a cut file is no picture");
+        let whole = std::fs::read(hand_frame(&out)).unwrap();
+        for cut in [0, 4, 8, 13, 17, 21, whole.len() - 1] {
+            std::fs::write(hand_frame(&out), &whole[..cut]).unwrap();
+            assert!(read_hand_frame(&hand_frame(&out), &run).is_none(), "a file cut at {cut} is no picture");
+        }
     }
 
     #[test]
@@ -789,10 +1006,11 @@ mod tests {
     /// hand-over had no such condition and a never-played game, the only kind the TV plays, always went straight on).
     #[test]
     fn a_sealed_game_never_goes_on_from_the_tv() {
-        assert_eq!(usual_way(true, true, false), None, "an unsealed game with nothing of its own goes on");
-        assert!(usual_way(true, true, true).is_some(), "sealed: the usual start, with the tear");
-        assert!(usual_way(false, true, false).is_some(), "a save of its own");
-        assert!(usual_way(true, false, false).is_some(), "another core");
+        let run = Origin("a run".into());
+        assert_eq!(usual_way(Some(&run), &Ok(run.clone()), false), None, "an unsealed game with nothing of its own goes on");
+        assert!(usual_way(Some(&run), &Ok(run.clone()), true).is_some(), "sealed: the usual start, with the tear");
+        assert!(usual_way(None, &Ok(run.clone()), false).is_some(), "it had a save or a patch as the TV came on");
+        assert_eq!(usual_way(Some(&run), &Err("a save"), false), Some("a save"), "one came since");
     }
 
     #[test]

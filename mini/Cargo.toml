@@ -4,7 +4,7 @@
 # Device build: cargo zigbuild --release --target armv7-unknown-linux-gnueabihf.2.28 (mini/build.sh).
 [package]
 name = "pocket-ui-mini"
-version = "0.12.1"
+version = "1.1.0"
 edition = "2021"
 authors = ["Robby Czesany"]
 license = "GPL-2.0-or-later"
@@ -42,6 +42,8 @@ sha2 = "0.10"
 rusqlite = { version = "0.40", features = ["bundled"] }
 
 [dev-dependencies]
+# Tests paint several screen sizes side by side: each thread keeps its own shelf scale.
+pocket-ui = { path = "..", features = ["test-shelf-scale"] }
 ed25519-dalek = "2"
 # The Latin fonts' test (words.rs): which letters a face has, read as the library reads it.
 fontdue = "0.9"

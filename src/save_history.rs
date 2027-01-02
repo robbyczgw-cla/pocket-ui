@@ -30,6 +30,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
+use crate::moments::outside::{self, Exclusion};
+
 /// Default history root on ROCKNIX and TrimUI Brick standalone (beside `backup/pocket-ui` and
 /// `backup/pocket-ui-saves`, already ignored by Syncthing `/backup`, Pocket Sync `SKIP_DIRS`, and
 /// `backup_saves::NEVER`).
@@ -1812,6 +1814,10 @@ struct RestoreTx {
     /// in the same directory so neither `slots::auto_written()` nor coexisting `.auto`/`.taken` files
     /// ever overwrite or delete them.
     park_auto: Vec<FileMove>,
+    /// The starts of the game's state names, whose lock a replay needs too. Empty in a journal of an older version: then the
+    /// save's own place says it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bases: Vec<PathBuf>,
 }
 
 /// Choose a unique, non-colliding parked path in the same directory as `src` that is ignored by
@@ -2137,11 +2143,19 @@ fn validate_tx(tx: &RestoreTx, save_root: &Path, states_dir: &Path) -> io::Resul
     Ok(())
 }
 
+/// The locks of the games whose Continue `bases` name: no game of them runs, and none starts, while the save and the moments
+/// of its other states change places.
+fn lock_moments(bases: &[PathBuf]) -> io::Result<Vec<crate::save_copy::GameLock>> {
+    let bases: Vec<&Path> = bases.iter().map(PathBuf::as_path).collect();
+    outside::lock_all_soon(&outside::data_dir(), &bases)?.ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, crate::save_copy::SAVES_IN_USE))
+}
+
 /// Execute a persisted restore transaction idempotently (safe to replay after a power cut).
 /// Verifies path boundaries, symlink freedom, destination SHA-256 on replay, and directory fsync.
-fn execute_tx(tx: &RestoreTx, save_root: &Path, states_dir: &Path) -> io::Result<()> {
+fn execute_tx(tx: &RestoreTx, save_root: &Path, states_dir: &Path, locks: &[crate::save_copy::GameLock]) -> io::Result<()> {
     // 1. Validate every path in the journal before touching anything on disk.
     validate_tx(tx, save_root, states_dir)?;
+    let exclusion = |base: &Path| locks.iter().map(Exclusion::of).find(|x| x.covers(base)).ok_or_else(|| io::Error::other("no lock for the auto-state"));
 
     // 2. Commit SRAM (always verify staging SHA-256 before rename, or destination SHA-256 on replay).
     // Always fsync the parent directory even on replay so a rename whose prior fsync failed is durable
@@ -2189,10 +2203,13 @@ fn execute_tx(tx: &RestoreTx, save_root: &Path, states_dir: &Path) -> io::Result
         sync_parent(rm)?;
     }
 
-    // 4. Park active auto-states non-destructively (`rename_no_replace`, propagating errors).
+    // 4. Park active auto-states non-destructively (`rename_no_replace_fallback`, propagating errors).
     for mv in &tx.park_auto {
         if fs::symlink_metadata(&mv.from).is_ok_and(|m| m.is_file()) {
-            crate::fsutil::rename_no_replace(&mv.from, &mv.to)?;
+            match outside::base_of(&mv.from) {
+                Some(base) => outside::park_at(&base, &mv.from, &mv.to, &exclusion(&base)?).map_err(|b| io::Error::other(b.to_string()))?,
+                None => crate::exfat_rename::rename_no_replace_fallback(&mv.from, &mv.to)?,
+            }
         } else if !fs::symlink_metadata(&mv.to).is_ok_and(|m| m.is_file()) {
             return Err(io::Error::other("auto-state park move neither at source nor destination"));
         }
@@ -2351,7 +2368,12 @@ fn recover_pending_restore_locked(
     if tx.version != 2 {
         return Err(format!("unsupported restore journal version {}", tx.version));
     }
-    execute_tx(&tx, save_root, states_dir).map_err(|e| format!("restore replay failed: {e}"))?;
+    // The game's own lock, also when it had no Continue to park: its battery save is what is replaced.
+    let mut bases: Vec<PathBuf> = tx.park_auto.iter().filter_map(|mv| outside::base_of(&mv.from)).collect();
+    bases.extend(tx.bases.iter().filter(|b| b.starts_with(states_dir)).cloned());
+    bases.push(outside::base_of_save(states_dir, save_root, &tx.sram.to).unwrap_or_else(|| tx.sram.to.with_extension("")));
+    let locks = lock_moments(&bases).map_err(|e| format!("restore replay failed: {e}"))?;
+    execute_tx(&tx, save_root, states_dir, &locks).map_err(|e| format!("restore replay failed: {e}"))?;
     before_finalize()?;
     finalize_tx_journal(history_root, &tx_path).map_err(|e| format!("could not finalize restore journal: {e}"))?;
     Ok(true)
@@ -2500,6 +2522,10 @@ fn restore_battery_inner(
         }
     }
 
+    // Held to the end: the moments that make way are looked at, noted in the journal and moved under one and the same lock.
+    let mut bases = auto_bases(states_dir, system, rom_stem);
+    bases.extend(outside::base_of_save(states_dir, save_root, sram_path));
+    let locks = lock_moments(&bases).map_err(|e| RestoreError::Io(e.to_string()))?;
     // The caller's last word under the history's lock (a RomM save sync: the save is still the one it decided on, no
     // restore from Older saves came in between).
     precheck().map_err(RestoreError::Io)?;
@@ -2637,6 +2663,7 @@ fn restore_battery_inner(
         rtc_sha256,
         rtc_remove,
         park_auto: park_auto_moves,
+        bases,
     };
     let tx_path = history_root.join(RESTORE_TX);
     if let Err(e) = verify_no_symlinks_under(history_root, &tx_path).and_then(|()| validate_tx(&tx, save_root, states_dir)) {
@@ -2703,7 +2730,7 @@ fn restore_battery_inner(
     }
 
     // Past the journal commit point: any error leaves the journal on disk and reports `PartialCommit`.
-    if let Err(e) = execute_tx(&tx, save_root, states_dir) {
+    if let Err(e) = execute_tx(&tx, save_root, states_dir, &locks) {
         return Err(RestoreError::PartialCommit(e.to_string()));
     }
     if let Err(e) = before_finalize() {
@@ -2847,8 +2874,7 @@ fn sync_spool(spool_dir: &Path) -> io::Result<()> {
     let f = fs::File::open(spool_dir)?;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        // SAFETY: the descriptor is open for the length of the call.
-        if unsafe { libc::syncfs(std::os::fd::AsRawFd::as_raw_fd(&f)) } != 0 {
+        if crate::syscalls::syncfs(std::os::fd::AsRawFd::as_raw_fd(&f)) != 0 {
             return Err(io::Error::last_os_error());
         }
     }
@@ -3834,6 +3860,7 @@ mod tests {
             rtc_sha256: None,
             rtc_remove: None,
             park_auto: vec![FileMove { from: auto.clone(), to: parked.clone() }],
+            bases: Vec::new(),
         };
         crate::fsutil::write_atomic(&hist.join(RESTORE_TX), &serde_json::to_vec(&tx).unwrap()).unwrap();
 
@@ -3889,6 +3916,7 @@ mod tests {
             rtc_sha256: None,
             rtc_remove: None,
             park_auto: Vec::new(),
+            bases: Vec::new(),
         };
         crate::fsutil::write_atomic(&hist.join(RESTORE_TX), &serde_json::to_vec(&bad_tx).unwrap()).unwrap();
         assert!(recover_pending_restore(&hist, &roms, &states).is_err());
@@ -4384,5 +4412,76 @@ mod tests {
             listed_ci.iter().all(|(rel, p, _, _)| !rel.contains("pocket-ui-history") && !p.to_string_lossy().contains("pocket-ui-history")),
             "web companion leaked Backup/ history: {listed_ci:?}"
         );
+    }
+
+    /// Putting an older save back parks the Continue and nothing else of the game's moments; while the game runs it changes
+    /// nothing at all.
+    #[test]
+    fn the_history_only_parks() {
+        let d = TestDir::new("hist-parks");
+        let (hist, roms, states) = (d.join("roms/backup/pocket-ui-history"), d.join("roms"), d.join("roms/savestates"));
+        let sram = roms.join("gba/Zelda.srm");
+        let base = states.join("gba/Zelda");
+        for dir in [sram.parent().unwrap(), base.parent().unwrap()] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(&sram, b"NOW").unwrap();
+        let packed = |text: &str| crate::state_file::pack(text.as_bytes()).unwrap();
+        let auto = crate::slots::auto_path(&base);
+        fs::write(&auto, packed("the Continue")).unwrap();
+        fs::write(crate::slots::prev_path(&auto), packed("Previous quit")).unwrap();
+        fs::write(crate::slots::state_path(&base, 0), b"slot one").unwrap();
+        fs::write(base.with_file_name("Zelda.pstate.auto.z.kept"), packed("kept")).unwrap();
+        let all = || -> std::collections::BTreeMap<String, Vec<u8>> {
+            fs::read_dir(base.parent().unwrap()).unwrap().flatten().filter(|e| e.path().is_file()).map(|e| (e.file_name().to_string_lossy().into_owned(), fs::read(e.path()).unwrap())).collect()
+        };
+        let before = all();
+        let CaptureOutcome::Saved(old) = capture(&hist, &roms, &sram, b"OLD", None, None, Reason::BeforeOverwrite, 1000, test_limits()).unwrap() else { panic!("not saved") };
+        let back = || restore_battery(&hist, &roms, &states, "gba", "Zelda", &sram, None, &old.id, 2000, test_limits());
+
+        let playing = outside::lock(&outside::data_dir(), &base).unwrap().unwrap();
+        assert!(back().is_err(), "the game runs");
+        assert!(all() == before && fs::read(&sram).unwrap() == b"NOW" && !hist.join(RESTORE_TX).exists());
+        drop(playing);
+
+        assert_eq!(back().unwrap().parked_auto, 1);
+        assert_eq!(fs::read(&sram).unwrap(), b"OLD");
+        let after = all();
+        let parked: Vec<&String> = after.keys().filter(|n| n.contains(".parked-")).collect();
+        assert_eq!(parked.len(), 1, "{:?}", after.keys());
+        assert!(after[parked[0]] == packed("the Continue") && !auto.exists());
+        for (name, bytes) in before.iter().filter(|(n, _)| base.with_file_name(n) != auto) {
+            assert!(after.get(name) == Some(bytes), "{name} was touched");
+        }
+    }
+
+
+    /// A restore a power cut ended goes on under the game's lock, also when there was no Continue to put aside.
+    #[test]
+    fn a_replayed_restore_waits_for_the_games_lock() {
+        let d = TestDir::new("hist-tx-lock");
+        let (hist, roms, states) = (d.join("roms/backup/pocket-ui-history"), d.join("roms"), d.join("roms/savestates"));
+        for dir in [&hist, &roms.join("gba"), &states.join("gba")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let dest = roms.join("gba/Game.srm");
+        for bases in [Vec::new(), vec![states.join("gba/Game")]] {
+            fs::write(&dest, b"OLD-ACTIVE").unwrap();
+            let staged = stage_temp_file(&dest, b"RESTORED-BYTES").unwrap();
+            let tx = RestoreTx {
+                version: 2,
+                now: 5000,
+                sram: FileMove { from: staged, to: dest.clone() },
+                sram_sha256: sha256_bytes(b"RESTORED-BYTES"),
+                rtc: None,
+                rtc_sha256: None,
+                rtc_remove: None,
+                park_auto: Vec::new(),
+                bases,
+            };
+            crate::fsutil::write_atomic(&hist.join(RESTORE_TX), &serde_json::to_vec(&tx).unwrap()).unwrap();
+            crate::moments::tests::locks::waits("save history", &outside::data_dir(), &states.join("gba/Game"), &[&roms], &mut || recover_pending_restore(&hist, &roms, &states).is_ok());
+            assert_eq!(fs::read(&dest).unwrap(), b"RESTORED-BYTES");
+        }
     }
 }

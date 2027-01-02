@@ -341,7 +341,7 @@ Wayland connection (`gamma::Gamma`) lives; it does for the whole session, games 
 moves the clock the schedule reads. Screenshots: the ramps are not in the framebuffer, so `grim` shows true colours
 with Gamma; with Soft the tint is in the picture, as the temperature is.
 
-## Time (Settings > Time)
+## Time (Settings > System > Advanced > Time)
 
 - Zone list: ROCKNIX's own `/usr/config/system/configs/tz` (593 names, the list EmulationStation offers).
 - Region list with a Search row (the gamepad keyboard; words match region or city, "vie" finds Vienna), then the
@@ -421,7 +421,7 @@ computer with a broken clock; a day of slack for time zones). The Time page pain
 (`quick_paint`, instead of the row's description), and a second, milder line, `Unsynced`, when network time hasn't set
 the clock (Waiting or Off), Wi-Fi is off and the clock was not set by hand since the start. Both lines name the way
 forward that works offline, the Date and time row, beside Wi-Fi (`clock_check::page_line`); the shelf's notice names
-Settings › System › Time and Wi-Fi. No program runs for it: the state is the page's own poll. The shelf's
+Settings › System › Advanced › Time and Wi-Fi. No program runs for it: the state is the page's own poll. The shelf's
 notice (`app_clock`) is only for **Wrong**, once, 45 s after the start (30 s later again while a page covers the shelf,
 and no timer at all during a game), so a Pocket that is simply offline with a plausible clock is not nagged. Not
 done: a pop-up when a game with achievements starts (the Time page and the shelf were judged enough for a small change).
@@ -437,7 +437,7 @@ picker on them. Only zones on the picker's list count (ROCKNIX still has `Europe
 to it). Reading the domain is harmless, so `AutoHw` asks the real `iw` wherever it exists. The step opens at once saying "Looking at your
 time zone…"; `iw`, the tables and the zone list are read on a thread (`setup::look_zone`) and swapped in with
 `SetupEvent::Zone`, the shown cities' offsets with `SetupEvent::ZoneOffsets`. B and START work while it looks. Nothing is looked up
-online. The zone is set through `Hw::set_timezone` like Settings > System > Time does, and only when it differs.
+online. The zone is set through `Hw::set_timezone` like Settings > System > Advanced > Time does, and only when it differs.
 
 ## Mock and virtual device
 
@@ -493,7 +493,7 @@ clock and RTC set), `src/display.rs` (look, ramps, tint),
    Wi-Fi row: **switching Wi-Fi off ends the SSH session**, so test it at the device and with the screen.
 5. **In a pocket-core game**: Vol, Start + Vol and Select + Vol show the pill over the picture; the warm tint is on
    the game and the pause menu's frame; back on the shelf it matches. RetroArch/PS2/GameCube: no OSD, no tint.
-6. **Settings > System > Time**: pick a zone (Search "vie", then by region); the clock changes at once on the shelf and in
+6. **Settings > System > Advanced > Time**: pick a zone (Search "vie", then by region); the clock changes at once on the shelf and in
    the pause menu; `readlink -f /etc/localtime`, `cat /storage/.cache/timezone` and `get_setting system.timezone`
    agree; it survives a reboot of ROCKNIX; Network time shows Synced on Wi-Fi, "Sync now" works.
 7. **Display**: `display look:` says gamma entries only if the compositor took a table. Then a RetroArch game is
@@ -507,7 +507,7 @@ clock and RTC set), `src/display.rs` (look, ramps, tint),
     after pressing its home button. X, X forgets it, and it stays forgotten after a deep sleep
     (`tar tf /storage/roms/backups/bluetooth.tar | grep <mac>` is empty). A controller not in pairing mode gives the
     "pairing mode first" message, not a hang.
-11. **Settings > System > Time > Date and time** (Wi-Fi off). Start: `cat /proc/driver/rtc`, `hwclock -r -u`, `date -u`,
+11. **Settings > System > Advanced > Time > Date and time** (Wi-Fi off). Start: `cat /proc/driver/rtc`, `hwclock -r -u`, `date -u`,
     `timedatectl show -p NTP -p NTPSynchronized` (NTP=yes). Make the clock wrong: `timedatectl set-ntp false; date -s
     2000-03-03; timedatectl set-ntp true`, restart pocket-ui: the orange line names Date and time, the shelf notice about
     45 s later. Down twice, A: the picker opens at the build day. Set today's date and the time, A: "Date and time set.",

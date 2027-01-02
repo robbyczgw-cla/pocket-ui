@@ -56,9 +56,9 @@ impl App {
 
     fn multidisc_start_apply(&mut self, plan: ScanPlan) {
         let gen = RUN_GEN.fetch_add(1, Ordering::Relaxed) + 1;
-        let proxy = self.proxy.clone();
+        let (proxy, data_dir) = (self.proxy.clone(), self.data_dir.clone());
         let spawned = std::thread::Builder::new().name("multidisc-apply".into()).spawn(move || {
-            let result = multidisc::apply_plan(&plan);
+            let result = multidisc::apply_plan(&plan, &data_dir);
             println!(
                 "multidisc: created {} playlists across {} systems ({} skipped, {} failed)",
                 result.created,

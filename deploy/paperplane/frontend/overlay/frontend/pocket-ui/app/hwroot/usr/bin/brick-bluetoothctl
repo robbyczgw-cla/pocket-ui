@@ -1,0 +1,77 @@
+#!/bin/sh
+export LC_ALL=C
+bt=$PAPERPLANE_LIB/ppbt
+# Controllers, headphones and speakers. Resolve both directions against the
+# current list: an old address must never reach another kind of device.
+devices() {
+    /bin/busybox awk -v mode="$1" -v filter="$2" '
+    function label(h,kind,    i,s,n,d) {
+        d="0123456789abcdef"
+        for(i=1;i<length(h);i+=2) {
+            n=(index(d,substr(h,i,1))-1)*16+index(d,substr(h,i+1,1))-1
+            if(n>=32 && n!=127) s=s sprintf("%c",n)
+        }
+        return s?s:(kind=="audio"?"Headphones":"Controller")
+    }
+    {
+        delete f
+        for(i=1;i<=NF;i++) {split($i,p,"="); f[p[1]]=p[2]}
+        kind=f["kind"]
+        if((kind!="pad" && kind!="audio") || f["id"]!~/^d[0-9]+$/) next
+        id=substr(f["id"],2)+0
+        if(id>255) next
+        addr=sprintf("02:50:50:00:00:%02X",id)
+        paired=f["paired"]==1?"yes":"no"
+        # Headphones are there once their sound stream is.
+        live=f[kind=="audio"?"audio":"input"]==1?"yes":"no"
+        if(mode=="devices") {
+            if((filter=="Paired" || filter=="Trusted") && paired=="no") next
+            if(filter=="Connected" && live=="no") next
+            print "Device",addr,label(tolower(f["name_hex"]),kind)
+        } else if(toupper(filter)==addr) {
+            found=1
+            if(mode=="id") print f["id"]
+            else {
+                print "Device",addr
+                print "Name:",label(tolower(f["name_hex"]),kind)
+                print "Icon:",kind=="audio"?"audio-headphones":"input-gaming"
+                print "Paired:",paired
+                print "Trusted:",paired
+                print "Connected:",live
+            }
+        }
+    }
+    END {if(mode!="devices" && !found) exit 1}' /run/ppbt/devices
+}
+case $1 in
+    show) if brick-bluetooth status >/dev/null; then echo "Powered: yes"; else echo "Powered: no"; fi ;;
+    power) brick-bluetooth "$2" && echo "Changing power succeeded" ;;
+    devices|info) devices "$1" "$2" ;;
+    --timeout)
+        [ "$3" = scan ] && [ "$4" = on ] || exit 2
+        "$bt" scan "$2" || exit 1
+        sleep "$2"
+        "$bt" scan_stop ;;
+    pair|connect|disconnect|remove|trust)
+        id=$(devices id "$2") || exit 1
+        op=$1
+        limit=40
+        case $op in
+            trust) echo "Changing trust succeeded"; exit 0 ;;
+            pair) msg="Pairing successful"; limit=180 ;;
+            connect) msg="Connection successful"; limit=110 ;;
+            disconnect) msg="Disconnection successful" ;;
+            remove) op=forget; msg="Device has been removed" ;;
+        esac
+        "$bt" "$op" "$id" || exit 1
+        while [ "$limit" -gt 0 ]; do
+            sleep 0.2
+            result=$("$bt" status | /bin/busybox awk -F= -v id="$id" -v op="$op" '
+                $1=="op_id"{i=$2} $1=="op"{o=$2} $1=="op_state"{s=$2}
+                END{if(i==id && o==op) print s}')
+            case $result in ok) echo "$msg"; exit 0;; failed|error) exit 1;; esac
+            limit=$((limit-1))
+        done
+        exit 1 ;;
+    *) exit 2 ;;
+esac

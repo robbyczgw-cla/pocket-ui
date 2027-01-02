@@ -28,6 +28,13 @@ use super::{App, SettingsPage, CANCEL, NU_BTN_PAD, NU_PAD, NU_SMALL};
 
 pub(crate) const SETTINGS_NAME: &str = "Test buttons";
 
+/// The sticks in the drawing of a controller, left one first: is it the left one, its press, its middle on the sheet. A
+/// handheld's own buttons get the sticks it has, any other controller gets two.
+fn drawn_sticks(builtin: bool, device: &pocket_ui::device::Device) -> impl Iterator<Item = (bool, Button, i32)> {
+    let count = if builtin { device.stick_count() } else { 2 };
+    [(true, Button::L3, 360), (false, Button::R3, 640)].into_iter().take(count.into())
+}
+
 /// The drawing is laid out on a 1000 x 600 sheet and scaled to the room it gets.
 const SHEET_W: f32 = 1000.0;
 const SHEET_H: f32 = 640.0;
@@ -553,10 +560,8 @@ impl App {
                 self.text.draw(c, Face::Body, font, x + (w - tw) / 2, py(66) + h / 2 + pocket_ui::type_scale::mid(font), if down { on_lit } else { pal().text }, b.label());
             }
         }
-        // The sticks: the dead zone is the small square (the pad ignores what stays inside it), the dot is where the stick is. Not on
-        // the built-in pad of a handheld without sticks (the Brick, the RG35XX Plus): two stick readouts there were sticks it hasn't.
-        let sticks = !(pad.controller.is_builtin() && !pocket_ui::device::current().has_sticks());
-        for (left, click, cx) in [(true, Button::L3, 360), (false, Button::R3, 640)].into_iter().filter(|_| sticks) {
+        // The sticks: the dead zone is the small square (the pad ignores what stays inside it), the dot is where the stick is.
+        for (left, click, cx) in drawn_sticks(pad.controller.is_builtin(), pocket_ui::device::current()) {
             let (cx, cy, radius) = (px(cx), py(440), u(75));
             let down = pad.is_down(click);
             c.disc(cx, cy, radius, if down { mix(base, lit, 140) } else { base });
@@ -593,6 +598,20 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_drawing_has_the_sticks_the_handheld_has() {
+        use pocket_ui::device::from_override;
+        let drawn = |builtin, device: &str| drawn_sticks(builtin, &from_override(device)).map(|(left, click, _)| (left, click)).collect::<Vec<_>>();
+        let both = vec![(true, Button::L3), (false, Button::R3)];
+        assert_eq!(drawn(true, "rg40xx-v"), vec![(true, Button::L3)], "one stick, the left one");
+        assert_eq!(drawn(true, "rg40xx-h"), both);
+        assert_eq!(drawn(true, "miniv2"), both);
+        assert_eq!(drawn(true, "rg35xx-plus"), vec![]);
+        for device in ["rg40xx-v", "rg40xx-h", "rg35xx-plus"] {
+            assert_eq!(drawn(false, device), both, "another controller on the {device}");
+        }
+    }
 
     #[test]
     fn unknown_key_press_logs_device_code_and_throttles_repeats() {

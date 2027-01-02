@@ -13,7 +13,7 @@ shows **Needs Wi-Fi**. Connect and press A again, or copy the cheats file onto y
 installed, cheats work completely offline and survive app updates. Cards that already have the database use it right
 away. If the database has no codes for a title, the page says "No cheats found for this game". On ROCKNIX, the cheat
 database is already built in. On Android, get it once in Settings → Games → [Box art & downloads](extras.md#cheats); Options
-→ Cheats then lists its codes for Game Boy, Game Boy Color, Game Boy Advance, NES and SNES games.
+→ Cheats then lists its codes for Game Boy, Game Boy Color, Game Boy Advance, NES, SNES and Saturn games.
 
 Press A to flip any cheat On or Off, use L1/R1 to jump five lines at a time, or pick **All off** at the bottom to clear
 everything. Active cheats apply immediately and are saved per game (matched by filename without region tags in brackets).
@@ -43,3 +43,7 @@ Game check and your library so they never clutter the shelf.
 Some cheat files (mostly Atari, PC Engine and a few NES titles) patch raw memory addresses directly instead of using
 cheat codes. pocket-core can't apply those yet; the bottom line shows how many were skipped, and games with only those
 cheats still open the page to let you know.
+
+On Saturn, the same line also counts codes the emulator can't run as a whole: ones with a condition (part of the code
+only applies while the game holds a certain value), code types other than the two plain writes, and codes with a value
+still to fill in. They are left out rather than half applied.

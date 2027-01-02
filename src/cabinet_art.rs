@@ -1494,6 +1494,9 @@ fn metal() -> bool {
 /// One compartment of the cabinet, `w` wide: the back panel `inner` pixels high (shaded under the board above
 /// and towards the walls), the walls at both sides, then the board the cases stand on (`BOARD` high).
 pub fn compartment(w: i32, inner: i32, seed: u32) -> Pic {
+    if crate::palette::era_now() == Some(crate::era_room::Era::NightExpress) {
+        return crate::era_room::night_express::compartment(w, inner, crate::palette::pal().is_light());
+    }
     let h = inner + BOARD;
     let mut p = Pic::new(w, h, OPAQUE);
     let (back_c, wall_face, board_top, board_edge) = (wood(BACK), wood(WALL_FACE), wood(BOARD_TOP), wood(BOARD_EDGE));
@@ -1596,6 +1599,9 @@ fn fast(c: u32, k: f32) -> u32 {
 
 /// The cabinet's top board, `h` high, above the first shelf.
 pub fn top_board(w: i32, h: i32) -> Pic {
+    if crate::palette::era_now() == Some(crate::era_room::Era::NightExpress) {
+        return crate::era_room::night_express::board(w, h, crate::palette::pal().is_light());
+    }
     let mut p = Pic::new(w, h, OPAQUE);
     let board_edge = wood(BOARD_EDGE);
     let wood_tex = crate::palette::custom_wood_texture();
@@ -2008,8 +2014,9 @@ pub fn plain_label(text: &mut Text, p: &mut Pic, (x, y, w, h): (i32, i32, i32, i
     }
     let px = plan.px;
     let mut base = y + plan.words_top + px as i32;
-    for line in plan.lines.iter().take(3) {
-        let line = text.fit(Face::Title, px, line, plan.max_w);
+    let lines: Vec<String> = plan.lines.iter().take(3).map(|line| text.fit(Face::Title, px, line, plan.max_w)).collect();
+    crate::media::note_front(title, &lines, px);
+    for line in lines {
         let lw = text.width(Face::Title, px, &line);
         let mut buf = vec![0u32; (w * (px as i32 * 3 / 2)) as usize];
         {
@@ -2830,7 +2837,9 @@ mod tests {
     /// One picture painted the old way (design pixels, then the 2:1 filter) and natively (`Canvas::screen`, `n` = 2),
     /// on a background that varies from screen pixel to screen pixel but is even within each (as a page is wherever
     /// these paint): the two must be the same, bit for bit (docs/dev/native-paint.md).
-    fn old_and_new(w: u32, h: u32, paint: impl Fn(&mut Canvas)) -> (Vec<u32>, Vec<u32>) {
+    /// `paint` is a trait object, so that the many closures of these tests share one compiled copy.
+    #[inline(never)]
+    fn old_and_new(w: u32, h: u32, paint: &dyn Fn(&mut Canvas<'_>)) -> (Vec<u32>, Vec<u32>) {
         let back = |x: u32, y: u32| 0x203040 + ((x * 7 + y * 13) % 32) * 0x010203;
         let mut design: Vec<u32> = (0..h * 2).flat_map(|y| (0..w * 2).map(move |x| back(x / 2, y / 2))).collect();
         paint(&mut Canvas::new(&mut design, w * 2, h * 2));
@@ -2879,7 +2888,7 @@ mod tests {
                 let strip: Vec<u32> = (0..room).flat_map(|y| (0..view).map(move |x| (x + scroll, y))).map(|(c, y)| tiles[c as usize / tw][y * tw + c as usize % tw]).collect();
                 let fy = |c: &Canvas| c.cell(0, top).3;
                 let at = format!("at ({left}, {top}), scroll {scroll}");
-                same(&at, old_and_new(32, 12, |c| {
+                same(&at, old_and_new(32, 12, &|c| {
                     if c.n() == 1 {
                         return copy_solid(c, left, top, view as usize, &strip);
                     }
@@ -2917,20 +2926,20 @@ mod tests {
             let film = Pic::new(23, 17, (alpha << 24) | crate::shrink_wrap::FILM);
             for (x, y) in [(10, 8), (11, 9), (10, 9), (11, 8), (-3, -5), (90, 60)] {
                 for shade in [80, 180, 256] {
-                    same("flat film", old_and_new(48, 32, |c| blit(c, &film, x, y, shade, (y + 1, y + 16))));
+                    same("flat film", old_and_new(48, 32, &|c| blit(c, &film, x, y, shade, (y + 1, y + 16))));
                 }
             }
         }
         // The mixed-cell sentinel can itself be a real (almost transparent black) pixel.
         let film = Pic::new(23, 17, HALF_MIXED);
-        same("sentinel colour", old_and_new(48, 32, |c| blit(c, &film, 11, 9, 256, (0, c.h))));
+        same("sentinel colour", old_and_new(48, 32, &|c| blit(c, &film, 11, 9, 256, (0, c.h))));
     }
 
     #[test]
     fn a_solid_block_painted_natively_is_the_old_picture_at_every_place() {
         let block: Vec<u32> = (0..17 * 9).map(|i| i * 0x030507 & 0xffffff).collect();
         for (x, y) in [(10, 8), (11, 9), (10, 9), (11, 8), (-3, -5), (90, 60)] {
-            same(&format!("copy_solid at ({x}, {y})"), old_and_new(48, 32, |c| copy_solid(c, x, y, 17, &block)));
+            same(&format!("copy_solid at ({x}, {y})"), old_and_new(48, 32, &|c| copy_solid(c, x, y, 17, &block)));
         }
     }
 
@@ -2956,30 +2965,30 @@ mod tests {
         let disc_pic = sample_pic(30, 30);
         for (x, y) in [(10, 8), (11, 9), (10, 9), (-5, -3), (70, 40)] {
             let at = format!(" at ({x}, {y})");
-            same(&format!("blit{at}"), old_and_new(48, 32, |c| blit(c, &p, x, y, 256, (0, c.h))));
-            close(&format!("blit shaded, clipped{at}"), old_and_new(48, 32, |c| blit(c, &p, x, y, 180, (y + 3, y + 12))), 1);
+            same(&format!("blit{at}"), old_and_new(48, 32, &|c| blit(c, &p, x, y, 256, (0, c.h))));
+            close(&format!("blit shaded, clipped{at}"), old_and_new(48, 32, &|c| blit(c, &p, x, y, 180, (y + 3, y + 12))), 1);
             let solid = Pic::of(p.w, p.h, p.px.iter().map(|q| q | OPAQUE).collect());
-            same(&format!("blit solid{at}"), old_and_new(48, 32, |c| blit(c, &solid, x, y, 256, (0, c.h))));
-            close(&format!("blit solid, shaded{at}"), old_and_new(48, 32, |c| blit(c, &solid, x, y, 200, (0, c.h))), 1);
-            same(&format!("blit_cols{at}"), old_and_new(48, 32, |c| blit_cols(c, &solid, x, y, 256, (0, c.h), (3, 18))));
-            same(&format!("blit_sheared{at}"), old_and_new(48, 32, |c| blit_sheared(c, &p, x, y, 5.3, 230, (0, c.h))));
-            same(&format!("blit_scaled{at}"), old_and_new(48, 32, |c| blit_scaled(c, &p, x, y, 31, 13, 256, (0, c.h))));
-            same(&format!("blit_spun{at}"), old_and_new(48, 32, |c| blit_spun(c, &disc_pic, x as f32 + 15.3, y as f32 + 14.7, 0.7, (0, c.h))));
-            same(&format!("blit_affine{at}"), old_and_new(48, 32, |c| blit_affine(c, &p, (x as f32 + 0.3, y as f32), (0.9, 0.2), (-0.3, 1.1), 240, (0, c.h))));
-            same(&format!("blit_pose{at}"), old_and_new(48, 32, |c| blit_pose(c, &p, x as f32 + 12.0, y as f32 + 9.0, 1.3, 0.4, 200, None, (0, c.h))));
-            same(&format!("ellipse{at}"), old_and_new(48, 32, |c| ellipse(c, x + 10, y + 8, 9, 5, 0x804020)));
-            same(&format!("glow{at}"), old_and_new(48, 32, |c| glow(c, x + 10, y + 8, 13, 7, 0xffe0a0, 0.8)));
-            close(&format!("soft_shadow{at}"), old_and_new(48, 32, |c| soft_shadow(c, x, y, 21, 11, 5, 0.6, (0, c.h))), 2);
-            close(&format!("soft_shadow clipped{at}"), old_and_new(48, 32, |c| soft_shadow(c, x, y, 21, 11, 5, 0.6, (y + 3, y + 10))), 2);
-            same(&format!("disc{at}"), old_and_new(48, 32, |c| disc(c, x + 14, y + 13, 12, 0x3060c0, y + 20)));
-            same(&format!("dim{at}"), old_and_new(48, 32, |c| dim(c, y, y + 19, 150)));
-            same(&format!("fade_band{at}"), old_and_new(48, 32, |c| fade_band(c, y, y + 15)));
-            same(&format!("fade_band up{at}"), old_and_new(48, 32, |c| fade_band(c, y + 15, y)));
-            same(&format!("fade_band_to{at}"), old_and_new(48, 32, |c| fade_band_to(c, y + 14, y + 1, 0xe8e0d0)));
+            same(&format!("blit solid{at}"), old_and_new(48, 32, &|c| blit(c, &solid, x, y, 256, (0, c.h))));
+            close(&format!("blit solid, shaded{at}"), old_and_new(48, 32, &|c| blit(c, &solid, x, y, 200, (0, c.h))), 1);
+            same(&format!("blit_cols{at}"), old_and_new(48, 32, &|c| blit_cols(c, &solid, x, y, 256, (0, c.h), (3, 18))));
+            same(&format!("blit_sheared{at}"), old_and_new(48, 32, &|c| blit_sheared(c, &p, x, y, 5.3, 230, (0, c.h))));
+            same(&format!("blit_scaled{at}"), old_and_new(48, 32, &|c| blit_scaled(c, &p, x, y, 31, 13, 256, (0, c.h))));
+            same(&format!("blit_spun{at}"), old_and_new(48, 32, &|c| blit_spun(c, &disc_pic, x as f32 + 15.3, y as f32 + 14.7, 0.7, (0, c.h))));
+            same(&format!("blit_affine{at}"), old_and_new(48, 32, &|c| blit_affine(c, &p, (x as f32 + 0.3, y as f32), (0.9, 0.2), (-0.3, 1.1), 240, (0, c.h))));
+            same(&format!("blit_pose{at}"), old_and_new(48, 32, &|c| blit_pose(c, &p, x as f32 + 12.0, y as f32 + 9.0, 1.3, 0.4, 200, None, (0, c.h))));
+            same(&format!("ellipse{at}"), old_and_new(48, 32, &|c| ellipse(c, x + 10, y + 8, 9, 5, 0x804020)));
+            same(&format!("glow{at}"), old_and_new(48, 32, &|c| glow(c, x + 10, y + 8, 13, 7, 0xffe0a0, 0.8)));
+            close(&format!("soft_shadow{at}"), old_and_new(48, 32, &|c| soft_shadow(c, x, y, 21, 11, 5, 0.6, (0, c.h))), 2);
+            close(&format!("soft_shadow clipped{at}"), old_and_new(48, 32, &|c| soft_shadow(c, x, y, 21, 11, 5, 0.6, (y + 3, y + 10))), 2);
+            same(&format!("disc{at}"), old_and_new(48, 32, &|c| disc(c, x + 14, y + 13, 12, 0x3060c0, y + 20)));
+            same(&format!("dim{at}"), old_and_new(48, 32, &|c| dim(c, y, y + 19, 150)));
+            same(&format!("fade_band{at}"), old_and_new(48, 32, &|c| fade_band(c, y, y + 15)));
+            same(&format!("fade_band up{at}"), old_and_new(48, 32, &|c| fade_band(c, y + 15, y)));
+            same(&format!("fade_band_to{at}"), old_and_new(48, 32, &|c| fade_band_to(c, y + 14, y + 1, 0xe8e0d0)));
             let turn = Turn { cx: x as f32 + 20.5, cy: y as f32 + 14.0, scale: 0.37, turned: 0.43, shade: 240 };
             // The front is painted over the spine's last screen column, which at `n` = 2 is already their mean: only
             // that one column of the seam may differ from the old picture.
-            let (old, new) = old_and_new(48, 32, |c| {
+            let (old, new) = old_and_new(48, 32, &|c| {
                 draw_turning(c, &p, &disc_pic, Size { spine: 14, front: 80, h: 60, front_h: 60 }, turn, (0, c.h));
             });
             let cols: std::collections::BTreeSet<usize> = old.iter().zip(&new).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i % 48).collect();
@@ -3540,11 +3549,30 @@ pub struct ShapeShadow {
     half: std::cell::RefCell<Option<((u32, u8, u8), Rc<(usize, usize, Vec<u8>)>)>>,
 }
 
+/// A [`ShapeShadow`] as its numbers alone, which a thread that helps the UI can make and hand over.
+pub struct ShadowMask {
+    pad: i32,
+    w: i32,
+    h: i32,
+    a: Vec<u8>,
+}
+
+impl From<ShadowMask> for ShapeShadow {
+    fn from(m: ShadowMask) -> ShapeShadow {
+        ShapeShadow { pad: m.pad, w: m.w, h: m.h, a: m.a, at: Default::default(), half: Default::default() }
+    }
+}
+
 /// How many [`ShapeShadow`]s were made (`bench-shelf`'s `shadows_made`: none once every picture of a browse was seen).
 pub static SHADOWS_MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 impl ShapeShadow {
     pub fn of(p: &Pic, dx: i32, dy: i32, blur: i32) -> ShapeShadow {
+        ShapeShadow::mask_of(p, dx, dy, blur).into()
+    }
+
+    /// The work of [`ShapeShadow::of`].
+    pub fn mask_of(p: &Pic, dx: i32, dy: i32, blur: i32) -> ShadowMask {
         SHADOWS_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let blur = blur.max(2);
         let pad = blur + 1;
@@ -3670,7 +3698,7 @@ impl ShapeShadow {
                 }
             }
         }
-        ShapeShadow { pad, w, h, a: m.iter().map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8).collect(), at: Default::default(), half: Default::default() }
+        ShadowMask { pad, w, h, a: m.iter().map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8).collect() }
     }
 
     /// Its shadow for the picture standing at (x, y), `strength` (0-1) as `soft_shadow`'s, only rows `clip.0..clip.1`.

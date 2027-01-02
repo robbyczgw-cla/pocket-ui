@@ -3,7 +3,8 @@
 
 use std::io::Read;
 use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 use serde::Deserialize;
 use serde_json::json;
@@ -12,6 +13,8 @@ use super::api::Ctx;
 use super::http::{Request, Response};
 use super::Edit;
 use crate::achievements::{account::Account, api, http as transport};
+use crate::romm::{self, Failure};
+use crate::romm_pairing::{Slot, Verified};
 use crate::screenscraper::{self, Login, Refusal};
 
 pub const SCREENSCRAPER_OFF: &str = "ScreenScraper is off.";
@@ -42,6 +45,7 @@ pub(super) fn status(ctx: &Ctx) -> Response {
     let account = Account::load(dir);
     let login = screenscraper::login(dir);
     Response::json(200, &json!({
+        "romm": if ctx.romm_available { ctx.romm.lock().unwrap().public(dir) } else { json!({"available": false}) },
         "retroachievements": {
             "signed_in": account.is_some(),
             "username": account.as_ref().map_or("", |a| a.username.as_str()),
@@ -60,6 +64,7 @@ pub(super) fn status(ctx: &Ctx) -> Response {
 /// The password used to obtain a RetroAchievements token never reaches the event loop.
 #[derive(Clone, PartialEq)]
 pub enum Change {
+    Romm(RommEdit),
     RetroAchievements(Option<Account>),
     ScreenScraper(Option<(Login, (u32, u32), u64)>),
 }
@@ -67,6 +72,7 @@ pub enum Change {
 impl std::fmt::Debug for Change {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Romm(_) => "RomM",
             Self::RetroAchievements(_) => "RetroAchievements",
             Self::ScreenScraper(_) => "ScreenScraper",
         })
@@ -79,6 +85,7 @@ impl Change {
     pub fn save(self, data: &Path, remove_achievements: fn(&Path) -> bool) -> Result<Self, String> {
         let failed = || "Could not save the account change.".to_string();
         match self {
+            Self::Romm(ref edit) => edit.save(data)?,
             Self::RetroAchievements(Some(account)) => {
                 let saved = account.save_login(data).map_err(|_| failed())?;
                 return Ok(Self::RetroAchievements(Some(saved)));
@@ -181,6 +188,205 @@ pub(super) fn change(ctx: &Ctx, req: &Request, body: &mut impl Read) -> Result<R
     Ok(status(ctx))
 }
 
+/// Only public data is kept between requests. A cancelled worker still owns its
+/// slot until the outstanding network call returns.
+#[derive(Default)]
+pub(super) enum RommStatus {
+    #[default]
+    Idle,
+    Starting(String),
+    Approve { server: String, url: String, code: String },
+    Saving,
+    Cancelled,
+    Failed(String, Failure),
+}
+
+impl RommStatus {
+    fn public(&self, dir: &Path) -> serde_json::Value {
+        let account = romm::account(dir);
+        let mut state = json!({
+            "available": true,
+            "signed_in": account.is_some(),
+            "username": account.as_ref().map_or("", |a| &a.user),
+            "server": account.as_ref().map_or("", |a| &a.server),
+            "pending": if account.is_some() { crate::romm_pairing::pending(dir) } else { 0 },
+            "saves": account.as_ref().is_some_and(|a| a.saves),
+        });
+        match self {
+            Self::Idle => {}
+            Self::Starting(server) => state["pairing"] = json!({"server":server}),
+            Self::Approve { server, url, code } => state["pairing"] = json!({"server":server,"url":url,"code":code}),
+            Self::Saving => state["finishing"] = json!("saving"),
+            Self::Cancelled => state["finishing"] = json!("cancelled"),
+            Self::Failed(server, reason) => {
+                state["attempt"] = json!(server);
+                state["error"] = json!(match reason {
+                    Failure::Denied => "denied",
+                    Failure::Expired => "expired",
+                    Failure::OldServer => "old",
+                    Failure::BadCode => "code",
+                    Failure::NotRomm => "address",
+                    Failure::Unreachable => "unreachable",
+                    Failure::NoAccess => "access",
+                    Failure::UnknownOwner => "owner",
+                    Failure::CantWrite => "save",
+                    _ => "failed",
+                });
+            }
+        }
+        state
+    }
+}
+
+#[derive(Clone)]
+pub struct RommEdit {
+    pub verified: Option<Verified>,
+    state: Arc<Mutex<RommStatus>>,
+    stopped: Arc<AtomicBool>,
+    shared: Weak<super::Shared>,
+    games: u64,
+}
+
+impl PartialEq for RommEdit {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.state, &other.state) && self.verified == other.verified
+    }
+}
+
+impl RommEdit {
+    pub fn new(ctx: &Ctx) -> Self {
+        Self {
+            verified: None,
+            state: ctx.romm.clone(),
+            stopped: ctx.stopped.clone(),
+            shared: Arc::downgrade(&ctx.shared),
+            games: ctx.shared.games_started.load(Ordering::Relaxed),
+        }
+    }
+
+    fn interrupted(&self) -> bool {
+        self.stopped.load(Ordering::Acquire) || self.shared.upgrade().is_none_or(|s| s.playing() || s.games_started.load(Ordering::Relaxed) != self.games)
+    }
+
+    fn save(&self, data: &Path) -> Result<(), String> {
+        {
+            let mut state = self.state.lock().unwrap();
+            if self.interrupted() || matches!(*state, RommStatus::Cancelled) {
+                return Err(GAME_RUNNING.into());
+            }
+            *state = RommStatus::Saving;
+        }
+        if let Some(verified) = &self.verified {
+            verified.commit(data).map_err(|f| f.words())?;
+        } else {
+            romm::forget_login(data);
+            if romm::token(data).is_some() {
+                return Err(Failure::CantWrite.words());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Start {
+    server: String,
+    code: Option<String>,
+}
+
+pub(super) fn romm_change(ctx: &Ctx, req: &Request, body: &mut impl Read) -> Result<Response, Response> {
+    if !ctx.romm_available {
+        return Err(Response::error(404, "Not found."));
+    }
+    let state = ctx.romm.clone();
+    if req.path == "/api/accounts/romm/cancel" {
+        let mut current = state.lock().unwrap();
+        match *current {
+            RommStatus::Starting(_) | RommStatus::Approve { .. } => *current = RommStatus::Cancelled,
+            RommStatus::Failed(..) => *current = RommStatus::Idle,
+            _ => {}
+        }
+        drop(current);
+        return Ok(status(ctx));
+    }
+    let shared = ctx.shared.clone();
+    let mut edit = RommEdit::new(ctx);
+    let busy = || Response::error(429, "Another sign-in is in progress.");
+    if req.path == "/api/accounts/romm/logout" {
+        let slot = Slot::take(&shared.data_dir).ok_or_else(busy)?;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Confirmation {
+            confirm: bool,
+            pending: usize,
+        }
+        let invalid = || Response::error(400, "Invalid pairing request.");
+        let len = req.content_length.unwrap_or(0);
+        if len > 4096 { return Err(invalid()); }
+        let mut bytes = vec![0; len as usize];
+        body.read_exact(&mut bytes).map_err(|_| invalid())?;
+        let confirmation: Confirmation = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        if !confirmation.confirm { return Err(invalid()); }
+        if confirmation.pending != crate::romm_pairing::pending(&shared.data_dir) {
+            return Ok(status(ctx));
+        }
+        let result = shared.edit(Edit::Account(Box::new(Change::Romm(edit))));
+        *state.lock().unwrap() = RommStatus::Idle;
+        result.map_err(|why| if why == GAME_RUNNING { super::api::playing_response() } else { Response::error(409, "Could not save the account change.") })?;
+        let data = shared.data_dir.clone();
+        std::thread::Builder::new().name("romm-forget".into()).spawn(move || {
+            crate::romm_saves::forget(&data);
+            crate::romm_states::forget(&data);
+            drop(slot);
+        }).map_err(|_| Response::error(409, "Could not save the account change."))?;
+        return Ok(status(ctx));
+    }
+    let invalid = || Response::error(400, "Invalid pairing request.");
+    let len = req.content_length.unwrap_or(0);
+    if len > 4096 {
+        return Err(Response::error(413, "Invalid pairing request."));
+    }
+    let mut bytes = zeroize::Zeroizing::new(vec![0; len as usize]);
+    body.read_exact(&mut bytes).map_err(|_| invalid())?;
+    let Start { server, code } = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    if server.contains(['\\', '{', '}', '?', '#']) || code.as_ref().is_some_and(|c| c.len() != 8 || !c.bytes().all(|b| b.is_ascii_alphanumeric())) {
+        return Err(invalid());
+    }
+    let server = romm::normalize_server(&server).map_err(|_| invalid())?;
+    let slot = Slot::take(&shared.data_dir).ok_or_else(busy)?;
+    if edit.interrupted() {
+        return Err(super::api::playing_response());
+    }
+    *state.lock().unwrap() = RommStatus::Starting(server.clone());
+    let transport = ctx.romm_net;
+    std::thread::Builder::new().name("romm-web".into()).spawn(move || {
+        let net = transport();
+        let cancelled = || matches!(*state.lock().unwrap(), RommStatus::Cancelled);
+        let result = slot.pair(&*net, &server, code.as_deref(), &|| edit.interrupted() || cancelled(), &|p| {
+            let mut current = state.lock().unwrap();
+            if matches!(*current, RommStatus::Starting(_)) {
+                *current = RommStatus::Approve { server: server.clone(), url: p.url, code: p.user_code };
+            }
+        }).and_then(|verified| verified.install(&shared.data_dir, |verified| {
+            edit.verified = Some(verified);
+            shared.edit(Edit::Account(Box::new(Change::Romm(edit)))).map_err(|why| {
+                if why == GAME_RUNNING { Failure::Stopped } else { Failure::CantWrite }
+            })
+        }));
+        let mut current = state.lock().unwrap();
+        *current = match result {
+            Err(f) if f != Failure::Stopped && !matches!(*current, RommStatus::Cancelled) => RommStatus::Failed(server, f),
+            _ => RommStatus::Idle,
+        };
+        drop(slot);
+    }).map_err(|_| {
+        *ctx.romm.lock().unwrap() = RommStatus::Idle;
+        busy()
+    })?;
+    Ok(status(ctx))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,7 +449,7 @@ mod tests {
     }
 
     fn clean(text: &str) {
-        assert!(!text.contains(PASSWORD) && !text.contains(TOKEN), "credential disclosure");
+        assert!(!text.contains(PASSWORD) && !text.contains(TOKEN) && !text.contains(PRIVATE) && !text.contains(ACCESS) && !text.contains("device_code"), "credential disclosure");
     }
 
     fn check(a: Answer, expected: u16) -> serde_json::Value {
@@ -387,6 +593,7 @@ mod tests {
         let post = |path: &str, body: &[u8], code| check(r.req("POST", path, &headers, body), code);
         let empty = get();
         assert_eq!(empty, json!({
+            "romm":{"available":true,"signed_in":false,"server":"","username":"","saves":false,"pending":0},
             "retroachievements":{"signed_in":false,"username":"","display_name":"","hardcore":false},
             "screenscraper":{"available":true,"enabled":true,"signed_in":false,"username":""}
         }));
@@ -424,5 +631,257 @@ mod tests {
         assert_eq!(post(&format!("{ACHIEVEMENTS}/logout"), b"", 200), empty);
         assert!(!Account::path(dir).exists());
         assert_eq!(get(), empty);
+    }
+
+    const ROMM: &str = "/api/accounts/romm";
+    const CANCEL: &str = "/api/accounts/romm/cancel";
+    const LOGOUT: &str = "/api/accounts/romm/logout";
+    const PRIVATE: &str = "private-device-canary";
+    const ACCESS: &str = "private-access-canary";
+    const START: &[u8] = br#"{"server":"https://Games.test/library/"}"#;
+
+    struct FakeRomm;
+
+    impl romm::Net for FakeRomm {
+        fn call(&self, _: &str, url: &str, token: Option<&str>, body: Option<&str>) -> romm::Answer {
+            let (status, json) = if url.ends_with("/device/init") {
+                if url.contains("old.test") {
+                    (404, json!({}))
+                } else {
+                    (200, json!({"device_code":PRIVATE,"user_code":"AB12CD34","interval":2,
+                        "verification_path_complete":format!("//other.invalid/?private={PRIVATE}")}))
+                }
+            } else if url.ends_with("/device/token") {
+                assert!(body.unwrap().contains(PRIVATE));
+                if url.contains("denied.test") {
+                    (400, json!({"detail":"access_denied","message":PRIVATE}))
+                } else if url.contains("expired.test") {
+                    (400, json!({"detail":"expired_token","message":ACCESS}))
+                } else {
+                    (200, json!({"access_token":ACCESS,"device_id":"test-device"}))
+                }
+            } else if url.ends_with("/heartbeat") {
+                (200, json!({"SYSTEM":{"VERSION":"4.9"}}))
+            } else if url.ends_with("/client-tokens/exchange") {
+                assert!(body.unwrap().contains("12345678"));
+                (200, json!({"raw_token":ACCESS}))
+            } else {
+                assert!(url.ends_with("/users/me") && token == Some(ACCESS));
+                (200, json!({"username":"River"}))
+            };
+            romm::Answer { status, body: json.to_string().into_bytes() }
+        }
+
+        fn fetch(&self, _: &str, _: &str, _: &Path, _: u64, _: &AtomicBool, _: &(dyn Fn(u64) + Sync)) -> romm::Fetched {
+            panic!("unexpected download")
+        }
+    }
+
+    fn romm_server() -> Rig {
+        rig_ctx("romm-web", false, |ctx| {
+            ctx.romm_net = || Box::new(FakeRomm);
+            let dir = ctx.shared.data_dir.clone();
+            *ctx.shared.edits.lock().unwrap() = Some(Box::new(move |edit, reply| {
+                clean(&format!("{edit:?}"));
+                let Edit::Account(change) = edit else { panic!("unexpected edit") };
+                assert!(reply.claim());
+                reply.send(change.save(&dir, Account::remove).map(|_| ())).is_ok()
+            }));
+        })
+    }
+
+    fn until(r: &Rig, headers: &[(&str, &str)], ready: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + crate::testutil::timeout(Duration::from_secs(8));
+        loop {
+            let state = check(r.req("GET", STATUS, headers, b""), 200)["romm"].clone();
+            if ready(&state) {
+                return state;
+            }
+            assert!(Instant::now() < deadline, "pairing did not reach the expected state");
+            std::thread::sleep(Duration::from_millis(80));
+        }
+    }
+
+    #[test]
+    fn romm_approval_keeps_credentials_out_of_responses_and_logs() {
+        const CHILD: &str = "POCKET_TEST_ROMM_APPROVAL";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["web::accounts::tests::romm_approval_keeps_credentials_out_of_responses_and_logs", "--exact", "--nocapture"])
+                .env(CHILD, "1").output().unwrap();
+            let log = String::from_utf8_lossy(&out.stdout);
+            clean(&log);
+            clean(&String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && log.contains("1 passed") && log.contains("POST /api/accounts"), "approval or credential disclosure check failed");
+            return;
+        }
+        let r = romm_server();
+        let (cookie, csrf) = r.pair();
+        let headers = [("Cookie", cookie.as_str()), ("X-CSRF-Token", csrf.as_str())];
+        let post = |path, body: &[u8], expected| check(r.req("POST", path, &headers, body), expected);
+        let slot = Slot::take(&r.shared.data_dir).unwrap();
+        post(ROMM, START, 429);
+        drop(slot);
+        post(ROMM, START, 200);
+        let state = until(&r, &headers, |v| v["pairing"]["code"].is_string());
+        assert_eq!(state["pairing"], json!({"server":"https://games.test/library","code":"AB12CD34",
+            "url":"https://games.test/library/pair/device?user_code=AB12CD34"}));
+        assert!(Slot::take(&r.shared.data_dir).is_none());
+        post(ROMM, START, 429);
+        post(LOGOUT, b"", 429);
+        let state = until(&r, &headers, |v| v["signed_in"] == true && v["finishing"].is_null());
+        assert_eq!(state["username"], "River");
+        assert_eq!(state["saves"], true);
+        assert!(romm::token(&r.shared.data_dir).as_deref() == Some(ACCESS));
+        assert_eq!(post(LOGOUT, br#"{"confirm":true,"pending":0}"#, 200)["romm"]["signed_in"], false);
+        assert!(romm::token(&r.shared.data_dir).is_none());
+    }
+
+    #[test]
+    fn romm_logout_requires_confirmation_and_returns_while_sync_is_busy() {
+        use crate::romm_saves::{Base, Book};
+        let r = romm_server();
+        let data = &r.shared.data_dir;
+        romm::save_account(data, &romm::Account { server: "https://games.test".into(), ..Default::default() }, ACCESS).unwrap();
+        let mut book = Book::default();
+        book.games.insert(17, Base { waiting: true, ..Default::default() });
+        book.save(data).unwrap();
+        let (cookie, csrf) = r.pair();
+        let headers = [("Cookie", cookie.as_str()), ("X-CSRF-Token", csrf.as_str())];
+        let post = |body: &[u8], code| check(r.req("POST", LOGOUT, &headers, body), code);
+        post(b"", 400);
+        post(br#"{"confirm":false,"pending":1}"#, 400);
+        let stale = post(br#"{"confirm":true,"pending":0}"#, 200);
+        assert_eq!(stale["romm"]["pending"], 1);
+        assert!(romm::account(data).is_some());
+        let (ready, held) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _lock = crate::romm_saves::ONE.lock().unwrap_or_else(|e| e.into_inner());
+            ready.send(()).unwrap();
+            wait.recv_timeout(std::time::Duration::from_secs(3)).is_ok()
+        });
+        held.recv().unwrap();
+        assert_eq!(post(br#"{"confirm":true,"pending":1}"#, 200)["romm"]["signed_in"], false);
+        assert!(Book::path(data).exists() && Slot::take(data).is_none());
+        release.send(()).unwrap();
+        assert!(worker.join().unwrap());
+        until(&r, &headers, |_| Slot::take(data).is_some());
+        assert!(!Book::path(data).exists());
+    }
+
+    #[test]
+    fn romm_retries_a_transient_profile_error_and_recovers_the_old_user() {
+        struct Profiles(AtomicBool);
+        impl romm::Net for Profiles {
+            fn call(&self, method: &str, url: &str, token: Option<&str>, body: Option<&str>) -> romm::Answer {
+                if url.ends_with("/users/me") {
+                    if token == Some(ACCESS) && !self.0.swap(true, Ordering::SeqCst) {
+                        return romm::Answer { status: 503, body: vec![] };
+                    }
+                    assert!(matches!(token, Some(ACCESS | "prior")));
+                    return romm::Answer { status: 200, body: br#"{"username":"River"}"#.to_vec() };
+                }
+                FakeRomm.call(method, url, token, body)
+            }
+            fn fetch(&self, _: &str, _: &str, _: &Path, _: u64, _: &AtomicBool, _: &(dyn Fn(u64) + Sync)) -> romm::Fetched {
+                panic!("unexpected download")
+            }
+        }
+        let data = crate::testutil::TestDir::new("romm-profile");
+        let server = "http://old.test";
+        romm::save_account(&data, &romm::Account { server: server.into(), ..Default::default() }, "prior").unwrap();
+        crate::romm_saves::update_book(&data, |b| b.games.entry(42).or_default().waiting = true);
+        let slot = Slot::take(&data).unwrap();
+        let verified = slot.pair(&Profiles(AtomicBool::new(false)), server, Some("12345678"), &|| false, &|_| unreachable!()).unwrap();
+        assert!(verified.save(&data).unwrap().same_account());
+        assert_eq!(romm::account(&data).unwrap().user, "River");
+        assert_eq!(crate::romm_saves::Book::load(&data).waiting(), [42]);
+    }
+
+    #[test]
+    fn romm_decline_expiry_cancel_game_and_legacy_code() {
+        let r = romm_server();
+        let (cookie, csrf) = r.pair();
+        let headers = [("Cookie", cookie.as_str()), ("X-CSRF-Token", csrf.as_str())];
+        let post = |path, body: &[u8]| check(r.req("POST", path, &headers, body), 200);
+        for reason in ["denied", "expired", "cancel", "game", "old"] {
+            post(ROMM, format!(r#"{{"server":"http://{reason}.test"}}"#).as_bytes());
+            if matches!(reason, "cancel" | "game") {
+                until(&r, &headers, |v| v["pairing"]["code"].is_string());
+                if reason == "cancel" {
+                    post(CANCEL, b"");
+                } else {
+                    r.shared.games_started.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            let state = until(&r, &headers, |v| v["pairing"].is_null() && v["finishing"].is_null());
+            assert_eq!(state["signed_in"], false);
+            if matches!(reason, "cancel" | "game") {
+                assert!(state["error"].is_null());
+            } else {
+                assert_eq!(state["error"], reason);
+            }
+            assert!(romm::account(&r.shared.data_dir).is_none());
+        }
+        post(ROMM, br#"{"server":"http://old.test","code":"12345678"}"#);
+        let state = until(&r, &headers, |v| v["signed_in"] == true && v["finishing"].is_null());
+        assert_eq!(state["saves"], false);
+    }
+
+    #[test]
+    fn romm_cancel_or_game_before_claim_rejects_an_approved_edit() {
+        for cancel in [true, false] {
+            let (send, receive) = std::sync::mpsc::channel();
+            let r = rig_ctx("romm-claim", false, |ctx| {
+                ctx.romm_net = || Box::new(FakeRomm);
+                *ctx.shared.edits.lock().unwrap() = Some(Box::new(move |edit, reply| send.send((edit, reply)).is_ok()));
+            });
+            let (cookie, csrf) = r.pair();
+            let headers = [("Cookie", cookie.as_str()), ("X-CSRF-Token", csrf.as_str())];
+            check(r.req("POST", ROMM, &headers, br#"{"server":"http://old.test","code":"12345678"}"#), 200);
+            let (edit, reply) = receive.recv_timeout(crate::testutil::timeout(std::time::Duration::from_secs(3))).unwrap();
+            let Edit::Account(change) = edit else { panic!("unexpected edit") };
+            if cancel {
+                check(r.req("POST", CANCEL, &headers, b""), 200);
+            } else {
+                r.shared.games_started.fetch_add(1, Ordering::Relaxed);
+            }
+            assert!(reply.claim());
+            let result = change.save(&r.shared.data_dir, Account::remove);
+            assert!(result.is_err());
+            reply.send(result.map(|_| ())).unwrap();
+            until(&r, &headers, |v| v["pairing"].is_null() && v["finishing"].is_null());
+            assert!(romm::token(&r.shared.data_dir).is_none());
+        }
+    }
+
+    #[test]
+    fn romm_guards_every_mutation_and_has_no_password_login() {
+        for available in [true, false] {
+            let r = rig_ctx("romm-guards", false, |ctx| ctx.romm_available = available);
+            let (cookie, csrf) = r.pair();
+            let auth = ("Cookie", cookie.as_str());
+            let token = ("X-CSRF-Token", csrf.as_str());
+            assert_eq!(check(r.req("GET", STATUS, &[auth], b""), 200)["romm"]["available"], available);
+            for path in [ROMM, CANCEL, LOGOUT] {
+                let post = |headers: &[(&str, &str)]| r.req("POST", path, headers, START);
+                check(post(&[]), 401);
+                check(post(&[auth]), 403);
+                check(post(&[auth, token, ("Origin", "https://other.invalid")]), 403);
+                r.shared.game_running.store(true, Ordering::Relaxed);
+                assert_eq!(check(post(&[auth, token]), 503)["playing"], true);
+                r.shared.game_running.store(false, Ordering::Relaxed);
+                if !available {
+                    check(post(&[auth, token]), 404);
+                }
+            }
+            if available {
+                for invalid in [r#"{"server":"file:///etc"}"#, r#"{"server":"https://user@host"}"#, r#"{"server":"https://host","password":"no"}"#] {
+                    check(r.req("POST", ROMM, &[auth, token], invalid.as_bytes()), 400);
+                }
+            }
+        }
     }
 }

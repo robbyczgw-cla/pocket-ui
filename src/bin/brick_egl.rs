@@ -4,20 +4,23 @@
 //!   brick-egl [--window null|fbdev|pbuffer|gbm|gbm-pbuffer] [--seconds 10] [--size 1024x768]
 //!   brick-egl --probe [--window null] [--size 1024x768]                       one black frame and out: exit 0 if GL can draw here
 //!   brick-egl --shaders [--frames 120] [--window null] [--size 1024x768]    pocket-core's picture effects, frame times per variant
+//!   brick-egl --dmabuf --window gbm-pbuffer [--size 640x480]                one picture through memory two programs could share
 //!   brick-egl --panel [--seconds 20] [--window null] [--size 1024x768] [--fb /dev/fb0] [--readback file.raw]
 //!
 //! `null`: no native window (PVR's NULL WSEGL takes that). `fbdev`: `{ u16 width, u16 height }`, what Knulli's SDL "mali"
 //! driver hands over. `pbuffer`: off screen, for a computer. `gbm`: the panel through DRM/KMS and GBM (the Smart Pro S's Mali-G57,
 //! `--size 1280x720`), `gbm-pbuffer`: off screen on the DRM render node. Loads everything by dlopen, each step says how it went.
 //! `--panel` is the moving test for a person to look at (`panel`); with `--fb` it also reads what is on fb0's visible page.
+//! `--dmabuf`: a linear GBM buffer, drawn into as the 3D cores' side would and read as the screen's side would (`dmabuf`).
 //! Exit: 0 fine, 3 no GLES 3 but GLES 2 works, 21 the visible page didn't hold the picture, other = where it stopped.
 //! Only behind the `brick` feature.
 
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::time::{Duration, Instant};
 
 use glow::HasContext;
-use pocket_ui::brick_gl::{self, Egl, Presenter};
+use pocket_ui::brick_gbm::{fourcc_name, DmaBo, DRM_FORMAT_MOD_LINEAR, GBM_FORMAT_ABGR8888, GBM_FORMAT_XBGR8888};
+use pocket_ui::brick_gl::{self, DmabufApi, DmabufDesc, Egl, Presenter};
 
 fn fail(step: &str, code: i32, detail: impl std::fmt::Display) -> ! {
     println!("brick-egl: FAILED at {step}: {detail}");
@@ -46,6 +49,10 @@ fn main() {
     }
     if flag("--shaders") {
         shaders(window, (w, h), arg("--frames").and_then(|s| s.parse().ok()).unwrap_or(120));
+        return;
+    }
+    if flag("--dmabuf") {
+        dmabuf(window, (w, h));
         return;
     }
     if flag("--panel") {
@@ -116,6 +123,78 @@ fn shaders(window: &str, screen: (i32, i32), frames: usize) {
         }
     }
     println!("brick-egl: shaders done");
+}
+
+/// One picture through shared memory: a linear buffer from GBM, imported as `AB24` and filled by the GPU (four coloured corners), then
+/// imported again as `XB24`, as `pocket-fb --dmabuf` does with a game's picture, and read back from there. Exit 50 without a buffer, 51
+/// without the import, 52 when one import is refused, 53 when the GPU can't draw into it or read from it, 54 when the pixels differ.
+fn dmabuf(window: &str, size: (i32, i32)) {
+    let egl = Egl::open(window, size, &mut say).unwrap_or_else(|f| fail(&f.step, f.code, &f.detail));
+    let bo = egl.alloc_dmabuf((size.0 as u32, size.1 as u32)).unwrap_or_else(|e| fail("GBM buffer", 50, e));
+    let layout = match bo.modifier {
+        Some(m) => format!("modifier 0x{m:x} (linear)"),
+        None => "modifier not told by this GBM (linear asked for)".into(),
+    };
+    println!("buffer: {}x{} {}, stride {}, offset {}, {layout}", bo.size.0, bo.size.1, fourcc_name(GBM_FORMAT_ABGR8888), bo.stride, bo.offset);
+    let api = DmabufApi::load(&egl).unwrap_or_else(|e| fail("dma-buf import", 51, e));
+    let gl = &egl.gl;
+    // SAFETY: the context of `egl` is current on this thread.
+    unsafe {
+        let import = |fourcc: u32| {
+            let texture = api.texture(&egl, &describe(&bo, fourcc)).unwrap_or_else(|e| fail(&format!("import as {}", fourcc_name(fourcc)), 52, e));
+            let fbo = gl.create_framebuffer().unwrap_or_else(|e| fail("framebuffer", 53, e));
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(texture), 0);
+            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+            if status != glow::FRAMEBUFFER_COMPLETE {
+                fail(&format!("framebuffer on {}", fourcc_name(fourcc)), 53, format!("status 0x{status:x}"));
+            }
+            println!("import: {} ok", fourcc_name(fourcc));
+        };
+        let (w, h) = size;
+        import(GBM_FORMAT_ABGR8888);
+        gl.viewport(0, 0, w, h);
+        rect(gl, h, (0, 0, w, h), BACKGROUND);
+        let corner = CORNER.min(w / 2).min(h / 2);
+        for (x, y, colour) in [(0, 0, RED), (w - corner, 0, GREEN), (0, h - corner, BLUE), (w - corner, h - corner, WHITE)] {
+            rect(gl, h, (x, y, corner, corner), colour);
+        }
+        // Whether the kernel's own fence on the memory covers the drawing: what `pocket-fb` waits for before it shows a picture.
+        let t = Instant::now();
+        gl.flush();
+        let busy = !done(&bo);
+        gl.finish();
+        println!("fence: {} right after the flush, {} after the GPU's {:.2} ms", if busy { "busy" } else { "done" }, if done(&bo) { "done" } else { "STILL BUSY" }, t.elapsed().as_secs_f64() * 1000.0);
+
+        import(GBM_FORMAT_XBGR8888);
+        let mut rgba = vec![0u8; w as usize * h as usize * 4];
+        let t = Instant::now();
+        gl.read_pixels(0, 0, w, h, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut rgba));
+        if let e @ 1.. = gl.get_error() {
+            fail("glReadPixels", 53, format!("GL error 0x{e:x}"));
+        }
+        let read = t.elapsed().as_secs_f64() * 1000.0;
+        // As a page of the framebuffer, which `page_faults` knows: top row first, blue in the first byte.
+        let page: Vec<u8> = rgba.chunks_exact(w as usize * 4).rev().flat_map(|row| row.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]])).collect();
+        let wrong = page_faults(&page, w as usize * 4, size);
+        println!("read-back: {w}x{h} {} in {read:.2} ms: {}", fourcc_name(GBM_FORMAT_XBGR8888), if wrong.is_empty() { "the corners are right".to_string() } else { wrong.join("; ") });
+        if !wrong.is_empty() {
+            println!("brick-egl: the shared memory does not hold the picture");
+            std::process::exit(54);
+        }
+    }
+    println!("brick-egl: done");
+}
+
+fn describe(bo: &DmaBo, fourcc: u32) -> DmabufDesc<'_> {
+    DmabufDesc { fd: bo.fd.as_fd(), fourcc, size: bo.size, stride: bo.stride, offset: bo.offset, modifier: bo.modifier.unwrap_or(DRM_FORMAT_MOD_LINEAR) }
+}
+
+/// Whether the GPU is through with what it draws into the buffer.
+fn done(bo: &DmaBo) -> bool {
+    let mut p = libc::pollfd { fd: bo.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: one live pollfd; no waiting.
+    unsafe { libc::poll(&mut p, 1, 0) > 0 }
 }
 
 /// `start.sh` asks this first, in a process of its own: a blob that crashes or hangs here costs a line in a log, not the screen.

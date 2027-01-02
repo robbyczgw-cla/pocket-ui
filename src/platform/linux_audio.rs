@@ -1,5 +1,5 @@
 //! Linux audio sink. Queueing, resampling and rate control stay in audio.rs.
-use crate::audio::out_rate;
+use crate::audio::{media::Wrote, out_rate};
 use crate::audio_diagnostics::{Diagnostics, WriterObservation};
 use libloading::Library;
 use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
@@ -39,6 +39,7 @@ type PaNew = unsafe extern "C" fn(
 type PaWrite = unsafe extern "C" fn(*mut c_void, *const c_void, usize, *mut c_int) -> c_int;
 type PaLatency = unsafe extern "C" fn(*mut c_void, *mut c_int) -> u64;
 type PaFree = unsafe extern "C" fn(*mut c_void);
+type PaFlush = unsafe extern "C" fn(*mut c_void, *mut c_int) -> c_int;
 
 type SndOpen = unsafe extern "C" fn(*mut *mut c_void, *const c_char, c_int, c_int) -> c_int;
 type SndSetParams = unsafe extern "C" fn(*mut c_void, c_int, c_int, c_uint, c_uint, c_int, c_uint) -> c_int;
@@ -46,7 +47,6 @@ type SndWritei = unsafe extern "C" fn(*mut c_void, *const c_void, c_ulong) -> c_
 type SndRecover = unsafe extern "C" fn(*mut c_void, c_int, c_int) -> c_int;
 type SndDelay = unsafe extern "C" fn(*mut c_void, *mut c_long) -> c_int;
 type SndClose = unsafe extern "C" fn(*mut c_void) -> c_int;
-#[cfg(feature = "brick")]
 type SndControl = unsafe extern "C" fn(*mut c_void) -> c_int;
 type SndAvail = unsafe extern "C" fn(*mut c_void) -> c_long;
 type SndGetParams = unsafe extern "C" fn(*mut c_void, *mut c_ulong, *mut c_ulong) -> c_int;
@@ -67,15 +67,18 @@ pub(crate) struct Observation {
     last_sample: Option<Instant>,
     /// True when this ALSA PCM targets a direct/non-PipeWire device (e.g. `hw:0,0`, BlueALSA, or native Brick chip).
     non_graph_alsa: bool,
+    /// `snd_pcm_drop` and `snd_pcm_prepare`, or PulseAudio's flush: what is written and not yet played goes (`Sink::discard`).
+    discard: Option<(SndControl, SndControl)>,
+    flush: Option<PaFlush>,
     #[cfg(feature = "brick")]
     native_pause: Option<(SndControl, SndControl)>,
     #[cfg(feature = "brick")]
     device_name: Option<&'static str>,
-    /// Actual BaseOS target opened by the ALSA backend (may differ from desired when a busy USB DAC
-    /// fell back to the built-in codec, so callers retry the desired route instead of getting stuck).
+    /// Actual target opened by the ALSA backend on BaseOS and PaperPlane (may differ from desired when a busy or missing
+    /// output fell back to the built-in codec, so callers retry the desired route instead of getting stuck).
     #[cfg(feature = "brick")]
-    opened_baseos_target: Option<crate::baseos::BaseosAudioTarget>,
-    /// Actual route key on non-BaseOS route-file hosts (Brick Bluetooth MAC or `None` for codec).
+    opened_target: Option<crate::audio_target::AudioTarget>,
+    /// Actual route key on the Brick (Bluetooth MAC or `None` for codec).
     #[cfg(feature = "brick")]
     opened_brick_route: Option<Option<String>>,
 }
@@ -89,14 +92,17 @@ impl Observation {
         Self { non_graph_alsa: true, native_pause: Some((drain, prepare)), ..Self::default() }
     }
     #[cfg(all(test, feature = "brick"))]
-    pub(crate) fn opened_on(target: crate::baseos::BaseosAudioTarget) -> Self {
-        Self { non_graph_alsa: true, opened_baseos_target: Some(target), ..Self::default() }
+    pub(crate) fn with_opened_target(target: crate::audio_target::AudioTarget) -> Self {
+        Self { non_graph_alsa: true, opened_target: Some(target), ..Self::default() }
     }
     fn alsa(lib: &Library, pcm: *mut c_void) -> Self {
         let mut out = Self::default();
         // SAFETY: symbols are used only while the Sink retains this Library, on its owning writer.
         unsafe {
             out.avail = lib.get::<SndAvail>(b"snd_pcm_avail_update").ok().map(|s| *s);
+            if let (Ok(drop), Ok(prepare)) = (lib.get::<SndControl>(b"snd_pcm_drop"), lib.get::<SndControl>(b"snd_pcm_prepare")) {
+                out.discard = Some((*drop, *prepare));
+            }
             if let Ok(get) = lib.get::<SndGetParams>(b"snd_pcm_get_params") {
                 let (mut buffer, mut period) = (0, 0);
                 if get(pcm, &mut buffer, &mut period) >= 0 && buffer != 0 && period != 0 {
@@ -386,13 +392,15 @@ impl Sink {
                 &mut err,
             )
         };
+        // SAFETY: the symbol is used only while the Sink keeps this library.
+        let flush = unsafe { lib.get::<PaFlush>(b"pa_simple_flush") }.ok().map(|f| *f);
         (!stream.is_null()).then(|| Sink::Pulse {
             _lib: Some(lib),
             stream,
             write,
             latency,
             free,
-            observation: Observation::default(),
+            observation: Observation { flush, ..Observation::default() },
         })
     }
 
@@ -410,19 +418,12 @@ impl Sink {
         };
         #[cfg(not(feature = "brick"))]
         let device = std::ffi::CString::new(std::env::var("POCKET_CORE_ALSA_DEVICE").unwrap_or_else(|_| "pipewire".into())).ok()?;
-        // Brick / BaseOS: pick Bluetooth, USB-C audio (BaseOS only), or "pipewire" at every open.
+        // Brick, BaseOS, PaperPlane: pick Bluetooth, HDMI, USB-C audio (BaseOS only), or "pipewire" at every open.
         #[cfg(feature = "brick")]
-        let (device_str, mut actual_baseos_target, actual_brick_route) = {
+        let (device_str, actual_target, actual_brick_route) = {
             let env_dev = std::env::var("POCKET_CORE_ALSA_DEVICE").ok();
-            if crate::baseos::host() {
-                let desired = crate::baseos::active_audio_target();
-                let dev = match &desired {
-                    crate::baseos::BaseosAudioTarget::Bluetooth(mac) => brick_device_for(Some(mac), None, false, env_dev),
-                    crate::baseos::BaseosAudioTarget::Hdmi => brick_device_for(None, None, true, env_dev),
-                    crate::baseos::BaseosAudioTarget::Usb { card, device } => brick_device_for(None, Some((*card, *device)), false, env_dev),
-                    crate::baseos::BaseosAudioTarget::Codec => brick_device_for(None, None, false, env_dev),
-                };
-                (dev, Some(desired), None)
+            if let Some(desired) = crate::audio_target::active_target() {
+                (target_device(&desired, crate::paperplane::host(), env_dev), Some(desired), None)
             } else {
                 let bt = crate::audio_route::brick_route();
                 let dev = brick_device(bt.as_deref(), env_dev);
@@ -433,7 +434,7 @@ impl Sink {
             }
         };
         #[cfg(feature = "brick")]
-        let mut device = std::ffi::CString::new(device_str).ok()?;
+        let device = std::ffi::CString::new(device_str).ok()?;
         let latency_us = std::env::var("POCKET_CORE_ALSA_US").ok().and_then(|v| v.parse().ok()).unwrap_or(ring.us());
         let try_open = |dev: &std::ffi::CString| -> Option<*mut c_void> {
             let mut pcm = std::ptr::null_mut();
@@ -451,20 +452,10 @@ impl Sink {
             }
             Some(pcm)
         };
-        #[allow(unused_mut)]
-        let mut pcm = try_open(&device);
+        #[cfg(not(feature = "brick"))]
+        let pcm = try_open(&device)?;
         #[cfg(feature = "brick")]
-        if pcm.is_none() && device.to_bytes().starts_with(b"pocket_usb:") {
-            // USB-C DAC vanished or is temporarily busy: fall back immediately to built-in codec ("pipewire"),
-            // AND report the actual opened target as Codec so callers distinguish it from the desired USB route.
-            let fallback = std::ffi::CString::new("pipewire").ok()?;
-            if let Some(fb_pcm) = try_open(&fallback) {
-                device = fallback;
-                pcm = Some(fb_pcm);
-                actual_baseos_target = Some(crate::baseos::BaseosAudioTarget::Codec);
-            }
-        }
-        let pcm = pcm?;
+        let (device, pcm, actual_target) = open_or_codec(device, actual_target, try_open)?;
         #[allow(unused_mut)]
         let mut observation = Observation::alsa(&lib, pcm);
         #[cfg(not(feature = "brick"))]
@@ -474,12 +465,16 @@ impl Sink {
         #[cfg(feature = "brick")]
         {
             observation.non_graph_alsa = crate::audio_route::native_alsa_host() || device.to_bytes() != b"pipewire";
-            observation.opened_baseos_target = actual_baseos_target;
+            observation.opened_target = actual_target;
             observation.opened_brick_route = actual_brick_route;
             observation.device_name = if device.to_bytes().starts_with(b"pocket_bt:") {
                 Some("bluetooth (bluealsa)")
             } else if device.to_bytes().starts_with(b"pocket_usb:") {
                 Some("usb (alsa)")
+            } else if device.to_bytes() == LOOPBACK_DEVICE.as_bytes() {
+                Some("bluetooth (loopback)")
+            } else if device.to_bytes() == HDMI_DEVICE.as_bytes() {
+                Some("hdmi (alsa)")
             } else if device.to_bytes() != b"pipewire" {
                 Some("alsa")
             } else {
@@ -487,7 +482,7 @@ impl Sink {
             };
         }
         #[cfg(feature = "brick")]
-        if crate::darkos::host() || crate::baseos::host() {
+        if logs_alsa_chain() {
             log_alsa_chain_once(&lib, pcm, &device.to_string_lossy());
         }
         // Brick's "pipewire" name is its native chip, not a PipeWire graph.
@@ -548,22 +543,22 @@ impl Sink {
         matches!(self, Sink::Alsa { .. })
     }
 
-    /// Actual BaseOS audio target opened by the ALSA backend (may be `Codec` when a busy USB-C DAC
-    /// fell back to `pipewire`), separated from the desired route.
+    /// Actual target opened by the ALSA backend on BaseOS and PaperPlane (may be `Codec` when a busy or missing output
+    /// fell back to `pipewire`), separated from the desired route. None on every other host.
     #[cfg(feature = "brick")]
-    pub(crate) fn opened_baseos_target(&self) -> Option<crate::baseos::BaseosAudioTarget> {
+    pub(crate) fn opened_target(&self) -> Option<crate::audio_target::AudioTarget> {
         match self {
-            Sink::Alsa { observation, .. } => observation.opened_baseos_target.clone(),
+            Sink::Alsa { observation, .. } => observation.opened_target.clone(),
             Sink::Pulse { .. } => None,
         }
     }
 
-    /// Actual route-file destination opened by the backend on BaseOS/Brick (`ui_sound::MixerOutput`).
+    /// Actual destination opened by the backend on BaseOS, PaperPlane and the Brick (`ui_sound::MixerOutput`).
     #[cfg(feature = "brick")]
     pub(crate) fn opened_route(&self) -> Option<Option<String>> {
         match self {
             Sink::Alsa { observation, .. } => {
-                if let Some(ref target) = observation.opened_baseos_target {
+                if let Some(ref target) = observation.opened_target {
                     Some(Some(target.route_key()))
                 } else {
                     observation.opened_brick_route.clone()
@@ -654,6 +649,63 @@ impl Sink {
             }
         }
     }
+
+    /// `write` for films and music: how many frames the driver took, and why it ended there. `wanted` is asked before every part and
+    /// after every recovery of the driver; when it says no, the rest stays unwritten.
+    pub(crate) fn write_while(&mut self, samples: &[i16], wanted: &dyn Fn() -> bool) -> (usize, Wrote) {
+        #[cfg(feature = "brick")]
+        if self.closed() {
+            return (0, Wrote::Failed);
+        }
+        match self {
+            Sink::Pulse { .. } if !wanted() => (0, Wrote::Unwanted),
+            Sink::Pulse { .. } => if self.write(samples) { (samples.len() / 2, Wrote::All) } else { (0, Wrote::Failed) },
+            Sink::Alsa { pcm, writei, recover, observation, .. } => {
+                write_alsa_while(*pcm, *writei, *recover, samples, observation.writer.diagnostics.as_deref(), wanted)
+            }
+        }
+    }
+
+    /// Audio written but not yet played, in µs; None when the driver doesn't say.
+    pub(crate) fn known_latency_us(&mut self) -> Option<u64> {
+        #[cfg(feature = "brick")]
+        if self.closed() {
+            return None;
+        }
+        match self {
+            Sink::Pulse { stream, latency, .. } => {
+                let mut err = 0;
+                // SAFETY: the stream is open, and this thread owns it.
+                let us = unsafe { latency(*stream, &mut err) };
+                (us != u64::MAX).then_some(us)
+            }
+            Sink::Alsa { pcm, delay, .. } => {
+                let mut frames: c_long = 0;
+                // SAFETY: as above.
+                let result = unsafe { delay(*pcm, &mut frames) };
+                (result >= 0).then(|| frames.max(0) as u64 * 1_000_000 / u64::from(out_rate()))
+            }
+        }
+    }
+
+    /// Throws away what is written and not yet played. False: the driver didn't confirm it, only closing the stream does then.
+    pub(crate) fn discard(&mut self) -> bool {
+        #[cfg(feature = "brick")]
+        if self.closed() {
+            return true;
+        }
+        match self {
+            Sink::Pulse { stream, observation, .. } => {
+                let mut err = 0;
+                // SAFETY: the stream is open, and this thread owns it.
+                observation.flush.is_some_and(|flush| unsafe { flush(*stream, &mut err) } >= 0)
+            }
+            Sink::Alsa { pcm, observation, .. } => {
+                // SAFETY: as above.
+                observation.discard.is_some_and(|(drop, prepare)| unsafe { drop(*pcm) >= 0 && prepare(*pcm) >= 0 })
+            }
+        }
+    }
 }
 
 /// Maximum consecutive ALSA recoveries on one chunk without writing a single frame.
@@ -662,9 +714,20 @@ impl Sink {
 const MAX_WRITE_RECOVERIES: u32 = 4;
 
 fn write_alsa(pcm: *mut c_void, writei: SndWritei, recover: SndRecover, samples: &[i16], diagnostics: Option<&Diagnostics>) -> bool {
+    write_alsa_while(pcm, writei, recover, samples, diagnostics, &|| true).1 == Wrote::All
+}
+
+/// Writes `samples` part by part as long as they are `wanted`, and counts the frames the driver took.
+fn write_alsa_while(
+    pcm: *mut c_void, writei: SndWritei, recover: SndRecover, samples: &[i16], diagnostics: Option<&Diagnostics>, wanted: &dyn Fn() -> bool,
+) -> (usize, Wrote) {
     let mut rest = samples;
     let mut consecutive_recoveries = 0u32;
     while !rest.is_empty() {
+        let taken = (samples.len() - rest.len()) / 2;
+        if !wanted() {
+            return (taken, Wrote::Unwanted);
+        }
         let requested = rest.len() / 2;
         let n = unsafe { writei(pcm, rest.as_ptr() as *const c_void, requested as c_ulong) };
         if n < 0 {
@@ -673,11 +736,11 @@ fn write_alsa(pcm: *mut c_void, writei: SndWritei, recover: SndRecover, samples:
             }
             // -ENODEV: hot-unplugged USB audio device is gone; return immediately so the writer closes and reopens.
             if n == -(libc::ENODEV as c_long) {
-                return false;
+                return (taken, Wrote::Failed);
             }
             consecutive_recoveries += 1;
             if consecutive_recoveries > MAX_WRITE_RECOVERIES {
-                return false;
+                return (taken, Wrote::Failed);
             }
             // An xrun (-EPIPE) or a suspend (-ESTRPIPE): count even a silent successful recovery, then retry the chunk.
             let failed = unsafe { recover(pcm, n as c_int, 1) } < 0;
@@ -685,7 +748,7 @@ fn write_alsa(pcm: *mut c_void, writei: SndWritei, recover: SndRecover, samples:
                 d.alsa_recover(failed);
             }
             if failed {
-                return false;
+                return (taken, Wrote::Failed);
             }
             continue;
         }
@@ -694,13 +757,13 @@ fn write_alsa(pcm: *mut c_void, writei: SndWritei, recover: SndRecover, samples:
                 d.alsa_zero_write();
             }
             // No progress must reopen through the caller, rather than spin forever on this writer.
-            return false;
+            return (taken, Wrote::Failed);
         }
         if n as usize > requested {
             if let Some(d) = diagnostics {
                 d.alsa_write_error(n as i64);
             }
-            return false;
+            return (taken, Wrote::Failed);
         }
         consecutive_recoveries = 0;
         if let Some(d) = diagnostics {
@@ -711,7 +774,7 @@ fn write_alsa(pcm: *mut c_void, writei: SndWritei, recover: SndRecover, samples:
         }
         rest = &rest[n as usize * 2..];
     }
-    true
+    (samples.len() / 2, Wrote::All)
 }
 
 /// The first ALSA open or setup that fails in this process, with its error (`-16` busy: another program holds the chip;
@@ -732,6 +795,12 @@ fn alsa_failure_line(what: &str, device: &str, code: c_int) -> String {
         _ => "",
     };
     format!("audio: ALSA could not {what} \"{device}\": error {code}{why}")
+}
+
+/// Hosts whose sound goes to the chip through the card's own ALSA setup: the log then says once which chain it opened.
+#[cfg(feature = "brick")]
+fn logs_alsa_chain() -> bool {
+    crate::darkos::host() || crate::card_host::here()
 }
 
 /// dArkOS (docs/DARKOS.md): what ALSA built behind the device, once per program, in the log the tester sends back. Its
@@ -811,6 +880,46 @@ pub(crate) fn brick_device_for(route: Option<&str>, usb: Option<(u32, u32)>, hdm
     "pipewire".into()
 }
 
+/// PaperPlane's PCMs besides "pipewire" (its asoundrc): one mixer each on the Bluetooth loopback and on the TV's sound card.
+#[cfg(feature = "brick")]
+const LOOPBACK_DEVICE: &str = "pocket_loop";
+#[cfg(feature = "brick")]
+const HDMI_DEVICE: &str = "pocket_hdmi";
+
+/// The ALSA name for `target`. BaseOS switches "pipewire" itself between the speaker and HDMI, PaperPlane has a name for each.
+#[cfg(feature = "brick")]
+fn target_device(target: &crate::audio_target::AudioTarget, paperplane: bool, env: Option<String>) -> String {
+    use crate::audio_target::{AudioTarget, BtSink};
+    match target {
+        AudioTarget::Bluetooth(BtSink::Loopback) => LOOPBACK_DEVICE.into(),
+        AudioTarget::Bluetooth(BtSink::BlueAlsa(mac)) => brick_device_for(Some(mac), None, false, env),
+        AudioTarget::Hdmi if paperplane => env.unwrap_or_else(|| HDMI_DEVICE.into()),
+        AudioTarget::Hdmi => brick_device_for(None, None, true, env),
+        AudioTarget::Usb { card, device } => brick_device_for(None, Some((*card, *device)), false, env),
+        AudioTarget::Codec => brick_device_for(None, None, false, env),
+    }
+}
+
+/// Opens `device`. A USB-C DAC, the Bluetooth loopback or the TV's sound that vanished or is busy falls back at once to the
+/// built-in codec ("pipewire"). The target handed back is the one really opened, so callers can tell it from the wanted one.
+#[cfg(feature = "brick")]
+fn open_or_codec<P>(
+    device: std::ffi::CString,
+    target: Option<crate::audio_target::AudioTarget>,
+    mut open: impl FnMut(&std::ffi::CString) -> Option<P>,
+) -> Option<(std::ffi::CString, P, Option<crate::audio_target::AudioTarget>)> {
+    if let Some(pcm) = open(&device) {
+        return Some((device, pcm, target));
+    }
+    let name = device.to_bytes();
+    if !(name.starts_with(b"pocket_usb:") || name == LOOPBACK_DEVICE.as_bytes() || name == HDMI_DEVICE.as_bytes()) {
+        return None;
+    }
+    let codec = std::ffi::CString::new("pipewire").ok()?;
+    let pcm = open(&codec)?;
+    Some((codec, pcm, Some(crate::audio_target::AudioTarget::Codec)))
+}
+
 /// The ALSA name the Brick opens: "pocket_bt:DEV=<address>" (its asoundrc: BlueALSA behind a software volume) while a headset is the
 /// route, else the given device or "pipewire" (the chip). Only a plain Bluetooth address goes into the name: anything else could add
 /// arguments, so it counts as no headset.
@@ -876,6 +985,52 @@ mod brick_tests {
     }
 
     #[test]
+    fn every_target_has_its_alsa_name_on_each_host() {
+        use super::target_device;
+        use crate::audio_target::{AudioTarget, BtSink};
+        let mac = AudioTarget::Bluetooth(BtSink::BlueAlsa("AA:BB:CC:DD:EE:FF".into()));
+        let usb = AudioTarget::Usb { card: 3, device: 0 };
+        for (target, name) in [(&mac, "pocket_bt:DEV=AA:BB:CC:DD:EE:FF"), (&AudioTarget::Hdmi, "pipewire"),
+                               (&usb, "pocket_usb:CARD=3,DEV=0"), (&AudioTarget::Codec, "pipewire")] {
+            assert_eq!(target_device(target, false, None), name, "BaseOS");
+        }
+        for (target, name) in [(AudioTarget::Bluetooth(BtSink::Loopback), "pocket_loop"), (AudioTarget::Hdmi, "pocket_hdmi"),
+                               (AudioTarget::Codec, "pipewire")] {
+            assert_eq!(target_device(&target, true, None), name, "PaperPlane");
+        }
+    }
+
+    #[test]
+    fn an_output_that_does_not_open_falls_back_to_the_codec_and_says_so() {
+        use super::open_or_codec;
+        use crate::audio_target::{AudioTarget, BtSink};
+        let open = |device: &str, target: AudioTarget, works: &[&str]| {
+            let mut asked = Vec::new();
+            let got = open_or_codec(std::ffi::CString::new(device).unwrap(), Some(target), |name| {
+                let name = name.to_str().unwrap().to_string();
+                asked.push(name.clone());
+                works.contains(&name.as_str()).then_some(name)
+            });
+            (got.map(|(device, pcm, target)| {
+                assert_eq!(device.to_str().unwrap(), pcm);
+                (pcm, target.unwrap())
+            }), asked)
+        };
+        for (device, target) in [("pocket_loop", AudioTarget::Bluetooth(BtSink::Loopback)), ("pocket_hdmi", AudioTarget::Hdmi),
+                                 ("pocket_usb:CARD=3,DEV=0", AudioTarget::Usb { card: 3, device: 0 })] {
+            assert_eq!(open(device, target.clone(), &[device, "pipewire"]), (Some((device.into(), target.clone())), vec![device.to_string()]));
+            let (got, asked) = open(device, target.clone(), &["pipewire"]);
+            assert_eq!(got, Some(("pipewire".into(), AudioTarget::Codec)), "{device}");
+            assert_eq!(asked, [device, "pipewire"]);
+            assert_eq!(open(device, target, &[]).0, None);
+        }
+        // BlueALSA and the codec itself have nothing to fall back to.
+        for device in ["pocket_bt:DEV=AA:BB:CC:DD:EE:FF", "pipewire"] {
+            assert_eq!(open(device, AudioTarget::Codec, &[]), (None, vec![device.to_string()]));
+        }
+    }
+
+    #[test]
     fn write_alsa_fails_immediately_on_enodev_without_recovery_spin() {
         use std::ffi::c_void;
         use std::os::raw::{c_int, c_long, c_ulong};
@@ -915,6 +1070,13 @@ mod tests {
         assert_eq!(alsa_failure_line("set up", "pocket_bt:DEV=AA:BB:CC:DD:EE:FF", -22), "audio: ALSA could not set up \"pocket_bt:DEV=AA:BB:CC:DD:EE:FF\": error -22");
     }
 
+
+    /// The log names the ALSA chain on every host whose card brings its own ALSA setup, not on ROCKNIX or a TrimUI.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn alsa_chain_is_logged_per_host() {
+        crate::paperplane::check_hosts(|h| assert_eq!(logs_alsa_chain(), matches!(h, "paperplane" | "baseos" | "darkos")));
+    }
 
     /// 27.11.2026, RG556: crackling and odd sounds at the pause menu and going into and out of a game; nothing may force a
     /// quantum there (ROCKNIX's 1024 stays), and the long ring holds its cycle.
@@ -1092,6 +1254,55 @@ mod tests {
         assert_eq!(alsa.delay_frames.latest, Some(120));
         assert_eq!(alsa.query_xrun_errors, 1);
         assert_eq!(alsa.recover_calls, 0);
+    }
+
+    #[test]
+    fn a_film_counts_what_the_driver_took_and_stops_when_its_sound_is_no_longer_wanted() {
+        use std::cell::Cell;
+        let diagnostics = Arc::new(Diagnostics::default());
+        let write = |writes: &[c_long], stop_after: usize| {
+            let mut state = FakePcm::new(writes);
+            let asked = Cell::new(0);
+            let got = sink(&mut state, &diagnostics).write_while(&[100; 20], &|| {
+                asked.set(asked.get() + 1);
+                asked.get() <= stop_after
+            });
+            (got, state.write_calls)
+        };
+        let always = usize::MAX;
+        assert_eq!(write(&[3, 7], always), ((10, Wrote::All), 2));
+        assert_eq!(write(&[3, -19], always), ((3, Wrote::Failed), 2), "what it took before the device went counts");
+        assert_eq!(write(&[3, 0], always), ((3, Wrote::Failed), 2));
+        assert_eq!(write(&[3, 7], 1), ((3, Wrote::Unwanted), 1), "between two parts");
+        assert_eq!(write(&[-32, 10], 1), ((0, Wrote::Unwanted), 1), "after a recovery");
+        assert_eq!(write(&[10], 0), ((0, Wrote::Unwanted), 0));
+    }
+
+    #[test]
+    fn a_film_hears_that_the_latency_is_unknown_and_not_that_it_is_zero() {
+        let diagnostics = Arc::new(Diagnostics::default());
+        let mut state = FakePcm::new(&[]);
+        let mut sink = sink(&mut state, &diagnostics);
+        assert_eq!(sink.known_latency_us(), Some(120 * 1_000_000 / u64::from(out_rate())));
+        state.delay_result = -32;
+        assert_eq!(sink.known_latency_us(), None);
+        assert_eq!(sink.latency_us(), 0, "a game's rate control still gets its zero");
+    }
+
+    #[test]
+    fn only_a_driver_that_confirms_it_has_thrown_the_sound_away() {
+        unsafe extern "C" fn works(_: *mut c_void) -> c_int { 0 }
+        unsafe extern "C" fn fails(_: *mut c_void) -> c_int { -5 }
+        let diagnostics = Arc::new(Diagnostics::default());
+        let mut state = FakePcm::new(&[]);
+        let mut sink = sink(&mut state, &diagnostics);
+        let mut with = |calls: Option<(SndControl, SndControl)>| {
+            let Sink::Alsa { observation, .. } = &mut sink else { unreachable!() };
+            observation.discard = calls;
+            sink.discard()
+        };
+        assert!(with(Some((works, works))));
+        assert!(!with(Some((fails, works))) && !with(Some((works, fails))) && !with(None));
     }
 
     #[test]

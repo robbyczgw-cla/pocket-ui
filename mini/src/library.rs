@@ -12,7 +12,7 @@ use pocket_ui::library::{Game, System};
 /// PSX, PS1 and CPS1 to CPS3, as Onion's own folders); the extensions add the archives the cores open.
 pub(crate) const SYSTEMS: &[(&[&str], &str, &[&str])] = &[
     (&["GB", "SGB"], "gb", &["gb", "zip", "7z"]),
-    (&["GBC"], "gbc", &["gbc", "zip", "7z"]),
+    (&["GBC"], "gbc", &["gbc", "gb", "zip", "7z"]),
     (&["GBA"], "gba", &["gba", "zip", "7z"]),
     (&["FC", "NES", "FDS"], "nes", &["nes", "fds", "zip", "7z"]),
     (&["SFC", "SNES"], "snes", &["sfc", "smc", "zip", "7z"]),
@@ -68,6 +68,24 @@ pub fn scan(roms: &Path) -> Vec<System> {
     }
     systems.sort_by_cached_key(|s| s.fullname.to_lowercase());
     systems
+}
+
+/// The file name of `system`'s logo (`media::system_spine::key`), by the name the console is shown under: a Mega Drive
+/// shown as Genesis has the Genesis logo.
+pub fn logo_key(system: &str) -> Option<String> {
+    let shown = pocket_ui::region_pairs::current(system).map_or(system, |n| n.id);
+    pocket_ui::media::system_spine::key(shown)
+}
+
+/// The logos of `systems`, each once.
+pub fn logo_keys(systems: &[System]) -> std::collections::VecDeque<String> {
+    let mut keys = std::collections::VecDeque::new();
+    for key in systems.iter().filter_map(|s| logo_key(&s.name)) {
+        if !keys.contains(&key) {
+            keys.push_back(key);
+        }
+    }
+    keys
 }
 
 /// A folder, by the directory entry's own type (a link is followed with one stat, as before).
@@ -128,6 +146,24 @@ impl ImgIndex {
     }
 
     pub fn cover_path(&mut self, system: &str, rom: &Path, data_dir: &Path) -> Option<PathBuf> {
+        self.cover_path_with(system, rom, data_dir, true)
+    }
+
+    /// As `cover_path`; without `use_imgs` (Settings > pocket-ui covers only) the card's `Imgs` folders are passed over and only a
+    /// cover pocket-ui saved counts. The card's spine photos (`spine_path`) stay either way.
+    pub fn cover_path_with(&mut self, system: &str, rom: &Path, data_dir: &Path, use_imgs: bool) -> Option<PathBuf> {
+        if use_imgs {
+            if let Some(p) = self.imgs_path(rom) {
+                return Some(p);
+            }
+        }
+        let own = pocket_ui::covers::cover_path(data_dir, system, rom);
+        let (dir, fname) = (own.parent()?.to_path_buf(), own.file_name()?.to_str()?);
+        self.listed(&dir).contains(fname).then_some(own)
+    }
+
+    /// The card's own picture of a game: `Imgs/<file name>` beside it or in a folder above, up to `Roms`.
+    fn imgs_path(&mut self, rom: &Path) -> Option<PathBuf> {
         let stem = rom.file_stem()?.to_str()?;
         let mut name = String::with_capacity(stem.len() + 5);
         let mut dir = rom.parent();
@@ -151,9 +187,7 @@ impl ImgIndex {
             }
             dir = d.parent();
         }
-        let own = pocket_ui::covers::cover_path(data_dir, system, rom);
-        let (dir, fname) = (own.parent()?.to_path_buf(), own.file_name()?.to_str()?);
-        self.listed(&dir).contains(fname).then_some(own)
+        None
     }
 
     /// The photo of a game's real spine: the card's own (`spines/<file name>.png|jpg` beside the game or in a folder
@@ -237,6 +271,59 @@ mod tests {
         let cover = ImgIndex::default().cover_path("gba", &systems[0].games[0].path, &root.join("data"));
         assert_eq!(cover, Some(gba.join("Imgs/Advance Wars (USA).png")));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Settings > pocket-ui covers only: with it on, a game's `Imgs/` picture is passed over for the cover pocket-ui saved (none
+    /// saved: no cover); its real spine in `spines/` stays. Off, `Imgs/` comes first as ever.
+    #[test]
+    fn own_box_art_passes_over_imgs_but_keeps_the_card_s_spines() {
+        let root = std::env::temp_dir().join(format!("mini-lib-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (gba, data) = (root.join("Roms/GBA"), root.join("data"));
+        let own = pocket_ui::covers::cover_path(&data, "gba", &gba.join("Game.gba"));
+        for f in [gba.join("Game.gba"), gba.join("Bare.gba"), gba.join("Imgs/Game.png"), gba.join("Imgs/Bare.png"), gba.join("spines/Game.png"), own.clone()] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, b"x").unwrap();
+        }
+        let mut imgs = ImgIndex::default();
+        let (game, bare) = (gba.join("Game.gba"), gba.join("Bare.gba"));
+        assert_eq!(imgs.cover_path_with("gba", &game, &data, true), Some(gba.join("Imgs/Game.png")));
+        assert_eq!(imgs.cover_path("gba", &game, &data), Some(gba.join("Imgs/Game.png")), "as before the setting existed");
+        assert_eq!(imgs.cover_path_with("gba", &game, &data, false), Some(own));
+        assert_eq!(imgs.cover_path_with("gba", &bare, &data, true), Some(gba.join("Imgs/Bare.png")));
+        assert_eq!(imgs.cover_path_with("gba", &bare, &data, false), None, "no cover saved: the painted case");
+        assert_eq!(imgs.spine_path("gba", &game, &data), Some(gba.join("spines/Game.png")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A Game Boy game that also plays in colour often lies in `Roms/GBC/` as a `.gb` file: it is on the Game Boy
+    /// Color shelf beside the `.gbc` ones, and Allium's Game Boy Color console starts it. `Roms/GB/` keeps to its own.
+    #[test]
+    fn a_gb_file_in_the_gbc_folder_is_on_the_shelf_and_starts() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let sd = std::env::temp_dir().join(format!("mini-lib-dual-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sd);
+        for (f, text) in [
+            ("Roms/GBC/Pokemon Yellow (USA).gb", "x"),
+            ("Roms/GBC/Wario Land 3 (World).GBC", "x"),
+            ("Roms/GB/Tetris (World).gb", "x"),
+            ("Roms/GB/Stray (USA).gbc", "x"),
+            (".allium/config/consoles.toml", "[[consoles]]\nname = \"GB\"\ncores = [\"gb_core\"]\npatterns = [\"GB\"]\nextensions = [\"gb\"]\n[[consoles]]\nname = \"GBC\"\ncores = [\"gbc_core\"]\npatterns = [\"GBC\"]\nextensions = [\"gbc\"]\n"),
+            (".allium/config/cores.toml", "[cores.gb_core]\nretroarch = \"gambatte\"\n[cores.gbc_core]\nretroarch = \"gambatte\"\n"),
+        ] {
+            let f = sd.join(f);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, text).unwrap();
+        }
+        let systems = scan(&sd.join("Roms"));
+        let shelf = |id: &str| systems.iter().find(|s| s.name == id).map(|s| s.games.iter().map(|g| g.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
+        assert_eq!(shelf("gbc"), ["Pokemon Yellow", "Wario Land 3"]);
+        assert_eq!(shelf("gb"), ["Tetris"]);
+        let game = systems.iter().find(|s| s.name == "gbc").unwrap().games[0].clone();
+        let start = crate::launch::Allium::new(&sd).plan(&game.name, &game.path, None, "2026-11-16T21:30:00Z").unwrap();
+        assert_eq!(start.core, "gbc_core");
+        assert_eq!(start.args[1], game.path.display().to_string());
+        std::fs::remove_dir_all(&sd).unwrap();
     }
 
     #[test]

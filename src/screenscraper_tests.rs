@@ -140,7 +140,7 @@ impl Net for Server {
 
     fn fetch(&self, url: &str, token: &str, part: &Path, size: u64, _stop: &AtomicBool, _progress: &(dyn Fn(u64) + Sync)) -> Fetched {
         assert_eq!(token, "", "no Authorization header for ScreenScraper");
-        assert_eq!(size, MAX_MEDIA_BYTES);
+        assert_eq!(size, if url.contains("/mediaSysteme.php?") { crate::media::system_spine::MAX_FILE } else { MAX_MEDIA_BYTES });
         match self.ask(url) {
             Say::Png => {
                 std::fs::write(part, png_bytes()).unwrap();
@@ -3612,4 +3612,341 @@ fn the_picture_of_the_right_disc_is_taken_before_the_right_region() {
     let mixed = [m("us", Some(1)), m("us", None), m("us", Some(2))];
     assert_eq!([1, 2, 3].map(|d| pick(&mixed, d)), ["support-2D(us)", "support-2D(us)[2]", "support-2D(us)"]);
     assert_eq!(pick(&[m("jp", None), m("us", Some(1))], 1), "support-2D(us)[1]", "the player's region before another's");
+}
+
+// ---- the consoles' logos (`mediaSysteme.php`) ----------------------------------------------------------------------
+
+use crate::media::system_spine::{self as spine, Limits, Source};
+
+/// Other tests play a game for a moment, which stops every request of the program.
+fn no_game_meanwhile() -> std::sync::MutexGuard<'static, ()> {
+    crate::covers::READER_TEST.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A one-colour logo as ScreenScraper sends it: a black shape on nothing, a bar along the top and one down the left.
+fn logo_png() -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, 60, 30);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let px: Vec<u8> = (0..60 * 30).flat_map(|i| [0, 0, 0, if i < 60 || i % 60 < 20 { 255 } else { 0 }]).collect();
+    enc.write_header().unwrap().write_image_data(&px).unwrap();
+    out
+}
+
+/// A server that has the logos named (`"1 logo-monochrome(us)"`: the console's id and `media`) and no other.
+fn logo_server(has: &[&str]) -> Server {
+    let has: Vec<String> = has.iter().map(|s| s.to_string()).collect();
+    Server::new(move |a, _| match a.endpoint.as_str() {
+        "mediaSysteme.php" if has.contains(&format!("{} {}", a.query["systemeid"], a.query["media"])) => Say::Bytes(logo_png()),
+        "mediaSysteme.php" => Say::Text("NOMEDIA"),
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" => Say::Json(200, FOUND.into()),
+        _ => Say::Png,
+    })
+}
+
+fn logos_asked(server: &Server) -> Vec<String> {
+    server.asked().into_iter().filter(|a| a.endpoint == "mediaSysteme.php").map(|a| format!("{} {}", a.query["systemeid"], a.query["media"])).collect()
+}
+
+/// One question as `login` (None: a guest), in a client of its own as each run has.
+fn logo_as(server: &Server, clock: &FakeClock, c: &Card, login: Option<Login>, key: &str) -> Result<SystemSpineFetch, Refusal> {
+    Client::new(server, clock, BASE, test_dev(), login).unwrap().download_system_spine(&c.data, key, Limits::Main, &never)
+}
+
+/// The day's limit is in the day's file, for guests and for the player.
+fn logo_card(label: &str) -> Card {
+    let c = card(label);
+    for who in [None, Some(player())] {
+        let day = Ledger { day: french_day(now_unix()), per_day: 20_000, ko_per_day: 2_000, ..Ledger::default() };
+        assert!(day.save(&c.data, &quota_of(who.as_ref())));
+    }
+    c
+}
+
+fn guest_logo(server: &Server, c: &Card, key: &str) -> Result<SystemSpineFetch, Refusal> {
+    logo_as(server, &FakeClock::default(), c, None, key)
+}
+
+fn shown(c: &Card, key: &str) -> Option<Source> {
+    spine::load(&c.data, key, true, Limits::Main).map(|l| l.source)
+}
+
+#[test]
+fn each_consoles_logo_comes_in_the_region_of_its_own_name() {
+    let _still = no_game_meanwhile();
+    let c = logo_card("logo-regions");
+    let server = logo_server(&["1 logo-monochrome(us)", "1 logo-monochrome(wor)", "4 logo-monochrome(jp)", "4 logo-monochrome(us)", "4 logo-monochrome(wor)"]);
+    for (key, id) in [("megadrive", "1 logo-monochrome(wor)"), ("genesis", "1 logo-monochrome(us)"), ("snes", "4 logo-monochrome(wor)"), ("snes-us", "4 logo-monochrome(us)"), ("sfc", "4 logo-monochrome(jp)")] {
+        assert_eq!(guest_logo(&server, &c, key), Ok(SystemSpineFetch::Saved), "{key}");
+        assert_eq!(logos_asked(&server).last().unwrap(), id, "{key}");
+        assert_eq!(shown(&c, key), Some(Source::Monochrome), "{key}");
+    }
+    assert_eq!(server.asked().len(), 5, "one question each");
+    // What a question carries: the console and the picture, no game.
+    let asked = &server.asked()[0].query;
+    assert_eq!(asked["outputformat"], "png");
+    assert!(!asked.contains_key("jeuid") && !asked.contains_key("ssid"), "{asked:?}");
+    // The next run finds them on the card.
+    for key in ["megadrive", "genesis", "snes", "snes-us", "sfc"] {
+        assert_eq!(guest_logo(&server, &c, key), Ok(SystemSpineFetch::Present), "{key}");
+    }
+    assert_eq!(server.asked().len(), 5);
+    assert!(!c.data.join("system-spines/snes.png").exists(), "the player's place stays free");
+}
+
+#[test]
+fn msx2_and_msx2_plus_are_two_consoles_with_two_files() {
+    let _still = no_game_meanwhile();
+    let c = logo_card("logo-msx");
+    let server = logo_server(&["116 logo-monochrome(wor)", "117 logo-monochrome(wor)"]);
+    assert_eq!(guest_logo(&server, &c, "msx2"), Ok(SystemSpineFetch::Saved));
+    assert_eq!(shown(&c, "msx2+"), None, "the MSX2's logo is not the MSX2+'s");
+    assert_eq!(guest_logo(&server, &c, "msx2+"), Ok(SystemSpineFetch::Saved));
+    assert_eq!(logos_asked(&server), ["116 logo-monochrome(wor)", "117 logo-monochrome(wor)"]);
+    assert!(shown(&c, "msx2").is_some() && shown(&c, "msx2+").is_some());
+    assert!(c.data.join("system-spines/cache/msx2.png").is_file() && c.data.join("system-spines/cache/msx2+.png").is_file());
+}
+
+#[test]
+fn only_mame_gets_mames_logo() {
+    let _still = no_game_meanwhile();
+    let c = logo_card("logo-arcade");
+    let server = logo_server(&["75 logo-monochrome(wor)", "75 wheel(wor)"]);
+    // Nor a console it has no id for, nor a name that is no file name.
+    for key in ["fbneo", "fbn", "arcade", "FBNEO", "ports", "../snes", ""] {
+        assert_eq!(guest_logo(&server, &c, key), Ok(SystemSpineFetch::Unsupported), "{key}");
+        assert_eq!(shown(&c, key), None, "{key}");
+    }
+    assert!(server.asked().is_empty(), "nothing is asked for them");
+    assert_eq!(guest_logo(&server, &c, "mame"), Ok(SystemSpineFetch::Saved));
+    assert_eq!(logos_asked(&server), ["75 logo-monochrome(wor)"]);
+}
+
+#[test]
+fn the_coloured_logo_comes_only_when_no_region_has_the_one_colour_one() {
+    let _still = no_game_meanwhile();
+    let c = logo_card("logo-wheel");
+    let server = logo_server(&["1 wheel(wor)", "1 wheel(us)", "12 logo-monochrome(jp)", "12 wheel(wor)"]);
+    assert_eq!(guest_logo(&server, &c, "genesis"), Ok(SystemSpineFetch::Saved));
+    assert_eq!(
+        logos_asked(&server),
+        ["1 logo-monochrome(us)", "1 logo-monochrome(wor)", "1 logo-monochrome(eu)", "1 logo-monochrome(jp)", "1 wheel(us)"]
+    );
+    assert_eq!(shown(&c, "genesis"), Some(Source::Wheel));
+    assert_eq!(guest_logo(&server, &c, "gba"), Ok(SystemSpineFetch::Saved));
+    assert_eq!(shown(&c, "gba"), Some(Source::Monochrome), "Japan's one-colour logo before the world's coloured one");
+    // Without an answer for the best region neither another region nor the coloured one takes its place.
+    let silent = Server::new(|_, _| Say::Silent);
+    assert_eq!(guest_logo(&silent, &c, "n64"), Ok(SystemSpineFetch::Unreachable));
+    assert_eq!(logos_asked(&silent), ["14 logo-monochrome(wor)"]);
+}
+
+#[test]
+fn a_logo_screenscraper_doesnt_have_is_not_asked_for_again_for_a_day() {
+    let _still = no_game_meanwhile();
+    use std::sync::atomic::Ordering::SeqCst;
+    let c = logo_card("logo-none");
+    let server = logo_server(&[]);
+    let clock = FakeClock::default();
+    let start = now_unix();
+    clock.unix.store(start, SeqCst);
+    let ask = |login, key| logo_as(&server, &clock, &c, login, key);
+    assert_eq!(ask(None, "gba"), Ok(SystemSpineFetch::Missing));
+    assert_eq!(server.asked().len(), 8, "four regions, two kinds");
+    assert_eq!(ask(None, "gba"), Ok(SystemSpineFetch::Missing));
+    assert_eq!(server.asked().len(), 8, "a second run asks nothing");
+    // Another console, and the player's account (whose rights may differ), are questions of their own.
+    assert_eq!(ask(None, "gbc"), Ok(SystemSpineFetch::Missing));
+    assert_eq!(ask(Some(player()), "gba"), Ok(SystemSpineFetch::Missing));
+    assert_eq!(server.asked().len(), 24);
+    let kept = std::fs::read_to_string(c.data.join("screenscraper/system-spines-missing.tsv")).unwrap();
+    assert!(!kept.contains("player"), "the account's name stays out of the list");
+    clock.unix.store(start + SPINE_MISS_TTL - 1, SeqCst);
+    assert_eq!(ask(None, "gba"), Ok(SystemSpineFetch::Missing));
+    assert_eq!(server.asked().len(), 24, "a second short of a day");
+    clock.unix.store(start + SPINE_MISS_TTL, SeqCst);
+    assert_eq!(ask(None, "gba"), Ok(SystemSpineFetch::Missing));
+    assert_eq!(server.asked().len(), 32, "a day later it is asked again");
+    // A clock set back: what was noted "tomorrow" holds nothing off.
+    clock.unix.store(start - 10, SeqCst);
+    assert_eq!(ask(None, "gba"), Ok(SystemSpineFetch::Missing));
+    assert_eq!(server.asked().len(), 40);
+}
+
+/// Only ScreenScraper's own "none" is noted: whatever else went wrong, the next run asks again.
+#[test]
+fn an_answer_that_is_no_no_is_asked_again() {
+    let _still = no_game_meanwhile();
+    let broken: [(&str, Say, Result<SystemSpineFetch, Refusal>); 7] = [
+        ("cut off", Say::BrokenPng, Ok(SystemSpineFetch::Skipped)),
+        ("an error page", Say::Text("<html>"), Ok(SystemSpineFetch::Skipped)),
+        ("too large", Say::Bytes(vec![0; spine::MAX_FILE as usize + 1]), Ok(SystemSpineFetch::Skipped)),
+        ("no answer", Say::Silent, Ok(SystemSpineFetch::Unreachable)),
+        ("403", Say::Status(403), Err(Refusal::PicturesRefused)),
+        ("429", Say::Status(429), Err(Refusal::Busy)),
+        ("431", Say::Status(431), Err(Refusal::UnknownToday)),
+    ];
+    for (i, (label, say, want)) in broken.into_iter().enumerate() {
+        let c = logo_card(&format!("logo-broken-{i}"));
+        let server = Server::new(move |_, _| say.clone());
+        assert_eq!(guest_logo(&server, &c, "gba"), want, "{label}");
+        assert!(!c.data.join("screenscraper/system-spines-missing.tsv").exists(), "{label}: nothing noted");
+        assert_eq!(shown(&c, "gba"), None, "{label}");
+        let left: Vec<_> = std::fs::read_dir(c.data.join("system-spines/cache")).unwrap().collect();
+        assert!(left.is_empty(), "{label}: {left:?}");
+        if want.is_ok() {
+            let server = logo_server(&["12 logo-monochrome(wor)"]);
+            assert_eq!(guest_logo(&server, &c, "gba"), Ok(SystemSpineFetch::Saved), "{label}: asked again");
+        }
+    }
+}
+
+/// A whole picture that can't be a logo is no "none": nothing is noted, no other region or coloured logo is tried for it,
+/// and it says nothing against the server however many come.
+#[test]
+fn a_picture_that_shows_no_logo_is_no_none() {
+    let _still = no_game_meanwhile();
+    let mut large = Vec::new();
+    let mut enc = png::Encoder::new(&mut large, 1200, 10);
+    enc.set_color(png::ColorType::GrayscaleAlpha);
+    enc.set_depth(png::BitDepth::Eight);
+    let px: Vec<u8> = (0..12_000).flat_map(|i| [0, if i % 3 == 0 { 255 } else { 0 }]).collect();
+    enc.write_header().unwrap().write_image_data(&px).unwrap();
+    let cases = [("nothing to see", Say::Bytes(transparent_png_bytes())), ("a plain block", Say::Png), ("too large for mini", Say::Bytes(large))];
+    for (i, (label, say)) in cases.into_iter().enumerate() {
+        let c = logo_card(&format!("logo-unusable-{i}"));
+        let clock = FakeClock::default();
+        let server = Server::new(move |_, _| say.clone());
+        let mut client = Client::new(&server, &clock, BASE, test_dev(), None).unwrap();
+        for key in ["gba", "gb", "gbc", "n64", "snes"] {
+            assert_eq!(client.download_system_spine(&c.data, key, Limits::Mini, &never), Ok(SystemSpineFetch::Skipped), "{label}: {key}");
+        }
+        assert_eq!(logos_asked(&server), ["12", "9", "10", "14", "4"].map(|id| format!("{id} logo-monochrome(wor)")), "{label}: one question each");
+        assert!(!c.data.join("screenscraper/system-spines-missing.tsv").exists(), "{label}: nothing noted");
+        assert_eq!(shown(&c, "gba"), None, "{label}");
+        let server = logo_server(&["12 logo-monochrome(wor)"]);
+        assert_eq!(guest_logo(&server, &c, "gba"), Ok(SystemSpineFetch::Saved), "{label}: the next run asks again");
+    }
+}
+
+#[test]
+fn a_guest_without_a_known_limit_asks_nothing_and_an_account_is_read_once() {
+    let _still = no_game_meanwhile();
+    let c = card("logo-limit");
+    let server = logo_server(&["12 logo-monochrome(wor)", "9 logo-monochrome(wor)"]);
+    assert_eq!(guest_logo(&server, &c, "gba"), Ok(SystemSpineFetch::LimitUnknown));
+    assert_eq!(guest_logo(&server, &c, "fbneo"), Ok(SystemSpineFetch::Unsupported), "known without the limit");
+    assert!(server.asked().is_empty(), "no request, not even for the account a guest doesn't have");
+    // A game's answer says the limit: from then on the logos come.
+    let game = c.game("gba", "A (USA).gba", &[1; 32]);
+    let clock = FakeClock::default();
+    let mut client = Client::new(&server, &clock, BASE, test_dev(), None).unwrap();
+    run_until(&mut client, &c.data, &[game], &[Face::BoxSide], &|_| {}, &never);
+    assert_eq!(client.download_system_spine(&c.data, "gba", Limits::Main, &never), Ok(SystemSpineFetch::Saved));
+
+    let c = card("logo-account");
+    let server = logo_server(&["12 logo-monochrome(wor)", "9 logo-monochrome(wor)"]);
+    let mut client = Client::new(&server, &clock, BASE, test_dev(), Some(player())).unwrap();
+    for key in ["gba", "gb"] {
+        assert_eq!(client.download_system_spine(&c.data, key, Limits::Main, &never), Ok(SystemSpineFetch::Saved), "{key}");
+    }
+    assert_eq!(server.endpoints(), ["ssuserInfos.php", "mediaSysteme.php", "mediaSysteme.php"]);
+    // An account that doesn't answer isn't asked once per console.
+    let c = card("logo-account-silent");
+    let server = Server::new(|_, _| Say::Silent);
+    let mut client = Client::new(&server, &clock, BASE, test_dev(), Some(player())).unwrap();
+    for key in ["gba", "gb", "gbc"] {
+        assert_eq!(client.download_system_spine(&c.data, key, Limits::Main, &never), Ok(SystemSpineFetch::LimitUnknown), "{key}");
+    }
+    assert_eq!(server.endpoints(), ["ssuserInfos.php"]);
+}
+
+#[test]
+fn a_logo_counts_for_the_day_and_none_goes_when_it_is_over() {
+    let _still = no_game_meanwhile();
+    let c = logo_card("logo-day");
+    let server = logo_server(&["12 logo-monochrome(us)", "9 logo-monochrome(wor)"]);
+    assert_eq!(guest_logo(&server, &c, "gba"), Ok(SystemSpineFetch::Saved));
+    let day = || Ledger::load(&c.data, "guest", now_unix()).unwrap();
+    assert_eq!((server.asked().len(), day().requests), (2, 2), "each request is booked");
+    let mut over = day();
+    over.over = Some(Refusal::QuotaToday);
+    over.save(&c.data, "guest");
+    assert_eq!(guest_logo(&server, &c, "gb"), Err(Refusal::QuotaToday));
+    assert_eq!(server.asked().len(), 2);
+    // A stop before it goes: no request, and nothing counted.
+    let c = logo_card("logo-stop");
+    let clock = FakeClock::default();
+    let mut client = Client::new(&server, &clock, BASE, test_dev(), None).unwrap();
+    assert_eq!(client.download_system_spine(&c.data, "gb", Limits::Main, &|| true), Ok(SystemSpineFetch::Skipped));
+    assert_eq!((server.asked().len(), Ledger::load(&c.data, "guest", now_unix()).unwrap().requests), (2, 0));
+}
+
+#[test]
+fn a_players_own_logo_costs_no_request_and_is_never_touched() {
+    let _still = no_game_meanwhile();
+    let c = logo_card("logo-own");
+    let own = c.data.join("system-spines/gba.png");
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    // Readable or not: it is the player's.
+    for bytes in [&logo_png()[..], b"my own file"] {
+        std::fs::write(&own, bytes).unwrap();
+        let server = logo_server(&["12 logo-monochrome(wor)"]);
+        assert_eq!(guest_logo(&server, &c, "gba"), Ok(SystemSpineFetch::Present));
+        assert!(server.asked().is_empty());
+        assert_eq!(std::fs::read(&own).unwrap(), bytes);
+    }
+    // One put there while ScreenScraper's is on its way: it stays, and the other one is let go.
+    let c = logo_card("logo-own-late");
+    let own = c.data.join("system-spines/gba.png");
+    let put = own.clone();
+    let server = Server::new(move |_, _| {
+        std::fs::write(&put, b"mine").unwrap();
+        Say::Bytes(logo_png())
+    });
+    assert_eq!(guest_logo(&server, &c, "gba"), Ok(SystemSpineFetch::Present));
+    assert_eq!(std::fs::read(&own).unwrap(), b"mine");
+    assert!(!c.data.join("system-spines/cache/gba.png").exists());
+}
+
+/// The card goes out, or the artwork moves, while a logo is on its way: nothing lands in internal storage instead.
+#[test]
+fn a_logo_never_falls_back_to_internal_storage() {
+    let _still = no_game_meanwhile();
+    use crate::media_place as place;
+    let c = logo_card("logo-card-out");
+    let sd = c.roms.join("1A2B-3C4D");
+    std::fs::create_dir_all(&sd).unwrap();
+    place::use_card(&c.data, &sd);
+    let (data, away, out) = (c.data.clone(), sd.with_extension("away"), sd.clone());
+    let server = Server::new(move |_, _| {
+        if out.exists() {
+            std::fs::rename(&out, &away).unwrap();
+            place::recheck(&data);
+        }
+        Say::Silent
+    });
+    assert_eq!(guest_logo(&server, &c, "gba"), Ok(SystemSpineFetch::Unreachable));
+    assert_eq!(server.asked().len(), 1);
+    assert_eq!(guest_logo(&server, &c, "gb"), Ok(SystemSpineFetch::Skipped));
+    assert_eq!(server.asked().len(), 1, "the card is out: nothing is asked");
+    assert!(!c.data.join("system-spines").exists());
+    // Back in: the logo goes to the card.
+    std::fs::rename(sd.with_extension("away"), &sd).unwrap();
+    place::recheck(&c.data);
+    // The place changes under a download: what came is dropped, not written to where the artwork no longer is.
+    let data = c.data.clone();
+    let moving = Server::new(move |_, _| {
+        place::use_internal(&data);
+        Say::Bytes(logo_png())
+    });
+    assert_eq!(guest_logo(&moving, &c, "gba"), Ok(SystemSpineFetch::Skipped));
+    assert!(!sd.join("pocket-ui-media/system-spines/cache/gba.png").exists() && !c.data.join("system-spines").exists());
+    place::use_card(&c.data, &sd);
+    let server = logo_server(&["12 logo-monochrome(wor)"]);
+    assert_eq!(guest_logo(&server, &c, "gba"), Ok(SystemSpineFetch::Saved));
+    assert!(sd.join("pocket-ui-media/system-spines/cache/gba.png").is_file() && !c.data.join("system-spines").exists());
+    place::use_internal(&c.data);
 }

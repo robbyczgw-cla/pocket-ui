@@ -1,13 +1,13 @@
 //! Is the system clock clearly wrong? After a flat battery or a long time off, the Pocket's clock can be far in the
 //! past until a time server sets it. Play history, the night light, the dates on saves and Sync's ordering all follow
-//! that clock, so Settings → System → Time says so, and the shelf says so once ([`SHELF_NOTICE`]).
+//! that clock, so Settings → System → Advanced → Time says so, and the shelf says so once ([`SHELF_NOTICE`]).
 //!
 //! The rule is pure, so the page and the tests share it:
 //! - **Wrong**: before 1 January 2026, or before the day this version was built (a clock can't be behind the software
 //!   running on it). Needs nothing but the clock.
 //! - **Unsynced**: the clock looks plausible, but network time hasn't set it since the start and Wi-Fi is off, so it
 //!   may have drifted. Only the Time page says this; the shelf stays quiet for a Pocket that is simply offline. A
-//!   clock set by hand since the start (Settings › System › Time › Date and time, `manual_time`) is not Unsynced:
+//!   clock set by hand since the start (Settings › System › Advanced › Time › Date and time, `manual_time`) is not Unsynced:
 //!   the player has just said what time it is.
 //!
 //! Both lines name the way forward that works offline, the Date and time row, as well as Wi-Fi.
@@ -59,7 +59,8 @@ pub fn check(now: i64, built: i64, ntp: NtpState, wifi: Option<bool>, by_hand: b
 
 /// The line on the Time page; None when the clock is fine. `wifi`: Wi-Fi is on (a time server may answer soon).
 pub fn page_line(clock: Clock, wifi: Option<bool>) -> Option<&'static str> {
-    page_line_in(clock, wifi, crate::device::no_wifi_chip())
+    let no_chip = crate::device::no_wifi_chip();
+    page_line_in(clock, wifi, no_chip)
 }
 
 /// [`page_line`] with the handheld's lack of Wi-Fi given (`device::no_wifi_chip`): there the clock is set by hand only,

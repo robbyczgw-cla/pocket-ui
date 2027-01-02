@@ -74,8 +74,49 @@ assert m.kind(["cargo", "build", "--release", "-q"]) == m.kind(["cargo", "build"
 assert m.kind(["cargo", "check", "--profile=gate", "--features", "brick"]) == "--profile=gate --features brick"
 PYK
 
+# 2b. the root crate and android/handheld, whose folder android/ has no Cargo.toml: two crates, two stamps. With one stamp
+# for both, each run took the other crate's hash for its own, touched build.rs and so rebuilt the whole library every time.
+g=$work/gate; old_version "$g"; mkdir -p "$g/scripts" "$g/android/handheld/src"; cp scripts/build-scripts-fresh.py "$g/scripts/"
+printf '[package]\nname = "bsf-handheld"\nversion = "0.0.0"\nedition = "2021"\nbuild = "build.rs"\n[lib]\npath = "src/lib.rs"\n' > "$g/android/handheld/Cargo.toml"
+printf '#[path = "../../shared/build.rs"]\nmod shared;\nfn main() { shared::build(); }\n' > "$g/android/handheld/build.rs"
+gate_run() { # what one gate asks for: the root crate alone, then with the handheld's (scripts/check-platforms.sh)
+    (cd "$g" && $tool "$work/gt" . android/player -- true --target x && $tool "$work/gt" . android/handheld -- true --target x) 2>&1
+}
+first=$(gate_run); again=$(gate_run)
+[ "$(printf '%s\n' "$first" | grep -c 'compiled again')" = 2 ] && ok "a new target folder: both crates' build scripts are compiled" || bad "first run on a new target folder" "$first"
+[ -z "$again" ] && ok "the same sources again: neither crate's build.rs is touched" || bad "the same sources again touched a build.rs" "$again"
+printf '// changed\n' >> "$g/android/handheld/build.rs"; changed=$(gate_run)
+case $changed in *"android/handheld "*) [ "$(printf '%s\n' "$changed" | grep -c 'compiled again')" = 1 ] && ok "a change to the handheld's build script compiles only that one again" || bad "a change to one crate" "$changed" ;; *) bad "the handheld's change went unseen" "$changed" ;; esac
+
+# 2c. two checkouts whose build scripts are the same, on one target folder, with file times older than every build (rsync leaves
+# the times of unchanged files alone): cargo takes the other checkout's result for its own. An error only in A must show each time.
+rm -rf "$T"
+for co in x y; do   # a build script that names its inputs, as the real one does: without that cargo looks at every file
+    old_version "$work/$co"; printf 'pub fn build() { println!("cargo:rerun-if-changed=build.rs"); }\n' > "$work/$co/shared/build.rs"
+    [ $co = y ] || printf 'pub fn f() -> u32 { "x" }\n' > "$work/$co/src/lib.rs"
+    touch -d "2020-01-01 00:00" "$work/$co/shared/build.rs" "$work/$co/src/lib.rs"
+done
+codes=; for co in x y x y y x; do build "$work/$co" && codes="$codes 0" || codes="$codes 1"; done
+[ "$codes" = " 1 0 1 0 0 1" ] && ok "A -> B -> A with an error only in A: red, green, red, however often" || bad "an error only in A, runs of x y x y y x" "exit$codes"
+build "$work/y"; before=$(stat -c %Y "$work/y/build.rs"); sleep 1.1; build "$work/y"
+[ "$before" = "$(stat -c %Y "$work/y/build.rs")" ] && ok "the same checkout again: nothing touched" || bad "the same checkout again was touched"
+# a run that is killed says nothing about what the folder holds: the next checkout looks again. All three of one kind (the
+# --profile dev of `build`), as each kind has a stamp of its own.
+build "$work/y"; rm -f "$work/killed"
+(cd "$work/x" && exec python3 -I "$OLDPWD/scripts/build-scripts-fresh.py" "$T" "$work/x" -- sh -c "echo > '$work/killed'; sleep 30" sh --profile dev >/dev/null 2>&1) & killed=$!
+n=0; while [ ! -f "$work/killed" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done; kill -9 $killed 2>/dev/null; wait $killed 2>/dev/null
+msg3=$(CARGO_TARGET_DIR=$T $tool "$T" "$work/y" -- true --profile dev 2>&1)
+printf '%s' "$msg3" | grep -q "compiled again" && ok "after another checkout's killed run, the next one looks again" || bad "a stamp outlived another checkout's killed run"
+
+# a stamp that was cut off, here to the name of another checkout (yy to y, which has an error), counts for nothing
+rm -rf "$T"; cp -rp "$work/x" "$work/yy"; printf 'pub fn f() -> u32 { 1 }\n' > "$work/yy/src/lib.rs"; printf 'pub fn f() -> u32 { "y" }\n' > "$work/y/src/lib.rs"
+touch -d "2020-01-01 00:00" "$work/yy/src/lib.rs" "$work/y/src/lib.rs" "$work/y/build.rs"
+build "$work/yy" || bad "fixture: yy builds" "$(cat "$work/out")"
+for s in "$T"/.build-scripts-fresh/*; do case $s in */lock) ;; *) c=$(cat "$s"); printf '%s' "${c%y}" > "$s" ;; esac; done
+build "$work/y" && bad "a stamp cut off to this checkout's name passed for its own" || ok "a stamp that was cut off counts for nothing"
+
 # 3. the gate's compile steps run cargo through it
-grep -q 'build-scripts-fresh.py' scripts/check-compile.sh && grep -q '^fresh cargo check' scripts/check-compile.sh \
+grep -q 'build-scripts-fresh.py' scripts/check-compile.sh && grep -q '^ *fresh cargo check' scripts/check-compile.sh && ! grep -Eq '^ *(nice .*)?cargo ' scripts/check-compile.sh \
     && grep -q 'fresh "$tdir" \. "$(dirname "$m")" -- cargo check' scripts/check-platforms.sh && ok "check-compile.sh and check-platforms.sh run cargo through it" \
     || bad "a compile step runs cargo without it"
 exit $fail

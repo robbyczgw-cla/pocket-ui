@@ -11,8 +11,9 @@ You can read this guide right on your handheld under Settings → Help & tools �
 while the menus support English, German, Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Vietnamese and Japanese
 ([Settings → System → Language](language.md)).
 
-pocket-ui is in active alpha and tested daily on the Retroid Pocket Mini V2 alongside several other handhelds. These
-pages cover what works today and clearly flag anything that is still experimental or untested on real hardware.
+pocket-ui is tested on real handhelds including Anbernic H700 models, the TrimUI Brick, Retroid Pocket Mini V2 and
+Android handhelds. These pages cover what works today and clearly flag anything that is still experimental or untested
+on real hardware.
 
 ## What you need
 
@@ -40,8 +41,9 @@ pages cover what works today and clearly flag anything that is still experimenta
   run-ahead, cheats and shortcuts.
 - Finds any game as you type: press SELECT on the shelf.
 - Switches between recent games when you hold SELECT, almost as fast as launching a single game.
-- Organises big libraries with Curator: filters, smart shelves, "more like this" and multi-system versions
-  ([Your library](curator.md#curator)).
+- Finds something to play by mood, play style or the time you have with [Lens](curator.md#lens). It searches the games you
+  already own and works offline.
+- Organises big libraries with [Curator](curator.md#curator): smart shelves, "more like this" and multi-system versions.
 - Sets up Wi-Fi (including saved/hidden networks and Wi-Fi country), box art and PortMaster right on the handheld with a
   gamepad keyboard.
 - Launches ROCKNIX tools directly without leaving pocket-ui: emulator settings, RetroArch, gamepad test/calibration, a
@@ -54,7 +56,7 @@ pages cover what works today and clearly flag anything that is still experimenta
 - Pairs Bluetooth controllers and headphones in one press, remembering per-controller button layouts
   ([Bluetooth](bluetooth.md), [Controller setup](controls-settings.md#controller-setup),
   [Test buttons](settings-sound.md#test-buttons)).
-- Switches every menu to classic pixel art in one toggle: [Retro style](theme.md#style) across all fifteen colour themes and rooms (including 80s, 90s, 2000s and Firefly).
+- Switches every menu to classic pixel art in one toggle: [Retro style](theme.md#style) across all sixteen colour themes and rooms (including 80s, 90s, 2000s, Firefly and Night Express).
 - Walks you through first boot in five quick steps: language, Wi-Fi, games, layout and coziness
   ([First start](getting-started.md#3-first-start)). Re-run it any time under Settings → Help & tools →
   First-start setup.
@@ -64,6 +66,7 @@ pages cover what works today and clearly flag anything that is still experimenta
 - Tracks RetroAchievements on its own player with unlock pop-ups, a pause-menu checklist and progress on game boxes
   ([Achievements](achievements.md)).
 - Streams PC games over Wi-Fi via Moonlight, paired right on screen with a PIN ([PC streaming](pc-streaming.md)).
+- Plays your own films (with a CRT look) and music in **Pocket Media**: built into pocket-ui for Android and available as a signed add-on on pocket-ui OS (ROCKNIX), BaseOS H700 Edition and TrimUI handhelds running pocket-ui's own card (**Brick**, plus **Brick Pro** and **Smart Pro**, experimental; [Add-ons](settings-system.md#add-ons)).
 - Updates safely from signed releases, automatically rolling back if a new build fails to boot.
 
 ## What it does not touch

@@ -52,6 +52,15 @@ pub struct Status {
     /// Connected to a network (the Wi-Fi interface's `operstate` is "up").
     pub wifi: bool,
     pub battery: Option<Battery>,
+    /// Linux: the charger is in, also while a full battery takes no current.
+    pub on_cable: bool,
+}
+
+impl Status {
+    /// On the charger: charging, or on Linux full on the cable (Desk charge mode stays through the night).
+    pub fn plugged(&self) -> bool {
+        self.on_cable || self.battery.is_some_and(|b| b.charging)
+    }
 }
 
 /// One corner as painted: each part only when it is known.
@@ -317,7 +326,7 @@ fn read_with_net(net: Option<&Path>, battery: &Path) -> Status {
     #[cfg(all(target_os = "android", feature = "handheld"))]
     {
         let _ = (net, battery);
-        return Status { wifi: false, battery: android_reading().battery };
+        return Status { wifi: false, battery: android_reading().battery, on_cable: false };
     }
     #[cfg(not(all(target_os = "android", feature = "handheld")))]
     read_files(net, battery)
@@ -334,15 +343,22 @@ fn read_files(net: Option<&Path>, battery: &Path) -> Status {
     let file = |p: PathBuf| std::fs::read_to_string(p).ok();
     let capacity = file(battery.join("capacity"));
     #[cfg(not(target_os = "android"))]
+    let mut on_cable = false;
+    #[cfg(not(target_os = "android"))]
     let reading = parse_battery(capacity.as_deref(), None).map(|mut reading| {
-        reading.charging = crate::battery::read_charge(battery) == crate::system_ctl::Charge::Charging;
+        let charge = crate::battery::read_charge(battery);
+        reading.charging = charge == crate::system_ctl::Charge::Charging;
+        on_cable = charge != crate::system_ctl::Charge::Discharging;
         reading
     });
+    #[cfg(target_os = "android")]
+    let on_cable = false;
     #[cfg(target_os = "android")]
     let reading = parse_battery(capacity.as_deref(), file(battery.join("status")).as_deref());
     Status {
         wifi: net.and_then(|net| file(net.join("operstate"))).is_some_and(|s| parse_operstate(&s)),
         battery: reading,
+        on_cable,
     }
 }
 
@@ -743,10 +759,10 @@ mod tests {
         std::fs::write(net.join("operstate"), "up\n").unwrap();
         std::fs::write(bat.join("capacity"), "64\n").unwrap();
         std::fs::write(bat.join("status"), "Charging\n").unwrap();
-        assert_eq!(read(&net, &bat), Status { wifi: true, battery: Some(Battery { percent: 64, charging: true }) });
+        assert_eq!(read(&net, &bat), Status { wifi: true, battery: Some(Battery { percent: 64, charging: true }), on_cable: true });
         std::fs::write(net.join("operstate"), "dormant\n").unwrap();
         std::fs::remove_file(bat.join("capacity")).unwrap();
-        assert_eq!(read(&net, &bat), Status { wifi: false, battery: None });
+        assert_eq!(read(&net, &bat), Status { wifi: false, battery: None, on_cable: false });
     }
 
     #[test]

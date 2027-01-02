@@ -115,7 +115,7 @@ struct PlatformJson {
 }
 
 fn answer_json<T: serde::de::DeserializeOwned>(a: &crate::romm::Answer) -> Result<T, Failure> {
-    if let Some(f) = Failure::of_status(a.status) {
+    if let Some(f) = a.failure() {
         return Err(f);
     }
     serde_json::from_slice(&a.body).map_err(|_| Failure::NotRomm)
@@ -186,6 +186,24 @@ pub fn place(name: &str) -> Option<PathBuf> {
     Some(PathBuf::from(name))
 }
 
+/// [`place`] of a file of RomM's. A BIOS under one of its other names (`document_library::bios_aliases`) takes the known
+/// name only at the BIOS's size: another file of that name keeps its own, so it never stands where the real one goes.
+fn place_of(fw: &Firmware) -> Option<PathBuf> {
+    use crate::document_library::{bios_aliases, bios_file};
+    let alias = bios_file(&fw.name).filter(|(_, kept, _)| bios_aliases(kept).iter().any(|a| a.eq_ignore_ascii_case(&fw.name)));
+    match alias {
+        Some((_, _, size)) if fw.size != size as u64 => safe_name(&fw.name).then(|| PathBuf::from(&fw.name)),
+        _ => place(&fw.name),
+    }
+}
+
+/// Which of two files for one place comes, the greater: one of the BIOS's size, then one that has its known name.
+fn rank(fw: &Firmware) -> (bool, bool) {
+    crate::document_library::bios_file(&fw.name).map_or((false, false), |(_, kept, size)| {
+        (fw.size == size as u64, kept.rsplit('/').next().is_some_and(|leaf| leaf.eq_ignore_ascii_case(&fw.name)))
+    })
+}
+
 /// The entry `name` of `dir` in any case of letters (the exact name first).
 fn child_ci(dir: &Path, name: &str) -> Option<PathBuf> {
     let exact = dir.join(name);
@@ -254,6 +272,7 @@ fn transfer(net: &dyn Net, server: &str, token: &str, fw: &Firmware, part: &Path
         Fetched::Done => {}
         Fetched::Status(s) => return Err(Failure::of_status(s).unwrap_or(Failure::Broke)),
         Fetched::Unreachable => return Err(Failure::Unreachable),
+        Fetched::Unanswered(why) => return Err(why),
         Fetched::Broke => return Err(Failure::Broke),
         Fetched::Stopped => return Err(Failure::Stopped),
         Fetched::NoSpace => return Err(Failure::NoRoom(fw.size + RESERVE)),
@@ -326,12 +345,16 @@ pub fn fetch_missing(
         return Ok(report);
     }
     let ours: Vec<(u64, String)> = platforms(net, server, token, systems)?.into_iter().filter(|(_, s)| only.is_none_or(|o| o == s)).collect();
-    // One file per place: two platforms that are one system here, or a name twice, come once.
+    // One file per place: two platforms that are one system here, or a name twice, come once (the better one, `rank`; the
+    // first of equals).
     let mut wanted: Vec<(&Firmware, Option<PathBuf>)> = Vec::new();
     for fw in firmware.iter().filter(|f| ours.iter().any(|(id, _)| *id == f.platform_id)) {
-        let rel = place(&fw.name);
+        let rel = place_of(fw);
         let key = rel.as_ref().map(|r| r.to_string_lossy().to_lowercase());
-        if key.is_some() && wanted.iter().any(|(_, r)| r.as_ref().map(|r| r.to_string_lossy().to_lowercase()) == key) {
+        if let Some(there) = wanted.iter_mut().find(|(_, r)| key.is_some() && r.as_ref().map(|r| r.to_string_lossy().to_lowercase()) == key) {
+            if rank(fw) > rank(there.0) {
+                *there = (fw, rel);
+            }
             continue;
         }
         wanted.push((fw, rel));
@@ -354,7 +377,7 @@ pub fn fetch_missing(
                 report.downloaded.push(rel);
             }
             Ok(false) => report.already += 1,
-            Err(f @ (Failure::Unreachable | Failure::SignedOut | Failure::Stopped | Failure::NoRoom(_) | Failure::CantWrite)) => {
+            Err(f @ (Failure::Unreachable | Failure::NoTool | Failure::UnknownName | Failure::Untrusted | Failure::SignedOut | Failure::Stopped | Failure::NoRoom(_) | Failure::CantWrite)) => {
                 println!("romm: bios {} not downloaded: {f:?}", rel.display());
                 return Err(f);
             }

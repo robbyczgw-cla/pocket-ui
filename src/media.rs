@@ -9,6 +9,10 @@
 //! picks its own scale for the screen. Scaling is by nearest pixel, so pixel art stays pixel art. Templates are
 //! decoded once, on first use.
 
+/// The consoles' logos on their systems' spines, for pocket-ui and pocket-ui mini.
+#[path = "system_spine.rs"]
+pub mod system_spine;
+
 use crate::cabinet::{ink_on, luma, Size};
 use crate::cabinet_art::{self as art, Look, Pic};
 use crate::gfx::mix;
@@ -99,23 +103,59 @@ pub const SHORT_SCREEN_H: i32 = 900;
 /// then leaves room for a case and a TV in the showcase and its spines keep their whole titles.
 pub const SHORT_SHELF_SCALE: f32 = 1.7;
 
+/// The scale `set_shelf_scale` said last, one for the whole app.
+#[cfg(not(feature = "test-shelf-scale"))]
 static SCALE_NOW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(SHELF_SCALE.to_bits());
+
+// With `test-shelf-scale` (pocket-ui mini's tests) each thread keeps its own: a test on a large screen leaves the cases
+// of the tests painting beside it at their size.
+#[cfg(feature = "test-shelf-scale")]
+thread_local! {
+    static SCALE_NOW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(SHELF_SCALE.to_bits());
+}
+
+fn scale_now<R>(with: impl FnOnce(&std::sync::atomic::AtomicU32) -> R) -> R {
+    #[cfg(not(feature = "test-shelf-scale"))]
+    return with(&SCALE_NOW);
+    #[cfg(feature = "test-shelf-scale")]
+    return SCALE_NOW.with(with);
+}
 
 /// Screen pixels a template pixel on the Cabinet's shelf on a screen `h` lines high.
 pub fn shelf_scale_for(h: i32) -> f32 {
     if h < SHORT_SCREEN_H { SHORT_SHELF_SCALE } else { SHELF_SCALE }
 }
 
+thread_local! {
+    /// The scale of the thread this one paints for (`with_shelf_scale`).
+    static SCALE_HERE: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `paint` with `shelf_scale()` at `scale` on this thread only (`shelf_bake::PaintEnv`).
+pub fn with_shelf_scale<R>(scale: f32, paint: impl FnOnce() -> R) -> R {
+    struct Guard(Option<f32>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            SCALE_HERE.with(|s| s.set(self.0));
+        }
+    }
+    let _guard = Guard(SCALE_HERE.with(|s| s.replace(Some(scale))));
+    paint()
+}
+
 /// The scale in use (`SHELF_SCALE` unless `set_shelf_scale` said otherwise): every size the shelf and its cases are
 /// drawn at is measured from it.
 pub fn shelf_scale() -> f32 {
-    f32::from_bits(SCALE_NOW.load(std::sync::atomic::Ordering::Relaxed))
+    if let Some(scale) = SCALE_HERE.with(|s| s.get()) {
+        return scale;
+    }
+    f32::from_bits(scale_now(|s| s.load(std::sync::atomic::Ordering::Relaxed)))
 }
 
 /// Sets the scale for a screen `h` lines high; true when it changed (what was made at the old one is stale).
 pub fn set_shelf_scale(h: i32) -> bool {
     let bits = shelf_scale_for(h).to_bits();
-    SCALE_NOW.swap(bits, std::sync::atomic::Ordering::Relaxed) != bits
+    scale_now(|s| s.swap(bits, std::sync::atomic::Ordering::Relaxed)) != bits
 }
 
 /// The template's neutral plastic grey (`draw_media.py`'s GREY).
@@ -368,20 +408,22 @@ pub fn is_digital(system: &str) -> bool {
     )
 }
 
-/// Decodes every template and prop now (on a thread of the caller's: the Cabinet's reader), so no frame decodes one.
-pub fn warm() {
-    for m in Medium::ALL {
+/// Decodes the `i`th of all templates and props (one by one on a thread of the caller's: the Cabinet's reader), so no
+/// frame decodes one; false past the last.
+pub fn warm_one(i: usize) -> bool {
+    let (media, props, games) = (Medium::ALL.len(), Prop::ALL.len(), Game::DRAWN.len());
+    if let Some(m) = Medium::ALL.get(i) {
         m.pics();
-    }
-    for p in Prop::ALL {
+    } else if let Some(p) = Prop::ALL.get(i - media) {
         p.pic();
-    }
-    for g in Game::DRAWN {
+    } else if let Some(g) = Game::DRAWN.get(i - media - props) {
         g.pic();
-    }
-    for d in DiscKind::ALL {
+    } else if let Some(d) = DiscKind::ALL.get(i - media - props - games) {
         d.template();
+    } else {
+        return false;
     }
+    true
 }
 
 /// A template pixel in the cover's colour (cardboard), the system's plastic (a cartridge) or as drawn (cases).
@@ -833,13 +875,26 @@ pub fn photo_spine(m: Medium, k: f32, look: Look, photo: &Image) -> Option<Pic> 
     Some(p)
 }
 
+/// See [`note_spine`]: with it set the spines are made one after the other (`shelf_bake::helpers`), its lines have an order.
+pub const SPINE_LINES_ENV: &str = "POCKETUI_SPINE_LINES";
+
 /// What a spine shows of a title, for tests/spine_names.rs: `POCKETUI_SPINE_LINES` names the file the spines made go to
 /// (title, size, lines, case), appended to.
 fn note_spine(m: Medium, title: &str, lines: &[String], px: u32) {
     use std::io::Write;
-    let Some(path) = std::env::var_os("POCKETUI_SPINE_LINES") else { return };
+    let Some(path) = std::env::var_os(SPINE_LINES_ENV) else { return };
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(f, "{title}\t{px}\t{}\t{m:?}", lines.join("|"));
+    }
+}
+
+/// What a front without a cover shows of its title, for tests/spine_names.rs: `POCKETUI_FRONT_LINES` names the file the
+/// fronts made go to (title, size, lines), appended to.
+pub(crate) fn note_front(title: &str, lines: &[String], px: u32) {
+    use std::io::Write;
+    let Some(path) = std::env::var_os("POCKETUI_FRONT_LINES") else { return };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{title}\t{px}\t{}", lines.join("|"));
     }
 }
 
@@ -1435,10 +1490,10 @@ impl Game {
 /// The top `h` pixels of a game's own picture, `w` wide: what shows of it over the top of its case on the shelf (a frozen
 /// game, `app_cabinet::ajar_spine`). A cartridge or card fits the width; a disc's rim is cut from the middle of a disc
 /// far larger than the case's spine, as a disc's edge looks in its case. None when the game has no picture.
-pub fn game_top(text: &mut Text, system: &str, rom: &str, w: i32, h: i32, look: Look) -> Option<Pic> {
-    let g = Game::of(system, rom);
+/// `disc`: which disc it is, for a round one.
+pub fn game_top(text: &mut Text, (g, disc): (Game, DiscKind), w: i32, h: i32, look: Look) -> Option<Pic> {
     let whole = if g.is_round() {
-        disc_pic(text, DiscKind::of(system), w * 8, look, "", None)
+        disc_pic(text, disc, w * 8, look, "", None)
     } else {
         let sprite = g.pic()?;
         scaled(sprite, (w as f32 / sprite.w.max(1) as f32).max(h as f32 / sprite.h.max(1) as f32), GAME_TEMPLATES[g.drawn()?].tint.then_some(look.plastic))
@@ -1454,6 +1509,11 @@ pub fn game_top(text: &mut Text, system: &str, rom: &str, w: i32, h: i32, look: 
     Some(top)
 }
 
+/// What is in the case of `system`'s game `rom` (`Game::of`), and which disc it is if it is one.
+pub fn game_in(system: &str, rom: &std::path::Path) -> (Game, DiscKind) {
+    (Game::of(system, &rom.to_string_lossy()), DiscKind::of(system))
+}
+
 /// How much of a frozen game shows over its spine at `f` screen pixels a template pixel.
 pub fn ajar_peek(f: f32) -> i32 {
     (8.0 * f).round() as i32
@@ -1461,9 +1521,10 @@ pub fn ajar_peek(f: f32) -> i32 {
 
 /// A frozen game's spine on the shelf: the game out of the case by a little, over its top. Nothing is drawn for it: the
 /// top of the game's own picture (`game_top`) over the spine's own, which keeps its width and its place.
-pub fn ajar_spine(text: &mut Text, spine: Pic, system: &str, rom: &std::path::Path, f: f32, look: Look) -> Pic {
+/// `game` is what is in the case ([`game_in`]), worked out beforehand: this asks for no file name and no region.
+pub fn ajar_spine(text: &mut Text, spine: Pic, game: (Game, DiscKind), f: f32, look: Look) -> Pic {
     let peek = ajar_peek(f);
-    let Some(top) = game_top(text, system, &rom.to_string_lossy(), spine.w - 4, peek, look) else { return spine };
+    let Some(top) = game_top(text, game, spine.w - 4, peek, look) else { return spine };
     let mut pic = Pic::new(spine.w, spine.h + peek, 0);
     for y in 0..top.h {
         let row = (y * top.w) as usize;
@@ -2360,7 +2421,10 @@ pub enum Prop {
     Era00Lava,
     Era00Stereo,
     Era00Planter,
-    MoonLamp,
+    ExpressLamp,
+    ExpressLampOff,
+    Lantern,
+    LanternOff,
     Pet(Pet, Breath),
     CocoaMug,
     /// A game's cup for its RetroAchievements progress (`trophies`, Cozy extras → Trophies).
@@ -2368,7 +2432,7 @@ pub enum Prop {
 }
 
 impl Prop {
-    pub const ALL: [Prop; 38] = [
+    pub const ALL: [Prop; 41] = [
         Prop::Plant,
         Prop::Lamp,
         Prop::Cactus,
@@ -2393,7 +2457,10 @@ impl Prop {
         Prop::Era00Lava,
         Prop::Era00Stereo,
         Prop::Era00Planter,
-        Prop::MoonLamp,
+        Prop::ExpressLamp,
+        Prop::ExpressLampOff,
+        Prop::Lantern,
+        Prop::LanternOff,
         Prop::Pet(Pet::Cat, Breath::Rest), Prop::Pet(Pet::Cat, Breath::Rise), Prop::Pet(Pet::Cat, Breath::Full),
         Prop::Pet(Pet::JackRussell, Breath::Rest), Prop::Pet(Pet::JackRussell, Breath::Rise), Prop::Pet(Pet::JackRussell, Breath::Full),
         Prop::Pet(Pet::Maltese, Breath::Rest), Prop::Pet(Pet::Maltese, Breath::Rise), Prop::Pet(Pet::Maltese, Breath::Full),
@@ -2420,7 +2487,7 @@ impl Prop {
         })
     }
 
-    fn png(self) -> &'static [u8] {
+    pub(crate) fn png(self) -> &'static [u8] {
         match self {
             Prop::Plant => include_bytes!("../assets/media/props/plant.png"),
             Prop::Lamp => include_bytes!("../assets/media/props/lamp.png"),
@@ -2446,7 +2513,10 @@ impl Prop {
             Prop::Era00Lava => include_bytes!("../assets/media/room/era00-lava.png"),
             Prop::Era00Stereo => include_bytes!("../assets/media/room/era00-stereo.png"),
             Prop::Era00Planter => include_bytes!("../assets/media/room/era00-planter.png"),
-            Prop::MoonLamp => include_bytes!("../assets/media/props/lamp_moon.png"),
+            Prop::ExpressLampOff => include_bytes!("../assets/media/room/express/lamp-day-33.png"),
+            Prop::ExpressLamp => include_bytes!("../assets/media/room/express/lamp-night-33.png"),
+            Prop::Lantern => include_bytes!("../assets/media/props/lantern.png"),
+            Prop::LanternOff => include_bytes!("../assets/media/props/lantern_off.png"),
             Prop::Pet(pet, frame) => pet.sleeping(frame),
             Prop::CocoaMug => include_bytes!("../assets/media/props/cocoa.png"),
             Prop::Cup(Tier::Bronze) => include_bytes!("../assets/media/props/cup_bronze.png"),
@@ -2466,21 +2536,31 @@ impl Prop {
     }
 
     /// The lamp on the Cabinet and the matching console deck.
-    pub fn room_lamp(era: crate::era_room::Era) -> Prop {
+    pub fn room_lamp(era: crate::era_room::Era, light_page: bool) -> Prop {
         use crate::era_room::Era;
         match era {
             Era::Eighties => Prop::Era80Lamp,
             Era::Nineties => Prop::Era90Lamp,
             Era::TwoThousands => Prop::Era00Lava,
-            Era::Firefly => Prop::MoonLamp,
+            Era::NightExpress if light_page => Prop::ExpressLampOff,
+            Era::NightExpress => Prop::ExpressLamp,
+            Era::Firefly if light_page => Prop::LanternOff,
+            Era::Firefly => Prop::Lantern,
         }
     }
 
-    /// The prop that stands further along a shelf with room, after its bookend: a plant, a lamp or a cactus, picked by a
-    /// number the shelf keeps (the same one every time), the tallest that fits `room_h` if the pick doesn't.
-    /// Whether it is a lamp: it lights the wall behind it (`app_room_extras::lamp_glow`).
+    /// Centre of the light as a fraction of the sprite height, measured from the top.
+    /// The lantern's flame sits below the handle and vent. Its cold wick casts no light.
+    pub fn light_height(self) -> Option<f32> {
+        match self {
+            Prop::Lantern => Some(0.58),
+            Prop::Lamp | Prop::ExpressLamp | Prop::Era80Lamp | Prop::Era90Lamp | Prop::Era00Lava => Some(0.28),
+            _ => None,
+        }
+    }
+
     pub fn glows(self) -> bool {
-        matches!(self, Prop::Lamp | Prop::MoonLamp | Prop::Era80Lamp | Prop::Era90Lamp | Prop::Era00Lava)
+        self.light_height().is_some()
     }
 
     /// `beside` in an era theme's room (`era_room`): one of that room's own pieces instead of the plant, the lamp or the
@@ -2489,6 +2569,7 @@ impl Prop {
         let Some(era) = era else { return Prop::beside(seed, room_h) };
         // The room's lamp stands on the top board (`app_cabinet::era_lamp_spot`), once: the shelves get its other pieces.
         let pieces = match era {
+            crate::era_room::Era::NightExpress => return None,
             crate::era_room::Era::Firefly => [pet.visible().map_or(Prop::CocoaMug, |p| Prop::Pet(p, breath)), Prop::CocoaMug],
             crate::era_room::Era::Eighties => [Prop::Era80Turntable, Prop::Era80Records],
             crate::era_room::Era::Nineties => [Prop::Era90Hifi, Prop::Era90Headphones],
@@ -2532,7 +2613,7 @@ mod tests {
         let mut text = Text::new();
         let look = Look { color: 0x3a2a6a, band: 0x7a6cb0, plastic: 0x9c99a2, tape: false };
         for system in ["gb", "gbc", "gba", "snes", "nes", "n64", "megadrive", "nds", "3ds", "psx", "ps2", "gamecube", "wii", "psp", "dreamcast", "xbox"] {
-            let top = game_top(&mut text, system, "/roms/Game (USA).rom", 30, 12, look).unwrap_or_else(|| panic!("{system}: no picture"));
+            let top = game_top(&mut text, game_in(system, std::path::Path::new("/roms/Game (USA).rom")), 30, 12, look).unwrap_or_else(|| panic!("{system}: no picture"));
             assert_eq!((top.w, top.h), (30, 12), "{system}");
             let solid = top.px.iter().filter(|p| **p >> 24 != 0).count();
             assert!(solid * 2 >= top.px.len(), "{system}: only {solid} of {} pixels show", top.px.len());

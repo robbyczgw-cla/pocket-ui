@@ -95,6 +95,8 @@ def check(manifest, lock_data, cache, sources=None, downloads=None, root=ROOT):
                 say('extra file %s is missing' % e['src'])
             elif sha(f.read_bytes()) != e['sha256']:
                 say('extra file %s differs from the recorded one' % e['src'])
+        if c.get('left_out', []) != locked.get(cid, {}).get('left_out', []):
+            say('the files left out differ from the lock')
         want_subs = locked.get(cid, {}).get('submodule_revisions', {})
         if c.get('submodule_revisions', {}) != want_subs:
             say('the submodule revisions built in differ from the lock')

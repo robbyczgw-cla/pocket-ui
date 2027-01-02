@@ -2,7 +2,7 @@
 
 pocket-ui for Android brings the same cozy shelf and built-in game player to Android handhelds. It has one view, made
 for handhelds with a built-in pad or a controller: everything works with the buttons, and the hints at the bottom of each
-page can be tapped too. Built-in player cores include mGBA and armGBA (GB/GBC/GBA), Gambatte (GB/GBC), Nestopia (NES and
+page can be tapped too. Built-in player cores include mGBA and arqGBA (GB/GBC/GBA), Gambatte (GB/GBC), Nestopia (NES and
 Famicom Disk System), bsnes (SNES), Gearsystem (Master System/Game Gear), ClownMDEmu (Mega Drive),
 PicoDrive (32X), Beetle WonderSwan, Stella (Atari 2600), Beetle PCE Fast (PC Engine and PC Engine CD), Beetle NGP (Neo Geo Pocket/Color), Handy (Atari Lynx), PCSX ReARMed ([PlayStation](#playstation)),
 YabaSanshiro (Saturn), melonDS DS and DSperate (Nintendo DS), PPSSPP (PSP), Mupen64Plus-Next (N64) and Flycast
@@ -23,7 +23,9 @@ Swipe up or down to scroll. Tap a layout preview, a choice like **By series** or
   allows it **access to all files**, and reads the games where they are. M3U and CUE disc sets group into one game.
 - **Read your games:** while Android doesn't allow that access and no folder is picked, a page says what it is for: **A**
   opens Android's page to allow it, **X** opens Android's folder picker (**Pick a folder**). Either can be tapped at the
-  bottom. Once access is allowed or a folder is picked, the page is gone.
+  bottom. Once access is allowed or a folder is picked, the page is gone. On Android 8 to 10, Android asks for the
+  **Storage** permission instead of All files access; if you picked "Don't ask again", **A** opens app settings so you
+  can turn on **Storage** under **Permissions**.
 - **Pick a folder…:** Settings → Games → **Add games** shows the tile **Pick a folder…** ("Choose any folder on this device"):
   **A** opens Android's folder picker any time, for a games folder pocket-ui doesn't find by itself. The first
   start's **Your games** offers it too, beside the games folders other apps keep.
@@ -53,7 +55,7 @@ Japanese. Run it again any time with Settings → Help & tools → **First-start
 ## On the shelf
 
 The shelf stays in landscape (either way up). Real 3D game cases, printed discs, cartridges, Cabinet TV previews,
-stickers, shelf decorations, Cozy extras, Seasons, the 80s, 90s, 2000s and Firefly rooms, Curator, [Easy](easy.md),
+stickers, shelf decorations, Cozy extras, Seasons, the 80s, 90s, 2000s, Firefly and Night Express rooms, Curator, [Easy](easy.md),
 [Continue](continue.md#on-android) and [RetroAchievements](#retroachievements) all work on Android.
 
 - **Covers:** front covers download by themselves when online, with no account. Settings → Games → **Box art &
@@ -77,12 +79,17 @@ stickers, shelf decorations, Cozy extras, Seasons, the 80s, 90s, 2000s and Firef
 **Earlier** (when it has moments), **Disc** (for a game of several discs), **Options**, **Achievements** (when signed in)
 and **Save & quit**. On the top-level Home shelf, **Back** opens **Quick settings** (brightness, volume and **All apps**); inside menus and system game lists, **Back** steps back one level just like **B**. **Save & quit** writes a moment to continue from before it closes (Android's Home saves too), keeping
 separate moments even when two games share a file name in different folders, and keeping multi-disc CUE/BIN and M3U games
-under one Continue entry.
+under one Continue entry. The game closes only once its save is confirmed. If it can't be, the game stays open, the menu says
+why, and its last row reads **Quit without saving** for as long as that menu is open. **Continue** goes back to the game and
+the row is **Save & quit** again.
 
-- **Options:** **Picture** (the same scaling, looks and screen frames as pocket-ui OS, see [Screen options](options-screen.md);
-  **Resolution** on handhelds measured for it), **Controls** (with **Hold to toggle**), **Zoom**, **Screenshot** (saved to
-  Settings → Games → **Screenshots** and the game's card), rumble and **Cheats** (your own `.cht` file for the game first, then the cheat
-  database from Settings → Games → **Box art & downloads**; for mGBA, Gambatte, bsnes and Nestopia; saved per game and core).
+- **Options:** **Picture** keeps the same scaling, looks and screen frames as pocket-ui OS ([Screen options](options-screen.md)),
+  plus **Resolution** on handhelds measured for it. **Controls** adds **Hold to toggle**, and **Speed & rumble** sets
+  fast-forward speed, **Fast-forward button**, **Fast-forward mode**, **Rewind**, **Rewind button**, **Earlier states**,
+  **FPS** and **Rumble**. You also get **Zoom**, **Screenshot** (saved to Settings → Games → **Screenshots** and the
+  game's card) and **Restart game** (press **A**, wait for the prompt, then press **A** again to reset from the start).
+  **Cheats** loads your own `.cht` file first, then the cheat database from Settings → Games → **Box art & downloads**,
+  for Game Boy, Game Boy Color, Game Boy Advance, NES, SNES and Saturn (saved per game and core).
 - **Recovery:** if an older moment can't resume, or your in-game save is newer, the game says so and keeps that moment under
   **Load**, also across app updates. A failed load keeps the moment before it intact.
 - **A and B:** in menus they follow your handheld's own Android setting (on the Odin its Controller style). Settings →
@@ -91,7 +98,9 @@ under one Continue entry.
   Retroid or Anbernic) needs **Game buttons: Nintendo**: on **Auto** a pad of unknown make counts as Xbox (A at the
   bottom). Xbox, PlayStation and Nintendo pads always keep their places.
 - **Every input:** analogue L2/R2 triggers and L3/R3 stick clicks work (resting a trigger halfway won't fire it). Game
-  rumble goes to the handheld's own motor when its built-in pad has none of its own.
+  rumble goes to the handheld's own motor when its built-in pad has none of its own. PlayStation games get a DualShock;
+  if sticks or rumble stay dead after **Continue** (a moment from an earlier version, or with SwanStation), save inside
+  the game, choose **Options → Restart game** and load that save.
 - **Multiplayer:** a Bluetooth or USB controller you plug in or pair becomes Player 2 to 4 while your built-in pad stays
   Player 1 (single-player games take any pad). A pad that disconnects gets its place back when it returns.
 - **Touch controls:** with no pad found, a game shows touch controls; they hide at the first button press, and a double
@@ -180,8 +189,8 @@ folders: when your RetroArch can't read them, the shelf says so instead of start
 Android's settings, or install RetroArch from [retroarch.com](https://www.retroarch.com/?page=platforms).
 
 Two systems also offer a second built-in core here: Nintendo DS has melonDS DS and **DSperate**, and Game Boy, Game Boy
-Color and Game Boy Advance have their usual core and **armGBA** ([armGBA](systems.md#armgba)). Game Boy Advance plays on
-armGBA by default (mGBA where your app has no armGBA), with **mGBA** to choose; a game whose newest Continue (or, without
+Color and Game Boy Advance have their usual core and **arqGBA** ([arqGBA](systems.md#armgba)). Game Boy Advance plays on
+arqGBA by default (mGBA where your app has no arqGBA), with **mGBA** to choose; a game whose newest Continue (or, without
 one, newest save slot) came from mGBA keeps mGBA. Each core keeps its own saved moments and the in-game save is shared; a
 game that has moments from the other core says so when it starts.
 
@@ -344,6 +353,10 @@ Android deletes an app's private data when you uninstall it. Settings → System
 - **Fresh-install restore and Restore from folder:** on a fresh install (after a reset or on a new Android handheld) with access to all files enabled, pocket-ui detects an existing `pocket-ui/` folder and safely restores saves, save states and settings without overwriting anything newer. If you allow the access later, after playing some games, the missing saves come back then; games you already played keep their new saves, and the earlier ones go to `pocket-ui/earlier-saves/`. You can also trigger **Mirror now** or **Restore from folder** at any time.
 - **Export saves:** packs the in-game saves and save states of the games you play in pocket-ui (with their slot pictures) into one `pocket-ui-saves-<date>.zip`, wherever you choose in Android's file picker (device storage, a memory card or a cloud folder; it stops cleanly if a file disappears while it packs).
 - **Import saves:** reads such a ZIP file back. Games without saves here get theirs straight away; where saves already exist you choose **Keep the saves here** (those games keep theirs, the others get the backup's) or **Use the backup's saves**. Nothing is overwritten without asking, and a backup that was cut off while it was written (or misses files it lists) is not used at all.
+  - If you play or your saves change while the backup is unpacked, pocket-ui asks again before it replaces anything.
+  - Your Continue and other kept moments stay: they move to a free kept place beside the backup's, and Load lists them.
+  - Other files the backup didn't replace are kept in the app's `import.kept` folder, and the page says so when there are any.
+  - If the app is closed or the battery runs out during an import, it goes on the next time pocket-ui starts. Until then the games it touches don't start, so nothing gets mixed up.
 
 ## Artwork storage
 
@@ -354,6 +367,16 @@ Box art, game pictures and manuals can take several GB for a big library. Settin
 - Saves, save states, settings and your ScreenScraper sign-in always stay on internal storage. Your own screenshots stay there too.
 - Take the card out and the shelf shows plain cases, and nothing new is downloaded. Put it back and your box art is there again.
 - Any memory card or USB drive Android has mounted is offered, whatever its name. It needs access to all files (Android settings). The folder stays when you remove the app. After a new install, choose **microSD card** again to use it.
+
+## Pocket Media
+
+pocket-ui for Android includes **Pocket Media** built in, with no extra download. Open Settings → System → **Pocket
+Media**, switch it on and choose a **Videos folder** and a **Music folder**. Pocket Media only reads those folders and
+never changes or deletes a file.
+
+Open **Pocket Media** from Home, switch between **Videos** and **Music** with **L1/R1**, and pick up unfinished films
+and episodes right where you left off. Press **Y** during a film to cycle screen fits and the CRT look, **X** for
+audio tracks, subtitles, shuffle or repeat, and **B** (or **BACK**) to save your spot and return to your library.
 
 ## RetroAchievements
 

@@ -342,23 +342,27 @@ impl Settings {
     /// uses where no file of these has a value.
     pub fn load(data: &Path, system: &str, game: &Path, handed: BTreeMap<String, String>) -> Self {
         let files = pocket_ui::game_settings::Files::new(data, system, game);
-        let (own, level) = files.read();
-        let game_file_keys: BTreeMap<String, String> =
-            pocket_ui::fsutil::read_json_or_backup(&files.game_file()).unwrap_or_default();
-        let inherited_keys = pocket_ui::game_settings::INHERIT_BY_KEY
-            .iter()
-            .filter(|k| own.contains_key(**k) && !game_file_keys.contains_key(**k))
-            .map(|k| (*k).to_string())
-            .collect();
         let mut s = Self {
             scaling: 0, frame: 0, over_game: false, resolution: None, earlier: None,
             ff_speed: Default::default(), rewind: false, hotkeys: Default::default(), video: Default::default(),
-            files, level, own, inherited_keys, handed,
+            files, level: pocket_ui::game_settings::Level::Defaults, own: BTreeMap::new(), inherited_keys: BTreeSet::new(), handed,
             settings_dir: data.to_path_buf(),
             legacy_options: None,
         };
+        s.read_files();
         s.derive();
         s
+    }
+    /// The values the game's and the console's files have, whose they are, and which of them the game takes from its console.
+    fn read_files(&mut self) {
+        (self.own, self.level) = self.files.read();
+        let game_file_keys: BTreeMap<String, String> =
+            pocket_ui::fsutil::read_json_or_backup(&self.files.game_file()).unwrap_or_default();
+        self.inherited_keys = pocket_ui::game_settings::INHERIT_BY_KEY
+            .iter()
+            .filter(|k| self.own.contains_key(**k) && !game_file_keys.contains_key(**k))
+            .map(|k| (*k).to_string())
+            .collect();
     }
     /// Associates the system's legacy `core-options` path so `restore_defaults` marks it migrated and prevents a
     /// previously failed migration from re-importing stale values on the next start.
@@ -490,13 +494,12 @@ impl Settings {
         // Written now, not by the card writer (`Files::keep`): the player is a process of its own that may end with the
         // menu, and a refused write says so in the menu (`SETTING_FAILED`).
         let console = self.level == pocket_ui::game_settings::Level::Console;
-        let ok = if console {
-            self.files.save_for_console(&self.own)
-        } else {
-            self.files.save_for_game(&self.game_save_map())
-        };
-        if !console {
-            self.level = pocket_ui::game_settings::Level::Game;
+        let map = if console { self.own.clone() } else { self.game_save_map() };
+        let (ok, level) = self.files.keep_now(self.level, &map);
+        self.level = level;
+        if ok && self.files.is_unclear() {
+            // They couldn't be read when the game started, and the change went to what is really saved: shown as that.
+            self.read_files();
         }
         self.derive();
         if ok { Ok(()) } else { Err(pocket_ui::save_trouble::SETTING_FAILED.into()) }
@@ -616,10 +619,11 @@ impl Settings {
                 self.files.save_for_console(&self.own)
             } else {
                 // Moving from Console to Game: console-level INHERIT_BY_KEY values remain inherited
-                // until explicitly modified for this game.
+                // until explicitly modified for this game. What the game has apart from its console stays its own.
+                let game: BTreeMap<String, String> = pocket_ui::fsutil::read_json_or_backup(&self.files.game_file()).unwrap_or_default();
                 let mut next_inherited = self.inherited_keys.clone();
                 for key in pocket_ui::game_settings::INHERIT_BY_KEY {
-                    if self.own.contains_key(*key) {
+                    if self.own.contains_key(*key) && !game.contains_key(*key) {
                         next_inherited.insert((*key).to_string());
                     }
                 }
@@ -640,6 +644,10 @@ impl Settings {
                 self.inherited_keys.clear();
             }
             self.level = if was_for_game { pocket_ui::game_settings::Level::Console } else { pocket_ui::game_settings::Level::Game };
+            if self.files.is_unclear() {
+                self.read_files();
+                self.derive();
+            }
         }
         Ok(())
     }

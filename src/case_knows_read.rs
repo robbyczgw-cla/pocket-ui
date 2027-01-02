@@ -14,6 +14,7 @@
 //! **Which save.** The newest of: pocket-core's own folder on the TrimUI Brick (`POCKET_CORE_SAVE_DIR/<system>`), the
 //! player's `saves/<key>/` in Android's handheld view (beside `states/<key>/`, `slots::base`), and `<game>.srm` or
 //! `<game>.sav` (DeSmuME's `<game>.dsv`) beside the game (RetroArch, pocket-core and standalone emulators on ROCKNIX).
+//! An N64 game's may be in one file per chip in each of these places ([`N64_SAVES`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -37,18 +38,34 @@ fn art_path(data_dir: &Path) -> PathBuf {
     data_dir.join("identify").join("case-knows-art.tsv")
 }
 
+/// How an N64 game's save may end: mupen64plus's combined file, and one per chip (EEPROM, SRAM, flash) as other emulators
+/// and cartridge readers write them; on a card that tells them apart, in capitals too.
+const N64_SAVES: [&str; 8] = ["srm", "SRM", "eep", "EEP", "sra", "SRA", "fla", "FLA"];
+
+/// Every N64 save of the game `stem` in `dir`.
+fn add_n64_saves(out: &mut Vec<PathBuf>, dir: &Path, stem: &str) {
+    out.extend(N64_SAVES.iter().map(|ext| dir.join(format!("{stem}.{ext}"))));
+}
+
 /// Where the save of `rom` may be, in the order they are looked at (using `patches` for isolated soft-patch saves).
 pub fn save_places_for(system: &str, rom: &Path, patches: &[PathBuf]) -> Vec<PathBuf> {
+    let core_saves = if cfg!(feature = "brick") { std::env::var_os("POCKET_CORE_SAVE_DIR").map(PathBuf::from) } else { None };
+    save_places_in(system, rom, patches, core_saves.as_deref(), |system| crate::slots::base_at(system, rom))
+}
+
+/// [`save_places_for`] with pocket-core's folder of saves, if it has one, and where the game's states are. The folders may
+/// be one and the same (saves kept beside the games): each file is there once, at its first place.
+fn save_places_in(system: &str, rom: &Path, patches: &[PathBuf], core_saves: Option<&Path>, states_base: impl Fn(&str) -> PathBuf) -> Vec<PathBuf> {
     let system = crate::region_pairs::own_system(system, rom);
     if rom.file_stem().and_then(|s| s.to_str()).is_none() {
         return Vec::new();
     }
     let stem = crate::softpatch::save_stem(rom, patches);
     let is_ps1 = matches!(system, "psx" | "ps1" | "playstation");
+    let is_n64 = system == "n64";
     let mut out = Vec::new();
-    #[cfg(feature = "brick")]
-    if let Some(dir) = std::env::var_os("POCKET_CORE_SAVE_DIR") {
-        let directory = PathBuf::from(dir).join(system);
+    if let Some(dir) = core_saves {
+        let directory = dir.join(system);
         if system == "nds" {
             out.push(directory.join(format!("{stem}.sav")));
         }
@@ -59,9 +76,12 @@ pub fn save_places_for(system: &str, rom: &Path, patches: &[PathBuf]) -> Vec<Pat
             }
             out.push(directory.join(format!("{stem}_1.mcd")));
         }
+        if is_n64 {
+            add_n64_saves(&mut out, &directory, &stem);
+        }
     }
     // Android's handheld view: `<player>/states/<key>/<stem>` has its battery save in `<player>/saves/<key>/`.
-    let base = crate::slots::base_at(system, rom);
+    let base = states_base(system);
     if let (Some(key), Some(states)) = (base.parent(), base.parent().and_then(Path::parent)) {
         if states.file_name().is_some_and(|n| n == "states") {
             if let (Some(player), Some(key)) = (states.parent(), key.file_name()) {
@@ -72,6 +92,9 @@ pub fn save_places_for(system: &str, rom: &Path, patches: &[PathBuf]) -> Vec<Pat
                         out.push(saves_dir.join(format!("{stem}.{ext}")));
                     }
                     out.push(saves_dir.join(format!("{stem}_1.mcd")));
+                }
+                if is_n64 {
+                    add_n64_saves(&mut out, &saves_dir, &stem);
                 }
             }
         }
@@ -86,7 +109,12 @@ pub fn save_places_for(system: &str, rom: &Path, patches: &[PathBuf]) -> Vec<Pat
             }
             out.push(dir.join(format!("{stem}_1.mcd")));
         }
+        if is_n64 {
+            add_n64_saves(&mut out, dir, &stem);
+        }
     }
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|path| seen.insert(path.clone()));
     out
 }
 
@@ -744,6 +772,84 @@ mod tests {
         assert_eq!(r.progress("nes", &other), None);
     }
 
+    /// `bytes` with its last four set so that its CRC-32 is `crc` (a made-up ROM that is a listed release).
+    fn with_crc(mut bytes: Vec<u8>, crc: u32) -> Vec<u8> {
+        let table: Vec<u32> = (0..256u32).map(|i| (0..8).fold(i, |c, _| if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 })).collect();
+        let at = bytes.len() - 4;
+        let before = !crc32fast::hash(&bytes[..at]);
+        let wanted = (0..4).fold(!crc, |c, _| {
+            let i = table.iter().position(|t| t >> 24 == c >> 24).unwrap();
+            ((c ^ table[i]) << 8) | i as u32
+        });
+        bytes[at..].copy_from_slice(&(before ^ wanted).to_le_bytes());
+        assert_eq!(crc32fast::hash(&bytes), crc);
+        bytes
+    }
+
+    /// Every form a cartridge file comes in is the same release, found with nothing in the caches: an iNES header, a
+    /// SNES copier header, an N64 ROM in either swapped order. The new NES sizes too (256 and 768 KiB).
+    #[test]
+    fn a_rom_with_a_header_or_in_another_byte_order_is_the_same_release() {
+        let d = dir("case-knows-forms");
+        let mut reader = Reading::new(&d.join("data"));
+        let mut check = |system: &str, file: &str, bytes: &[u8], crc: u32| {
+            let rom = d.join(system).join(file);
+            std::fs::create_dir_all(rom.parent().unwrap()).unwrap();
+            std::fs::write(&rom, bytes).unwrap();
+            assert_eq!(reader.verified_release(system, &rom).map(|r| r.crc), Some(crc), "{system}/{file}");
+            std::fs::remove_file(&rom).unwrap();
+        };
+        let headed = |header: Vec<u8>, rom: &[u8]| [header.as_slice(), rom].concat();
+        const ZELDA: u32 = 0x3FE2_72FB;
+        for kib in [256usize, 768] {
+            let rom = with_crc(vec![0u8; kib << 10], ZELDA);
+            check("nes", &format!("bare {kib}.nes"), &rom, ZELDA);
+            for mapper in [0x10u8, 0x42] {
+                let mut header = b"NES\x1a".to_vec();
+                header.extend([8, 0, mapper, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+                check("nes", &format!("headed {kib} {mapper}.nes"), &headed(header, &rom), ZELDA);
+            }
+        }
+        const SECRET_OF_MANA: u32 = 0xD017_6B24;
+        let rom = with_crc(vec![0u8; 2 << 20], SECRET_OF_MANA);
+        check("snes", "bare.sfc", &rom, SECRET_OF_MANA);
+        check("snes", "copier.smc", &headed(vec![0x55; 512], &rom), SECRET_OF_MANA);
+        let mario = case_knows::RELEASES.iter().find(|r| r.kind == Kind::Mario64 && r.name == "Super Mario 64 (USA)").unwrap().crc;
+        let mut rom = vec![0u8; 8 << 20];
+        rom[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+        let rom = with_crc(rom, mario);
+        let swapped = |n: usize| rom.chunks(n).flat_map(|c| c.iter().rev().copied()).collect::<Vec<u8>>();
+        check("n64", "native.z64", &rom, mario);
+        check("n64", "swapped.v64", &swapped(2), mario);
+        check("n64", "reversed.n64", &swapped(4), mario);
+    }
+
+    /// An update that unlocks or adds releases: a release kept by its key stays known whatever the signature, and a "no
+    /// release" kept under another table is dropped and asked again.
+    #[test]
+    fn a_release_unlocked_by_an_update_is_found_after_the_cache_is_read_again() {
+        let d = dir("case-knows-unlock");
+        let (known, unknown) = (d.join("gba/Known.gba"), d.join("gba/Unknown.gba"));
+        let emerald = 0x1F1C_08FBu32;
+        for rom in [&known, &unknown] {
+            rom_known_as(&d, rom, "gba", emerald);
+        }
+        let cache = |signature: u64| {
+            let at = |p: &Path| stamp(p).unwrap();
+            let (a, b) = (at(&known), at(&unknown));
+            let text = format!(
+                "{RELEASES_HEADER}{signature:016X}\n{}\t{}\t{emerald:08X}\t-\t\t{}\n{}\t{}\t-\t-\t\t{}\n",
+                a.0, a.1, known.display(), b.0, b.1, unknown.display()
+            );
+            std::fs::write(cache_path(&d), text).unwrap();
+            let mut r = Reading::new(&d);
+            [&known, &unknown].map(|rom| r.verified_release("gba", rom).map(|r| r.crc))
+        };
+        let now = case_knows::releases_signature();
+        assert_eq!(cache(now), [Some(emerald), None], "the same table: the answers kept are used");
+        assert_eq!(cache(now ^ 1), [Some(emerald), Some(emerald)], "another table: only the refusal is asked again");
+    }
+
     #[test]
     fn what_a_several_file_save_remembers_survives_a_restart() {
         let d = dir("case-knows-memory");
@@ -774,6 +880,179 @@ mod tests {
         assert_eq!(save_of("gb", &rom).map(|s| s.0), Some(rom.with_extension("srm")));
         let places = save_places("gb", &rom);
         assert!(places.contains(&rom.with_extension("srm")) && places.contains(&rom.with_extension("sav")));
+    }
+
+    /// Puts `bytes` at `path`, last changed so many seconds after a fixed day.
+    fn save_at(path: &Path, bytes: &[u8], second: u64) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+        let day = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + second);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(day).unwrap();
+    }
+
+    /// The newest of `places` that is there.
+    fn newest(places: Vec<PathBuf>) -> Option<PathBuf> {
+        places.into_iter().filter_map(|p| Some((stamp(&p)?.1, p))).max().map(|(_, p)| p)
+    }
+
+    /// An N64 game's save in any file an emulator keeps it in, in small letters and capitals, in each of the three places:
+    /// the newest is the one, whatever older ones lie beside it. No other system gets the N64's files.
+    #[test]
+    fn an_n64_save_is_found_under_every_ending_in_every_place() {
+        let d = dir("case-knows-n64-places");
+        let rom = d.join("roms/n64/Paper Mario (USA).z64");
+        let (core, player) = (d.join("core"), d.join("player"));
+        let find = |system: &str, patches: &[PathBuf]| save_places_in(system, &rom, patches, Some(&core), |system| player.join("states").join(system).join("Paper Mario (USA)"));
+        let patch = d.join("roms/n64/Hard mode.ips");
+        save_at(&patch, b"PATCH", 0);
+        let stem = crate::softpatch::save_stem(&rom, std::slice::from_ref(&patch));
+        assert_ne!(stem, "Paper Mario (USA)");
+        for dir in [core.join("n64"), player.join("saves/n64"), d.join("roms/n64")] {
+            for ext in ["srm", "SRM", "eep", "EEP", "sra", "SRA", "fla", "FLA"] {
+                let older: Vec<PathBuf> = [core.join("n64"), player.join("saves/n64"), d.join("roms/n64")].iter().map(|dir| dir.join("Paper Mario (USA).srm")).collect();
+                for path in &older {
+                    save_at(path, b"older", 1);
+                }
+                let own = dir.join(format!("Paper Mario (USA).{ext}"));
+                save_at(&own, b"newest", 9);
+                assert_eq!(newest(find("n64", &[])), Some(own.clone()), "{}", own.display());
+                // The patched game's save is another file, and the original's never stands in for it.
+                assert_eq!(newest(find("n64", std::slice::from_ref(&patch))), None);
+                let patched = dir.join(format!("{stem}.{ext}"));
+                save_at(&patched, b"patched", 5);
+                assert_eq!(newest(find("n64", std::slice::from_ref(&patch))), Some(patched.clone()));
+                assert_eq!(newest(find("n64", &[])), Some(own.clone()));
+                for path in older.iter().chain([&own, &patched]) {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+        let n64 = find("n64", &[]);
+        assert_eq!(n64.iter().collect::<std::collections::HashSet<_>>().len(), n64.len(), "each place once");
+        for system in ["snes", "gb", "psx", "nds", "megadrive"] {
+            let foreign = |p: &PathBuf| p.extension().is_some_and(|e| ["EEP", "sra", "SRA", "fla", "FLA"].iter().any(|n| e == *n));
+            assert!(!find(system, &[]).iter().any(foreign), "{system}");
+        }
+    }
+
+    /// The places that were looked at before are the same, in the same order.
+    #[test]
+    fn the_other_systems_places_and_their_order_stay() {
+        let rom = Path::new("/roms/x/Game.bin");
+        let places = |system: &str| -> Vec<String> {
+            save_places_in(system, rom, &[], Some(Path::new("/core")), |system| Path::new("/player/states").join(system).join("Game")).iter().map(|p| p.display().to_string()).collect()
+        };
+        let beside = ["srm", "sav", "eep", "dsv", "SRM", "SAV", "DSV"].map(|e| format!("/roms/x/Game.{e}"));
+        let with = |first: &[&str], last: &[&str]| -> Vec<String> { first.iter().map(|s| s.to_string()).chain(beside.clone()).chain(last.iter().map(|s| s.to_string())).collect() };
+        assert_eq!(places("snes"), with(&["/core/snes/Game.srm", "/player/saves/snes/Game.srm"], &[]));
+        assert_eq!(places("nds"), with(&["/core/nds/Game.sav", "/core/nds/Game.srm", "/player/saves/nds/Game.srm"], &[]));
+        assert_eq!(
+            places("psx"),
+            with(
+                &["/core/psx/Game.srm", "/core/psx/Game.mcr", "/core/psx/Game.mcd", "/core/psx/Game_1.mcd", "/player/saves/psx/Game.srm", "/player/saves/psx/Game.mcr", "/player/saves/psx/Game.mcd", "/player/saves/psx/Game_1.mcd"],
+                &["/roms/x/Game.mcr", "/roms/x/Game.mcd", "/roms/x/Game.MCR", "/roms/x/Game.MCD", "/roms/x/Game_1.mcd"]
+            )
+        );
+        assert!(places("n64").starts_with(&["/core/n64/Game.srm".to_string()]));
+    }
+
+    /// The games lie in the folder their saves are kept in: every file is looked at once, in the order of its first place.
+    #[test]
+    fn a_folder_of_games_and_saves_in_one_is_looked_through_once() {
+        for (system, endings) in [
+            ("n64", &[".srm", ".SRM", ".eep", ".EEP", ".sra", ".SRA", ".fla", ".FLA", ".sav", ".dsv", ".SAV", ".DSV"][..]),
+            ("snes", &[".srm", ".sav", ".eep", ".dsv", ".SRM", ".SAV", ".DSV"]),
+            ("nds", &[".sav", ".srm", ".eep", ".dsv", ".SRM", ".SAV", ".DSV"]),
+            ("psx", &[".srm", ".mcr", ".mcd", "_1.mcd", ".sav", ".eep", ".dsv", ".SRM", ".SAV", ".DSV", ".MCR", ".MCD"]),
+        ] {
+            let dir = Path::new("/player/saves").join(system);
+            let places = save_places_in(system, &dir.join("Game.bin"), &[], Some(Path::new("/player/saves")), |system| Path::new("/player/states").join(system).join("Game"));
+            assert_eq!(places, endings.iter().map(|end| dir.join(format!("Game{end}"))).collect::<Vec<_>>(), "{system}");
+        }
+    }
+
+    /// The files beside the ROM through the reader itself, on a game whose line is shown: each ending, small and in
+    /// capitals, newer than an older save under another one.
+    #[test]
+    fn a_shown_n64_games_newest_save_is_the_line_whatever_its_ending() {
+        let mario = case_knows::RELEASES.iter().find(|r| r.kind == Kind::Mario64 && r.name == "Super Mario 64 (USA)").unwrap();
+        let (few, many) = (saves::mario_64_save(&[(0, 0b1, &[1])]), saves::mario_64_save(&[(0, 0b11, &[0x7F])]));
+        assert_eq!([&few, &many].map(|s| case_knows::read(mario, s, None).0), [2, 9].map(|done| Some(Progress::Stars { done, of: 120 })));
+        for ext in ["eep", "EEP", "sra", "SRA", "fla", "FLA", "srm", "SRM"] {
+            let d = dir("case-knows-n64-endings");
+            let (data, rom) = (d.join("data"), d.join("roms/n64/Game.z64"));
+            rom_known_as(&data, &rom, "n64", mario.crc);
+            let old = "sav";
+            save_at(&rom.with_extension(old), &few, 1);
+            let mut r = Reading::new(&data);
+            assert_eq!(r.progress("n64", &rom), case_knows::read(mario, &few, None).0, "the older one alone");
+            save_at(&rom.with_extension(ext), &many, 9);
+            assert_eq!(r.progress("n64", &rom), case_knows::read(mario, &many, None).0, "{ext}");
+            assert_eq!(save_of("n64", &rom).map(|s| s.0), Some(rom.with_extension(ext)));
+            // A save named by its path is that one, not the newest.
+            assert_eq!(r.progress_from_save("n64", &rom, &rom.with_extension(old)), case_knows::read(mario, &few, None).0);
+            // Up to a megabyte is a save, a byte more is none, however good it starts.
+            let mut long = many.clone();
+            for (len, shown) in [(1 << 20, true), ((1 << 20) + 1, false)] {
+                long.resize(len, 0);
+                save_at(&rom.with_extension(ext), &long, 20 + shown as u64);
+                assert_eq!(r.progress("n64", &rom).is_some(), shown, "{len} bytes");
+            }
+        }
+    }
+
+    /// The new releases are recognised from the file alone, in every form a cartridge file comes in, with nothing in the
+    /// caches; kept over a restart; and none of them shows a line yet, however good the save.
+    #[test]
+    fn the_new_retro_releases_are_recognised_and_stay_dark() {
+        let d = dir("case-knows-retro-forms");
+        let swapped = |rom: &[u8], n: usize| rom.chunks(n).flat_map(|c| c.iter().rev().copied()).collect::<Vec<u8>>();
+        let headed = |header: &[u8], rom: &[u8]| [header, rom].concat();
+        let mut ines = b"NES\x1a".to_vec();
+        ines.extend([16, 0, 0x12, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let mut n64 = vec![0u8; 16 << 20];
+        n64[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+        let mut forms: Vec<(&str, &str, Vec<u8>, u32)> = Vec::new();
+        let tooie = with_crc(n64, 0xBAB8_03EF);
+        forms.push(("n64", "a.v64", swapped(&tooie, 2), 0xBAB8_03EF));
+        forms.push(("n64", "a.n64", swapped(&tooie, 4), 0xBAB8_03EF));
+        forms.push(("n64", "a.z64", tooie, 0xBAB8_03EF));
+        for (kib, crc) in [(256usize, 0xCEBD_2A31u32), (768, 0xD779_4AFC)] {
+            let rom = with_crc(vec![0u8; kib << 10], crc);
+            forms.push(("nes", "headed.nes", headed(&ines, &rom), crc));
+            forms.push(("nes", "bare.nes", rom, crc));
+        }
+        for (kib, crc) in [(512usize, 0xCD80_DB86u32), (1024, 0xEAC3_358D), (2048, 0xE2F9_2F84)] {
+            let rom = with_crc(vec![0u8; kib << 10], crc);
+            forms.push(("snes", "copier.smc", headed(&[0x55; 512], &rom), crc));
+            forms.push(("snes", "bare.sfc", rom, crc));
+        }
+        for (system, kib, crc) in [("gb", 512usize, 0x40BE_3889u32), ("gb", 1024, 0x9C54_358D), ("gbc", 1024, 0x8106_9D53), ("gbc", 2048, 0x480D_0259), ("megadrive", 2048, 0xE82A_CDFC)] {
+            forms.push((system, "bare.bin", with_crc(vec![0u8; kib << 10], crc), crc));
+        }
+        for (i, (system, file, bytes, crc)) in forms.into_iter().enumerate() {
+            let data = d.join(format!("data{i}"));
+            let rom = d.join(system).join(format!("{i}{file}"));
+            save_at(&rom, &bytes, 3);
+            let release = case_knows::release(crc, None).unwrap();
+            let good = crate::case_knows_retro_tests::variants().into_iter().find(|v| v.key == crc).unwrap();
+            let save = rom.with_extension("srm");
+            save_at(&save, &good.save, 5);
+            assert!(case_knows::read(release, &good.save, None).0.is_some());
+            for restart in 0..2 {
+                let mut r = Reading::new(&data);
+                assert_eq!(r.release(system, &rom).map(|r| r.crc), Some(crc), "{system}/{file}, start {restart}");
+                assert_eq!(r.verified_release(system, &rom).map(|r| r.crc), None);
+                assert_eq!(r.progress_with_card(system, &rom), (None, None));
+                assert_eq!(r.progress_from_save_with_card(system, &rom, &save), (None, None));
+                r.keep();
+            }
+            // Another table kept "no release" for it: asked again.
+            let at = stamp(&rom).unwrap();
+            std::fs::write(cache_path(&data), format!("{RELEASES_HEADER}{:016X}\n{}\t{}\t-\t-\t\t{}\n", case_knows::releases_signature() ^ 1, at.0, at.1, rom.display())).unwrap();
+            assert_eq!(Reading::new(&data).release(system, &rom).map(|r| r.crc), Some(crc));
+            std::fs::remove_file(&rom).unwrap();
+        }
     }
 
     /// The game's own clock and pocket-ui's time played are told apart: a game played elsewhere (its save says so) is

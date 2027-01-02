@@ -14,11 +14,34 @@ public final class GameCopySetTest {
     static Uri uri(File f){return Uri.parse("file:"+f.getAbsolutePath());}
     static void put(File f,String text)throws IOException{f.getParentFile().mkdirs();Files.write(f.toPath(),text.getBytes("UTF-8"));}
     static void remove(File f){File[] in=f.listFiles();if(in!=null)for(File x:in)remove(x);f.delete();}
+    /** A big game is copied once: its next start plays the copy, until the document changes. One file and a set. */
+    static void bigCopies(JavaReaderRule.ContextFixture c,File work,GameCopy.Words words)throws Exception{
+        android.app.Activity roomy=new android.app.Activity(){
+            public File getFilesDir(){return c.getFilesDir();}public android.content.ContentResolver getContentResolver(){return c.getContentResolver();}public android.content.pm.PackageManager getPackageManager(){return c.getPackageManager();}
+            public Object getSystemService(String name){return new android.os.storage.StorageManager(){public void allocateBytes(java.io.FileDescriptor d,long n){}};}
+        };
+        File disc=new File(work,"src/Big.bin"),sheet=new File(work,"src/Big.cue");
+        put(sheet,"FILE \"Big.bin\" BINARY\n");put(disc,"disc");
+        try(java.io.RandomAccessFile f=new java.io.RandomAccessFile(disc,"rw")){f.setLength((64L<<20)+4096);}
+        long[] blocks={0};
+        GameCopy.Progress counts=new GameCopy.Progress(){public boolean at(long a,long b,boolean big){blocks[0]++;return true;}public boolean current(){return true;}};
+        for(boolean set:new boolean[]{false,true}){
+            String key=set?"00000000000000aa":"00000000000000bb";
+            java.util.concurrent.Callable<File> start=()->set?new GameCopy(roomy).prepareSet(uri(sheet),"Big.cue",Arrays.asList(new GameCopy.Part(uri(disc),"Big.bin")),key,1,"swanstation",words,counts)
+                :new GameCopy(roomy).prepare(uri(disc),key,"Big.bin","Big.bin.1.part","swanstation",words,counts);
+            blocks[0]=0;File rom=start.call();
+            require(blocks[0]>0&&new File(rom.getParentFile(),"Big.bin").length()==disc.length(),"the first start copies: "+set);
+            blocks[0]=0;require(start.call().equals(rom)&&blocks[0]==0,"the next start copies again: "+set);
+            require(disc.setLastModified(disc.lastModified()+60000),"time");
+            start.call();require(blocks[0]>0,"a changed document plays its old copy: "+set);
+            for(String left:rom.getParentFile().list())require(!left.endsWith(".part"),"left over: "+left);
+        }
+    }
     public static void main(String[] args)throws Exception{
         File work=Files.createTempDirectory("game-copy-set").toFile();
         JavaReaderRule.ContextFixture c=new JavaReaderRule.ContextFixture(new File(work,"fixture"));
         GameCopy.Words words=new GameCopy.Words(){public String tooBig(String a,String b){return "too big";}public String noRoom(String a,String b){return "no room";}public String full(){return "full";}public String outside(){return "outside";}};
-        GameCopy.Progress progress=new GameCopy.Progress(){final Object lock=new Object();public boolean at(long a,long b,boolean big){return true;}public boolean current(){return true;}public Object lock(){return lock;}};
+        GameCopy.Progress progress=new GameCopy.Progress(){public boolean at(long a,long b,boolean big){return true;}public boolean current(){return true;}};
         File sheet=new File(work,"src/Set/Game.cue"),track=new File(work,"src/Tracks/01.bin");
         put(sheet,"FILE \"../Tracks/01.bin\" BINARY\n");put(track,"track bytes");
         List<GameCopy.Part> parts=Arrays.asList(new GameCopy.Part(uri(sheet),"Set/Game.cue"),new GameCopy.Part(uri(track),"Tracks/01.bin"));
@@ -44,6 +67,7 @@ public final class GameCopySetTest {
         File scdRom=new GameCopy(c).prepareSet(uri(scdCue),"Sonic.cue",scdParts,"1122334455667788",1,"picodrive",words,progress);
         require(scdRom.equals(new File(c.getFilesDir(),"content/1122334455667788/Sonic.cue")),"Sega CD cue staged cleanly: "+scdRom);
         require(new File(scdRom.getParentFile(),"Sonic (Track 01).bin").isFile(),"Sega CD sibling track staged beside cue");
+        bigCopies(c,work,words);
         remove(work);
         System.out.println("PASS: a sheet naming a folder beside its own is copied under the folder that holds both and starts from there");
     }

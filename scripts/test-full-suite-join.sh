@@ -16,8 +16,7 @@ sed "s|/tmp/gate-|$T/logs/gate-|g" "$ROOT/scripts/gate-shell.sh" >"$R/scripts/ga
 for f in check-compile.sh test-timing.sh gate-select.py gate-parts.py gate-cpus.py full-suite.sh code-sha.py full-suite-join.py; do cp "$ROOT/scripts/$f" "$R/scripts/$f"; done
 printf '[package]\nname = "pocket-ui"\nversion = "0.11.1"\n[features]\nbrick = []\n' >"$R/Cargo.toml"
 printf 'pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n' >"$R/src/lib.rs"
-: >"$R/src/input_corpus_tests.rs"
-for s in brick_settings_walk text_size long_titles search_titles nav_explorer; do : >"$R/tests/$s.rs"; done
+for s in button_layout brick_settings_walk text_size long_titles search_titles nav_explorer; do : >"$R/tests/$s.rs"; done
 printf '# pocket-ui\n' >"$R/README.md"
 printf '.gate-changed\n' >"$R/.gitignore"
 # The shell suites of the full gate as stand-ins (the same list as scripts/test-gate-paths.sh)
@@ -29,11 +28,19 @@ done
 for suite in scripts/image/test-receipts.py scripts/test-device-portability.py scripts/test-device-transfer.py scripts/android/test-release-check.py scripts/test-package-complete.py; do
     mkdir -p "$R/$(dirname "$suite")"; printf 'import sys\nsys.exit(0)\n' >"$R/$suite"
 done
+cat >"$R/scripts/test-paperplane.py" <<'PPSTUB'
+import sys
+cls = sys.argv[1] if len(sys.argv) > 1 else "all"
+print(f"test_game_saves_before_the_session_ends (__main__.{cls}) ... ok\nRan 1 test in 0.001s\n\nOK")
+PPSTUB
 cat >"$T/bin/cargo" <<'CARGO'
 #!/bin/sh
 printf '%s\n' "$*" >>"$FIXTURE_CARGO"
 case " $* " in
     *" nextest --version "*) echo "cargo-nextest 0.9.99"; exit 0 ;;
+    *" --test button_layout -q -- --list "*)
+        for n in $(sed -n '/^brick_corpus_names="/,/"$/p' scripts/gate.sh | sed 's/^brick_corpus_names=//' | tr -d '"'); do echo "input_corpus_tests::$n: test"; done
+        echo "brick_hw::tests::the_saved_slider_choice_reaches_the_card_watcher: test"; exit 0 ;;
     *" nextest run "*)
         case " $* " in *" --partition count:2/"*) [ "${FIXTURE_MAIN2_FAIL:-0}" = 0 ] || exit 1 ;; esac
         echo '     Summary [   1.000s] 10 tests run: 10 passed, 10 skipped'

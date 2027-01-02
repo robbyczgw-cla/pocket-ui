@@ -30,7 +30,7 @@ impl Undo {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(unavailable(error)),
             }
-            crate::state_file::write(&self.staging, before).map_err(unavailable)?;
+            crate::state_file::lay_out(&self.staging, before).map_err(unavailable)?;
             preview(&picture);
             Ok(())
         });

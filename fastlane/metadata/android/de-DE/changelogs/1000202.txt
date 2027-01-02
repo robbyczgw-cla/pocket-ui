@@ -1,0 +1,3 @@
+• Große Spiele aus einem gewählten Ordner starten wieder (bei Dateien über 64 MB kam „Not in the handheld view“)
+• Ein Druck aufs Steuerkreuz ist wieder genau ein Schritt, auch bei Controllern, die ihn doppelt melden, im Regal und im Pausenmenü
+• Ein zweiter, ruhender Controller unterbricht im Pausenmenü keine gehaltene Richtung mehr

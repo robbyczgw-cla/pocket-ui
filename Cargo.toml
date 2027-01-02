@@ -1,6 +1,6 @@
 [package]
 name = "pocket-ui"
-version = "1.0.2"
+version = "1.1.0"
 edition = "2021"
 authors = ["Robby Czesany"]
 license = "GPL-2.0-or-later"
@@ -84,6 +84,8 @@ latin-fonts = []
 # pocket-ui mini (mini/Cargo.toml): the insert scene's rigs cut down to the pixel-art ones of the systems it runs, no
 # photo rig and no photo colour layers in its binary. Never on in this manifest.
 mini-rigs = []
+# pocket-ui mini's tests (mini/Cargo.toml, dev-dependencies): the shelf scale per thread. Never on in this manifest.
+test-shelf-scale = []
 
 [build-dependencies]
 # Builds src/log_shim.c (see build.rs); already in the tree through other crates.
@@ -107,6 +109,8 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06", "way
 evdev = "0.13"
 # wlr-gamma-control for the display look (src/gamma.rs); both are already in the tree through winit
 wayland-client = "0.31"
+# linux-dmabuf: a 3D core's picture handed to pocket-fb in GPU memory (src/brick_dmabuf.rs).
+wayland-protocols = { version = "0.32", default-features = false, features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", default-features = false, features = ["client"] }
 wayland-protocols-plasma = { version = "0.3", default-features = false, features = ["client"] }
 

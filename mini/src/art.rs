@@ -2,13 +2,18 @@
 //! on the spine, the title read top to bottom) and kept in caches that never pass a byte budget. A cover is decoded,
 //! cut to the size it is shown at and let go at once: no full-size picture stays. What a cover's colours are is kept
 //! per game (8 bytes) and on the card (`colours.tsv`), so a later start paints its spines without decoding.
+//!
+//! The consoles' logos on Home's books ([`Logos`]) are kept apart from the games' pictures: read and made on a thread of
+//! their own, in a cache of their own, and never a part of `colours.tsv`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Condvar, Mutex};
 
 use pocket_ui::cabinet_art::{cover_fit, Look, Pic};
 use pocket_ui::image::Image;
+use pocket_ui::media::system_spine::{self, Limits};
 use pocket_ui::media::{self, Medium};
 use pocket_ui::text::Text;
 
@@ -16,6 +21,10 @@ use pocket_ui::text::Text;
 pub const SPINE_BYTES: usize = 1280 << 10;
 /// Bytes the case fronts may hold (one is about 200 x 200, 160 KB): holds the current case plus preloaded neighbors.
 pub const FRONT_BYTES: usize = 2048 << 10;
+/// Bytes the consoles' logos may hold (one on a 560-line Home is about 34 x 142 pixels, 19 KB).
+pub const LOGO_BYTES: usize = 2048 << 10;
+/// Logos held at most: more than the books that stand on Home at once.
+pub const LOGO_COUNT: usize = 24;
 
 /// A small cache that drops the least recently used entries once its pictures pass `budget` bytes.
 pub struct Lru<K> {
@@ -57,6 +66,37 @@ impl<K: std::hash::Hash + Eq + Clone> Lru<K> {
         Some(p.clone())
     }
 
+    /// Keeps `pic`, at most `most` of them and never over the budget: one that is over it alone is not taken. Only
+    /// entries that are not `needed` make room for it, the least recently used first; without that room it is not taken.
+    pub fn put_within(&mut self, key: K, pic: Pic, most: usize, needed: impl Fn(&K) -> bool) -> bool {
+        let size = pic.px.len() * 4;
+        if size > self.budget || most == 0 {
+            return false;
+        }
+        self.forget(|k| *k == key);
+        while self.bytes + size > self.budget || self.map.len() >= most {
+            let oldest = self.map.iter().filter(|(k, _)| !needed(k)).min_by_key(|(_, (_, t))| *t).map(|(k, _)| k.clone());
+            let Some(oldest) = oldest else { return false };
+            self.forget(|k| *k == oldest);
+        }
+        self.tick += 1;
+        self.bytes += size;
+        self.map.insert(key, (Rc::new(pic), self.tick));
+        true
+    }
+
+    /// Drops the entries `gone` names.
+    pub fn forget(&mut self, gone: impl Fn(&K) -> bool) {
+        let bytes = &mut self.bytes;
+        self.map.retain(|k, (p, _)| {
+            let stays = !gone(k);
+            if !stays {
+                *bytes -= p.px.len() * 4;
+            }
+            stays
+        });
+    }
+
     pub fn get_or(&mut self, key: K, make: impl FnOnce() -> Pic) -> Rc<Pic> {
         self.tick += 1;
         if let Some((p, t)) = self.map.get_mut(&key) {
@@ -75,6 +115,208 @@ impl<K: std::hash::Hash + Eq + Clone> Lru<K> {
         }
         p
     }
+}
+
+/// A console's logo as a book of Home shows it: whose (`library::logo_key`), the room it has and the book's colour.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct LogoKey {
+    pub name: String,
+    pub w: i32,
+    pub h: i32,
+    pub paper: u32,
+}
+
+#[derive(Default)]
+struct LogoWork {
+    /// Goes up when what was read before no longer counts; an answer from an older one is dropped.
+    generation: u64,
+    queue: VecDeque<LogoKey>,
+    reading: Option<(u64, LogoKey)>,
+    /// None: the console has no logo.
+    ready: Vec<(LogoKey, Option<Pic>)>,
+    running: bool,
+    /// Logos looked for on the card so far.
+    #[cfg(test)]
+    reads: usize,
+    /// The next answer is held back once it is read, and whether it is.
+    #[cfg(test)]
+    hold: (bool, bool),
+}
+
+/// The consoles' logos for Home's books. [`Self::get`] and [`Self::take`] only look into memory; the card is read and
+/// the pictures are made on a thread that ends when nothing is left to do. A logo's file is let go before the next one is read.
+pub struct Logos {
+    data_dir: PathBuf,
+    made: Lru<LogoKey>,
+    /// Consoles without a logo: not looked for again until one comes.
+    none: HashSet<LogoKey>,
+    /// What was asked for last (no more than are held at once): none of it makes room for another logo.
+    wanted: Vec<LogoKey>,
+    work: Arc<(Mutex<LogoWork>, Condvar)>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Logos {
+    pub fn new(data_dir: &Path) -> Self {
+        Self { data_dir: data_dir.to_path_buf(), made: Lru::new(LOGO_BYTES), none: HashSet::new(), wanted: Vec::new(), work: Default::default(), worker: None }
+    }
+
+    fn work(&self) -> std::sync::MutexGuard<'_, LogoWork> {
+        self.work.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The logo, if it is made.
+    pub fn get(&mut self, key: &LogoKey) -> Option<Rc<Pic>> {
+        self.made.get_hit(key)
+    }
+
+    /// How many logos of `w` x `h` are held at once.
+    pub fn room_for(w: i32, h: i32) -> usize {
+        let size = w.max(0) as usize * h.max(0) as usize * 4;
+        if size == 0 { 0 } else { (LOGO_BYTES / size).min(LOGO_COUNT) }
+    }
+
+    /// Reads those of `wanted` that are not known yet, in this order, in place of what was still to be read. All of
+    /// `wanted` stays held until something else is asked for, so that asking again reads nothing.
+    pub fn ask(&mut self, wanted: Vec<LogoKey>) {
+        let mut work = self.work.0.lock().unwrap_or_else(|e| e.into_inner());
+        let now = work.generation;
+        let known = |k: &LogoKey| {
+            self.made.contains(k)
+                || self.none.contains(k)
+                || work.ready.iter().any(|(r, _)| r == k)
+                || work.reading.as_ref().is_some_and(|(g, r)| *g == now && r == k)
+        };
+        let queue: VecDeque<LogoKey> = wanted.iter().filter(|k| !known(k)).cloned().collect();
+        self.wanted = wanted;
+        work.queue = queue;
+        if work.queue.is_empty() || work.running {
+            return;
+        }
+        work.running = true;
+        drop(work);
+        let (shared, data_dir) = (self.work.clone(), self.data_dir.clone());
+        self.worker = std::thread::Builder::new().name("mini-logos".into()).spawn(move || read_logos(&shared, &data_dir)).ok();
+        if self.worker.is_none() {
+            let mut work = self.work();
+            work.running = false;
+            work.queue.clear();
+        }
+    }
+
+    /// Takes over what was read since the last call. True when a logo came.
+    pub fn take(&mut self) -> bool {
+        let ready = std::mem::take(&mut self.work().ready);
+        let mut came = false;
+        for (key, pic) in ready {
+            match pic {
+                Some(pic) => came |= self.made.put_within(key, pic, LOGO_COUNT, |k| self.wanted.contains(k)),
+                None => {
+                    self.none.insert(key);
+                }
+            }
+        }
+        came
+    }
+
+    /// Logos are being read.
+    pub fn reading(&self) -> bool {
+        self.work().running
+    }
+
+    /// Logos are being read or wait to be taken.
+    pub fn busy(&self) -> bool {
+        let work = self.work();
+        work.running || !work.ready.is_empty()
+    }
+
+    /// The console `name` got another logo: all that is known of it is dropped, also what is being read.
+    pub fn forget(&mut self, name: &str) {
+        self.made.forget(|k| k.name == name);
+        self.none.retain(|k| k.name != name);
+        let mut work = self.work();
+        work.generation += 1;
+        work.ready.retain(|(k, _)| k.name != name);
+    }
+
+    /// What is still to be read is not read any more (a scene begins).
+    pub fn rest(&self) {
+        self.work().queue.clear();
+    }
+
+    /// Everything dropped: the memory is needed.
+    pub fn clear(&mut self) {
+        self.made = Lru::new(LOGO_BYTES);
+        self.none.clear();
+        self.wanted.clear();
+        let mut work = self.work();
+        work.generation += 1;
+        work.queue.clear();
+        work.ready.clear();
+    }
+
+    #[cfg(test)]
+    pub fn settle(&self) {
+        let work = self.work();
+        let (work, late) = self.work.1.wait_timeout_while(work, std::time::Duration::from_secs(10), |w| w.running).unwrap();
+        assert!(!late.timed_out(), "the logos are read ({} to go)", work.queue.len());
+    }
+
+    #[cfg(test)]
+    pub fn reads(&self) -> usize {
+        self.work().reads
+    }
+
+    #[cfg(test)]
+    pub fn held(&self) -> (usize, usize) {
+        (self.made.len(), self.made.bytes())
+    }
+}
+
+impl Drop for Logos {
+    fn drop(&mut self) {
+        self.rest();
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
+    }
+}
+
+fn read_logos((work, done): &(Mutex<LogoWork>, Condvar), data_dir: &Path) {
+    let lock = || work.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let (generation, key) = {
+            let mut work = lock();
+            let Some(key) = work.queue.pop_front() else {
+                work.running = false;
+                done.notify_all();
+                break;
+            };
+            #[cfg(test)]
+            {
+                work.reads += 1;
+            }
+            work.reading = Some((work.generation, key.clone()));
+            (work.generation, key)
+        };
+        // The logo as its file has it (up to 1 MiB) lives only here.
+        let pic = system_spine::load(data_dir, &key.name, true, Limits::Mini).and_then(|logo| system_spine::render(&logo, key.w, key.h, key.paper));
+        #[cfg(test)]
+        {
+            let mut work = lock();
+            while work.hold.0 {
+                work.hold.1 = true;
+                done.notify_all();
+                work = done.wait(work).unwrap();
+            }
+        }
+        let mut work = lock();
+        work.reading = None;
+        if work.generation == generation {
+            work.ready.push((key, pic));
+        }
+    }
+    crate::trim_heap();
 }
 
 /// One game as the art knows it: its system, title, file and box art.
@@ -189,6 +431,15 @@ impl Art {
     /// A game got its box art just now: its colours are read again from it.
     pub fn forget_colours(&mut self, rom: &Path) {
         self.colours.remove(rom);
+    }
+
+    /// Every game's colours read again from its cover (another set of covers is shown). The file goes too: it would
+    /// bring the old covers' colours back at the next start.
+    pub fn clear_colours(&mut self) {
+        self.colours.clear();
+        if let Some(f) = &self.colours_file {
+            let _ = std::fs::remove_file(f);
+        }
     }
 
     pub fn colour_entries(&self) -> usize {
@@ -515,5 +766,74 @@ mod tests {
             Pic::new(10, 10, 0)
         });
         assert!(!made);
+    }
+
+    /// A logo saved, or everything dropped, while the one before is being read: the old picture never shows, and the next
+    /// look finds the new one.
+    #[test]
+    fn a_logo_read_before_another_came_is_not_kept() {
+        let d = std::env::temp_dir().join(format!("mini-logo-late-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let path = system_spine::own_path(&d, "gba");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let save = |rgb: [u8; 3]| {
+            let mut e = png::Encoder::new(std::fs::File::create(&path).unwrap(), 60, 20);
+            e.set_color(png::ColorType::Rgb);
+            e.write_header().unwrap().write_image_data(&rgb.repeat(60 * 20)).unwrap();
+        };
+        let key = LogoKey { name: "gba".into(), w: 34, h: 142, paper: 0x202020 };
+        for (all, asked_meanwhile) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut logos = Logos::new(&d);
+            save([255, 80, 80]);
+            logos.work().hold.0 = true;
+            logos.ask(vec![key.clone()]);
+            let held = logos.work.1.wait_timeout_while(logos.work(), std::time::Duration::from_secs(10), |w| !w.hold.1).unwrap();
+            assert!(!held.1.timed_out());
+            drop(held);
+            save([80, 255, 80]);
+            if all { logos.clear() } else { logos.forget("gba") }
+            if asked_meanwhile {
+                logos.ask(vec![key.clone()]);
+            }
+            logos.work().hold.0 = false;
+            logos.work.1.notify_all();
+            logos.settle();
+            logos.ask(vec![key.clone()]);
+            logos.settle();
+            assert!(logos.take());
+            assert_eq!(logos.reads(), 2, "the new one is read");
+            let logo = logos.get(&key).unwrap();
+            assert_eq!(logo.px[(71 * 34 + 17) as usize], 0xff50_ff50, "the new one shows");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The logos' cache: a picture over the whole budget is not taken and pushes nothing out, and neither the count nor
+    /// the bytes are passed.
+    #[test]
+    fn logos_are_held_within_their_count_and_their_bytes() {
+        let side = |bytes: usize| (bytes / 4) as i32;
+        let mut lru: Lru<u32> = Lru::new(LOGO_BYTES);
+        for i in 0..40 {
+            assert!(lru.put_within(i, Pic::new(34, 142, 0), LOGO_COUNT, |_| false));
+        }
+        assert_eq!(lru.len(), LOGO_COUNT);
+        assert!(lru.contains(&39) && !lru.contains(&0), "the newest stay");
+        assert!(!lru.put_within(99, Pic::new(side(LOGO_BYTES) + 1, 1, 0), LOGO_COUNT, |_| false));
+        assert!(lru.len() == LOGO_COUNT && !lru.contains(&99), "one too large alone changes nothing");
+        for i in 100..106 {
+            assert!(lru.put_within(i, Pic::new(side(LOGO_BYTES) / 3, 1, 0), LOGO_COUNT, |_| false));
+            assert!(lru.bytes() <= LOGO_BYTES, "{} bytes", lru.bytes());
+        }
+        assert_eq!(lru.len(), 3);
+        // What is needed stays, whatever was used last; with nothing else to give up the new one is not taken.
+        assert!(lru.put_within(106, Pic::new(side(LOGO_BYTES) / 3, 1, 0), LOGO_COUNT, |k| *k == 103));
+        assert!(lru.contains(&103) && !lru.contains(&104));
+        assert!(!lru.put_within(107, Pic::new(side(LOGO_BYTES) / 3, 1, 0), LOGO_COUNT, |_| true));
+        assert!(lru.contains(&103) && lru.contains(&105) && lru.contains(&106));
+        // The same one again counts once.
+        assert!(lru.put_within(105, Pic::new(10, 10, 0), LOGO_COUNT, |_| false));
+        let third = side(LOGO_BYTES) as usize / 3 * 4;
+        assert_eq!((lru.len(), lru.bytes()), (3, 2 * third + 400));
     }
 }

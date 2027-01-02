@@ -4,9 +4,11 @@
 
 use std::time::{Duration, Instant};
 
+use crate::curator::bits::Bitset;
 use crate::curator::echoes::Echo;
 use crate::curator::sort::Order;
-use crate::curator::{Facet, Index, Lens};
+use crate::curator::lens::Masks;
+use crate::curator::{Facet, Index, Lens, Mark, Marks};
 use crate::pad::{Button, PadEvent, PadState};
 
 const CONFIRM: Button = Button::East;
@@ -28,7 +30,7 @@ pub enum LensOut {
     Back,
     /// START: the games.
     Show,
-    /// X: save as a smart shelf.
+    /// X in the filters: save as a smart shelf.
     Save,
     /// SELECT: the order of the games (a sheet of [`Order::ALL`]).
     Order,
@@ -39,13 +41,80 @@ pub enum LensOut {
 pub struct LensPage {
     pub lens: Lens,
     pub col: Option<Col>,
-    /// Index into the shown facets, and into the selected facet's values.
-    pub facet: usize,
-    pub value: usize,
+    /// The facet and the value (its key) the selection is on. Not their rows: a pick elsewhere, a clear or an index made
+    /// anew moves rows, and the selection goes with its facet and value. None: the first one.
+    facet: Option<Facet>,
+    value: Option<String>,
+    /// The rows they had last, for when the index no longer has them.
+    facet_at: usize,
+    value_at: usize,
+    /// The values as they were listed when they were opened. They stand like that until they are left, so no row moves
+    /// under the selection while the player picks and excludes.
+    opened: Option<Opened>,
     /// Editing this smart shelf (X saves over it).
     pub shelf: Option<usize>,
     /// The order START shows the games in, and X saves with a shelf.
     pub order: Order,
+}
+
+/// A facet's values in the order the player found them in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Opened {
+    facet: Facet,
+    /// By key: an index made anew has them at other positions.
+    keys: Vec<String>,
+    /// This many stand first (`Index::lens_values`).
+    live: usize,
+}
+
+impl Opened {
+    fn of(index: &Index, view: &LensView) -> Option<Opened> {
+        let facet = view.selected_facet()?;
+        let fv = index.facet(facet);
+        Some(Opened { facet, keys: view.values.iter().map(|&i| fv.values[i].key.clone()).collect(), live: view.live })
+    }
+
+    /// The values of `index` in this order. Those it didn't have before come at the end of their part, as `now` lists them.
+    fn rows(&self, index: &Index, now: (Vec<usize>, usize)) -> (Vec<usize>, usize) {
+        let fv = index.facet(self.facet);
+        let mut placed = vec![false; fv.values.len()];
+        let mut place = |keys: &[String]| -> Vec<usize> { keys.iter().filter_map(|k| fv.position(k)).filter(|&i| !std::mem::replace(&mut placed[i], true)).collect() };
+        let (first, rest) = self.keys.split_at(self.live);
+        let (mut first, mut rest) = (place(first), place(rest));
+        for (row, i) in now.0.into_iter().enumerate().filter(|&(_, i)| !placed[i]) {
+            if row < now.1 { first.push(i) } else { rest.push(i) }
+        }
+        let live = first.len();
+        first.append(&mut rest);
+        (first, live)
+    }
+}
+
+/// The rows of the Lens as they are listed now, for the presses, the painting and the touch rows alike.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LensView {
+    /// The facets, and whether each has a mark or a value with games (`Index::lens_facets`).
+    pub facets: Vec<(Facet, bool)>,
+    /// The selected facet's row.
+    pub facet: usize,
+    /// The selected facet's values, as positions in its `FacetValues::values` (`Index::lens_values`).
+    pub values: Vec<usize>,
+    /// The selected value's row.
+    pub value: usize,
+    /// What is picked and excluded, as the index reads it.
+    pub marks: Marks,
+    /// The games the Lens lets through, and those one exclusion alone keeps out.
+    pub masks: Masks,
+    /// Those the picks of the other facets let through, for the selected facet's counts (`Index::matches_without`).
+    pub others: Bitset,
+    /// This many values come first; the ones below had no games and no mark when the list was put in order.
+    live: usize,
+}
+
+impl LensView {
+    pub fn selected_facet(&self) -> Option<Facet> {
+        self.facets.get(self.facet).map(|f| f.0)
+    }
 }
 
 fn step(at: usize, b: Button, len: usize) -> usize {
@@ -59,93 +128,180 @@ fn step(at: usize, b: Button, len: usize) -> usize {
     }
 }
 
-/// X on the Lens: its picks become a smart shelf. A label of its own, not the game's "Save" (Japanese セーブ is a game's
+/// X on the filters of the Lens: its picks become a smart shelf. A label of its own, not the game's "Save" (Japanese セーブ is a game's
 /// save; the shelf is 保存).
 pub const SAVE: &str = "Save shelf";
 
+/// X on a value of the Lens: no game that has it.
+pub const EXCLUDE: &str = "Exclude";
+
+/// The Lens's bar has room for this many keys on every screen (`kit::room_for`): A, B, START Show, X (Save shelf on the filters,
+/// Exclude on the values) and the one this moment needs, Y Clear where something is marked and SELECT Order where nothing is.
+pub const BAR: usize = 5;
+
+/// Which of them stay longest on the values (`kit::lead_ranks`): the bar's X is the only way for a finger to exclude.
+pub const VALUES_LEAD: &[&str] = &["A", "X", "B", "START"];
+
 impl LensPage {
     pub fn new(lens: Lens, shelf: Option<usize>) -> LensPage {
-        LensPage { lens, col: Some(Col::Facets), facet: 0, value: 0, shelf, order: Order::Name }
+        LensPage { lens, col: Some(Col::Facets), shelf, order: Order::Name, ..Default::default() }
     }
 
     pub fn column(&self) -> Col {
         self.col.unwrap_or(Col::Facets)
     }
 
-    /// The facet the selection is on, among those `index` shows.
-    pub fn selected_facet(&self, index: &Index) -> Option<Facet> {
-        index.shown_facets().get(self.facet).copied()
+    /// The rows as the page lists them, with the selection's.
+    pub fn view(&self, index: &Index) -> LensView {
+        let marks = Marks::of(&self.lens, index);
+        let masks = index.masks(&marks);
+        let facets = index.lens_facets(&self.lens, &masks.games);
+        let (facet, found) = self.facet_row(&facets);
+        let Some(&(f, _)) = facets.get(facet) else {
+            return LensView { facets, facet, values: Vec::new(), value: 0, others: masks.games.clone(), marks, masks, live: 0 };
+        };
+        // The selected facet went from the index: the one in its row starts at its first value.
+        let stays = found || self.facet.is_none();
+        let others = index.matches_without(&self.lens, f, &masks.games);
+        let now = index.lens_values(f, &marks, &others);
+        let (values, live) = match self.opened.as_ref().filter(|o| o.facet == f && self.column() == Col::Values) {
+            Some(opened) => opened.rows(index, now),
+            None => now,
+        };
+        let value = match self.value.as_deref().and_then(|k| index.facet(f).position(k)).and_then(|i| values.iter().position(|v| *v == i)) {
+            _ if !stays => 0,
+            Some(row) => row,
+            None => self.value_at.min(values.len().saturating_sub(1)),
+        };
+        LensView { facets, facet, values, value, marks, masks, others, live }
     }
 
-    /// Keeps the selection inside what the index offers (it may have been rebuilt with fewer facets or values).
-    pub fn clamp(&mut self, index: &Index) {
-        let facets = index.shown_facets();
-        self.facet = self.facet.min(facets.len().saturating_sub(1));
-        let n = facets.get(self.facet).map_or(0, |f| index.facet(*f).values.len());
-        self.value = self.value.min(n.saturating_sub(1));
+    /// The selection's row among the facets, and whether its facet is still one of them.
+    fn facet_row(&self, facets: &[(Facet, bool)]) -> (usize, bool) {
+        let row = self.facet.and_then(|f| facets.iter().position(|x| x.0 == f));
+        (row.unwrap_or(self.facet_at.min(facets.len().saturating_sub(1))), row.is_some())
+    }
+
+    /// The facet the selection is on, among those `index` shows.
+    pub fn selected_facet(&self, index: &Index) -> Option<Facet> {
+        self.view(index).selected_facet()
+    }
+
+    /// For an index made anew, with fewer facets or values or in another order: lists them as it has them, and keeps the
+    /// selection inside. An open list of values holds still for the player's marks alone.
+    pub fn clamp(&mut self, index: &Index) -> LensView {
+        self.opened = None;
+        self.settle(index)
+    }
+
+    /// Notes what the selection is on and how the open list of values stands.
+    fn settle(&mut self, index: &Index) -> LensView {
+        let view = self.view(index);
+        self.facet = view.selected_facet();
+        self.opened = if self.column() == Col::Values { Opened::of(index, &view) } else { None };
+        self.facet_at = view.facet;
+        self.select_value(index, &view, view.value);
+        view
+    }
+
+    /// The selection on row `to` of the values. Seen from the facets, the first row is the top of the list whatever stands
+    /// there, so the list doesn't scroll away when its order changes.
+    fn select_value(&mut self, index: &Index, view: &LensView, to: usize) {
+        self.value_at = to;
+        self.value = match (view.selected_facet(), view.values.get(to)) {
+            (Some(f), Some(&i)) if to > 0 || self.column() == Col::Values => Some(index.facet(f).values[i].key.clone()),
+            _ => None,
+        };
     }
 
     pub fn press(&mut self, b: Button, index: &Index) -> LensOut {
-        self.clamp(index);
-        let facets = index.shown_facets();
-        let values = facets.get(self.facet).map_or(0, |f| index.facet(*f).values.len());
+        let view = self.settle(index);
+        let facet = view.selected_facet();
         match (b, self.column()) {
             (b, _) if b == CANCEL => return LensOut::Back,
             (Button::Start, _) => return LensOut::Show,
-            (Button::North, _) => return LensOut::Save,
+            (Button::North, Col::Facets) => return LensOut::Save,
             (Button::Select, _) => return LensOut::Order,
             (Button::West, _) => {
-                if let Some(f) = facets.get(self.facet) {
-                    self.lens.clear(*f);
+                if let Some(f) = facet {
+                    self.lens.clear(f);
                 }
             }
             (Button::Up | Button::Down | Button::L1 | Button::R1, Col::Facets) => {
-                let to = step(self.facet, b, facets.len());
-                if to != self.facet {
-                    self.facet = to;
-                    self.value = 0;
+                let to = step(view.facet, b, view.facets.len());
+                if to != view.facet {
+                    (self.facet, self.facet_at) = (Some(view.facets[to].0), to);
+                    (self.value, self.value_at) = (None, 0);
                 }
+                return LensOut::None;
             }
-            (Button::Up | Button::Down | Button::L1 | Button::R1, Col::Values) => self.value = step(self.value, b, values),
-            (Button::Right, Col::Facets) | (CONFIRM, Col::Facets) if values > 0 => self.col = Some(Col::Values),
+            (Button::Up | Button::Down | Button::L1 | Button::R1, Col::Values) => {
+                self.select_value(index, &view, step(view.value, b, view.values.len()));
+                return LensOut::None;
+            }
+            (Button::Right, Col::Facets) | (CONFIRM, Col::Facets) if !view.values.is_empty() => {
+                self.opened = Opened::of(index, &view);
+                self.col = Some(Col::Values);
+            }
             (Button::Left, Col::Values) => self.col = Some(Col::Facets),
-            (CONFIRM, Col::Values) => {
-                if let Some(f) = facets.get(self.facet) {
-                    if let Some(v) = index.facet(*f).values.get(self.value) {
-                        let key = v.key.clone();
-                        self.lens.toggle(*f, &key);
-                    }
+            // The same key again frees the value; the other one turns its mark round.
+            (CONFIRM | Button::North, Col::Values) => {
+                if let (Some(f), Some(&i)) = (facet, view.values.get(view.value)) {
+                    let mark = if b == CONFIRM { Mark::Included } else { Mark::Excluded };
+                    let fv = index.facet(f);
+                    self.lens.set(fv, &fv.values[i].key, if view.marks.mark(f, i) == mark { Mark::Off } else { mark });
                 }
             }
-            _ => {}
+            _ => return LensOut::None,
+        }
+        // The picks or the column changed, and with them maybe the order: the selection goes with its facet and value.
+        let now = self.settle(index);
+        // But seen from the facets, a value that fell below the ones with games shows the top of its list, not its last rows.
+        if self.column() == Col::Facets && view.value < view.live && now.value >= now.live {
+            self.select_value(index, &now, 0);
         }
         LensOut::None
     }
 
-    /// What a Y going down here is about (`ClearKey`); None with nothing picked, where Y has nothing to do.
+    /// Y held: every pick and every exclusion of every facet goes; the selection stays on its facet and value.
+    pub fn clear_all(&mut self, index: &Index) {
+        self.lens.clear_all();
+        // Every value is back: the open list is put in order anew too.
+        self.clamp(index);
+    }
+
+    /// What a Y going down here is about (`ClearKey`); None with nothing picked or excluded, where Y has nothing to do.
     pub fn clear_spot(&self, index: &Index) -> Option<ClearSpot> {
         if self.lens.is_empty() {
             return None;
         }
-        Some(ClearSpot { shelf: self.shelf, at: self.facet, facet: self.selected_facet(index)? })
+        let facets = index.lens_facets(&self.lens, &index.matches(&self.lens));
+        let (at, _) = self.facet_row(&facets);
+        Some(ClearSpot { shelf: self.shelf, at, facet: facets.get(at)?.0 })
     }
 
-    /// Where the page stands, for the UI sounds and haptics.
-    pub fn mark(&self) -> (usize, usize, Col, usize) {
-        (self.facet, self.value, self.column(), self.lens.picks.values().map(Vec::len).sum())
+    /// Where the page stands, for the UI sounds and haptics. The picks and the exclusions apart: X on a pick turns one into
+    /// the other.
+    pub fn mark(&self) -> (usize, usize, Col, usize, usize) {
+        let excluded = Facet::ALL.into_iter().map(|f| self.lens.excluded_keys(f).len()).sum();
+        (self.facet_at, self.value_at, self.column(), self.lens.picks.values().map(Vec::len).sum(), excluded)
     }
 
     /// The bar: A, START Show and B always, then what this moment needs most (before 0.9: a bar with four places always
     /// showed X Save, also with nothing picked, and never Y Clear or SELECT Order, the one way to sort the games):
-    /// X Save once anything is picked, then Y Clear where the facet under the cursor has picks (only there), else SELECT Order. Every
-    /// key stays in the list (a wider bar shows more, a TV remote's sheet offers them all).
-    pub fn hints_at(&self, index: &Index) -> Vec<(&'static str, &'static str)> {
-        let here = index.shown_facets().get(self.facet).is_some_and(|f| !self.lens.keys(*f).is_empty());
+    /// X Save once anything is picked, then Y Clear where the facet under the cursor has marks (only there), else SELECT Order. Every
+    /// key stays in the list (a wider bar shows more, a TV remote's sheet offers them all). On the values X is Exclude, always.
+    /// `facet`: the selected one (`LensView::selected_facet`).
+    pub fn hints_at(&self, facet: Option<Facet>) -> Vec<(&'static str, &'static str)> {
+        let here = facet.is_some_and(|f| !self.lens.keys(f).is_empty() || !self.lens.excluded_keys(f).is_empty());
+        if self.column() == Col::Values {
+            let clear = here.then_some(("Y", "Clear"));
+            return [("A", "Pick"), ("X", EXCLUDE), ("START", "Show")].into_iter().chain(clear).chain([("SELECT", "Order"), ("B", "Back")]).collect();
+        }
         let any = !self.lens.is_empty();
-        let a = if self.column() == Col::Values { "Pick" } else { "Open" };
         // Once something is picked, saving it as a shelf comes first (Clear in its place hid the
         // shelf's one cue on the Brick); A on a pick takes it off again.
-        let mut h = vec![("A", a), ("START", "Show")];
+        let mut h = vec![("A", "Open"), ("START", "Show")];
         if any {
             h.push(("X", SAVE));
         }
@@ -163,8 +319,8 @@ impl LensPage {
 
     /// The bar's hints before the library is read (nothing picked, nothing to clear).
     pub fn hints(&self) -> Vec<(&'static str, &'static str)> {
-        let a = if self.column() == Col::Values { "Pick" } else { "Open" };
-        vec![("A", a), ("START", "Show"), ("SELECT", "Order"), ("X", SAVE), ("B", "Back")]
+        let (a, x) = if self.column() == Col::Values { ("Pick", EXCLUDE) } else { ("Open", SAVE) };
+        vec![("A", a), ("START", "Show"), ("SELECT", "Order"), ("X", x), ("B", "Back")]
     }
 }
 
@@ -175,9 +331,9 @@ pub const CLEAR_HOLD: Duration = Duration::from_millis(500);
 /// What a Y on the Lens clears.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Clear {
-    /// The picks of the highlighted facet (Y let go before [`CLEAR_HOLD`]).
+    /// The picks and exclusions of the highlighted facet (Y let go before [`CLEAR_HOLD`]).
     Facet,
-    /// Every pick (Y held).
+    /// Every pick and exclusion (Y held).
     All,
 }
 
@@ -494,19 +650,19 @@ mod tests {
         // showed. The fourth place now follows what is picked; every key stays for a wider bar and a TV remote's sheet.
         let ix = index();
         let mut p = LensPage::new(Lens::default(), None);
-        let four = |p: &LensPage| crate::kit::top_hints(&p.hints_at(&ix), crate::kit::MAX_HINTS);
+        let four = |p: &LensPage| crate::kit::top_hints(&p.hints_at(p.selected_facet(&ix)), crate::kit::MAX_HINTS);
         assert!(four(&p).contains(&("SELECT", "Order")), "{:?}", four(&p));
         p.press(Button::Right, &ix);
         p.press(CONFIRM, &ix);
         assert!(!p.lens.is_empty());
-        assert!(four(&p).contains(&("X", SAVE)), "something picked: save it: {:?}", four(&p));
-        assert!(p.hints_at(&ix).iter().position(|h| h.0 == "Y") < p.hints_at(&ix).iter().position(|h| h.0 == "SELECT"), "Clear next where the facet has picks");
+        assert!(four(&p).contains(&("X", EXCLUDE)), "on a value X excludes: {:?}", four(&p));
+        assert!(p.hints_at(p.selected_facet(&ix)).iter().position(|h| h.0 == "Y") < p.hints_at(p.selected_facet(&ix)).iter().position(|h| h.0 == "SELECT"), "Clear next where the facet has picks");
         p.press(Button::Left, &ix);
         p.press(Button::Down, &ix);
         assert!(four(&p).contains(&("X", SAVE)), "picks in another facet: save them: {:?}", four(&p));
-        assert!(!p.hints_at(&ix).iter().any(|h| h.0 == "Y"), "nothing to clear in this facet: no Y");
+        assert!(!p.hints_at(p.selected_facet(&ix)).iter().any(|h| h.0 == "Y"), "nothing to clear in this facet: no Y");
         for k in ["START", "X", "SELECT", "B", "A"] {
-            assert!(p.hints_at(&ix).iter().any(|(key, _)| *key == k), "{k} stays in the list");
+            assert!(p.hints_at(p.selected_facet(&ix)).iter().any(|(key, _)| *key == k), "{k} stays in the list");
         }
     }
 
@@ -532,31 +688,446 @@ mod tests {
         p.press(Button::Left, &ix);
         p.press(Button::Down, &ix);
         assert_eq!(p.selected_facet(&ix), Some(Facet::Family));
-        assert_eq!(p.value, 0, "a new facet starts at its first value");
+        assert_eq!(p.view(&ix).value, 0, "a new facet starts at its first value");
         p.press(CONFIRM, &ix);
         p.press(CONFIRM, &ix);
         assert_eq!(ix.matches(&p.lens).count(), 1, "GBA and Racing");
         p.press(Button::West, &ix);
         assert!(p.lens.keys(Facet::Family).is_empty() && p.lens.picked(Facet::System, "gba"));
         assert_eq!(p.press(Button::Start, &ix), LensOut::Show);
+        p.press(Button::Left, &ix);
         assert_eq!(p.press(Button::North, &ix), LensOut::Save);
         assert_eq!(p.press(CANCEL, &ix), LensOut::Back);
+    }
+
+    /// Six games whose filters have dead ends: the SNES game is a short racer without Story and Mood. `completed`: the
+    /// puzzle game's status, a facet of the player's own.
+    fn dead_ends(completed: bool) -> Index {
+        let games: [(&str, &[(Facet, &str, &str)]); 6] = [
+            ("snes", &[(Facet::Family, "racing", "Racing"), (Facet::Length, "length-short", "Under 5 hours")]),
+            ("gba", &[(Facet::Family, "racing", "Racing"), (Facet::Story, "story-driven", "Story-driven")]),
+            ("gba", &[(Facet::Family, "rpg", "Role-playing"), (Facet::Story, "story-driven", "Story-driven"), (Facet::Length, "length-long", "15-40 hours"), (Facet::Mood, "cosy", "Cosy")]),
+            ("gba", &[(Facet::Family, "rpg", "Role-playing")]),
+            ("gba", &[(Facet::Family, "rpg", "Role-playing")]),
+            ("gba", &[(Facet::Family, "puzzle", "Puzzle")]),
+        ];
+        let features = games
+            .iter()
+            .enumerate()
+            .map(|(i, (sys, facets))| {
+                let mut all = vec![(Facet::System, sys.to_string(), sys.to_string())];
+                all.extend(facets.iter().map(|(f, k, l)| (*f, k.to_string(), l.to_string())));
+                crate::curator::features::Features { at: (0, i), system: sys.to_string(), path: format!("/roms/{sys}/G{i}.bin").into(), name: format!("G{i}"), facets: all, ..Default::default() }
+            })
+            .collect();
+        let systems = ["gba", "snes"].map(|id| SystemName { id: id.into(), name: id.into(), short: id.into() }).to_vec();
+        let mut user = UserState { games: vec![Default::default(); 6], ..Default::default() };
+        if completed {
+            user.games[5].status = crate::library_meta::Status::Completed;
+        }
+        Index::build(Arc::new(Catalog::build(features, systems)), user)
+    }
+
+    fn lens(picks: &[(Facet, &str)]) -> Lens {
+        let mut l = Lens::default();
+        picks.iter().for_each(|(f, k)| l.toggle(*f, k));
+        l
+    }
+
+    /// The Lens with these picks, the cursor walked to `facet` with the buttons.
+    fn on(ix: &Index, picks: &[(Facet, &str)], facet: Facet) -> LensPage {
+        let mut p = LensPage::new(lens(picks), None);
+        p.clamp(ix);
+        for _ in 0..Facet::ALL.len() {
+            if p.selected_facet(ix) != Some(facet) {
+                p.press(Button::Down, ix);
+            }
+        }
+        assert_eq!(p.selected_facet(ix), Some(facet));
+        p
+    }
+
+    fn facets(p: &LensPage, ix: &Index) -> Vec<Facet> {
+        p.view(ix).facets.iter().map(|f| f.0).collect()
+    }
+
+    /// The keys of the values as listed.
+    fn values(p: &LensPage, ix: &Index) -> Vec<String> {
+        let v = p.view(ix);
+        v.selected_facet().map_or(Vec::new(), |f| v.values.iter().map(|&i| ix.facet(f).values[i].key.clone()).collect())
+    }
+
+    /// The key of the selected value.
+    fn value(p: &LensPage, ix: &Index) -> Option<String> {
+        values(p, ix).get(p.view(ix).value).cloned()
+    }
+
+    #[test]
+    fn values_without_games_come_last_and_picked_ones_keep_their_place() {
+        let ix = dead_ends(false);
+        assert_eq!(values(&on(&ix, &[], Facet::Family), &ix), ["rpg", "racing", "puzzle"], "nothing picked: by how many games");
+        // AND across facets: on the SNES there is only the racer.
+        let snes = (Facet::System, "snes");
+        assert_eq!(values(&on(&ix, &[snes], Facet::Family), &ix), ["racing", "rpg", "puzzle"]);
+        assert_eq!(values(&on(&ix, &[snes], Facet::System), &ix), ["gba", "snes"], "OR within a facet: its own pick leaves its counts alone");
+        // A pick keeps its place also with no games; both go with OR.
+        assert_eq!(values(&on(&ix, &[snes, (Facet::Family, "puzzle")], Facet::Family), &ix), ["racing", "puzzle", "rpg"]);
+        assert_eq!(values(&on(&ix, &[snes, (Facet::Family, "rpg"), (Facet::Family, "racing")], Facet::Family), &ix), ["rpg", "racing", "puzzle"]);
+        // A fixed scale stays in its order on both sides.
+        assert_eq!(values(&on(&ix, &[(Facet::Mood, "cosy")], Facet::Length), &ix), ["length-long", "length-short"]);
+        assert_eq!(values(&on(&ix, &[], Facet::Length), &ix), ["length-short", "length-long"]);
+    }
+
+    #[test]
+    fn facets_without_games_come_last_and_picked_ones_keep_their_place() {
+        use Facet::*;
+        let ix = dead_ends(false);
+        assert_eq!(facets(&on(&ix, &[], System), &ix), ix.shown_facets(), "nothing picked: the fixed order");
+        let p = on(&ix, &[(System, "snes")], System);
+        assert_eq!(facets(&p, &ix), [System, Family, Length, Status, Rating, Played, Story, Mood]);
+        let live: Vec<bool> = p.view(&ix).facets.iter().map(|f| f.1).collect();
+        assert_eq!(live, [true, true, true, true, true, true, false, false], "painted grey: Story and Mood");
+        // A facet with a pick stays, though the pick leaves no game; without any game left the others follow in their order.
+        assert_eq!(facets(&on(&ix, &[(System, "snes"), (Story, "story-driven")], System), &ix), [System, Story, Family, Length, Status, Rating, Played, Mood]);
+    }
+
+    #[test]
+    fn ticking_values_moves_no_row_until_the_list_is_left() {
+        let ix = dead_ends(false);
+        let mut p = on(&ix, &[(Facet::System, "snes"), (Facet::Family, "rpg")], Facet::Family);
+        p.press(Button::Right, &ix);
+        let listed = values(&p, &ix);
+        assert_eq!((listed.join(" ").as_str(), value(&p, &ix).as_deref()), ("rpg racing puzzle", Some("rpg")));
+        // Off: the value without games stays under the cursor, so a second A puts it back.
+        for picked in [false, true, false] {
+            p.press(CONFIRM, &ix);
+            assert_eq!((values(&p, &ix), value(&p, &ix).as_deref()), (listed.clone(), Some("rpg")));
+            assert_eq!(p.lens.picked(Facet::Family, "rpg"), picked);
+        }
+        // One without games ticked further down stays too, and Y drops the picks without moving anything.
+        p.press(Button::R1, &ix);
+        p.press(CONFIRM, &ix);
+        assert!(p.lens.picked(Facet::Family, "puzzle"));
+        assert_eq!((values(&p, &ix), value(&p, &ix).as_deref()), (listed.clone(), Some("puzzle")));
+        p.press(Button::West, &ix);
+        assert_eq!((values(&p, &ix), value(&p, &ix).as_deref()), (listed.clone(), Some("puzzle")));
+        // Left settles the list. The value chosen among those without games is still the one.
+        p.press(Button::Left, &ix);
+        assert_eq!((values(&p, &ix).join(" ").as_str(), value(&p, &ix).as_deref()), ("racing rpg puzzle", Some("puzzle")));
+        // Ticked and left, a value without games stands with the picked ones, still selected.
+        p.press(Button::Right, &ix);
+        p.press(CONFIRM, &ix);
+        p.press(Button::Left, &ix);
+        assert_eq!((values(&p, &ix).join(" ").as_str(), value(&p, &ix).as_deref()), ("racing puzzle rpg", Some("puzzle")));
+        // Its pick gone, by A or by Y from either column, it falls to the end: the list shows its top, not its last rows.
+        for y_in_facets in [None, Some(false), Some(true)] {
+            let mut p = p.clone();
+            if y_in_facets != Some(true) {
+                p.press(Button::Right, &ix);
+            }
+            p.press(if y_in_facets.is_none() { CONFIRM } else { Button::West }, &ix);
+            p.press(Button::Left, &ix);
+            assert_eq!((values(&p, &ix).join(" ").as_str(), p.view(&ix).value), ("racing rpg puzzle", 0), "{y_in_facets:?}");
+        }
+    }
+
+    /// X on a value leaves its games out and a second X lets them in again, A turns it into a pick; from the filters X saves. The
+    /// row's number is what comes back, and Y and a held Y take exclusions like picks.
+    #[test]
+    fn x_excludes_on_the_values_and_saves_on_the_filters() {
+        let ix = dead_ends(false);
+        let mut p = on(&ix, &[], Facet::Family);
+        assert_eq!(p.press(Button::North, &ix), LensOut::Save);
+        assert!(p.lens.is_empty(), "nothing excluded from the filters");
+        p.press(Button::Right, &ix);
+        assert_eq!(value(&p, &ix).as_deref(), Some("rpg"));
+        let mark = |p: &LensPage| {
+            let v = p.view(&ix);
+            v.marks.mark(Facet::Family, v.values[v.value])
+        };
+        for (b, want, games) in [
+            (Button::North, Mark::Excluded, 3),
+            (Button::North, Mark::Off, 6),
+            (CONFIRM, Mark::Included, 3),
+            (Button::North, Mark::Excluded, 3),
+            (CONFIRM, Mark::Included, 3),
+            (CONFIRM, Mark::Off, 6),
+            (Button::North, Mark::Excluded, 3),
+        ] {
+            let before = p.mark();
+            assert_eq!(p.press(b, &ix), LensOut::None);
+            let v = p.view(&ix);
+            assert_eq!((mark(&p), v.masks.games.count()), (want, games), "{b:?}");
+            assert_ne!(p.mark(), before, "{b:?} is heard");
+            if want == Mark::Excluded {
+                assert_eq!(ix.comes_back(&v.masks, Facet::Family, v.values[v.value], false), 6 - games);
+            }
+        }
+        assert!(p.hints_at(Some(Facet::Family)).contains(&("Y", "Clear")), "an exclusion alone can be cleared");
+        let mut held = p.clone();
+        assert!(held.clear_spot(&ix).is_some());
+        held.clear_all(&ix);
+        p.press(Button::West, &ix);
+        assert!(p.lens.is_empty() && held.lens.is_empty());
+    }
+
+    /// Excluding a value takes the games from other values of the open list, or from itself: each stays in its row, the cursor on
+    /// its own, until the list is left. An index made anew meanwhile lists what it has, the excluded value still among the first.
+    #[test]
+    fn excluding_moves_no_row_until_the_list_is_left() {
+        let ix = dead_ends(false);
+        // On the SNES alone the other system has no games left once it is excluded, and stood first.
+        let mut p = on(&ix, &[(Facet::Story, "story-driven")], Facet::Family);
+        p.press(Button::Right, &ix);
+        let listed = values(&p, &ix);
+        assert_eq!(listed, ["rpg", "racing", "puzzle"]);
+        for _ in 0..2 {
+            p.press(Button::North, &ix);
+            assert_eq!(values(&p, &ix), listed);
+            p.press(Button::Down, &ix);
+        }
+        assert_eq!((p.view(&ix).masks.games.count(), value(&p, &ix).as_deref()), (0, Some("puzzle")));
+        // A system without games of its own once the first is excluded: the row falls to 0 and stays.
+        let mut p = on(&ix, &[], Facet::System);
+        p.press(Button::Right, &ix);
+        let listed = values(&p, &ix);
+        p.press(Button::North, &ix);
+        p.press(Button::Down, &ix);
+        p.press(Button::North, &ix);
+        p.press(Button::Up, &ix);
+        p.press(Button::North, &ix);
+        assert_eq!((values(&p, &ix), value(&p, &ix).as_deref()), (listed.clone(), Some(listed[0].as_str())));
+        // Status loses "completed" with the new index, between two presses.
+        let old = dead_ends(true);
+        let mut p = on(&old, &[], Facet::Status);
+        p.press(Button::Right, &old);
+        p.press(Button::North, &old);
+        let still: Vec<String> = values(&p, &old).into_iter().filter(|k| k != "completed").collect();
+        p.clamp(&ix);
+        assert_eq!(values(&p, &ix), still);
+        assert_eq!(p.lens.excluded_keys(Facet::Status), ["not_started"]);
+        // Left settles it: an excluded value counts as marked and stays above those without games.
+        let mut p = on(&ix, &[(Facet::System, "snes")], Facet::Family);
+        p.press(Button::Right, &ix);
+        p.press(Button::R1, &ix);
+        p.press(Button::North, &ix);
+        p.press(Button::Left, &ix);
+        assert_eq!(values(&p, &ix), ["racing", "puzzle", "rpg"]);
+    }
+
+    /// A finger has only the bar to exclude with: X Exclude stands on it on every panel, in every language, text size and font.
+    #[test]
+    fn the_bar_always_has_exclude_on_the_values() {
+        use crate::font_style::{self, FontStyle, RetroLetters};
+        use crate::type_scale::{self, TextSize};
+        let ix = index();
+        let mut p = LensPage::new(Lens::default(), None);
+        p.press(Button::Right, &ix);
+        let free = p.hints_at(p.selected_facet(&ix));
+        p.press(Button::North, &ix);
+        let marked = p.hints_at(p.selected_facet(&ix));
+        let _room = crate::kit::room_for(BAR);
+        let _lead = crate::kit::lead_ranks(VALUES_LEAD);
+        let mut missing = Vec::new();
+        for panel in [(640, 480), (720, 720), (750, 560), (1024, 768), (1280, 720), (1920, 1080)] {
+            let logical = crate::scaled_layout::logical_size_for(panel, false);
+            crate::scaled_layout::set_step(logical, panel);
+            for (style, letters) in [(FontStyle::Barlow, RetroLetters::Departure), (FontStyle::Retro, RetroLetters::Departure), (FontStyle::Retro, RetroLetters::Pixelify)] {
+                let _style = font_style::for_this_thread(style, letters);
+                let mut text = crate::text::Text::new();
+                for size in [TextSize::Normal, TextSize::Large] {
+                    type_scale::set(size);
+                    for lang in crate::i18n::Lang::ALL {
+                        let _lang = crate::i18n::for_this_thread(lang);
+                        for hints in [&free, &marked] {
+                            let shown = crate::kit::shown_hints(&mut text, (logical.0 as i32, logical.1 as i32), hints);
+                            if !["A", "X", "B"].iter().all(|k| shown.iter().any(|h| h.0 == *k)) {
+                                missing.push(format!("{panel:?} {style:?} {letters:?} {size:?} {lang:?}: {shown:?}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        type_scale::set(TextSize::Normal);
+        assert!(missing.is_empty(), "{}", missing.join("\n"));
+    }
+
+    #[test]
+    fn the_cursor_stays_on_its_facet_when_picks_and_clears_move_it() {
+        use Facet::*;
+        // A pick in Status leaves the puzzle game: Length and Story above it go down (and Played: a completed game was played).
+        let ix = dead_ends(true);
+        let mut p = on(&ix, &[], Status);
+        let before = p.view(&ix).facet;
+        p.press(Button::Right, &ix);
+        p.press(Button::Down, &ix);
+        p.press(CONFIRM, &ix);
+        assert_eq!((p.lens.clone(), p.column()), (lens(&[(Status, "completed")]), Col::Values));
+        assert_eq!(facets(&p, &ix), [System, Family, Status, Rating, Length, Story, Played, Mood]);
+        assert_eq!((p.selected_facet(&ix), value(&p, &ix).as_deref()), (Some(Status), Some("completed")));
+        assert!(p.view(&ix).facet < before);
+        // A off, Y and a held Y put them back, with the cursor in either column.
+        for left in [false, true] {
+            for undo in [CONFIRM, Button::West, Button::Mode] {
+                let mut p = p.clone();
+                if left && undo != CONFIRM {
+                    p.press(Button::Left, &ix);
+                }
+                match undo {
+                    Button::Mode => p.clear_all(&ix),
+                    b => assert_eq!(p.press(b, &ix), LensOut::None),
+                }
+                assert!(p.lens.is_empty());
+                assert_eq!((facets(&p, &ix), p.view(&ix).facet, p.selected_facet(&ix)), (ix.shown_facets(), before, Some(Status)), "{undo:?}, left: {left}");
+                assert_eq!(value(&p, &ix).as_deref(), Some("completed"), "{undo:?}, left: {left}");
+            }
+        }
+        // Y on a facet that has nothing without its pick: it goes to the end and the cursor with it.
+        let mut p = on(&ix, &[(System, "snes"), (Story, "story-driven")], Story);
+        assert_eq!(p.view(&ix).facet, 1);
+        p.press(Button::West, &ix);
+        assert_eq!((p.view(&ix).facet, p.selected_facet(&ix)), (6, Some(Story)));
+        // Held on a facet at the end: back in its place, the cursor on it.
+        p.clear_all(&ix);
+        assert_eq!((p.view(&ix).facet, p.selected_facet(&ix)), (3, Some(Story)));
+    }
+
+    #[test]
+    fn a_held_y_puts_every_value_back_with_the_cursor_on_its_own() {
+        let ix = dead_ends(false);
+        let mut p = on(&ix, &[(Facet::System, "snes")], Facet::Family);
+        p.press(Button::Right, &ix);
+        assert_eq!((p.view(&ix).value, value(&p, &ix).as_deref()), (0, Some("racing")));
+        p.clear_all(&ix);
+        assert_eq!((values(&p, &ix).join(" ").as_str(), value(&p, &ix).as_deref()), ("rpg racing puzzle", Some("racing")));
+        // From the facets the list on the right just shows its top.
+        let mut p = on(&ix, &[(Facet::System, "snes")], Facet::Family);
+        p.clear_all(&ix);
+        assert_eq!(value(&p, &ix).as_deref(), Some("rpg"));
+    }
+
+    #[test]
+    fn an_index_made_anew_moves_the_rows_and_not_the_cursor() {
+        use Facet::*;
+        let (old, new) = (dead_ends(true), dead_ends(false));
+        // Completed is gone from Status with the new index: its picks match nothing, the cursor stays on Status.
+        let mut p = on(&old, &[(Status, "completed")], Status);
+        p.press(Button::Right, &old);
+        p.press(Button::Down, &old);
+        p.clamp(&new);
+        assert_eq!((p.selected_facet(&new), value(&p, &new).as_deref()), (Some(Status), Some("not_started")));
+        assert_eq!(facets(&p, &new)[0], Status, "the only one with a pick");
+        // The facet itself is gone: the one in its row, at its first value.
+        let mut p = on(&old, &[], Mood);
+        p.press(Button::Right, &old);
+        p.clamp(&index());
+        assert_eq!(p.view(&index()).facet, index().shown_facets().len() - 1);
+        assert_eq!(p.view(&index()).value, 0);
+    }
+
+    /// A finger on any row selects what is listed there: the rows as `app_curator::paint_lens` registers them, the tap as
+    /// `app_touch` presses it.
+    #[test]
+    fn a_tap_selects_the_facet_or_value_listed_in_its_row() {
+        use crate::touch::{Area, HitMap, TapAction};
+        let ix = dead_ends(false);
+        let tap = |p: &mut LensPage, row: usize| {
+            let v = p.view(&ix);
+            let (at, len) = if p.column() == Col::Facets { (v.facet, v.facets.len()) } else { (v.value, v.values.len()) };
+            let mut hits = HitMap::default();
+            (0..len).for_each(|k| hits.row(Area::new(0, k as i32 * 10, 100, 10), k));
+            hits.list(at, len, 0.0, 10.0);
+            match hits.tap(50.0, row as f32 * 10.0 + 5.0) {
+                TapAction::Activate => drop(p.press(CONFIRM, &ix)),
+                TapAction::Steps(n) => (0..n.abs()).for_each(|_| drop(p.press(if n < 0 { Button::Up } else { Button::Down }, &ix))),
+                other => panic!("{other:?}"),
+            }
+        };
+        let p = on(&ix, &[(Facet::System, "snes"), (Facet::Family, "puzzle")], Facet::Status);
+        for (row, want) in facets(&p, &ix).into_iter().enumerate() {
+            let mut p = p.clone();
+            if want != Facet::Status {
+                tap(&mut p, row);
+            }
+            assert_eq!(p.selected_facet(&ix), Some(want), "row {row}");
+        }
+        let mut p = on(&ix, &[(Facet::System, "snes")], Facet::Family);
+        p.press(Button::Right, &ix);
+        for (row, want) in ["racing", "rpg", "puzzle"].into_iter().enumerate().rev() {
+            let mut p = p.clone();
+            if row > 0 {
+                tap(&mut p, row);
+            }
+            tap(&mut p, row);
+            assert!(p.lens.picked(Facet::Family, want), "the second tap ticks what row {row} says: {:?}", p.lens);
+        }
+    }
+
+    /// Any walk over the Lens: the lists hold each entry once, those with games or marks first; the cursor leaves its facet
+    /// and value only when it is moved; A picks and X excludes the value it is on.
+    #[test]
+    fn any_walk_keeps_the_lists_whole_and_the_cursor_where_it_was() {
+        let ix = dead_ends(true);
+        let mut p = LensPage::new(Lens::default(), None);
+        p.clamp(&ix);
+        let keys = [Button::Down, Button::Right, CONFIRM, Button::Up, CONFIRM, Button::Left, Button::Down, Button::R1, Button::West, CONFIRM, Button::L1, Button::Mode, Button::North];
+        let (mut seed, mut dead_facets, mut dead_values) = (7u32, 0, 0);
+        for n in 0..12_000 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let b = keys[(seed >> 16) as usize % keys.len()];
+            let (was, col, facet, val) = (p.lens.clone(), p.column(), p.selected_facet(&ix).unwrap(), value(&p, &ix));
+            if b == Button::Mode { p.clear_all(&ix) } else { drop(p.press(b, &ix)) }
+            let v = p.view(&ix);
+            let mut all: Vec<Facet> = v.facets.iter().map(|f| f.0).collect();
+            for (f, live) in &v.facets {
+                assert_eq!(*live, v.marks.count(*f) != (0, 0) || ix.counts(&p.lens, *f, false).iter().any(|c| *c > 0), "{n}: {f:?}");
+            }
+            assert!(v.facets.windows(2).all(|w| w[0].1 >= w[1].1), "{n}: {:?}", v.facets);
+            dead_facets += usize::from(v.facets.iter().any(|f| !f.1));
+            all.sort_by_key(|f| f.index());
+            assert_eq!(all, ix.shown_facets());
+            let f = v.selected_facet().unwrap();
+            let mut rows = v.values.clone();
+            rows.sort_unstable();
+            assert_eq!(rows, (0..ix.facet(f).values.len()).collect::<Vec<_>>());
+            if p.column() == Col::Facets {
+                let counts = ix.counts(&p.lens, f, false);
+                let first: Vec<bool> = v.values.iter().map(|&i| counts[i] > 0 || v.marks.mark(f, i) != Mark::Off).collect();
+                assert!(first.windows(2).all(|w| w[0] >= w[1]), "{n}: {f:?} {first:?}");
+                dead_values += usize::from(first.contains(&false));
+            }
+            let moves = matches!(b, Button::Up | Button::Down | Button::L1 | Button::R1);
+            if !moves || col == Col::Values {
+                assert_eq!(f, facet, "{n}: {b:?}");
+            }
+            if !moves && col == Col::Values && p.column() == Col::Values {
+                assert_eq!(value(&p, &ix), val, "{n}: {b:?}");
+            }
+            if (b == CONFIRM || b == Button::North) && col == Col::Values {
+                let (fv, key, mut want) = (ix.facet(facet), val.unwrap(), was);
+                let before = Marks::of(&want, &ix).mark(facet, fv.position(&key).unwrap());
+                let mark = if b == CONFIRM { Mark::Included } else { Mark::Excluded };
+                want.set(fv, &key, if before == mark { Mark::Off } else { mark });
+                assert_eq!(p.lens, want, "{n}");
+            }
+        }
+        assert!(dead_facets > 100 && dead_values > 100, "the walk met both: {dead_facets}, {dead_values}");
     }
 
     #[test]
     fn the_lens_keeps_its_selection_inside_a_smaller_index() {
         let ix = index();
         let mut p = LensPage::new(Lens::default(), None);
-        p.facet = 40;
-        p.value = 40;
+        (p.facet_at, p.value_at) = (40, 40);
         p.clamp(&ix);
-        assert!(p.facet < ix.shown_facets().len());
+        assert!(p.facet_at < ix.shown_facets().len());
         let f = p.selected_facet(&ix).unwrap();
-        assert!(p.value < ix.facet(f).values.len());
+        assert!(p.value_at < ix.facet(f).values.len());
         for _ in 0..30 {
             p.press(Button::R1, &ix);
         }
-        assert_eq!(p.facet, ix.shown_facets().len() - 1, "L1/R1 stop at the ends");
+        assert_eq!(p.view(&ix).facet, ix.shown_facets().len() - 1, "L1/R1 stop at the ends");
     }
 
     #[test]
@@ -622,7 +1193,7 @@ mod tests {
             Some(Clear::Facet) => {
                 p.press(Button::West, ix);
             }
-            Some(Clear::All) => p.lens.clear_all(),
+            Some(Clear::All) => p.clear_all(ix),
             None => {}
         }
     }
@@ -757,7 +1328,7 @@ mod tests {
         let (mut facet, mut shelf, mut moved) = (p.clone(), p.clone(), p.clone());
         facet.press(Button::Up, &ix);
         shelf.shelf = Some(1);
-        moved.facet = 40;
+        (moved.facet, moved.facet_at) = (None, 40);
         moved.clamp(&ix);
         for (why, spot) in [("facet", facet.clear_spot(&ix)), ("shelf", shelf.clear_spot(&ix)), ("clamped", moved.clear_spot(&ix)), ("page left", None)] {
             assert_ne!(spot, p.clear_spot(&ix), "{why}");

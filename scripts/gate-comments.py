@@ -2,16 +2,13 @@
 """Comment-only proof for the merge gate's fast lane (13.11.2026, docs/dev/merge-gate.md "Comment-only lane").
 
 Usage: gate-comments.py <worktree> <base-ref>   (changed paths on stdin, one per line, as scripts/gate-select.py gets them)
-Prints `comments` when every changed file is either
-  - a Rust, shell or Python file that differs from <base-ref>'s version only in plain comments, whitespace and blank lines
-    (the file with its comments removed is identical to the old one; strings, doc comments, doctests and directives count
-    as code), or
-  - a document the short path already accepts (unembedded Markdown, scripts/gate-select.py's rule),
-and at least one file is a comment-only code file. Anything else prints `no`: new, deleted, renamed or symlinked files,
-other file types, unreadable or unbalanced sources. The check fails closed; a bug here must never lead to `comments`.
+Prints `comments` when every changed file is a Rust, shell or Python source file that differs from <base-ref>'s version
+only in plain comments, whitespace and blank lines (the file with its comments removed is identical to the old one;
+strings, doc comments, doctests and directives count as code). Any other file type (including Markdown documents), new,
+deleted, renamed or symlinked files, gate tools, or unreadable/unbalanced sources print `no`. The check fails closed; a
+bug here must never lead to `comments`.
 """
 from pathlib import Path, PurePosixPath
-import importlib.util
 import io
 import re
 import subprocess
@@ -196,14 +193,11 @@ def strip_python(text):
 
 
 STRIPPERS = {".rs": strip_rust, ".sh": strip_shell, ".py": strip_python}
-
-
-def load_selector(root):
-    path = Path(__file__).resolve().with_name("gate-select.py")
-    spec = importlib.util.spec_from_file_location("gate_select", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+_GATE_TOOLS_RE = re.compile(
+    r"^scripts/(?:gate[^/]*|test-gate[^/]*|preflight\.sh|test-preflight\.sh|run-tmp\.sh|test-run-tmp\.sh"
+    r"|check-compile\.sh|check-platforms\.sh|check-leaks\.sh|quick-tests\.py|test-timing\.sh"
+    r"|full-suite[^/]*|test-full-suite[^/]*|source-guards\.py)$|^\.config/"
+)
 
 
 def old_text(root, base, name):
@@ -232,17 +226,13 @@ def verdict(root, base, names):
     names = [n for n in names if n]
     if not names:
         return "no"
-    code, docs = [], []
     for name in names:
         path = PurePosixPath(name)
-        if path.is_absolute() or ".." in path.parts or "\r" in name:
+        if path.is_absolute() or ".." in path.parts or "\r" in name or _GATE_TOOLS_RE.search(name):
             return "no"
-        (code if path.suffix in STRIPPERS else docs).append(name)
-    if not code:
-        return "no"      # documents alone are the short path's business
-    if not all(comment_only(root, base, n) for n in code):
-        return "no"
-    if docs and load_selector(root).selection(root, docs) != "docs":
+        if path.suffix not in STRIPPERS:
+            return "no"
+    if not all(comment_only(root, base, n) for n in names):
         return "no"
     return "comments"
 

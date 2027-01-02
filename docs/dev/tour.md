@@ -56,8 +56,11 @@ one: give it its switch and picks, its preview, `since`, its own `guide` section
 
 **The update tour ("New in this version", 0.9.0).** settings.json keeps `seen_version`, the version whose news was shown
 (written by the first start and, once per new version, after the first frame). `features::due_all` takes the entries with
-`since` newer than that and not newer than the running version, newest first; `update_tour::pages` groups them into at most
-three pages (`src/update_tour.rs`, one consistent tour instead of a card per feature):
+`since` newer than that and not newer than the running version, newest first. A `since` that names a beta
+(`1.1.0-beta.2`) is compared as it stands, so a beta tester hears at the release only what came after their beta; a plain
+one counts for its release and all that release's betas. `update_tour::pages` first gives each entry named in
+`update_tour::CARDS` a page of its own with its picture (in that order, `MAX_CARDS` at most), then groups the rest into at
+most three pages (`src/update_tour.rs`):
 
 1. `Page::Big`: the first *choice* (a `switch` or `values`), or the one named in `update_tour::SHOWPIECE` when it is due
    (0.9.0: `seasons`): its preview large (painted at 1240 x 1080 by `features::render_preview_full`, scaled into the room
@@ -92,6 +95,10 @@ kept; left out while the Cabinet is on, `App::tour_offers`), Pocket TV as the ro
 note is the platform's own: `features::in_this_build_for` gives `trimui_leds` handhelds the lights, Android TV dock mode and
 every other Linux handheld the library import. An entry whose id is not its Settings row's key names that row in
 `features::row_key`, so it is hidden wherever the row is.
+The 1.1.0 tour is up to six cards and no choice. `features::in_this_build_for` keeps Saturn cheats to Android and the
+fast-forward buttons to Linux; `App::tour_offers` leaves out the bigger covers on a screen that is not 4:3 with fewer than 1000 lines and Pocket Media
+where the system has none. `features::card_hidden` also hides RomM's card where the Web companion is missing, because its
+line names both.
 
 **Writing an entry for the tour:** a title a beginner understands, a `line` of one sentence that says what it does (no
 feature names, no emulator names), the place in Settings; a hint-only feature puts its place into `line` if it matters.

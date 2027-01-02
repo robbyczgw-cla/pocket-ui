@@ -75,17 +75,19 @@ In the list:
 
 ## In the Lens
 
-[Curator](curator.md#curator) → Lens: filters on the left, their values on the right.
+Open [Lens](curator.md#lens) from **Find a game · Lens** on Home, or from Curator where Home has a Curator row. Filters
+are on the left and their values on the right.
 
 | Button | What it does |
 |---|---|
 | D-pad Up / Down | Move in the column the selection is in. L1 / R1 move six rows. |
 | D-pad Right, or A on a filter | Into its values. D-pad Left: back to the filters. |
-| A on a value | Pick it or drop it. |
-| Y | Tap: clear the picks of the selected filter. Hold for half a second: clear every filter. |
+| A on a value | Pick that value, or let it go again. |
+| X on a value | Exclude: leave out every game with that value, or let them back in. |
+| Y | Tap: clear everything picked or excluded in the selected filter. Hold for half a second: clear every filter. |
 | START | Show the games. B in that list comes back to the Lens. |
-| X | Save as a smart shelf (with the order). |
-| SELECT | The order of the games: Name, Last played first, Most played first, Best rated first, Oldest first, Shortest first ([Lens](curator.md#lens)). |
+| X on a filter | Save as a smart shelf (with the order). |
+| SELECT | Open the **Order** list and pick how the games are sorted: Name, Last played first, Most played first, Best rated first, Oldest first, Shortest first ([Lens](curator.md#lens)). |
 | B | Back. The Lens keeps its picks and order until pocket-ui restarts. |
 
 On a game's card, Down moves onto the Curator rows (Similar games, Versions, Stickers) and A opens them. On the Similar games page

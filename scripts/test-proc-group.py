@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """scripts/proc_group.py: nothing a test started runs on after it, whichever way the test ends."""
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import signal
@@ -10,7 +11,7 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from proc_group import end_all, is_running, spawn_group, stat_fields
+from proc_group import end_all, is_running, spawn_group, stat_fields, write_script
 
 
 class Stop(Exception):
@@ -72,9 +73,7 @@ class ProcGroup(unittest.TestCase):
     def test_a_zombie_is_not_running_and_a_name_that_looks_like_one_is(self):
         for name in ("a) Z b", "a) X b", "a\n) Z b", "(a) b"):
             with self.subTest(name=name):
-                program = self.d / name
-                program.write_text("#!/bin/sh\nread _\n")
-                program.chmod(0o755)
+                program = write_script(self.d / name, "#!/bin/sh\nread _\n")
                 with spawn_group([str(program)], stdin=subprocess.PIPE) as p:
                     until = time.monotonic() + 5
                     while Path(f"/proc/{p.pid}/comm").read_text() != name + "\n" and time.monotonic() < until:
@@ -88,6 +87,18 @@ class ProcGroup(unittest.TestCase):
                     self.assertEqual(stat_fields(p.pid)[0], "Z")
                     self.assertFalse(is_running(p.pid))
                 self.assertFalse(is_running(p.pid))
+
+    def test_concurrent_script_writes_and_spawns_never_hit_text_file_busy(self):
+        body = "#!/bin/sh\n" + ("# " + "x" * 100 + "\n") * 4000 + "exit 0\n"
+
+        def run_one(index):
+            program = write_script(self.d / f"script-{index}", body)
+            with spawn_group([str(program)], grace=0.2) as p:
+                self.assertEqual(p.wait(timeout=10), 0)
+
+        with ThreadPoolExecutor(8) as pool:
+            for future in [pool.submit(run_one, i) for i in range(60)]:
+                future.result()
 
 
 if __name__ == "__main__":

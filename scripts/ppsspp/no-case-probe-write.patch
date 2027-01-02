@@ -1,0 +1,77 @@
+Subject: FileSystems: detect case sensitivity without creating probe files on Linux/Android
+
+Replaces the O_CREAT|O_TRUNC + unlink case-sensitivity probe on Linux and
+Android with a read-only open(O_RDONLY|O_DIRECTORY|O_CLOEXEC), fstatfs, and
+ioctl(FS_IOC_GETFLAGS) check so DirectoryFileSystem never creates, truncates,
+or deletes files in mounted directories such as PSP/NAND/flash0 and flash1.
+
+diff --git a/Core/FileSystems/DirectoryFileSystem.cpp b/Core/FileSystems/DirectoryFileSystem.cpp
+index 3fccc53..715e9fe 100644
+--- a/Core/FileSystems/DirectoryFileSystem.cpp
++++ b/Core/FileSystems/DirectoryFileSystem.cpp
+@@ -59,6 +59,11 @@
+ #else
+ #include <sys/statvfs.h>
+ #endif
++#if defined(__linux__)
++#include <sys/ioctl.h>
++#include <sys/statfs.h>
++#include <linux/fs.h>
++#endif
+ #include <ctype.h>
+ #include <fcntl.h>
+ #endif
+@@ -66,14 +71,41 @@
+ DirectoryFileSystem::DirectoryFileSystem(IHandleAllocator *_hAlloc, const Path & _basePath, FileSystemFlags _flags) : basePath(_basePath), flags(_flags) {
+ 	File::CreateFullPath(basePath);
+ 
+-	static const std::string_view mixedCase = "wJpCzSBNnZfxSgoS";
+-	static const std::string_view upperCase = "WJPCZSBNNZFXSGOS";
+-
+-	// Check for case sensitivity. TODO: Add more special cases to avoid the file creation dance.
++	// Check for case sensitivity. On Linux and Android, inspect the filesystem
++	// read-only instead of creating and deleting a probe file.
+ #if !PPSSPP_PLATFORM(WINDOWS)
+ 	if (basePath.Type() == PathType::CONTENT_URI) {
+ 		// Android: Is not case sensitive.
+ 	} else {
++#if defined(__linux__)
++		bool caseSensitive = HOST_IS_CASE_SENSITIVE != 0;
++		bool checkSucceeded = false;
++		const int dirFd = open(basePath.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++		if (dirFd >= 0) {
++			struct statfs sfs{};
++			if (fstatfs(dirFd, &sfs) == 0) {
++				checkSucceeded = true;
++				const unsigned long ftype = static_cast<unsigned long>(sfs.f_type);
++				if (ftype == 0x4d44UL /* MSDOS/FAT/vfat */ ||
++					ftype == 0x2011bab0UL /* exFAT */ ||
++					ftype == 0x5346544eUL /* NTFS */ ||
++					ftype == 0x7366746eUL /* NTFS3 */) {
++					caseSensitive = false;
++				} else if (ftype == 0xef53UL /* ext4 */ || ftype == 0xf2f52010UL /* f2fs */) {
++					long fsFlags = 0;
++					if (ioctl(dirFd, FS_IOC_GETFLAGS, &fsFlags) == 0 && (static_cast<unsigned long>(fsFlags) & 0x40000000UL /* FS_CASEFOLD_FL */)) {
++						caseSensitive = false;
++					}
++				}
++			}
++			close(dirFd);
++		}
++		if (caseSensitive)
++			flags |= FileSystemFlags::CASE_SENSITIVE;
++		INFO_LOG(Log::IO, "Is file system case sensitive? %s (base: '%s') (checkOK: %d)", (flags & FileSystemFlags::CASE_SENSITIVE) ? "yes" : "no", _basePath.c_str(), checkSucceeded);
++#else
++		static const std::string_view mixedCase = "wJpCzSBNnZfxSgoS";
++		static const std::string_view upperCase = "WJPCZSBNNZFXSGOS";
+ 		bool checkSucceeded = false;
+ 		File::CreateEmptyFile(basePath / mixedCase);
+ 		if (File::Exists(basePath / mixedCase)) {
+@@ -84,6 +116,7 @@ DirectoryFileSystem::DirectoryFileSystem(IHandleAllocator *_hAlloc, const Path &
+ 		}
+ 		File::Delete(basePath / mixedCase);
+ 		INFO_LOG(Log::IO, "Is file system case sensitive? %s (base: '%s') (checkOK: %d)", (flags & FileSystemFlags::CASE_SENSITIVE) ? "yes" : "no", _basePath.c_str(), checkSucceeded);
++#endif
+ 	}
+ #endif
+ 

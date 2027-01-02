@@ -728,65 +728,73 @@ pub fn read_play_on(data_dir: &std::path::Path, system: &str, rom: Option<&std::
 
 /// Saves `play_on` at console level in `<data>/game-settings/<system>.json`, preserving all other settings.
 /// When called from a game page (`rom` is `Some`), removes any game-specific `play_on` override so the console choice applies.
+/// False when the card refused, or gave no answer about what one of the files holds: then neither was changed.
 pub fn save_play_on_console(data_dir: &std::path::Path, system: &str, rom: Option<&std::path::Path>, value: PlayOn) -> bool {
     let files = crate::game_settings::Files::new(data_dir, system, rom.unwrap_or_else(|| std::path::Path::new("game")));
-    let mut console_map = crate::fsutil::read_json_or_backup::<std::collections::BTreeMap<String, String>>(&files.console_file()).unwrap_or_default();
+    let game = match rom.map(|_| play_on_base(&files.game_file())) {
+        None => None,
+        Some(Ok(map)) => map,
+        Some(Err(_)) => return false,
+    };
+    let Ok(console) = play_on_base(&files.console_file()) else { return false };
+    let mut console_map = console.unwrap_or_default();
     if value == PlayOn::Top {
         console_map.remove(PLAY_ON_KEY);
     } else {
         console_map.insert(PLAY_ON_KEY.to_string(), value.value().to_string());
     }
-    let ok = if console_map.is_empty() {
-        crate::fsutil::remove_json(&files.console_file())
-    } else {
-        crate::fsutil::write_json(&files.console_file(), &console_map).is_ok()
-    };
-    if !ok {
+    if !put_play_on(&files.console_file(), &console_map) {
         return false;
     }
-    if rom.is_some() {
-        let game_file = files.game_file();
-        if let Some(mut game_map) = crate::fsutil::read_json_or_backup::<std::collections::BTreeMap<String, String>>(&game_file) {
-            if game_map.remove(PLAY_ON_KEY).is_some() {
-                let cleaned = if game_map.is_empty() {
-                    crate::fsutil::remove_json(&game_file)
-                } else {
-                    crate::fsutil::write_json(&game_file, &game_map).is_ok()
-                };
-                if !cleaned {
-                    return false;
-                }
-            }
-        }
+    match game {
+        Some(map) => without_play_on(&files.game_file(), map),
+        None => true,
     }
-    true
+}
+
+type GameSettingsMap = std::collections::BTreeMap<String, String>;
+
+/// What a change of `play_on` in one of the settings files starts from (`fsutil::read_to_change`).
+fn play_on_base(file: &std::path::Path) -> std::io::Result<Option<GameSettingsMap>> {
+    crate::fsutil::read_to_change(file)
+}
+
+/// Writes the changed file; one left with nothing goes.
+fn put_play_on(file: &std::path::Path, map: &GameSettingsMap) -> bool {
+    if map.is_empty() { crate::fsutil::remove_json(file) } else { crate::fsutil::write_json(file, map).is_ok() }
+}
+
+/// Takes `play_on` out of a settings file that holds `map`. One without it stays as it is.
+fn without_play_on(file: &std::path::Path, mut map: GameSettingsMap) -> bool {
+    map.remove(PLAY_ON_KEY).is_none() || put_play_on(file, &map)
 }
 
 /// Saves a per-game `play_on` override in `<data>/game-settings/<system>/<rom>.json`.
 /// When creating a new game file, inherits existing console settings so `game_settings::Files::read` keeps them intact.
+/// False as in [`save_play_on_console`].
 pub fn save_play_on_game(data_dir: &std::path::Path, system: &str, rom: &std::path::Path, value: PlayOn) -> bool {
     let files = crate::game_settings::Files::new(data_dir, system, rom);
-    let mut map = crate::fsutil::read_json_or_backup::<std::collections::BTreeMap<String, String>>(&files.game_file())
-        .or_else(|| crate::fsutil::read_json_or_backup::<std::collections::BTreeMap<String, String>>(&files.console_file()))
-        .unwrap_or_default();
+    let saved = play_on_base(&files.game_file()).and_then(|game| match game {
+        Some(map) => Ok(Some(map)),
+        None => play_on_base(&files.console_file()),
+    });
+    let Ok(saved) = saved else { return false };
+    let mut map = saved.unwrap_or_default();
     map.insert(PLAY_ON_KEY.to_string(), value.value().to_string());
     crate::fsutil::write_json(&files.game_file(), &map).is_ok()
 }
 
 /// Clears `play_on` back to default (`PlayOn::Top`) on the game file (if given) and console file, preserving other keys.
+/// False when one of them couldn't be changed, or the card gave no answer about what it holds.
 pub fn clear_play_on(data_dir: &std::path::Path, system: &str, rom: Option<&std::path::Path>) -> bool {
     let files = crate::game_settings::Files::new(data_dir, system, rom.unwrap_or_else(|| std::path::Path::new("game")));
     let mut ok = true;
     for path in rom.map(|_| files.game_file()).into_iter().chain(std::iter::once(files.console_file())) {
-        if let Some(mut map) = crate::fsutil::read_json_or_backup::<std::collections::BTreeMap<String, String>>(&path) {
-            if map.remove(PLAY_ON_KEY).is_some() {
-                ok &= if map.is_empty() {
-                    crate::fsutil::remove_json(&path)
-                } else {
-                    crate::fsutil::write_json(&path, &map).is_ok()
-                };
-            }
-        }
+        ok &= match play_on_base(&path) {
+            Ok(Some(map)) => without_play_on(&path, map),
+            Ok(None) => true,
+            Err(_) => false,
+        };
     }
     ok
 }
@@ -1484,5 +1492,41 @@ mod tests {
         gate.reset();
         assert_eq!(gate.step(2, 6, 0.2, 0.2), None);
         assert_eq!(gate.step(1, 6, 0.2, 0.2), None);
+    }
+
+    /// "Play on" chosen for the game, for the console, or taken back while the card gives no answer about either file: refused,
+    /// and every other option of both stays. Afterwards the choice goes in beside them.
+    #[test]
+    fn a_display_choice_never_replaces_options_the_card_cannot_give_now() {
+        use crate::fsutil::{backup_path, no_answer, take_write_trouble};
+        let rom = std::path::Path::new("/roms/snes/Zelda.sfc");
+        type Choose = fn(&std::path::Path, &std::path::Path) -> bool;
+        let choices: [(&str, Choose, PlayOn); 4] = [
+            ("game", |d, rom| save_play_on_game(d, "snes", rom, PlayOn::Lower), PlayOn::Lower),
+            ("console", |d, _| save_play_on_console(d, "snes", None, PlayOn::Lower), PlayOn::Lower),
+            ("console from the game's page", |d, rom| save_play_on_console(d, "snes", Some(rom), PlayOn::Lower), PlayOn::Lower),
+            ("cleared", |d, rom| clear_play_on(d, "snes", Some(rom)), PlayOn::Top),
+        ];
+        for (what, choose, chosen) in choices {
+            for looks in [false, true] {
+                let dir = crate::testutil::TestDir::new("play-on-unread");
+                let files = crate::game_settings::Files::new(&dir, "snes", rom);
+                let map = |scaling: &str| std::collections::BTreeMap::from([("scaling".to_string(), scaling.to_string())]);
+                assert!(files.save_for_console(&map("aspect")) && files.save_for_game(&map("native")));
+                let paths = [files.game_file(), backup_path(&files.game_file()), files.console_file(), backup_path(&files.console_file())];
+                let on_card = || paths.each_ref().map(|p| std::fs::read(p).unwrap());
+                let was = on_card();
+                {
+                    let _fault = if looks { no_answer::reads_and_looks(&paths) } else { no_answer::reads(&paths) };
+                    assert!(!choose(&dir, rom), "{what}, not found out: {looks}");
+                }
+                assert_eq!(on_card(), was, "{what}, not found out: {looks}");
+                assert!(take_write_trouble(&dir).is_some(), "{what}: told");
+                assert!(choose(&dir, rom), "{what}");
+                assert_eq!(read_play_on(&dir, "snes", if what == "console" { None } else { Some(rom) }), chosen, "{what}");
+                assert_eq!(files.read().0["scaling"], "native", "{what}: the game's picture");
+                assert!(std::fs::read_to_string(files.console_file()).unwrap().contains("aspect"), "{what}: the console's picture");
+            }
+        }
     }
 }

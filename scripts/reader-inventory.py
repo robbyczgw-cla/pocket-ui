@@ -164,6 +164,28 @@ UNIT_COVERAGE = {
     'screenscraper.rs': [('src/screenscraper_tests.rs', 'file_source_rule_screenscraper_login_index_and_state')],
     # PortMaster games from the card: zips, port.json inside them, runtime files.
     'ports_card.rs': [('src/ports_card_tests.rs', 'file_source_rule_card_ports')],
+    # Moments and probe files beside other programs' files: empty, cut, damaged, foreign and changing while they are read.
+    'fsutil/owned.rs': [
+        ('src/fsutil/owned/tests.rs', 'raw_and_foreign_contents_compare_but_never_empty'),
+        ('src/fsutil/owned/tests.rs', 'a_found_file_is_never_written'),
+    ],
+    # A game's moments as a start and a Quit find them: empty, cut, damaged, raw and foreign under every name.
+    'moments.rs': [
+        ('src/moments/tests.rs', 'a_found_file_is_never_written'),
+        ('src/moments/tests.rs', 'raw_and_foreign_contents_compare_but_never_empty'),
+        ('src/moments/tests.rs', 'a_foreign_file_is_no_mark'),
+    ],
+    'moments/desk.rs': [('src/moments/tests.rs', 'the_watchdog_takes_only_its_own')],
+    # Moments that another place brings: raw, foreign, damaged and cut off beside them, and a card that doesn't answer.
+    'moments/outside.rs': [('src/romm_states_tests.rs', 'a_continue_from_romm_keeps_what_every_writer_from_outside_promises')],
+    # An import's journal and folders: missing, unreadable, half written, and a read error at every place.
+    'save_import.rs': [
+        ('src/save_import/tests.rs', 'folders_that_nothing_explains_move_nowhere'),
+        ('src/save_import/tests.rs', 'an_unreadable_save_is_no_answer'),
+        ('src/save_import/tests.rs', 'only_a_noted_battery_save_makes_way'),
+    ],
+    'moments/carry.rs': [('src/save_import/tests.rs', 'a_found_file_is_never_written_by_an_import')],
+    'app_save_backup.rs': [('src/save_import/tests.rs', 'an_unreadable_save_is_no_answer')],
     # Disk cache for compiled GL shader program binaries (`ProgramCache`).
     'video_program.rs': [('src/video_program.rs', 'file_source_rule_shader_program_cache')],
 }

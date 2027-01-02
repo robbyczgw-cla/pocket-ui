@@ -50,8 +50,38 @@ impl Card {
         self.line_with(state, screen, what, &[])
     }
 
+    /// Every string painted in `state` in the text size and style given, with its place in the canvas' pixels: (x0, y0, x1,
+    /// y1, the string); and what the state printed.
+    fn placed(&self, state: &str, (size, device): (&str, &str), text: &str, font: &str) -> (Vec<(f32, f32, f32, f32, String)>, String) {
+        let probe = self.dir.path().join("placed.tsv");
+        let _ = std::fs::remove_file(&probe);
+        let envs = [("POCKETUI_TEXT_SIZE", text), ("POCKETUI_FONT", font), ("POCKETUI_NAV_PROBE", probe.to_str().unwrap()), ("POCKETUI_SNAPSHOT_OUTCOME_EACH", "1")];
+        let stdout = self.stdout(state, (size, device), &envs);
+        let words = std::fs::read_to_string(&probe).unwrap().lines().filter(|l| !l.contains('‹')).filter_map(|l| {
+            let p: Vec<&str> = l.splitn(5, '\t').collect();
+            let n: Vec<f32> = p.iter().take(4).filter_map(|v| v.parse().ok()).collect();
+            (n.len() == 4 && p.len() == 5).then(|| (n[0], n[1], n[2], n[3], p[4].to_string()))
+        }).collect();
+        (words, stdout)
+    }
+
     /// `line` with more of the environment (`envs`).
     fn line_with(&self, state: &str, (size, device): (&str, &str), what: &str, envs: &[(&str, &str)]) -> (HashMap<String, String>, (f32, f32)) {
+        let stdout = self.stdout(state, (size, device), envs);
+        let line = stdout.lines().find(|l| l.starts_with(&format!("{what} "))).unwrap_or_else(|| panic!("{state} at {size}: no {what} line: {stdout}"));
+        let fields = fields(line);
+        let canvas = fields.get("canvas").cloned().unwrap_or_else(|| {
+            // The Cabinet's line has no canvas: the H700 panels are laid out at twice their size.
+            let (w, h) = size.split_once('x').unwrap();
+            let k = if size == "640x480" { 2 } else { 1 };
+            format!("{}x{}", w.parse::<i32>().unwrap() * k, h.parse::<i32>().unwrap() * k)
+        });
+        let (cw, ch) = canvas.split_once('x').unwrap();
+        (fields, (cw.parse().unwrap(), ch.parse().unwrap()))
+    }
+
+    /// What pocket-ui prints for `state` at `size` as `device`.
+    fn stdout(&self, state: &str, (size, device): (&str, &str), envs: &[(&str, &str)]) -> String {
         let tmp = self.dir.path();
         let png = tmp.join(format!("{size}-{}.png", state.replace(':', "_")));
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
@@ -78,18 +108,12 @@ impl Card {
             let _ = std::fs::create_dir_all(&dir);
             let _ = std::fs::copy(&png, Path::new(&dir).join(png.file_name().unwrap()));
         }
-        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-        let line = stdout.lines().find(|l| l.starts_with(&format!("{what} "))).unwrap_or_else(|| panic!("{state} at {size}: no {what} line: {stdout}"));
-        let fields: HashMap<String, String> = line.split_whitespace().filter_map(|p| p.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let canvas = fields.get("canvas").cloned().unwrap_or_else(|| {
-            // The Cabinet's line has no canvas: the H700 panels are laid out at twice their size.
-            let (w, h) = size.split_once('x').unwrap();
-            let k = if size == "640x480" { 2 } else { 1 };
-            format!("{}x{}", w.parse::<i32>().unwrap() * k, h.parse::<i32>().unwrap() * k)
-        });
-        let (cw, ch) = canvas.split_once('x').unwrap();
-        (fields, (cw.parse().unwrap(), ch.parse().unwrap()))
+        String::from_utf8_lossy(&out.stdout).into_owned()
     }
+}
+
+fn fields(line: &str) -> HashMap<String, String> {
+    line.split_whitespace().filter_map(|p| p.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }
 
 fn num(f: &HashMap<String, String>, k: &str) -> f32 {
@@ -224,6 +248,114 @@ fn the_cabinet_keeps_each_shelfs_plate_and_its_stage_over_the_hints() {
     println!("the stage's room over the hints: Brick {brick:.4}, Plus {plus:.4}");
     if brick < plus - 0.002 {
         bad.push(format!("the way into the console at {}: the stage stands {brick:.4} of the screen over the hints, the Plus's {plus:.4}", BRICK.0));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The 4:3 panels, with their canvas: 640x480 laid out at twice its size, 960x720 at 1280x960, the Brick natively.
+const FOUR_THIRDS: [((&str, &str), (f32, f32)); 3] =
+    [(("640x480", "rg40xx-h"), (1280.0, 960.0)), (("960x720", "rg40xx-h"), (1280.0, 960.0)), (BRICK, (1024.0, 768.0))];
+const TYPES: [(&str, &str); 4] = [("normal", "barlow"), ("normal", "retro"), ("large", "barlow"), ("large", "retro")];
+
+fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+}
+
+/// Box art on the 4:3 panels felt small (a player with an RG40XX H): a case out of its shelf in the Cabinet was a quarter
+/// of the height, a GBA box less, with free lines round it. On every shelf, in both text sizes and styles: a box as tall
+/// as the showcase allows is more than 27 % of the height, a small one more than 25 %, and it still stands clear of the
+/// title block over it, the TV and its console, with the shelf's plate over the hints.
+#[test]
+fn the_cabinets_case_is_large_on_the_4_3_panels_and_clear_of_everything() {
+    let card = Card::new();
+    let mut bad = Vec::new();
+    let keys = "d".repeat(18);
+    for (screen, (_, h)) in FOUR_THIRDS {
+        for (text, font) in TYPES {
+            let at = format!("{} {text} {font}", screen.0);
+            let (_, out) = card.placed(&format!("cabinet:{keys}"), screen, text, font);
+            let shelves: Vec<_> = out.lines().filter(|l| l.starts_with("cabinet-outcome ")).map(fields).collect();
+            assert!(shelves.len() > 10, "{at}: {} shelves", shelves.len());
+            let (mut least, mut most) = (f32::MAX, 0.0f32);
+            for f in &shelves {
+                let case = rect(f, "case").unwrap();
+                least = least.min(case[3] / h);
+                most = most.max(case[3] / h);
+                for other in ["place", "console_place"] {
+                    if rect(f, other).is_some_and(|o| overlap(case, o)) {
+                        bad.push(format!("{at}: the case {case:?} over the {other} {f:?}"));
+                    }
+                }
+                if f["plate"] != "true" || rect(f, "place").is_none() {
+                    bad.push(format!("{at}: no name plate or no TV: {f:?}"));
+                }
+            }
+            println!("{at}: the case {least:.3} to {most:.3} of the height");
+            if most < 0.27 || least < 0.25 {
+                bad.push(format!("{at}: the case is {least:.3} to {most:.3} of the height"));
+            }
+            // The words round the case, on the top shelf and one with a name of two lines.
+            for keys in ["", "dd", "dddddd"] {
+                let (words, out) = card.placed(&format!("cabinet:{keys}"), screen, text, font);
+                let f = fields(out.lines().rfind(|l| l.starts_with("cabinet-outcome ")).unwrap());
+                let (case, board) = (rect(&f, "case").unwrap(), num(&f, "board"));
+                assert!(words.iter().any(|w| w.1 < case[1]), "{at}: the title block is on the page");
+                for (x0, y0, x1, y1, w) in words.iter().filter(|w| w.1 < board - 40.0 && w.0 < case[0] + case[2] && w.1 < case[1] + 20.0) {
+                    if overlap(case, [*x0, *y0, x1 - x0, y1 - y0]) {
+                        bad.push(format!("{at} cabinet:{keys}: {w:?} ({y0} to {y1}) runs into the case {case:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Large text's taller hint bar took five lines from the Shelf look's case on the 640x480 panels, and every cover fell back to
+/// its size of 0.5, a sixth of its area. The case's right edge is read from where the name beside it starts (72 px margin,
+/// 48 px gap).
+#[test]
+fn large_text_keeps_the_shelfs_case_nearly_as_large() {
+    let card = Card::new();
+    let mut bad = Vec::new();
+    for (screen, _) in &FOUR_THIRDS[..2] {
+        for font in ["barlow", "retro"] {
+            let case_w = |text: &str| {
+                let (words, _) = card.placed("shelf:ps2:shelf:games:0", *screen, text, font);
+                words.iter().find(|w| w.4 == "Burnout").unwrap_or_else(|| panic!("the game's name: {words:?}")).0 - 120.0
+            };
+            let (normal, large) = (case_w("normal"), case_w("large"));
+            println!("{} {font}: {normal} wide, {large} in Large", screen.0);
+            if large < normal * 0.95 {
+                bad.push(format!("{} {font}: the case is {large} wide in Large, {normal} in Normal", screen.0));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Easy's case on the 4:3 panels keeps 1080's share of the height (it was five points less), so the name under it starts
+/// past the middle of the screen, and every line under the name is still there and over the hints.
+#[test]
+fn easys_case_fills_the_4_3_panels_and_keeps_its_lines() {
+    let card = Card::new();
+    let settings = card.dir.path().join("data/settings.json");
+    std::fs::write(&settings, std::fs::read_to_string(&settings).unwrap().replace("\"theme\": \"shelf\"", "\"theme\": \"big\"")).unwrap();
+    let mut bad = Vec::new();
+    for (screen, (_, h)) in FOUR_THIRDS {
+        for (text, font) in TYPES {
+            let at = format!("{} {text} {font}", screen.0);
+            let (words, _) = card.placed("big-shelf", screen, text, font);
+            let find = |start: &str| words.iter().find(|w| w.4.starts_with(start)).unwrap_or_else(|| panic!("{at}: no {start:?} in {words:?}"));
+            let (name, played, hint) = (find("Gran Turismo 4").1 / h, find("Played ").3, find("Quick settings").1);
+            println!("{at}: the name starts at {name:.3} of the height");
+            if name < 0.53 {
+                bad.push(format!("{at}: the case ends at {name:.3} of the height"));
+            }
+            if played + 16.0 > hint {
+                bad.push(format!("{at}: the last line ends at {played}, the hints start at {hint}"));
+            }
+        }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

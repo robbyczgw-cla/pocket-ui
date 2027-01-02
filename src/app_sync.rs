@@ -78,6 +78,7 @@ const POLL_EVERY: Duration = Duration::from_secs(3);
 pub(crate) struct SyncUi {
     pub prefs: Prefs,
     pub(crate) page: Option<SyncPage>,
+    asked: pocket_ui::sync_page::Asked,
     note: Option<(String, Instant)>,
     /// Saves with two versions (`app_sync_conflicts`).
     pub conflicts: super::app_sync_conflicts::ConflictsUi,
@@ -88,13 +89,51 @@ pub(crate) struct SyncUi {
 impl SyncUi {
     pub fn load(data_dir: &Path) -> SyncUi {
         sync::release_leftover_holds();
+        let mut prefs = Prefs::load(data_dir);
+        // PaperPlane keeps the switch itself.
+        if pocket_ui::paperplane::host() && !pocket_ui::proc::mock() {
+            use pocket_ui::paperplane::services::{Place, SYNCTHING};
+            prefs.enabled = Place::here().enabled(&SYNCTHING);
+        }
         SyncUi {
-            prefs: Prefs::load(data_dir),
+            prefs,
             page: None,
+            asked: Default::default(),
             note: None,
             conflicts: super::app_sync_conflicts::ConflictsUi::load(data_dir),
             library_waiting: None,
         }
+    }
+
+    fn new_page(&self, ip: Option<String>) -> SyncPage {
+        SyncPage::new(self.prefs.clone(), ip, self.asked)
+    }
+
+    fn press(&mut self, b: Button) -> Option<Action> {
+        let page = self.page.as_mut()?;
+        let action = page.press(b, CONFIRM, CANCEL);
+        if let Action::SetEnabled(on) = action {
+            page.busy = Some(if on { "Turning Syncthing on" } else { "Turning Syncthing off" });
+        }
+        self.asked = page.asked();
+        if action == Action::Close {
+            self.page = None;
+        }
+        Some(action)
+    }
+
+    /// Syncthing's answer, for the open page or without one; returns the choices to keep.
+    fn answer(&mut self, e: Event) -> Prefs {
+        let Some(page) = self.page.as_mut() else {
+            // The page was closed before the answer: what went through counts all the same.
+            self.asked.answered(&e);
+            let mut prefs = self.prefs.clone();
+            e.went_through(&mut prefs);
+            return prefs;
+        };
+        page.event(e);
+        self.asked = page.asked();
+        page.prefs.clone()
     }
 }
 
@@ -124,7 +163,7 @@ impl sync::Api for NoSyncthing {
 
 impl App {
     pub(crate) fn open_sync(&mut self) -> Option<SettingsPage> {
-        let mut page = SyncPage::new(self.sync.get().prefs.clone(), pocket_ui::wifi::ip());
+        let mut page = self.sync.get().new_page(pocket_ui::wifi::ip());
         // What the last search found; a new one now, as the page may be opened to look (`app_sync_conflicts`).
         page.waiting = self.sync.get().conflicts.found.len();
         self.sync_conflicts_look(&self.sync.get().prefs, false);
@@ -158,22 +197,14 @@ impl App {
             self.conflicts_input(b);
             return Some(SettingsPage::Sync);
         }
-        let Some(page) = self.sync.get_mut().page.as_mut() else {
-            return Some(super::settings_back("Syncthing"));
-        };
-        let action = page.press(b, CONFIRM, CANCEL);
-        match action {
+        match self.sync.get_mut().press(b).unwrap_or(Action::Close) {
             Action::Nothing => {}
-            Action::Close => {
-                self.sync.get_mut().page = None;
-                return Some(super::settings_back("Syncthing"));
-            }
+            Action::Close => return Some(super::settings_back("Syncthing")),
             Action::SetEnabled(on) => {
-                page.busy = Some(if on { "Turning Syncthing on" } else { "Turning Syncthing off" });
-                let (proxy, prefs) = (self.proxy.clone(), page.prefs.clone());
+                let (proxy, prefs) = (self.proxy.clone(), self.sync.get().prefs.clone());
                 std::thread::spawn(move || {
                     let result = if on {
-                        sync::enable().and_then(|pw| sync::apply_folders(&prefs).map(|()| Some(pw)))
+                        sync::switch_on(&prefs).map(Some)
                     } else {
                         sync::disable().map(|()| None)
                     };
@@ -185,7 +216,7 @@ impl App {
             // Only this choice resumes a pause (`sync::resume_share`); what it does is checked again on the thread.
             Action::Resume(share) => {
                 if self.running.is_some() {
-                    page.event(Event::Resumed(share, Err(sync::PLAYING.into())));
+                    self.sync_event(Event::Resumed(share, Err(sync::PLAYING.into())));
                 } else {
                     let proxy = self.proxy.clone();
                     std::thread::spawn(move || {
@@ -198,7 +229,7 @@ impl App {
                 if self.sync.get().page.as_ref().is_some_and(|p| p.on()) {
                     let proxy = self.proxy.clone();
                     std::thread::spawn(move || {
-                        let _ = proxy.send_event(UserEvent::Sync(Event::ShareApplied(share, sync::apply_share(share, on))));
+                        let _ = proxy.send_event(UserEvent::Sync(Event::ShareApplied(share, on, sync::apply_share(share, on))));
                     });
                 }
             }
@@ -209,8 +240,14 @@ impl App {
     /// The page's choices are the saved ones.
     fn keep_sync_prefs(&mut self) {
         // Only a change is written: the page's poller reports every few seconds.
-        if let Some(page) = self.sync.get().page.as_ref().filter(|p| p.prefs != self.sync.get().prefs) {
-            self.sync.get_mut().prefs = page.prefs.clone();
+        if let Some(prefs) = self.sync.get().page.as_ref().map(|p| p.prefs.clone()) {
+            self.save_sync_prefs(prefs);
+        }
+    }
+
+    fn save_sync_prefs(&mut self, prefs: Prefs) {
+        if prefs != self.sync.get().prefs {
+            self.sync.get_mut().prefs = prefs;
             self.sync.get().prefs.save(&self.data_dir);
             // Syncthing or a share switched: what waits for a choice follows (none while it is off), and Library data
             // starts or stops merging.
@@ -229,10 +266,8 @@ impl App {
             Event::Kept { original, result } => self.conflict_kept(original, result),
             Event::Library(out) => self.library_merged(out),
             e => {
-                if let Some(page) = self.sync.get_mut().page.as_mut() {
-                    page.event(e);
-                }
-                self.keep_sync_prefs();
+                let prefs = self.sync.get_mut().answer(e);
+                self.save_sync_prefs(prefs);
             }
         }
     }
@@ -241,6 +276,9 @@ impl App {
     /// already on its way back and never waits for this.
     pub(crate) fn sync_after_game(&mut self, game: &Path) {
         let prefs = self.sync.get().prefs.clone();
+        if self.running.is_none() {
+            sync::game_ended();
+        }
         // Saves with two versions: looked for again now and once Syncthing has pulled what came meanwhile.
         self.sync_conflicts_look(&prefs, true);
         // Library data: what came while the game ran is applied, and merged again (`app_library_sync`).
@@ -305,6 +343,8 @@ impl App {
         }
     }
 
+    /// `:offline`: on, but Syncthing waits for the network (PaperPlane).
+    ///
     /// `--snapshot sync[:off|:nowifi|:on|:busy|:open|:bios|:library|:conflicts|:conflicts-list|:conflicts-card]` draws the page with made-up
     /// data, for checking the layout (`conflicts…`: two saves with two versions, `App::sync_conflicts_snapshot`). The paused
     /// rows: `:paused-ours` (the battery saves, paused by pocket-ui), `:paused-unknown` (GameCube & Wii, not by pocket-ui),
@@ -326,7 +366,7 @@ impl App {
             prefs.library = true;
         }
         // "nowifi": off and without an address, the line that says to connect first under the text.
-        let mut page = SyncPage::new(prefs, (mode != "nowifi").then(|| "192.0.2.57".into()));
+        let mut page = SyncPage::new(prefs, (mode != "nowifi").then(|| "192.0.2.57".into()), Default::default());
         if page.prefs.enabled {
             let xml = include_str!("fixtures/syncthing-pocket.xml");
             page.cfg = Config::parse(xml).ok();
@@ -339,7 +379,12 @@ impl App {
                 running: true,
                 peers,
                 outstanding: if mode == "syncing" { 3 } else { 0 },
+                offline: false,
             });
+        }
+        if mode == "offline" {
+            page.snap = Some(Snapshot { offline: true, ..Snapshot::default() });
+            page.ip = None;
         }
         if mode == "busy" {
             page.prefs.enabled = false;
@@ -677,6 +722,56 @@ mod tests {
     fn a_look_in_the_middle_of_a_game_ends_no_game() {
         for (after_game, running, over) in [(false, true, false), (false, false, true), (true, false, true), (true, true, true)] {
             assert_eq!(game_over(after_game, running), over, "after a game {after_game}, one runs {running}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+    use pocket_ui::sync::Share;
+    use pocket_ui::sync_page::Row;
+
+    fn at(ui: &mut SyncUi, row: Row) {
+        ui.page.as_mut().unwrap().sel = rows().iter().position(|r| *r == row).unwrap();
+    }
+
+    /// The work under way took the choices along when it began: a share changed meanwhile would only look changed.
+    #[test]
+    fn closing_the_page_does_not_end_the_wait_for_syncthing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ui = SyncUi::load(dir.path());
+        ui.prefs = Prefs::default();
+        let states = Row::Share(Share::States);
+        for closed_at_the_answer in [false, true] {
+            ui.prefs.enabled = false;
+            ui.page = Some(ui.new_page(None));
+            assert_eq!(ui.press(CONFIRM), Some(Action::SetEnabled(true)));
+            assert_eq!((ui.press(CANCEL), ui.page.is_none()), (Some(Action::Close), true));
+
+            ui.page = Some(ui.new_page(None));
+            assert_eq!(ui.page.as_ref().unwrap().busy, Some("Turning Syncthing on"), "the page says so again");
+            for row in [Row::Switch, states] {
+                at(&mut ui, row);
+                assert_eq!(ui.press(CONFIRM), Some(Action::Nothing), "{row:?}");
+            }
+            assert_eq!(ui.page.as_ref().unwrap().value(states), "Shared");
+
+            if closed_at_the_answer {
+                ui.press(CANCEL);
+            }
+            ui.prefs = ui.answer(Event::Switched { on: true, result: Ok(None) });
+            assert!(ui.prefs.enabled && ui.prefs.shared(Share::States));
+            ui.page = Some(ui.new_page(None));
+            at(&mut ui, states);
+            assert_eq!(ui.press(CONFIRM), Some(Action::SetShare(Share::States, false)), "free again");
+            // The same for a share on its way.
+            ui.press(CANCEL);
+            ui.page = Some(ui.new_page(None));
+            at(&mut ui, states);
+            assert_eq!((ui.press(CONFIRM), ui.page.as_ref().unwrap().value(states).as_str()), (Some(Action::Nothing), "..."));
+            ui.prefs = ui.answer(Event::ShareApplied(Share::States, false, Err("no".into())));
+            assert_eq!((ui.page.as_ref().unwrap().value(states).as_str(), ui.prefs.shared(Share::States)), ("Shared", true));
         }
     }
 }

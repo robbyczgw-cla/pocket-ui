@@ -65,11 +65,18 @@ impl App {
     /// outside a game; tells the corner's thread whether to read at all.
     pub(crate) fn status_corner_tick(&mut self, now: Instant) -> Option<Instant> {
         let shown = self.status_corner_shown();
-        status_corner::set_shown(shown);
+        // Linux keeps reading under the Desk charge clock, which paints no corner: it has to see the cable pulled.
+        status_corner::set_shown(shown || cfg!(not(target_os = "android")) && self.desk_dock.is_active());
         let at = self.corner_minute.filter(|_| shown)?;
         if now >= at {
             // The frame this asks for paints the new minute and sets the next wake-up (`paint` clears this one).
             self.request_redraw();
+            if pocket_ui::palette::era_now() == Some(pocket_ui::era_room::Era::NightExpress)
+                && pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::Decorations)
+                && self.second_lit_at_rest()
+            {
+                self.second_redraw();
+            }
             return None;
         }
         Some(at)

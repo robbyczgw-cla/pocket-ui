@@ -160,10 +160,23 @@ pub fn offered() -> bool {
     // PortMaster is a Linux program: Android's handheld view has none (`device::ANDROID_HIDES`'s kind of row).
     if crate::device::android_profile() { return false; }
     if baseos_standalone() { return true; }
+    if !can_start() { return false; }
     #[cfg(feature = "brick")]
     if crate::device::brick() { return crate::brick_profile::standalone(); }
     true
 }
+
+/// Whether a port can start on this system at all. PaperPlaneOS has neither PortMaster's runtime nor ROCKNIX's start scripts,
+/// and its list of systems leaves the folder out; a port can still come from Recent games or a list of its own.
+pub fn can_start() -> bool {
+    #[cfg(feature = "brick")]
+    { !crate::paperplane::host() }
+    #[cfg(not(feature = "brick"))]
+    { true }
+}
+
+/// Said where [`can_start`] is false.
+pub const CANT_START: &str = "Ports can't start on this system. The game itself is fine.";
 
 /// PortMaster capabilities for BaseOS 1.6.0 on Anbernic H700 (64-bit aarch64 + 32-bit armhf userspace,
 /// Mali-G31 GLES + Vulkan 1.1, GLIBC 2.35, 1 GB RAM; desktop OpenGL is not claimed).
@@ -801,6 +814,9 @@ fn needs_setup(pm_dir: &Path) -> bool {
 /// Unpacks PortMaster or repairs it when needed (see `needs_setup`); cheap when nothing is to do.
 /// Called before PortMaster installs and before a port starts.
 pub fn ensure_ready() -> Result<(), String> {
+    if !can_start() {
+        return Err(CANT_START.into());
+    }
     if card_standalone() {
         return if runtime_status()? == RuntimeStatus::Ready { Ok(()) } else { Err("Get PortMaster in Extras first.".into()) };
     }
@@ -1043,6 +1059,17 @@ pub fn size_label(bytes: u64) -> String {
 mod tests {
     use super::*;
     use crate::testutil::TestDir;
+
+    /// PortMaster is offered only where a game from it could start.
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn offered_per_host() {
+        crate::paperplane::check_hosts(|h| {
+            assert_eq!(offered(), h != "paperplane");
+            assert_eq!(baseos_standalone(), h == "baseos");
+            assert_eq!(card_standalone(), matches!(h, "baseos" | "brick-card"));
+        });
+    }
 
     #[test]
     fn trimui_catalog_does_not_offer_games_without_their_controls_or_graphics() {

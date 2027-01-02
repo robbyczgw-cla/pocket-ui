@@ -745,10 +745,10 @@ fn straight_to_chip() -> bool {
                 return chip;
             }
         }
-        let chip = if crate::baseos::host() {
-            crate::baseos::active_audio_target() == crate::baseos::BaseosAudioTarget::Codec
-        } else {
-            !crate::audio_route::route_file_host() || crate::audio_route::brick_route().is_none()
+        // BaseOS and PaperPlane name the output they want; the Brick has its route file, dArkOS nothing but the chip.
+        let chip = match crate::audio_target::active_target() {
+            Some(target) => target == crate::audio_target::AudioTarget::Codec,
+            None => !crate::audio_route::route_file_host() || crate::audio_route::brick_route().is_none(),
         };
         *last = Some((Instant::now(), chip));
         return chip;
@@ -785,8 +785,8 @@ impl From<Duration> for MuteCheck {
 }
 
 /// The repeated look is there to let PipeWire suspend a muted sink. Without PipeWire it stays only where the answer is a
-/// file (`system_ctl::state_file_sink`); on dArkOS each look runs a shell script and `amixer`, twice, and the short lease
-/// ([`warm_until`]) closes the stream anyway.
+/// file (`system_ctl::state_file_sink`); on dArkOS and PaperPlane each look runs a shell script, on dArkOS with `amixer`, twice, and on
+/// the chip the short lease ([`warm_until`]) closes the stream anyway.
 fn mute_check_while_warm() -> bool {
     #[cfg(all(target_os = "linux", feature = "brick"))]
     return !crate::audio_route::native_alsa_host() || crate::system_ctl::state_file_sink().is_some();
@@ -1173,7 +1173,7 @@ pub fn play(sound: Sound, ctx: &Ctx) -> bool {
 /// [`play`], `after` from now (at most `MAX_AFTER`) and `db` louder (below 0: quieter) than the UI volume: queued at
 /// once, the mixer thread starts it on time (to a chunk, 2.7 ms) and keeps the output open for it.
 pub fn play_after(sound: Sound, ctx: &Ctx, after: Duration, db: f32) -> bool {
-    if !allowed(ctx) || (is_case_sound(sound) && !crate::cozy_extras::on(crate::cozy_extras::Extra::CaseSounds)) {
+    if HELD.load(Ordering::SeqCst) || !allowed(ctx) || (is_case_sound(sound) && !crate::cozy_extras::on(crate::cozy_extras::Extra::CaseSounds)) {
         return false;
     }
     if matches!(sound, Sound::Nav | Sound::Volume) {
@@ -1190,6 +1190,19 @@ pub fn play_after(sound: Sound, ctx: &Ctx, after: Duration, db: f32) -> bool {
     crate::frame_dump::event(|| format!("sound {sound:?} {} {db}", after.min(MAX_AFTER).as_millis()));
     let gain = ctx.config.gain() * 10f32.powf(db.min(0.0) / 20.0);
     TX.get().is_some_and(|tx| tx.try_send(Msg::Play(sound, gain, ctx.in_game, Instant::now(), after.min(MAX_AFTER))).is_ok())
+}
+
+static HELD: AtomicBool = AtomicBool::new(false);
+
+/// A film or music has the sound, from before its player starts until it is gone: no sound of ours plays, whoever asks, the
+/// ones waiting are dropped, and the output is not kept open. Where one stream holds the chip ours is closed when this returns
+/// ([`release_chip_for_game`]): the key's own click kept it for [`KEEP_OPEN`], longer than a player tries to open it.
+pub fn hold(on: bool) {
+    if !HELD.swap(on, Ordering::SeqCst) && on {
+        forget_waiting();
+        keep_warm(false);
+        release_chip_for_game();
+    }
 }
 
 static PLAYED: AtomicBool = AtomicBool::new(false);
@@ -1231,6 +1244,7 @@ pub fn close_when_done(restore_quantum: bool) {
 static WARM: AtomicBool = AtomicBool::new(false);
 
 pub fn keep_warm(warm: bool) {
+    let warm = warm && !HELD.load(Ordering::SeqCst);
     // Reconcile the route fence every turn, even without a Warm transition: a next game's missing ROM may have
     // returned to the shelf without game_ended, while sleep or Sounds Off must revoke periodic route work.
     SHELF_REQUESTED.store(warm, Ordering::SeqCst);
@@ -1585,18 +1599,19 @@ fn note(what: &str) {
     let _ = what;
 }
 
-/// How often an open stream on a route-file host (`audio_route::route_file_host`) checks whether
+/// How often an open stream on a route-file host (`audio_route::route_file_host`) or PaperPlane checks whether
 /// the destination changed while idle. Route changes are also checked immediately before every `Play`.
 const ROUTE_CHECK: Duration = Duration::from_millis(200);
 
-/// Current route-file destination on hosts without PipeWire (`audio_route::route_file_host`:
-/// TrimUI Brick and BaseOS H700). On BaseOS returns the full target key (`bt:<mac>`, `hdmi`,
-/// `usb:<card>:<dev>`, `codec`); on TrimUI Brick returns `Some(mac)` or `None`; returns `None` on
-/// PipeWire or Android hosts that move live streams themselves.
+/// Current destination on hosts without PipeWire (TrimUI Brick, BaseOS and PaperPlane). BaseOS and PaperPlane
+/// (`audio_target`) return the full target key (`bt:<mac>`, `bt:loopback`, `hdmi`, `usb:<card>:<dev>`, `codec`);
+/// TrimUI Brick returns `Some(mac)` or `None`; returns `None` on PipeWire or Android hosts that move live streams
+/// themselves.
 fn live_route() -> Option<Option<String>> {
     #[cfg(all(target_os = "linux", feature = "brick"))]
-    if crate::baseos::host() {
-        return Some(Some(crate::baseos::active_audio_target().route_key()));
+    if let Some(target) = crate::audio_target::active_target() {
+        crate::audio_target::follow_headphone_buttons(&target);
+        return Some(Some(target.route_key()));
     }
     #[cfg(all(target_os = "linux", feature = "brick"))]
     if crate::audio_route::route_file_host() {
@@ -1605,45 +1620,23 @@ fn live_route() -> Option<Option<String>> {
     None
 }
 
-/// Bounded retry policy when a busy USB-C DAC forced a temporary fallback open on `codec`.
+/// Bounded retry policy when a busy or missing output forced a temporary fallback open on `codec`.
 const ROUTE_FALLBACK_MAX_RETRIES: u32 = 8;
 const ROUTE_FALLBACK_RETRY_WAIT: Duration = Duration::from_millis(500);
 
 #[cfg(all(target_os = "linux", feature = "brick"))]
-fn parse_baseos_route_key(route: &Option<Option<String>>) -> Option<crate::baseos::BaseosAudioTarget> {
-    let key = route.as_ref()?.as_deref()?;
-    if key == "codec" {
-        return Some(crate::baseos::BaseosAudioTarget::Codec);
-    }
-    if key == "hdmi" {
-        return Some(crate::baseos::BaseosAudioTarget::Hdmi);
-    }
-    if let Some(mac) = key.strip_prefix("bt:") {
-        return Some(crate::baseos::BaseosAudioTarget::Bluetooth(mac.to_string()));
-    }
-    if let Some(rest) = key.strip_prefix("usb:") {
-        let (card, dev) = rest.split_once(':')?;
-        return Some(crate::baseos::BaseosAudioTarget::Usb {
-            card: card.parse().ok()?,
-            device: dev.parse().ok()?,
-        });
-    }
-    None
+fn parse_route_key(route: &Option<Option<String>>) -> Option<crate::audio_target::AudioTarget> {
+    crate::audio_target::AudioTarget::from_route_key(route.as_ref()?.as_deref()?)
 }
 
 #[cfg(all(target_os = "linux", feature = "brick"))]
-fn notify_baseos_route_change(prev: &Option<Option<String>>, next: &Option<Option<String>>) {
-    if !crate::baseos::host() {
+fn notify_route_change(prev: &Option<Option<String>>, next: &Option<Option<String>>) {
+    if !crate::audio_target::tracked_host() {
         return;
     }
     crate::audio_route::invalidate_digital_route_gain_cache();
-    let is_usb = |r: &Option<Option<String>>| {
-        r.as_ref()
-            .and_then(|inner| inner.as_deref())
-            .is_some_and(|s| s.starts_with("usb:"))
-    };
-    if is_usb(prev) || is_usb(next) {
-        crate::baseos::sync_volume_async();
+    if [prev, next].into_iter().any(|r| parse_route_key(r).is_some_and(|t| t.needs_volume_sync())) {
+        crate::audio_target::sync_volume_async();
     }
 }
 
@@ -1705,7 +1698,7 @@ fn mixer_with_route_policy<O: MixerOutput>(
         fallback_retry_wait,
         |_prev, _next| {
             #[cfg(all(target_os = "linux", feature = "brick"))]
-            notify_baseos_route_change(_prev, _next);
+            notify_route_change(_prev, _next);
         },
         mixer_settled,
     );
@@ -1726,7 +1719,7 @@ fn mixer_settled() -> bool {
     true
 }
 
-/// Whether `route` (`live_route`, `MixerOutput::opened_route`) is the sound chip itself: BaseOS's codec, or the Brick
+/// Whether `route` (`live_route`, `MixerOutput::opened_route`) is the sound chip itself: the codec of BaseOS and PaperPlane, or the Brick
 /// without a Bluetooth headset. Never where PipeWire plays, which has no such route.
 fn on_the_chip(route: &Option<Option<String>>) -> bool {
     match route {
@@ -2095,7 +2088,7 @@ fn mixer_with_route_hooks<O: MixerOutput>(
                 Msg::Play(sound, gain, in_game, asked, after) => (sound, gain, in_game, asked, after),
             };
             let picked = asked.elapsed();
-            // On route-file hosts (Brick, BaseOS) there is no PipeWire to move an open ALSA stream when a Bluetooth
+            // On route-file hosts (Brick, BaseOS) and PaperPlane there is no PipeWire to move an open ALSA stream when a Bluetooth
             // headset or USB-C DAC connects or disconnects, or when a previously busy USB DAC becomes free after a
             // codec fallback: drop the stale stream first so this sound opens the desired route (bounded on fallback).
             if out.is_some() {
@@ -2374,7 +2367,7 @@ fn mixer_with_route_hooks<O: MixerOutput>(
         keep_their_moment(&mut voices, o);
         #[cfg(all(target_os = "linux", feature = "brick"))]
         {
-            let target = parse_baseos_route_key(&opened_route);
+            let target = parse_route_key(&opened_route);
             let gain = crate::audio::output_gain_for(target.as_ref());
             mix_with_gain(&mut chunk, &mut voices, &bank, gain);
         }
@@ -2890,6 +2883,32 @@ mod tests {
         }
     }
 
+    /// A press on a film clicks, and the film opens its sound within a second: less than the click's stream stays open. Where one
+    /// stream holds the chip it is closed before the player starts, and nothing opens it again until the film is over.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn a_film_right_after_a_click_finds_the_chip_free() {
+        let Ok(host) = std::env::var("POCKETUI_TEST_SOUND_HOST") else {
+            return crate::testutil::on_sound_hosts("ui_sound::tests::a_film_right_after_a_click_finds_the_chip_free", &[]);
+        };
+        let rig = Rig::start_with(true, Some(&CLOSE_FIRST));
+        assert!(TX.set(rig.tx.clone()).is_ok(), "this process has no other mixer");
+        assert_eq!(crate::audio_route::exclusive_pcm_host(), host.starts_with("baseos"), "{host}");
+        rig.press();
+        let until = Instant::now() + Duration::from_secs(5);
+        while rig.open_now() == 0 {
+            assert!(Instant::now() < until, "{host}: no click");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        rig.press();
+        hold(true);
+        if host.starts_with("baseos") {
+            assert_eq!(rig.open_now(), 0, "{host}: the click still holds the chip");
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!((rig.open_now(), rig.opens()), (0, 1), "{host}: something opened it again");
+        }
+    }
+
     /// Reported on an RG35XX SP with BaseOS: the speaker crackled on the shelf at every volume, and stopped once the
     /// charging screen was up. The silent stream stayed open for a minute after every press, and with it the chip's
     /// speaker amplifier stayed powered. Where the stream goes straight to the chip it closes soon after the last sound;
@@ -2940,6 +2959,31 @@ mod tests {
         // An open warm stream outlives its sender: closed first, or the mixer thread never ends.
         rig.tx.send(Msg::Stop(false)).unwrap();
         rig.finish();
+    }
+
+    /// PaperPlaneOS names the output it wants: the short lease only on its own speaker and jack. HDMI and the headphones' loopback are
+    /// slow to open and keep the minute. Its volume lives in an ALSA control behind a shell script, so nothing asks for it again and
+    /// again, warm or not.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn paperplane_rests_the_chip_but_keeps_the_tv_and_headphones_warm() {
+        crate::audio_target::testing::on_paperplane(|pp| {
+            let lease = |what: &str| {
+                std::thread::sleep(ROUTE_CHECK + Duration::from_millis(20));
+                let t = Instant::now();
+                warm_until(t, t).unwrap_or_else(|| panic!("{what}: not warm right after a press")) - t
+            };
+            assert_eq!(lease("speaker"), KEEP_OPEN);
+            pp.tv(true);
+            assert_eq!(lease("TV"), WARM_LEASE);
+            pp.headphones(true);
+            assert_eq!(lease("headphones"), WARM_LEASE);
+            pp.headphones(false);
+            pp.tv(false);
+            assert_eq!(lease("speaker again"), KEEP_OPEN);
+            assert!(!mute_check_while_warm(), "a warm shelf asks the volume script again and again");
+            assert!(crate::system_ctl::Hw::volume_is_costly(&crate::system_ctl::RealHw::system()), "Quick settings ask it every 2 s");
+        });
     }
 
     #[test]

@@ -186,11 +186,11 @@ public final class ExtrasKeysTest {
             "after a restart the first start is known again");
         try {
             String a = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("android/java/xyz/pocketui/app/PocketBase.java")), "UTF-8");
-            int fn = a.indexOf("public String launchApp(String path,");
+            int fn = a.indexOf("public String launchApp(String attempt,String path,");
             String body = fn < 0 ? "" : a.substring(fn, a.indexOf("\n    }\n", fn));
             check(body.contains("RunningGame.flags(intent.getFlags(),before,app,path0,boot)") && body.contains("game=RunningGame.after(before,app,path0,boot)")
-                && body.contains("Settings.Global.BOOT_COUNT") && body.contains("startGame(intent);writeSmall(last,game);"),
-                "launchApp: flags and the kept note come from RunningGame with the boot, the note after the start");
+                && body.contains("Settings.Global.BOOT_COUNT"),
+                "launchApp: flags and the kept note come from RunningGame with the boot (LaunchAttemptsTest: kept after the start)");
         } catch (java.io.IOException e) { check(false, "PocketBase.java readable: " + e); }
 
         // Root removed after "Check root" said yes: a su that can't start forgets the yes; a refusal or a failing command keeps it.
@@ -207,6 +207,9 @@ public final class ExtrasKeysTest {
         check(!FileAccess.readsPaths(33, 28, false, FileAccess.DEFAULT, false), "no storage permission, no All files access: no");
         check(FileAccess.readsPaths(28, 34, true, -1, false), "before Android 10 the permission is enough");
         check(FileAccess.readsPaths(29, 34, true, -1, false), "Android 10 still honours legacy storage for any target");
+        check(!FileAccess.onlyInSettings(false, false), "the storage question not asked yet: Android shows it");
+        check(!FileAccess.onlyInSettings(true, true), "denied once: Android asks again");
+        check(FileAccess.onlyInSettings(true, false), "Don't ask again: A opens the app's settings, not a question nobody sees");
         // NetherSX2/DuckStation's bootPath: the game's path in shared storage when the app reads paths, our URI else (RG556 02.12.).
         String uri = "content://xyz.pocketui.app.roms/storage/emulated/0/ROMs/ps2/A.chd";
         check(FileAccess.bootValue("/storage/emulated/0/ROMs/ps2/A.chd", uri, true).equals("/storage/emulated/0/ROMs/ps2/A.chd"), "shared storage + All files access: the path");

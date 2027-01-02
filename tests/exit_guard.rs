@@ -148,7 +148,7 @@ fn timing_a_pause_during_a_shortcut_save_waits_until_the_slot_is_durable() {
     });
     progress.work(|| {
         std::thread::sleep(Duration::from_millis(250)); // Slow core/card, below the busy limit.
-        pocket_ui::state_file::write(&slot, b"the current game moment").unwrap();
+        pocket_ui::state_file::lay_out(&slot, b"the current game moment").unwrap();
     });
     // The next frame/loop still has time to pick up the Pause after the slow work returns.
     std::thread::sleep(Duration::from_millis(20));

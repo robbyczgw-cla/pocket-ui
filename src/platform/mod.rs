@@ -45,13 +45,14 @@ mod tests {
     /// there. A new curl needs the Activity's HTTPS on Android (`http`, `update::Tools::bridge`) and a line here.
     const CURL_PLACES: &[(&str, usize, &str)] = &[
         ("achievements/http.rs", 2, "not(target_os = \"android\"): Android asks RaHttp"),
+        ("addons/curl.rs", 1, "`addons` is only built for Linux (`linux_modules.rs`): Android plays media itself and has no add-ons"),
         ("j2me_java.rs", 1, "ROCKNIX's freej2me script only (`needed`); Android's phone games are the player's"),
         ("net_check.rs", 1, "the Wi-Fi step's sign-in check; Android's setup has no Wi-Fi step, `refine` only follows a curl that ran"),
         ("platform/linux.rs", 1, "Linux adapters"),
         ("platform/linux_http.rs", 2, "Linux's http; Android has android_http.rs"),
         ("portal.rs", 1, "the Wi-Fi sign-in sheet (setup's Wi-Fi step, Linux)"),
         ("ports.rs", 1, "PortMaster: `ports::offered` is false on Android"),
-        ("romm_net.rs", 3, "RomM's Curl (also its save uploads) is Linux's; Android's `romm_net::system` is AndroidNet (RommHttp.java, rommUpload)"),
+        ("romm_net.rs", 1, "RomM's Curl (also its save uploads) is Linux's; Android's `romm_net::system` is AndroidNet (RommHttp.java, rommUpload)"),
         ("store.rs", 1, "signed package downloads; Android installs cores from bytes (`android_cores`)"),
         ("sync.rs", 1, "Sync: ANDROID_HIDES \"sync\""),
         ("update.rs", 6, "4 on Linux (Android's list is `update_channel::android_fetch`, its usage count `update_channel::android_usage_ping`; files go through `Tools::bridge`), 2 test probes"),

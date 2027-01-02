@@ -64,9 +64,13 @@ impl Focus {
         f.place.as_deref().is_some_and(|p| p == self.file || p.ends_with(&format!("/{}", self.file)))
     }
 
-    /// The game's own finding first, else one about its system's BIOS (BIOS findings sort first).
-    fn pick<'a>(&self, findings: &'a [Finding]) -> Option<&'a Finding> {
-        findings.iter().find(|f| self.own(f)).or_else(|| findings.iter().find(|f| f.group == Group::Bios && f.system == self.system))
+    /// The game's own finding first, then its missing emulator, else one about its system's BIOS (BIOS findings sort first).
+    fn pick<'a>(&self, r: &'a Report) -> Option<&'a Finding> {
+        let emulator = || {
+            let (what, _) = r.lacking.iter().find(|(_, game)| game.ends_with(&self.file))?;
+            r.findings.iter().find(|f| f.group == Group::Missing && f.what == *what)
+        };
+        r.findings.iter().find(|f| self.own(f)).or_else(emulator).or_else(|| r.findings.iter().find(|f| f.group == Group::Bios && f.system == self.system))
     }
 }
 
@@ -125,7 +129,7 @@ impl GameCheckPage {
                 // Game check finds nothing about stays on the groups (or All good), which says that much.
                 // Kept for the page's life: X or a list read again opens on the game again.
                 if let Some(focus) = self.focus.clone() {
-                    let mut hit = self.report.as_ref().and_then(|r| focus.pick(&r.findings)).cloned();
+                    let mut hit = self.report.as_ref().and_then(|r| focus.pick(r)).cloned();
                     if hit.is_none() && !focus.said.is_empty() {
                         let own = Finding {
                             group: Group::NotStarted,
@@ -380,6 +384,20 @@ mod tests {
         let mut both = GameCheckPage::running_for(focus("psx/Final Fantasy VII.cue", "PlayStation", "x"));
         both.event(Event::Done(demo(false)));
         assert_eq!(both.finding().map(|f| f.group), Some(Group::Discs));
+    }
+
+    /// One game of a console needs an emulator that isn't there, another crashed: only the first is told about the emulator.
+    #[test]
+    fn a_missing_emulator_is_told_only_to_the_games_that_need_it() {
+        let what = "Game Boy Advance: its emulator (mGBA) is missing.";
+        let mut report = demo(false);
+        report.findings.push(Finding { group: Group::Missing, name: "Game Boy Advance".into(), system: "Game Boy Advance".into(), what: what.into(), todo: String::new(), place: None, fix: None });
+        report.lacking.push((what.into(), "/storage/roms/gba/Needs mGBA.gba".into()));
+        for (game, group) in [("gba/Needs mGBA.gba", Group::Missing), ("gba/Crashes.gba", Group::NotStarted)] {
+            let mut p = GameCheckPage::running_for(focus(game, "Game Boy Advance", "It didn't start."));
+            p.event(Event::Done(report.clone()));
+            assert_eq!(p.level, Level::Detail(group), "{game}");
+        }
     }
 
     /// Brick device check 02.12.2026: a game whose file looks right but crashes its emulator is nothing Game check finds

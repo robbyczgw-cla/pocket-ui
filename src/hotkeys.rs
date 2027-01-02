@@ -7,6 +7,7 @@
 //! The Mini V2's L2/R2 are analog triggers; they count as pressed from half travel. The d-pad
 //! arrives as buttons (hat events are turned into Left/Right/Up/Down by `pad`).
 
+use crate::android_hotkeys::{Chord, FfMode, FfTrigger, HotkeyConfig, RwTrigger};
 use crate::pad::{Button, Mux, PadEvent};
 #[cfg(test)]
 use crate::pad::Axis;
@@ -61,6 +62,13 @@ impl Enabled {
 #[derive(Default)]
 pub struct Hotkeys {
     pub enabled: Enabled,
+    /// Which buttons fast-forward and rewind (Options > Speed, rumble, fan); [`Enabled`] switches each off.
+    pub speed: HotkeyConfig,
+    /// The R2 or L2 that completed a SELECT chord, kept from the game until let go.
+    latched: u32,
+    /// Single buttons of fast-forward and rewind that went down on their own and joined no combination since: a held one
+    /// acts from that press only, as on Android.
+    alone: u32,
     /// What every controller holds, each on its own: HOME on one and a button on another are no shortcut.
     pads: Mux,
     /// What the Brick's F1 and F2 (`brick_hw`) do (set from the player's choice; none elsewhere).
@@ -92,11 +100,13 @@ impl Hotkeys {
                 self.pads.feed(e.clone());
                 // A shortcut fires when its button goes down: not on a repeat, nor from the controller's second device.
                 if pressed && before & button.bit() == 0 && !self.suppressed {
-                    self.pressed(button, before & Button::Mode.bit() != 0);
+                    self.pressed(button, before);
                 }
+                self.unlatch();
             }
             PadEvent::Connected { .. } | PadEvent::Disconnected { .. } => {
                 self.pads.feed(e.clone());
+                self.unlatch();
             }
             // pad has already thresholded (with hysteresis) and remapped triggers as buttons.
             // Reading the raw axis here too would fire the old shortcut after a device remap.
@@ -131,11 +141,54 @@ impl Hotkeys {
         }
     }
 
-    /// `button` went down on a controller, which holds HOME already or not.
-    fn pressed(&mut self, button: Button, home: bool) {
+    /// After every event: a button let go is free again, and one that is part of a combination no longer acts alone.
+    fn unlatch(&mut self) {
+        let speed = self.active();
+        let chords = [speed.ff_trigger.chord(), speed.rw_trigger.chord()];
+        for button in [Button::L2, Button::R2, Button::L3, Button::R3] {
+            let held_with = |modifier: Button| self.pads.one_controller_holds(modifier.bit() | button.bit());
+            let select_chord = Some(Chord { modifier: Some(Button::Select), key: button });
+            if !self.pads.is_pressed(button) {
+                self.latched &= !button.bit();
+                self.alone &= !button.bit();
+            } else if held_with(Button::Mode) || (chords.contains(&select_chord) && held_with(Button::Select)) {
+                self.alone &= !button.bit();
+            }
+        }
+    }
+
+    /// The triggers as they act now: a switched-off shortcut has none.
+    fn active(&self) -> HotkeyConfig {
+        let mut c = self.speed;
+        if !self.enabled.fast_forward {
+            c.ff_trigger = FfTrigger::Off;
+        }
+        if !self.enabled.rewind {
+            c.rw_trigger = RwTrigger::Off;
+        }
+        c
+    }
+
+    /// `button` went down on a controller, which held `before` already.
+    fn pressed(&mut self, button: Button, before: u32) {
         #[cfg(feature = "brick")]
         if matches!(button, Button::F1 | Button::F2) {
             return self.f_key((button == Button::F2) as usize);
+        }
+        let (home, select) = (before & Button::Mode.bit() != 0, before & Button::Select.bit() != 0);
+        let speed = self.active();
+        let (ff, rw) = speed.chords(select);
+        let completes = |c: Option<Chord>| c.is_some_and(|c| c.completed_by(button, home, select));
+        if [ff, rw].into_iter().any(|c| completes(c) && c.is_some_and(|c| c.modifier == Some(Button::Select))) {
+            self.latched |= button.bit();
+        }
+        for chord in [ff, rw] {
+            if completes(chord) && chord.is_some_and(|c| c.modifier.is_none()) {
+                self.alone |= button.bit();
+            }
+        }
+        if completes(ff) && speed.ff_mode == FfMode::Toggle {
+            self.pending.push(Action::ToggleFastForward);
         }
         if !home {
             return;
@@ -146,7 +199,6 @@ impl Hotkeys {
             Button::L1 if e.load => Action::Load,
             Button::Left if e.slot => Action::SlotPrev,
             Button::Right if e.slot => Action::SlotNext,
-            Button::R2 if e.fast_forward => Action::ToggleFastForward,
             Button::West if e.over_game => Action::NextOverGame,
             Button::East if e.screenshot => Action::Screenshot,
             _ => return,
@@ -159,7 +211,29 @@ impl Hotkeys {
         self.pads.is_pressed(Button::Mode)
     }
 
-    /// HOME + L2 on one controller (or a Brick F-key bound to Rewind) is held and the shortcut is on.
+    /// The RetroPad bits the game never gets: a single button chosen for fast-forward or rewind, and the R2 or L2 of a
+    /// SELECT chord. The player's choice wins over a game that uses the button too.
+    pub fn reserved(&self) -> u16 {
+        let speed = self.active();
+        let single = [speed.ff_trigger.single_button(), speed.effective_rw_trigger().single_button()];
+        crate::controls::retropad(single.into_iter().flatten().fold(self.latched, |bits, b| bits | b.bit()))
+    }
+
+    /// The trigger's buttons are down on one controller; a single button also went down on its own (`alone`).
+    fn down(&self, chord: Option<Chord>) -> bool {
+        chord.is_some_and(|c| match c.modifier {
+            Some(m) => self.pads.one_controller_holds(m.bit() | c.key.bit()),
+            None => self.alone & c.key.bit() != 0,
+        })
+    }
+
+    /// Fast-forward in Hold mode: its button or chord is held.
+    pub fn ff_held(&self) -> bool {
+        !self.suppressed && self.speed.ff_mode == FfMode::Hold && self.down(self.active().ff_trigger.chord())
+    }
+
+    /// The rewind button or chord (HOME + L2 unless chosen otherwise, or a Brick F-key bound to Rewind) is held and the
+    /// shortcut is on.
     pub fn rewind_held(&self) -> bool {
         if self.suppressed || !self.enabled.rewind {
             return false;
@@ -168,7 +242,7 @@ impl Hotkeys {
         if (self.f_rewind[0] && self.pads.is_pressed(Button::F1)) || (self.f_rewind[1] && self.pads.is_pressed(Button::F2)) {
             return true;
         }
-        self.pads.one_controller_holds(Button::Mode.bit() | Button::L2.bit())
+        self.down(self.active().effective_rw_trigger().chord())
     }
 
     /// The shortcuts completed since the last call.
@@ -368,6 +442,104 @@ mod tests {
         press(&mut h, Button::R2, true);
         press(&mut h, Button::R2, true);
         assert_eq!(h.take(), [Action::ToggleFastForward]);
+    }
+
+    /// A button chosen instead of HOME + R2 / HOME + L2: it does the job alone, HOME's chord no longer does, and the
+    /// game doesn't get the button.
+    #[test]
+    fn a_chosen_button_replaces_the_home_chord_and_is_kept_from_the_game() {
+        let mut h = Hotkeys::new(Enabled::default());
+        assert_eq!(h.reserved(), 0, "the standard takes nothing from the game");
+        h.speed = HotkeyConfig { ff_trigger: FfTrigger::R2, ff_mode: FfMode::Toggle, rw_trigger: RwTrigger::L3 };
+        tap(&mut h, Button::R2);
+        assert_eq!(h.take(), [Action::ToggleFastForward]);
+        press(&mut h, Button::Mode, true);
+        tap(&mut h, Button::R2);
+        press(&mut h, Button::Mode, false);
+        assert_eq!(h.take(), [], "HOME + R2 is nothing now");
+        press(&mut h, Button::L3, true);
+        assert!(h.rewind_held());
+        press(&mut h, Button::L3, false);
+        assert!(!h.rewind_held());
+        assert_eq!(h.reserved(), crate::controls::retropad(Button::R2.bit() | Button::L3.bit()));
+
+        h.speed.ff_mode = FfMode::Hold;
+        press(&mut h, Button::R2, true);
+        assert!(h.ff_held());
+        assert_eq!(h.take(), [], "held, not toggled");
+        h.suppress(true);
+        assert!(!h.ff_held(), "not behind the pause menu");
+        h.suppress(false);
+        press(&mut h, Button::R2, false);
+        assert!(!h.ff_held());
+
+        h.enabled = Enabled::none();
+        assert_eq!(h.reserved(), 0, "Kids Mode: the game keeps every button");
+    }
+
+    /// L2 alone for fast-forward and SELECT + L2 for rewind: the chord rewinds and leaves fast-forward alone.
+    #[test]
+    fn a_select_chord_wins_over_the_single_button_inside_it() {
+        let mut h = Hotkeys::new(Enabled::default());
+        h.speed = HotkeyConfig { ff_trigger: FfTrigger::L2, ff_mode: FfMode::Toggle, rw_trigger: RwTrigger::SelectL2 };
+        tap(&mut h, Button::L2);
+        assert_eq!(h.take(), [Action::ToggleFastForward], "L2 alone");
+        press(&mut h, Button::Select, true);
+        press(&mut h, Button::L2, true);
+        assert!(h.rewind_held());
+        assert_eq!(h.take(), [], "SELECT + L2 is rewind's alone");
+        press(&mut h, Button::L2, false);
+        h.speed.ff_mode = FfMode::Hold;
+        press(&mut h, Button::L2, true);
+        assert!(h.rewind_held() && !h.ff_held());
+        press(&mut h, Button::L2, false);
+        press(&mut h, Button::Select, false);
+        press(&mut h, Button::L2, true);
+        assert!(h.ff_held() && !h.rewind_held());
+    }
+
+    /// L2 as fast-forward's own button and in rewind's combination: still held after the combination it does nothing on its
+    /// own, whichever of the two went down or up first; a new press does.
+    #[test]
+    fn a_key_from_a_combination_acts_alone_only_after_a_new_press() {
+        for (rewind, modifier) in [(RwTrigger::SelectL2, Button::Select), (RwTrigger::MenuL2, Button::Mode)] {
+            for (down, up) in [([modifier, Button::L2], [modifier, Button::L2]), ([modifier, Button::L2], [Button::L2, modifier]),
+                ([Button::L2, modifier], [modifier, Button::L2]), ([Button::L2, modifier], [Button::L2, modifier])] {
+                let case = format!("{rewind:?}, down {down:?}, up {up:?}");
+                let mut h = Hotkeys::new(Enabled::default());
+                h.speed = HotkeyConfig { ff_trigger: FfTrigger::L2, ff_mode: FfMode::Hold, rw_trigger: rewind };
+                for b in down {
+                    press(&mut h, b, true);
+                }
+                assert!(h.rewind_held() && !h.ff_held(), "{case}: the combination");
+                press(&mut h, up[0], false);
+                assert!(!h.ff_held(), "{case}: no fast-forward without a new press");
+                press(&mut h, up[1], false);
+                press(&mut h, Button::L2, true);
+                assert!(h.ff_held() && !h.rewind_held(), "{case}: a new press");
+                press(&mut h, Button::L2, false);
+                assert!(!h.ff_held(), "{case}");
+            }
+        }
+    }
+
+    /// SELECT + R2 and SELECT + L2: the second button stays out of the game until it is let go, also after SELECT.
+    #[test]
+    fn a_select_chord_keeps_its_trigger_from_the_game_until_let_go() {
+        let mut h = Hotkeys::new(Enabled::default());
+        h.speed = HotkeyConfig { ff_trigger: FfTrigger::SelectR2, ff_mode: FfMode::Hold, rw_trigger: RwTrigger::SelectL2 };
+        tap(&mut h, Button::R2);
+        assert_eq!(h.reserved(), 0, "R2 alone is the game's");
+        for (button, fires) in [(Button::R2, Hotkeys::ff_held as fn(&Hotkeys) -> bool), (Button::L2, Hotkeys::rewind_held)] {
+            press(&mut h, Button::Select, true);
+            press(&mut h, button, true);
+            assert!(fires(&h));
+            press(&mut h, Button::Select, false);
+            assert!(!fires(&h), "letting SELECT go ends it");
+            assert_eq!(h.reserved(), crate::controls::retropad(button.bit()));
+            press(&mut h, button, false);
+            assert_eq!(h.reserved(), 0);
+        }
     }
 
     #[test]

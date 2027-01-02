@@ -12,6 +12,7 @@ of issues. Folders with more than 50,000 entries only check the first 50,000; if
 | **Folders that can't be read** | A system entry in `es_systems.cfg` is broken or missing a name or ROM folder | Fix the entry at the file and line shown, then rescan your games. All other systems stay on the shelf |
 | **System list** | "The system list is missing / can't be read / has no system in it / every entry is damaged, so pocket-ui uses its built-in list." | Games in standard folders (`roms/gba`, `roms/nes`, …) still appear. To use a custom list, fix or restore `es_systems.cfg` (path shown) and rescan |
 | **BIOS files** | "Sega CD: BIOS missing." with exact filenames; "The BIOS file is in the wrong folder"; "Wrong BIOS: its checksum differs"; "This BIOS file is empty" | Copy your console's BIOS into `roms/bios`, or move or rename it as shown |
+| **Emulator missing** | "Nintendo DS: its emulator (DSperate) is missing." | Your games are fine. The row says where to get the emulator: an update, or a folder on your card |
 | **Discs missing a file** | "Disc: Game.cue is there, its Game.bin is missing." Also `.m3u` playlists with no playable discs | Place the missing file right beside it with the exact matching filename |
 | **Empty files** | "This file is empty." | Copy the game file over again |
 | **Zips that won't start** | "There is no game file in Game.zip"; "Game.zip holds 2 game files" | Fix the archive as described (the same message appears if you try launching it) |

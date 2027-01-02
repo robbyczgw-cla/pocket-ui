@@ -38,6 +38,8 @@ pub enum Group {
     /// damaged dump, an emulator that crashes on it): the notice's reason, on its own row (`game_check_page::Focus`).
     NotStarted,
     Bios,
+    /// The emulator these games start with isn't on this handheld ([`Lacking`]).
+    Missing,
     Discs,
     Empty,
     Zips,
@@ -52,13 +54,14 @@ pub enum Group {
 }
 
 impl Group {
-    pub const ALL: [Group; 12] = [Group::Access, Group::NotStarted, Group::Bios, Group::Discs, Group::Empty, Group::Zips, Group::Twice, Group::Place, Group::Stronger, Group::Emulator, Group::NotHere, Group::Tips];
+    pub const ALL: [Group; 13] = [Group::Access, Group::NotStarted, Group::Bios, Group::Missing, Group::Discs, Group::Empty, Group::Zips, Group::Twice, Group::Place, Group::Stronger, Group::Emulator, Group::NotHere, Group::Tips];
 
     pub fn name(self) -> &'static str {
         match self {
             Group::Access => "Folders that can't be read",
             Group::NotStarted => "Didn't start last time",
             Group::Bios => "BIOS files",
+            Group::Missing => "Emulator missing",
             Group::Discs => "Discs missing a file",
             Group::Empty => "Empty files",
             Group::Zips => "Zips that won't start",
@@ -107,6 +110,8 @@ pub struct Report {
     pub more: Vec<(Group, usize)>,
     /// A folder had more than `MAX_ENTRIES` entries, so the look at files stopped there: "All good" would claim too much.
     pub capped: bool,
+    /// The games behind each `Group::Missing` finding, by its sentence: another game of that system may have its emulator.
+    pub lacking: Vec<(String, PathBuf)>,
 }
 
 impl Report {
@@ -392,7 +397,7 @@ impl Findings {
         let order = |g: Group| Group::ALL.iter().position(|a| *a == g).unwrap_or(0);
         self.list.sort_by_cached_key(|f| (order(f.group), f.name.to_lowercase()));
         let more = Group::ALL.iter().filter_map(|g| self.counts.get(g).filter(|n| **n > MAX_PER_GROUP).map(|n| (*g, n - MAX_PER_GROUP))).collect();
-        Report { findings: self.list, total, ready, more, capped: self.capped }
+        Report { findings: self.list, total, ready, more, capped: self.capped, lacking: Vec::new() }
     }
 }
 
@@ -490,6 +495,18 @@ pub struct Input {
     pub versions: Versions,
     /// This handheld's own start check for a BIOS, where it asks for less than `hostsys` accepts ([`start_bios_here`]).
     pub start_bios: StartBios,
+    /// Games whose emulator isn't here.
+    pub lacking: Vec<Lacking>,
+}
+
+/// Games of one system whose emulator a start would not find (`app_emu_choice::lacking`).
+#[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Lacking {
+    pub system: String,
+    /// The emulator by the name players know (DSperate).
+    pub emulator: String,
+    pub games: Vec<PathBuf>,
 }
 
 /// A start's BIOS check: the message the start gives and the files it opens, for a system it refuses to start.
@@ -530,6 +547,7 @@ struct Run<'a> {
     found: Findings,
     blocked_systems: HashSet<String>,
     blocked_games: HashSet<PathBuf>,
+    lacking: Vec<(String, PathBuf)>,
 }
 
 /// Goes through the card. None: stopped.
@@ -538,14 +556,15 @@ pub fn check(input: &Input, stop: &AtomicBool, progress: &mut dyn FnMut(usize, u
     let total = input.shelf.iter().map(|(_, g)| g.len()).sum();
     let mut versions = input.versions.clone();
     versions.roots.extend(input.catalog.iter().map(|s| s.path.clone()));
-    let mut run = Run { input, versions, disk: Disk { roms: &input.roms }, stop, progress, done: 0, total, found: Findings::default(), blocked_systems: HashSet::new(), blocked_games: HashSet::new() };
+    let mut run = Run { input, versions, disk: Disk { roms: &input.roms }, stop, progress, done: 0, total, found: Findings::default(), blocked_systems: HashSet::new(), blocked_games: HashSet::new(), lacking: Vec::new() };
     run.bios()?;
+    run.emulators();
     run.games()?;
     run.folders()?;
     run.stray()?;
     let blocked_by_system: usize = input.shelf.iter().filter(|(id, _)| run.blocked_systems.contains(id)).map(|(_, g)| g.len()).sum();
     let blocked_alone = input.shelf.iter().filter(|(id, _)| !run.blocked_systems.contains(id)).flat_map(|(_, g)| g).filter(|p| run.blocked_games.contains(*p)).count();
-    Some(run.found.report(total, total - blocked_by_system - blocked_alone))
+    Some(Report { lacking: run.lacking, ..run.found.report(total, total - blocked_by_system - blocked_alone) })
 }
 
 #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
@@ -570,6 +589,21 @@ impl Run<'_> {
         self.info(id).map_or_else(|| id.to_string(), crate::systems_grid::short_name)
     }
 
+    /// Games whose emulator isn't here: one finding per system and emulator, and none of its games counts as ready.
+    fn emulators(&mut self) {
+        for l in self.input.lacking.iter().filter(|l| !l.games.is_empty()) {
+            let system = self.system_name(&l.system);
+            let todo = match crate::card_host::cores_by_hand() {
+                Some(folder) => format!("Your games are fine. Copy the emulator to {folder} on your card."),
+                None => "Your games are fine. Check Settings › System › Updates.".into(),
+            };
+            let what = format!("{system}: its emulator ({}) is missing.", l.emulator);
+            self.blocked_games.extend(l.games.iter().cloned());
+            self.lacking.extend(l.games.iter().map(|g| (what.clone(), g.clone())));
+            self.add(Finding { group: Group::Missing, name: system.clone(), what, system, todo, place: None, fix: None });
+        }
+    }
+
     // ---- BIOS --------------------------------------------------------------------------------------------------
 
     fn bios(&mut self) -> Option<()> {
@@ -579,9 +613,10 @@ impl Run<'_> {
             let Some(info) = self.info(&id).cloned() else { continue };
             (self.progress)(self.done, self.total, &info.name);
             let line = KNOWN_BIOS.iter().find(|l| l.systems.contains(&id.as_str()));
-            if let Some(line) = line {
-                self.hashes(&id, line)?;
-            }
+            let refused = match line {
+                Some(line) => self.hashes(&id, line)?,
+                None => false,
+            };
             let wanted: Vec<&'static str> = crate::hostsys::find(&id).map_or(Vec::new(), |s| s.bios.iter().flat_map(|b| b.files.iter().copied()).collect());
             // The handheld's own start asks for less (the Brick's PC Engine CD: syscard3.pce only): what it refuses is
             // missing here too, never "fine" for a game that won't start.
@@ -594,6 +629,13 @@ impl Run<'_> {
                 Bios::Needed { missing: Some(message), .. } => {
                     // Not on Android: its player's Saturn core needs the BIOS (`document_library::SATURN_BIOS_MISSING`).
                     let optional = crate::hostsys::find(&id).is_some_and(|s| s.plays_without_bios(crate::device::android_profile()));
+                    // The file is there and named above, only no start takes it: not missing as well.
+                    if refused {
+                        if !optional {
+                            self.blocked_systems.insert(id.clone());
+                        }
+                        continue;
+                    }
                     let message = match line.and_then(|l| l.tip).filter(|_| optional) {
                         Some(tip) => format!("{tip} Put {} into roms/bios.", wanted.first().unwrap_or(&"")),
                         None => message,
@@ -604,7 +646,7 @@ impl Run<'_> {
                     // No file it can't do without. A tip when one helps and none is in the folder.
                     if let Some(tip) = line.and_then(|l| l.tip) {
                         let files: Vec<&str> = line.map_or(Vec::new(), |l| l.files.iter().map(|k| k.name).collect());
-                        if !files.iter().any(|f| dirs.iter().any(|d| d.join(f).is_file())) {
+                        if !files.iter().any(|f| dirs.iter().any(|d| !crate::hostsys::bios_candidates(d, f).is_empty())) {
                             self.absent(&id, &files, format!("{tip} Put {} into roms/bios.", files[0]), true)?;
                         }
                     }
@@ -619,45 +661,59 @@ impl Run<'_> {
         std::iter::once(self.input.bios_dir.clone()).chain(self.input.more_bios.iter().cloned()).collect()
     }
 
-    /// The known files of a system's line that are in the BIOS folders: empty, or not the file the name promises.
-    fn hashes(&mut self, id: &str, line: &SystemBios) -> Option<()> {
-        let found: Vec<_> = line.files.iter().flat_map(|known| self.bios_dirs().into_iter().map(move |d| (known, d.join(known.name)))).collect();
-        for (known, path) in found {
-            let Ok(meta) = std::fs::metadata(&path) else { continue };
-            let system = self.system_name(id);
-            let place = Some(self.shown(&path));
-            if meta.len() == 0 {
-                self.add(Finding {
-                    group: Group::Bios,
-                    name: known.name.to_string(),
-                    system,
-                    what: "This BIOS file is empty.".into(),
-                    todo: format!("Copy {} into roms/bios again.", known.name),
-                    place,
-                    fix: None,
-                });
-                if line.tip.is_none() {
-                    self.blocked_systems.insert(id.to_string());
+    /// The known files of a system's line that are in the BIOS folders: empty, or not the file the name promises. Whether
+    /// one of them is a file no start takes (Android's player: of a wrong size).
+    fn hashes(&mut self, id: &str, line: &SystemBios) -> Option<bool> {
+        let mut refused = false;
+        for known in line.files {
+            let mut found: Vec<PathBuf> = self.bios_dirs().iter().flat_map(|d| crate::hostsys::bios_candidates(d, known.name)).collect();
+            // Android's player passes over a file of a wrong size when a right one is there under another name or in another folder.
+            if let Some(taken) = found.iter().position(|p| crate::hostsys::bios_fits(p, known.name)).filter(|_| found.iter().any(|p| !crate::hostsys::bios_fits(p, known.name))) {
+                found = vec![found.swap_remove(taken)];
+            }
+            for path in found {
+                let Ok(meta) = std::fs::metadata(&path) else { continue };
+                let system = self.system_name(id);
+                let place = Some(self.shown(&path));
+                let name = file_of(&path);
+                let fits = crate::hostsys::bios_fits(&path, known.name);
+                if meta.len() == 0 {
+                    self.add(Finding {
+                        group: Group::Bios,
+                        name,
+                        system,
+                        what: "This BIOS file is empty.".into(),
+                        todo: format!("Copy {} into roms/bios again.", known.name),
+                        place,
+                        fix: None,
+                    });
+                    refused |= !fits;
+                    if fits && line.tip.is_none() {
+                        self.blocked_systems.insert(id.to_string());
+                    }
+                    continue;
                 }
-                continue;
-            }
-            if meta.len() > MAX_BIOS_BYTES {
-                continue;
-            }
-            let good = meta.len() == known.size && crc_of(&path, self.stop)? == Some(known.crc);
-            if !good {
-                self.add(Finding {
-                    group: Group::Bios,
-                    name: known.name.to_string(),
-                    system,
-                    what: "Wrong BIOS: its checksum differs from the file with this name.".into(),
-                    todo: format!("Games may not start or may crash. Copy your own console's {} again.", known.name),
-                    place,
-                    fix: None,
-                });
+                if meta.len() > MAX_BIOS_BYTES {
+                    continue;
+                }
+                // A placeholder has the file's size and none of its bytes: nothing is known against one of the right size.
+                let unread = crate::android_handheld::picked::is_placeholder(&path);
+                let good = meta.len() == known.size && (unread || crc_of(&path, self.stop)? == Some(known.crc));
+                if !good {
+                    self.add(Finding {
+                        group: Group::Bios,
+                        name,
+                        system,
+                        what: "Wrong BIOS: its checksum differs from the file with this name.".into(),
+                        todo: format!("Games may not start or may crash. Copy your own console's {} again.", known.name),
+                        place,
+                        fix: None,
+                    });
+                    refused |= !fits;
+                }
             }
         }
-        Some(())
+        Some(refused)
     }
 
     /// A BIOS file is not where it should be: elsewhere under another folder or spelling, else simply missing.
@@ -1479,6 +1535,7 @@ pub fn demo(all_good: bool) -> Report {
             }],
             more: Vec::new(),
             capped: false,
+            lacking: Vec::new(),
         };
     }
     let f = |group, name: &str, system: &str, what: &str, todo: &str, place: Option<&str>, fix| Finding {
@@ -1495,6 +1552,7 @@ pub fn demo(all_good: bool) -> Report {
         ready: 186,
         more: Vec::new(),
         capped: false,
+        lacking: Vec::new(),
         findings: vec![
             f(Group::Bios, "Sega CD", "Sega CD", "Sega CD: BIOS missing.", "Sega CD needs a BIOS file in roms/bios: bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin. BIOS files come from your own console. Copy them into the bios folder over file sharing (Settings › Games › Add games).", None, None),
             f(Group::Bios, "scph5501.bin", "PlayStation", "Wrong BIOS: its checksum differs from the file with this name.", "Games may not start or may crash. Copy your own console's scph5501.bin again.", Some("roms/bios/scph5501.bin"), None),
@@ -1564,7 +1622,7 @@ mod tests {
                 .map(|s| (s.id.clone(), scan(s)))
                 .filter(|(_, g)| !g.is_empty())
                 .collect();
-            Input { catalog: self.catalog.clone(), shelf, bios_dir: self.roms().join("bios"), more_bios: Vec::new(), roms: self.roms(), h700, versions: Versions::default(), start_bios: no_start_bios }
+            Input { catalog: self.catalog.clone(), shelf, bios_dir: self.roms().join("bios"), more_bios: Vec::new(), roms: self.roms(), h700, versions: Versions::default(), start_bios: no_start_bios, lacking: Vec::new() }
         }
 
         fn report(&self) -> Report {
@@ -1590,6 +1648,24 @@ mod tests {
     }
 
     /// A Mac's `._` twins and hidden folders, and Windows' folders, on a drive a computer has had: nothing to report, and no game to count.
+    /// PaperPlaneOS, 30.12.2026: "78 of 78 games ready", and a Nintendo DS game said its emulator is missing.
+    #[test]
+    fn games_without_their_emulator_are_not_ready() {
+        let c = Card::new("no-emulator");
+        let missing = [c.put("snes/Chrono Trigger.sfc", b"game"), c.put("snes/Super Metroid.sfc", b"")];
+        c.put("gba/Metroid Fusion.gba", b"game");
+        let lacking = vec![Lacking { system: "snes".into(), emulator: "Snes9x".into(), games: missing.to_vec() }];
+        let input = Input { lacking, ..c.input(false) };
+        let r = check(&input, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
+        assert_eq!((r.ready, r.total), (1, 3), "a game with two problems counts once");
+        assert!(!r.all_good());
+        let found = r.in_group(Group::Missing);
+        assert_eq!(found.len(), 1, "one row per system, not one per game");
+        assert!(found[0].what.contains("Snes9x") && found[0].what.contains(&found[0].name), "{}", found[0].what);
+        assert!(found[0].todo.contains("Your games are fine"), "{}", found[0].todo);
+        assert_eq!(r.lacking, missing.map(|g| (found[0].what.clone(), g)), "and which games it is about");
+    }
+
     #[test]
     fn a_macs_and_windows_litter_is_never_a_finding_or_a_game() {
         let c = Card::new("litter");
@@ -1690,7 +1766,7 @@ mod tests {
         let r = c.report();
         assert_eq!((r.total, r.ready, r.findings.len()), (0, 0, 0));
         // No folders at all.
-        let i = Input { catalog: Vec::new(), shelf: Vec::new(), bios_dir: c.dir.join("nope/bios"), more_bios: Vec::new(), roms: c.dir.join("nope"), h700: false, versions: Versions::default(), start_bios: no_start_bios };
+        let i = Input { catalog: Vec::new(), shelf: Vec::new(), bios_dir: c.dir.join("nope/bios"), more_bios: Vec::new(), roms: c.dir.join("nope"), h700: false, versions: Versions::default(), start_bios: no_start_bios, lacking: Vec::new() };
         assert_eq!(check(&i, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap().findings, Vec::new());
     }
 
@@ -2150,7 +2226,7 @@ mod tests {
         let names: Vec<&str> = systems.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names.len(), 2, "two shelves: {names:?}");
         let shelf = systems.iter().map(|s| (s.name.clone(), s.games.iter().map(|g| g.path.clone()).collect())).collect();
-        let input = Input { catalog: crate::library::all_systems(&es).unwrap(), shelf, bios_dir: roms.join("bios"), more_bios: Vec::new(), roms: roms.clone(), h700: false, versions: Versions::default(), start_bios: no_start_bios };
+        let input = Input { catalog: crate::library::all_systems(&es).unwrap(), shelf, bios_dir: roms.join("bios"), more_bios: Vec::new(), roms: roms.clone(), h700: false, versions: Versions::default(), start_bios: no_start_bios, lacking: Vec::new() };
         let r = check(&input, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
         let mut hidden: Vec<PathBuf> = only(&r, Group::Twice).iter().filter_map(|f| f.fix.as_ref().map(|Fix::Hide(p)| p.clone())).collect();
         hidden.sort();
@@ -2280,6 +2356,69 @@ mod tests {
             }
         }
         assert!(crate::hostsys::find("psx").unwrap().bios.is_empty(), "PlayStation plays without one: a tip, not a missing file");
+    }
+
+    /// Android: Game check says of a BIOS what the player then does with it, for a picked `bios` folder (placeholders) and for
+    /// one the view reads by path. Before, a file of a wrong size stood as a right one, a right one was called "Wrong BIOS"
+    /// for its placeholder's bytes, and other names counted for the player only. The check and the player were tested apart.
+    #[test]
+    fn android_game_check_and_the_player_agree_on_every_bios_file() {
+        use crate::android_handheld::{bios_files, picked};
+        let (tree, id) = ("content://com.android.externalstorage.documents/tree/primary%3Abios", "primary:bios");
+        // The files, whether the player takes one, and the findings' names.
+        type Case = (&'static str, &'static [(&'static str, i64)], bool, &'static [&'static str]);
+        let cases: [Case; 9] = [
+            ("segacd", &[("bios_CD_E.bin", 131072)], true, &[]),
+            ("segacd", &[("us_scd1_9210.bin", 131072)], true, &[]),
+            ("segacd", &[("EU_MCD1_9210.BIN", 131072)], true, &[]),
+            ("segacd", &[("bios_CD_J.bin", 1000), ("jp_mcd1_9112.bin", 131072)], true, &[]),
+            ("segacd", &[("us_scd1_9210.bin", 131073)], false, &["us_scd1_9210.bin"]),
+            ("segacd", &[("bios_CD_U.bin", 0)], false, &["bios_CD_U.bin"]),
+            ("segacd", &[], false, &["Sega CD"]),
+            ("saturn", &[("saturn_bios.bin", 524288)], true, &[]),
+            ("saturn", &[("saturn_bios.bin", 1000)], false, &["saturn_bios.bin"]),
+        ];
+        for (system, files, taken, named) in cases {
+            for by_path in [false, true] {
+                let c = Card::new("android-bios");
+                c.put(&format!("{system}/Game.chd"), b"game");
+                std::fs::remove_dir(c.roms().join("bios")).unwrap();
+                let data = c.dir.join("data");
+                let _data = picked::with_test_data(&data);
+                let mut index = picked::Index::default();
+                if by_path {
+                    std::fs::create_dir_all(c.roms().join("bios")).unwrap();
+                    for (name, size) in files {
+                        // Shared storage finds a name in any case; the disk of this test doesn't.
+                        c.put(&format!("bios/{}", if name.starts_with("EU") { name.to_ascii_lowercase() } else { name.to_string() }), &vec![7; *size as usize]);
+                    }
+                } else {
+                    let list: Vec<_> = files.iter().map(|(name, size)| crate::document_library::Document {
+                        uri: format!("content://x/{name}"), id: format!("{id}/{name}"), authority: crate::android_handheld::STORAGE_AUTHORITY.into(),
+                        relative: name.to_string(), root_name: "bios".into(), sheet: String::new(), size: *size,
+                    }).collect();
+                    picked::sync(&data, &mut index, tree, &list).unwrap();
+                    index.save(&data).unwrap();
+                }
+                let roots: Vec<PathBuf> = std::iter::once(c.roms()).chain(picked::roots(&data, &index)).collect();
+                let r = crate::hostsys::with_test_games_roots(roots.clone(), || {
+                    let mut dirs = crate::hostsys::games_bios_dirs_now().unwrap();
+                    let input = Input { bios_dir: dirs.remove(0), more_bios: dirs, ..c.input(false) };
+                    check(&input, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap()
+                });
+                let what = format!("{system} {files:?}, by path: {by_path}: {:?}", r.findings);
+                assert_eq!(!bios_files(system, &roots).is_empty(), taken, "the player: {what}");
+                let findings: Vec<&Finding> = r.findings.iter().filter(|f| matches!(f.group, Group::Bios | Group::Tips)).collect();
+                if taken && by_path {
+                    // Its bytes can be read here: these are no real BIOS, which is said, and never that it is missing.
+                    assert!(findings.iter().all(|f| f.what.starts_with("Wrong BIOS")) && findings.len() == 1, "{what}");
+                } else {
+                    assert_eq!(findings.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), named, "{what}");
+                }
+                // Saturn's own player without a BIOS is Linux's here (`plays_without_bios`), so only Sega CD's game is held back.
+                assert_eq!(r.ready, usize::from(taken || system == "saturn"), "{what}");
+            }
+        }
     }
 
     #[test]

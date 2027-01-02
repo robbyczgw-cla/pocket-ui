@@ -15,6 +15,7 @@ use pocket_ui::mystery_box::{self, ExitChoice, Overlay, Session};
 use pocket_ui::pad::Button;
 use pocket_ui::palette::*;
 use pocket_ui::shelf::Item;
+use pocket_ui::shelf_space::ShelfSpace;
 use pocket_ui::text::Face;
 use pocket_ui::touch::Area;
 use pocket_ui::type_scale;
@@ -187,10 +188,28 @@ impl App {
         ));
         self.toast = Some((format!("Starting {name}"), Instant::now()));
         self.launch(system, name, path);
+        self.mystery_box_drop_unstarted();
     }
 
-    /// Event-loop tick while a game runs: sends the gentle one-time 5-minute reminder (never force-stopping gameplay).
+    /// Forgets a try whose game did not start (`Session::is_on`): refused at once, or failed or cancelled on the way.
+    fn mystery_box_drop_unstarted(&mut self) {
+        use pocket_ui::notice::Go;
+        let Some(session) = &self.mystery_session else { return };
+        let running = self.running.as_ref().map(|r| r.path.as_path());
+        let starting = self.pending_launch.as_ref().map(|p| p.run.path.as_path());
+        let asked = self.notice.as_ref().and_then(|n| n.leads_to()).and_then(|go| match go {
+            Go::ClockFirst { path, .. } | Go::Unprotected { path, .. } | Go::Import { path, .. } => Some(path.as_path()),
+            _ => None,
+        });
+        if !session.is_on(running, starting, asked) {
+            self.mystery_session = None;
+        }
+    }
+
+    /// Every turn of the event loop: a try whose start came to nothing is forgotten; while its game runs, sends the gentle
+    /// one-time 5-minute reminder (never force-stopping gameplay).
     pub(crate) fn mystery_box_tick(&mut self, now: Instant) -> Option<Instant> {
+        self.mystery_box_drop_unstarted();
         let running = self.running.as_ref()?;
         let session = self.mystery_session.as_mut()?;
         if session.path != running.path {
@@ -222,6 +241,9 @@ impl App {
         if session.path != run.path {
             return;
         }
+        if !never_started && !self.kids_live() {
+            self.mystery_box_onto_shelf(&session.path, &session.name, secs);
+        }
         if !mystery_box::should_open_exit_sheet(never_started, has_notice, self.kids_live(), poweroff) {
             return;
         }
@@ -236,6 +258,30 @@ impl App {
             seen: session.seen,
             was_in_recents: session.was_in_recents,
         });
+    }
+
+    /// A try of five minutes or more puts its game onto a free place of the Shelf space shelf (`shelf_after_try`), once,
+    /// as the game ends; a line says so. The selection stays on what it was on.
+    fn mystery_box_onto_shelf(&mut self, path: &std::path::Path, name: &str, secs: u64) {
+        let Some(next) = mystery_box::shelf_after_try(&self.shelf_space, path, secs) else { return };
+        // What the write says about itself is not needed: the file is read back.
+        #[allow(clippy::let_unit_value)]
+        let _ = next.save(&self.data_dir);
+        // Read back: a card that refused the file keeps the shelf as it was, on the screen as after the next start.
+        if !ShelfSpace::load(&self.data_dir).shelf.iter().any(|p| p == path) {
+            eprintln!("mystery box: {name} not put on the shelf, shelf_space.json was not saved");
+            return;
+        }
+        self.shelf_space = next;
+        let at = self.items.get(self.sel).copied();
+        self.rebuild();
+        if let Some(i) = at.and_then(|at| self.items.iter().position(|x| *x == at)) {
+            self.sel = i;
+            self.prev_sel = i;
+        }
+        self.cabinet.clear_scroll();
+        self.toast = Some((format!("{name} is on the shelf now"), Instant::now()));
+        self.request_redraw();
     }
 
     /// Handles gamepad/keyboard input while the Mystery Box reveal or exit sheet is open.
@@ -284,11 +330,14 @@ impl App {
                         self.mystery_overlay = None;
                         match choice {
                             ExitChoice::Favourite => {
-                                let _ = self.favorites.set_saved(&system, &name, &path, true);
+                                let starred = self.favorites.set_saved(&system, &name, &path, true);
                                 let _ = self.library.set_status(&path, Status::Playing);
                                 self.curator.touch();
                                 self.rebuild();
-                                self.toast = Some(("Added to Favourites".into(), Instant::now()));
+                                match starred {
+                                    Ok(_) => self.toast = Some(("Added to Favourites".into(), Instant::now())),
+                                    Err(e) => self.favorite_not_saved(&e),
+                                }
                             }
                             ExitChoice::KeepPlaying => {
                                 // Resume immediately as a normal session (no Mystery Box timer).
@@ -613,11 +662,54 @@ impl App {
         }
     }
 
+    /// `--snapshot mystery-box:tries` (only with POCKETUI_MOCK, on a made-up library): a console's first game drawn from the
+    /// box and its start cancelled, the same game started from the shelf and played 400 s, then drawn again and played 400 s,
+    /// each through the app's own start and end. Prints after each whether a try is on, whether the exit sheet is up and
+    /// whether the game stands on the shelf.
+    fn mystery_box_tries(&mut self) {
+        if !pocket_ui::proc::mock() {
+            return;
+        }
+        self.shelf_snapshot("snes:shelf");
+        let Some(sys) = self.systems.iter().find(|s| s.name == "snes") else { return };
+        let (system, system_name) = (sys.name.clone(), sys.fullname.clone());
+        let Some((name, path)) = sys.games.first().map(|g| (g.name.clone(), g.path.clone())) else { return };
+        for step in ["cancelled", "from the shelf", "played"] {
+            if step == "from the shelf" {
+                self.launch(system.clone(), name.clone(), path.clone());
+            } else {
+                self.mystery_overlay =
+                    Some(Overlay::Reveal { system: system.clone(), system_name: system_name.clone(), name: name.clone(), path: path.clone(), stripe: 0, seen: Vec::new() });
+                self.mystery_box_input(CONFIRM);
+            }
+            if let Some(p) = self.pending_launch.as_mut().filter(|_| step == "cancelled") {
+                p.cancelled = Some("Start cancelled".into());
+            }
+            let asked = Instant::now();
+            while self.pending_launch.is_some() && asked.elapsed().as_secs() < 10 {
+                self.launch_response_painted();
+                self.launch_poll();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            self.mystery_box_tick(Instant::now());
+            let (started, on) = (self.running.is_some(), self.mystery_session.is_some());
+            if started {
+                self.game_exited(400, true, Default::default(), false);
+            }
+            println!("mystery try {step}: started={started} on={on} sheet={} shelved={}", self.mystery_overlay.is_some(), self.shelf_space.shelf.contains(&path));
+            self.mystery_overlay = None;
+        }
+    }
+
     /// `--snapshot mystery-box:reveal` or `--snapshot mystery-box:exit[:<sel>]`: deterministic snapshot for visual QA.
     pub(crate) fn mystery_box_snapshot(&mut self, state: &str) -> bool {
         let Some(rest) = state.strip_prefix("mystery-box") else { return false };
         let parts: Vec<&str> = rest.split(':').filter(|s| !s.is_empty()).collect();
         let mode = parts.first().copied().unwrap_or("exit");
+        if mode == "tries" {
+            self.mystery_box_tries();
+            return true;
+        }
         let sel = parts.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
         // Pick a real game from the snapshot library (preferring SNES/GBA with cover art).
         let picked = self

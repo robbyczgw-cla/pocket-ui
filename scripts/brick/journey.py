@@ -853,7 +853,7 @@ done
         def wifi_continue():
             self.focus('Continue')
             self.press('a')
-            self.until(lambda:any(s in self.record().text() for s in ('Your games','Several time zones here','Settings › System › Time has the rest.')),15)
+            self.until(lambda:any(s in self.record().text() for s in ('Your games','Several time zones here','Settings › System › Advanced › Time has the rest.')),15)
             f=self.record()
             if 'Several time zones here' in f.text():
                 self.press('b')

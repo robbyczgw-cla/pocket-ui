@@ -169,6 +169,12 @@ impl App {
         self.kids.home_tap = false;
     }
 
+    /// A grown-up's page of Kids Mode is open (the PIN, the choice of games).
+    #[cfg(feature = "brick")]
+    pub(crate) fn kids_flow_open(&self) -> bool {
+        self.kids.flow.is_some()
+    }
+
     /// In charge of the screen and the buttons.
     pub(crate) fn kids_live(&self) -> bool {
         self.kids.entered
@@ -191,6 +197,7 @@ impl App {
 
     fn kids_enter(&mut self) {
         self.leave = None;
+        self.media_leave();
         self.kids.entered = true;
         self.kids.normal.get_or_insert((self.theme, self.remember_quit));
         self.theme = super::Theme::Shelf;
@@ -996,6 +1003,7 @@ impl App {
         match item {
             Item::Game(s, g) => self.systems[s].games[g].name.clone(),
             Item::Recent(i) => self.recents.list[i].name.clone(),
+            Item::Media => super::app_media::NAME.into(),
             _ => String::new(),
         }
     }

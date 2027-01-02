@@ -17,6 +17,11 @@ pub const OPEN_CASE_NOTE: &str = "Open means your moment is waiting";
 /// newcomer (first-start walk 2026-11-04).
 pub const CURATOR_NOTE: &str = "Curator: pick by mood, length, or what's new to you";
 pub const JUST_PLAY_NOTE: &str = "Just Play: one press, the game you'd like now";
+
+/// Whether a line on screen is one of Home's explanations: it goes with the page it explains, and never stands on the next.
+pub fn home_note(line: &str) -> bool {
+    [OPEN_CASE_NOTE, CURATOR_NOTE, JUST_PLAY_NOTE].contains(&line)
+}
 const CURATOR_MARK: &str = "curator-told";
 const JUST_PLAY_MARK: &str = "just-play-told";
 const DOLPHIN_MARK: &str = "dolphin-told";

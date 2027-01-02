@@ -59,6 +59,8 @@ pub const ZOOM_OUT_DURATION: Duration = Duration::from_millis(240);
 pub const STATIC_CROSSFADE_DURATION: Duration = Duration::from_millis(220);
 /// Duration of the calm favourite star OSD feedback after pressing X.
 pub const FAV_OSD_DURATION: Duration = Duration::from_millis(1500);
+/// The same banner saying that the card refused the favourite: a sentence to read.
+pub const FAV_REFUSED_DURATION: Duration = Duration::from_millis(3500);
 /// How long the corner OSD stays fully visible after a channel opens before gently fading out.
 pub const OSD_HOLD: Duration = Duration::from_millis(4500);
 /// Duration of the gentle OSD fade-out so gameplay and artwork shine unobstructed.
@@ -735,12 +737,16 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FavOsd {
     pub starred: bool,
+    /// The card refused it: nothing has changed.
+    pub refused: bool,
     pub until: Instant,
 }
 
 impl FavOsd {
-    pub const fn label(self) -> &'static str {
-        if self.starred {
+    pub fn label(self) -> &'static str {
+        if self.refused {
+            crate::storage_page::save_failed(crate::device::android_profile())
+        } else if self.starred {
             OSD_FAV_ADDED
         } else {
             OSD_FAV_REMOVED
@@ -987,7 +993,18 @@ impl PocketTv {
         self.osd_since = Some(now);
         self.fav_osd = Some(FavOsd {
             starred,
+            refused: false,
             until: now + FAV_OSD_DURATION,
+        });
+    }
+
+    /// The favourite asked for with X could not be saved: the banner says so in place of "Added to favourites".
+    pub fn note_favourite_refused(&mut self, now: Instant) {
+        self.osd_since = Some(now);
+        self.fav_osd = Some(FavOsd {
+            starred: false,
+            refused: true,
+            until: now + FAV_REFUSED_DURATION,
         });
     }
 
@@ -1787,6 +1804,9 @@ mod tests {
         tv.note_favourite_toggled(t_enter, true);
         assert_eq!(tv.fav_osd(t_enter + Duration::from_millis(500)).unwrap().label(), OSD_FAV_ADDED);
         assert!(tv.fav_osd(t_enter + FAV_OSD_DURATION).is_none());
+        // One the card refused says so, never "Added".
+        tv.note_favourite_refused(t_enter);
+        assert_eq!(tv.fav_osd(t_enter).unwrap().label(), "Could not save: is the SD card full?");
         assert_eq!(tv.on_input(t_enter, Input::Release(X), A, B, false), Outcome::Swallowed);
 
         // Right jumps immediately to next game and keeps Pocket TV active.

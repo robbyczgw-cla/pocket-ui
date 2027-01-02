@@ -34,7 +34,8 @@ Light, Rose, Berry, Lagoon, Honey or Firefly: theme/ in this folder, copied to T
 theme returns.
 Set Start at power on back to Allium before you delete this folder.
 Box art: your own pictures in Imgs/ always show; with Wi-Fi on, games without one get a cover from the libretro
-collection (Settings > Games & player > Box art). Spines: pictures in Roms/<SYSTEM>/spines/ (same name as the game);
+collection (Settings > Games & player > Box art). To see pocket-ui's covers instead of the pictures in Imgs/, switch on
+Settings > Games & player > pocket-ui covers only. Spines: pictures in Roms/<SYSTEM>/spines/ (same name as the game);
 with Wi-Fi on, ScreenScraper brings real spines and missing covers (Settings > Games & player > ScreenScraper). Your
 ScreenScraper account is optional: {"user": "...", "password": "..."} in .pocket-mini/screenscraper.json.
 Wi-Fi (Mini Flip and Mini Plus): Settings > Connections > Wi-Fi shows saved networks and recent results.

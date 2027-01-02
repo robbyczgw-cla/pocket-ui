@@ -245,6 +245,10 @@ mod brick;
 #[cfg(feature = "brick")]
 pub use brick::{walk, unpack_file, unpack_file_skipping, unpack_file_throttled, unpack_file_throttled_skipping, unpack_bytes_throttled, Gz, Refused};
 
+/// Reading one add-on package as it comes, in the one form our release script writes.
+#[cfg(target_os = "linux")]
+pub mod package;
+
 /// Sets folders and executables to 0755 and every other file to 0644 below `dir` (and `dir`
 /// itself); anything that is neither a file nor a folder is an error.
 pub fn normalise_modes(dir: &Path) -> Result<(), String> {

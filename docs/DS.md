@@ -63,6 +63,11 @@ cores themselves are unchanged. Layout and pointer position are included in
 DSperate moments.
 On a touchscreen, a touch reaches the bottom screen in its displayed position.
 
+DSperate can feed a handheld's sticks to 75 games through codes of a third party (`usrcheat-analog.dat`, Super Mario 64 DS
+among them). They have no licence, so pocket-ui's core is built without them (`scripts/dsperate/no-analog-db.patch`), and
+Options › Emulator has no **Analog (CPAD) patch for the sticks** row. It was off unless chosen. In these games the sticks do
+what they do in every other DS game: the left one is the D-pad, the right one moves the pointer.
+
 ## Existing saves
 
 Both cores use the same raw battery save: `.sav` on Linux and `.srm` inside

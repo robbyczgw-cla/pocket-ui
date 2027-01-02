@@ -149,6 +149,7 @@ impl App {
     /// behind it and is there again when it ends.
     fn start_tool(&mut self, tool: Tool) {
         println!("tools: starting {} ({})", tool.name, tool.script.display());
+        pocket_ui::tape_label::prewarm_stop();
         #[cfg(target_os = "linux")]
         control::rules_in_place();
         pocket_ui::ui_sound::stop();

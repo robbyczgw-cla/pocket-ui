@@ -548,14 +548,20 @@ seed_data() { # attempt number -> 0 when the data is in place; every failure nam
   if [ $seed_rc -ne 0 ]; then say "BIOS-folder data, try $1: the seed helper failed (exit $seed_rc)"; return 1; fi
   return 0
 }
-if [ -d "$P/bios-data" ] && [ "$(cat "$CARD/Roms/bios/.pocket-ui-data" 2>/dev/null)" != "$(cat "$P/RELEASE" 2>/dev/null)" ]; then
+SEED_MARK="$CARD/Roms/bios/.pocket-ui-data"
+SEED_HAVE=
+if [ -f "$SEED_MARK" ] && [ ! -L "$SEED_MARK" ]; then
+  SEED_HAVE=$(cat "$SEED_MARK" 2>/dev/null)
+fi
+if [ -d "$P/bios-data" ] && [ ! -L "$P/bios-data" ] && [ "$SEED_HAVE" != "$(cat "$P/RELEASE" 2>/dev/null)" ]; then
   if seed_data 1 || { say "BIOS-folder data: trying once more in 1 s"; sleep 1; seed_data 2; }; then
     say "BIOS-folder data of $(cat "$P/RELEASE" 2>/dev/null) checked in Roms/bios"
   else
-    say "BIOS-folder data could not be prepared after 2 tries"
-    stop_starting
-    give_up missing
+    say "BIOS-folder data could not be prepared after 2 tries (continuing startup)"
   fi
+fi
+if [ -d "$P/bios-data" ] && [ ! -L "$P/bios-data" ] && [ -d "$P/bios-data/PPSSPP" ] && [ ! -L "$P/bios-data/PPSSPP" ]; then
+  export POCKETUI_PPSSPP_ASSETS="$P/bios-data/PPSSPP"
 fi
 if [ -z "${BRICK_NO_MOUNT:-}" ]; then
   [ -d "$STORAGE" ] || mkdir "$STORAGE" 2>>"$LOG"

@@ -30,7 +30,8 @@ are kept only when ScreenScraper's match is certain, so any disc it can't place 
 pictures on a game? [Look up artwork again](library.md#artwork--match) on the game's card clears them and fetches a fresh set.
 
 - **On the shelf:** in Shelf and Cabinet each game with a real spine stands with it, whole, just as printed on the box.
-  Games without one keep their painted spine with the name on it.
+  Games without one keep their painted spine with the name on it. With **Real spines** on, ScreenScraper also fetches
+  your consoles' logos for the system spines in **Shelf**.
 - **On the game's card and the back of its box:** the description in the language you chose in Settings (in English
   when ScreenScraper has none in yours), and the genre, players, developer, publisher, release years per region
   ("JP 1990 · US 1991") and its community rating, wherever the card had nothing for them. On the back of the box a long

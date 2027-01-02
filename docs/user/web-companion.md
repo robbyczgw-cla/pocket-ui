@@ -103,12 +103,17 @@ no code is showing.**) for wrong, expired or inactive codes. Just generate a fre
 - **Box art.** Open a game and tap **Choose cover…**. Pick a picture from your phone or computer. Your browser
   shrinks it to at most 1024 pixels on the longest side and sends a PNG of up to 8 MB. **Reset to automatic**
   brings back the Pocket’s usual cover, if it has one. The Pocket keeps a copy of a replaced or reset custom cover.
-- **Accounts.** Open **More → Accounts** to sign in to RetroAchievements or, where available, ScreenScraper.
+- **Accounts.** Open **More → Accounts** to sign in to RetroAchievements or, where available, ScreenScraper and RomM.
+  On the [RomM](romm.md) card, enter your server address and choose **Pair with RomM**. Tap **Open RomM to approve**
+  and check the server and code before you approve. On RomM 4.8 or 4.9, enter the one-time code from your RomM profile.
+  To disconnect, choose **Sign out**, check how many uploads are waiting and choose **Confirm sign out**.
+  Wait for uploads to finish first if you want those saves on your server.
+
   To sign in to ScreenScraper, first turn it on under **Settings → Games → Box art & downloads** on your handheld.
   You can still sign out when ScreenScraper is off.
   Use a trusted network. On Wi-Fi the browser sends your password to the Pocket without encryption.
   The Pocket keeps a token for RetroAchievements and your login details for ScreenScraper. Choose **Sign out**
-  on either card to remove that account from the Pocket. Your downloaded pictures stay in place.
+  on either of those cards to remove that account from the Pocket. Your downloaded pictures stay in place.
 - **Photo album and screenshots**: open **More → Photo album & screenshots** to browse all album photos (Photos of big
   moments, `<data>/album/`) and screenshots (HOME + A in a game, plus shelf pictures and your year's posters) in one place, or view a game's
   own album and screenshots on its page. You can view any picture full size, download it individually, delete
@@ -121,8 +126,11 @@ no code is showing.**) for wrong, expired or inactive codes. Just generate a fre
   and any newer release (for example **1.0.0, new: 1.0.1**), check for updates, and start **Install** with live step
   progress. Updates come straight from pocket-ui, keep your games and settings, and never start while a game is
   running.
-- **Shelves**: Favourites and Curator's smart shelves (rename, delete; make them on the
-  Pocket with the Lens). A smart shelf lists its games in the order chosen for it on the Pocket. Deleting a shelf never deletes a game.
+- **Shelves**: Favourites and Curator's smart shelves. **New smart shelf** picks games by filters such as console, genre
+  or decade: each filter can be included or excluded. The number of games follows as you choose, and you
+  can look at them before you save. **Change filters** does the same for a shelf you already have; you can also rename or
+  delete it. The shelf shows up on the Pocket at once, in the order you chose. Not available while a game is running.
+  Deleting a shelf never deletes a game.
 - **Upload**:
   - **Games** go into their system's folder, chosen by the file type. A type that usually means one console goes there
     (`.md` the Mega Drive, `.sfc` the SNES); other types several systems take (`.iso`, `.chd`, `.zip`) bring a

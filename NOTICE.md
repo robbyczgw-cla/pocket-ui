@@ -98,7 +98,7 @@ GPL-2.0-only code** (a project that is mostly "or later" but has files that say 
 | [mupen64plus_next](https://github.com/libretro/mupen64plus-libretro-nx/tree/f275caf4b2bfa1e6d1c51636746ea793f3d80320) | Nintendo 64 | `f275caf` | **mixed, with GPL-2.0-only code** | `GLideN64/LICENSE`: "GLideN64 is licensed under the GNU General Public License version 2" (its own files carry no header). Glue and `mupen64plus-core` files are "version 2 ... or any later version"; also GPL-3.0-only xBRZ, LGPL-3.0 gles2n64 and CC0/MIT parts | yes |
 | [flycast](https://github.com/flyinghead/flycast/tree/c3763d8fc4208dd6f8f0bc456383543b8406a8a0) | Dreamcast | `c3763d8` | GPL-2.0-or-later (+ GPL-3.0 parts) | `core/cheats.cpp`, `shell/libretro/libretro.cpp`: "either version 2 of the License, or (at your option) any later version"; bundles GPL-3.0-only xBRZ and GPL-3+ `iso9660.h`, so a binary with it is GPLv3 only | yes |
 | [nodosumi](https://github.com/cloudwithax/nodosumi/tree/70c5be7b1cd0a2a0d497ad7fcae735784dbbe8a5) | Dreamcast (TrimUI Brick) | `70c5be7` | GPL-3.0-or-later | `LICENSE.txt` and `COPYRIGHT.md` specify GNU General Public License v3 or later. Bundles BSD-3-Clause (`vixl`, `capstone`, `libchdr`, `inih`) and MIT/Public Domain (`glad`) components. Built with upstream stability patches `scripts/nodosumi/pr-3.patch` to `pr-7.patch` | Brick standalone only |
-| [ppsspp](https://github.com/hrydgard/ppsspp/tree/fa50bb1976065c4f8b1b47af227d367fe9771555) | PSP | `fa50bb1` | **mixed, with GPL-2.0-only code** | `Common/CPUDetect.cpp`: "the Free Software Foundation, version 2.0." (no "or later"; Dolphin-derived, also `Arm64Emitter.cpp`, `PrxDecrypter.h`); most other files say "version 2.0 or later versions"; upstream xBRZ excluded from the Android and Brick builds | yes |
+| [ppsspp](https://github.com/hrydgard/ppsspp/tree/facf1f401c5fe1cf56c66463352c80ec1f2f7419) | PSP | `facf1f4` | **mixed, with GPL-2.0-only code** | `Common/CPUDetect.cpp`: "the Free Software Foundation, version 2.0." (no "or later"; Dolphin-derived, also `Arm64Emitter.cpp`, `PrxDecrypter.h`); most other files say "version 2.0 or later versions"; upstream xBRZ excluded from the Android and Brick builds | yes |
 | [melondsds](https://github.com/JesseTG/melonds-ds/tree/bc4e4b67d2d470d7c682810a1e892cafd6f9082b) | Nintendo DS | `bc4e4b6` | GPL-3.0-or-later | `src/libretro/exceptions.cpp`: "either version 3 of the License, or (at your option) any later version" | yes |
 | [yabasanshiro](https://github.com/libretro/yabause/tree/39535a6abcad5abf9f71c8b2a7975f005ee12ed6) | Sega Saturn | `39535a6` | GPL-2.0-or-later | `yabause/src/yabause.c`: "either version 2 of the License, or (at your option) any later version"; GPL-2-only files are macOS/Qt-only | yes |
 | [yabause (Brick software build)](https://github.com/libretro/yabause/tree/8926b0c6c347f8c5c755911ddb0ac695420ffbf8) | Sega Saturn (experimental) | `8926b0c` | GPL-2.0-or-later | `yabause/src/vidsoft.c`: version 2 or later; software renderer, interpreter; dependencies retain their notices | Brick standalone only |
@@ -115,9 +115,9 @@ What the table shows:
 - The upstream trees include xBRZ in flycast, ppsspp and mupen64plus_next, and GNU Lightning in pcsx_rearmed.
   The components linked into a core depend on its build. See the platform patches for exclusions.
 - The TrimUI Brick standalone card includes mupen64plus_next, ppsspp, flycast and nodosumi. Flycast is the Dreamcast
-  default. Nodosumi is a separate choice. The PPSSPP source archive includes the PowerVR fixes
-  (`33a9c97ff1` and `2b9d556772`) and `scripts/ppsspp/no-xbrz-linux-aarch64.patch`. The latter removes xBRZ
-  and replaces cpu_features with Linux hardware capability flags. mupen64plus_next, ppsspp and flycast
+  default. Nodosumi is a separate choice. The PPSSPP source archive includes the patches from
+  `scripts/ppsspp/`. `no-xbrz-aarch64.patch` removes xBRZ and replaces cpu_features with Linux hardware
+  capability flags. mupen64plus_next, ppsspp and flycast
   link the Brick's own libGLESv2/libEGL (not shipped) and compile against the Khronos EGL/GLES headers (MIT/Apache-2.0, not shipped); nodosumi
   loads GLES 3 dynamically through libretro's `get_proc_address`. ppsspp's bundled ffmpeg
   (linux/aarch64 static libraries, LGPL-2.1-or-later, built by `ffmpeg/linux_arm64.sh`) is part of the binary; its source and that script are in the ppsspp source archive.
@@ -520,18 +520,23 @@ builds), for Options > Picture > Mode 7 on cards whose system has no bsnes-hd of
 SameBoy by Lior Halphon (MIT). The release's `cores/bsnes-hd/` folder contains both licence texts, the corresponding
 source and the build recipe (`scripts/build-bsnes-hd.sh`). The emulator remains a separate dynamically loaded library.
 
-## Bundled armGBA
+## Bundled arqGBA
 
-The ROCKNIX packages, images and app updates, the TrimUI Brick card and the dArkOS port include armGBA by MagnominusGit
-(GPL-2.0-or-later), revision a70182ade0ff4e8eef3f0c987627739e0aa12401 (v2.1.1) from https://github.com/MagnominusGit/armGBA,
-as an optional Game Boy Advance, Game Boy and Game Boy Color emulator. As armGBA credits them, it contains code from mGBA
-by Jeffrey Pfau and contributors (MPL-2.0) and from SameBoy by Lior Halphon (MIT), and the Mega Duck laptop parts from
-Super Junior SameDuck by bbbbbr (Expat). zlib 1.3.1 by Jean-loup Gailly and Mark Adler (zlib licence, revision
+The ROCKNIX packages, images and app updates, the TrimUI Brick card and the dArkOS port include arqGBA (formerly armGBA) by
+Magnominus (GPL-2.0-or-later), revision 06ce1ec11cfb9dccd05b7ca287f622b181f3310a (v2.6.1) from
+https://github.com/Arqulation/arqGBA, as an optional Game Boy Advance, Game Boy and Game Boy Color emulator. As arqGBA credits
+them, it contains code from mGBA by Jeffrey Pfau and contributors (MPL-2.0) and from SameBoy by Lior Halphon (MIT), and the Mega
+Duck laptop parts from Super Junior SameDuck by bbbbbr (Expat). Built into it is Arqulators (GPL-2.0-or-later), revision
+ff0bf482daabb1fe4439c324e0b5d67ee6b1a89b from https://github.com/Arqulation/Arqulators, the code shared by the Arqulation
+emulators. Its source carries parts under BSD-3-Clause (MAME, SGSR, ymfm), ISC (ares), MIT (emu2413, SameBoy) and the SIL Open Font
+License 1.1, and files of libretro-common by the RetroArch team (MIT, with two public domain notices by Alexander Peslyak) whose 41
+different notices stand in the source files. zlib 1.3.1 by Jean-loup Gailly and Mark Adler (zlib licence, revision
 51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf) is linked into it. The release's `cores/armgba/` folder contains the licence texts,
-the corresponding source of both and the build recipe (`scripts/build-armgba.sh`). The emulator remains a separate dynamically
-loaded library. pocket-ui for Android carries the same revision in its APK, built with the Android NDK as its other cores
-(`android/cores.lock.json`, `scripts/android/build-cores.py`) against Android's own zlib; Android lists its licence texts
-under Licences and its corresponding source is part of the APK's core source offer.
+the libretro-common notices (`NOTICES-libretro-common.txt`), the written offer for the corresponding source of all three and the
+build recipe (`scripts/build-armgba.sh`). The emulator remains a separate dynamically loaded library. pocket-ui for Android carries
+the same revisions in its APK, built with the Android NDK as its other cores (`android/cores.lock.json`,
+`scripts/android/build-cores.py`) against Android's own zlib; Android lists its licence texts under Licences and its corresponding
+source is part of the APK's core source offer.
 
 ## Controller mapping data
 
@@ -552,6 +557,8 @@ The libretro API header retains its MIT notice; the FreeBIOS replacement by Gile
 Kutnick uses BSD-2-Clause. The embedded Noto Sans font data retains OFL-1.1, and
 WenQuanYi Micro Hei retains GPL-3+ with its font exception. All notices accompany
 the core, including the complete patched corresponding source and the build recipe.
+The codes for analog sticks that DSperate links in (`usrcheat-analog.dat`) have no licence. Neither the core nor its
+source archive has them.
 Our changes provide a shared cross-toolchain build, Clang/API-26 portability,
 remappable stylus and layout actions, physical pointer mapping and presentation
 state restoration. No proprietary BIOS or game content is supplied.

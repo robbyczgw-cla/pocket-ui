@@ -1,4 +1,4 @@
-//! The themed rooms (Settings › Look › Theme: 80s, 90s, 2000s, Firefly, in Barlow and in Retro): the wall behind the Cabinet and the Shelf,
+//! The themed rooms (Settings › Look › Theme: 80s, 90s, 2000s, Firefly, Night Express, in Barlow and in Retro): the wall behind the Cabinet and the Shelf,
 //! painted once into a picture and kept (`Backdrop`), so a frame only copies it where the plain page colour was
 //! filled before. Static on purpose: no light that breathes, no timer (battery handhelds).
 //!
@@ -14,6 +14,7 @@
 use crate::cabinet_art::Pic;
 
 mod firefly;
+pub mod night_express;
 pub use firefly::lake_caption;
 
 /// Which era's room.
@@ -23,11 +24,13 @@ pub enum Era {
     Nineties,
     TwoThousands,
     Firefly,
+    NightExpress,
 }
 
 /// The lower wall, between the rail and the board.
 #[derive(Clone, Copy, Debug)]
 pub enum Lower {
+    Window { day: bool, band: u32 },
     /// A lake above the shelf rail, or down to the desk in the Cabinet.
     Lake { day: bool, band: u32 },
     /// The panel texture's light and dark in this colour (its brightness kept, its own colour dropped); in the Shelf
@@ -176,6 +179,7 @@ pub struct Lights {
 
 pub fn lights(era: Era) -> Lights {
     match era {
+        Era::NightExpress => Lights { lamp: 0xffbc50, tv: 0, tv_k: 0.0, tv_wide: 1.0 },
         Era::Firefly => Lights { lamp: 0xff9a41, tv: 0x68efd9, tv_k: 0.21, tv_wide: 0.96 },
         Era::Eighties => Lights { lamp: 0xffae3d, tv: 0xffcf8a, tv_k: 0.2, tv_wide: 0.85 },
         // Warm tungsten from the desk lamp on the left, a cool phosphor halo round the CRT on the right.
@@ -266,6 +270,9 @@ pub fn wall(spec: &WallSpec, w: i32, h: i32, board: i32, rail: Option<i32>, unif
     let rail_y = rail.unwrap_or((board as f32 * spec.rail_at) as i32).clamp(0, board);
     let rail_h = spec.rail_h * UNIT;
     let (r0, r1) = (rail_y - rail_h / 2, rail_y + rail_h / 2);
+    if let Lower::Window { day, band } = spec.lower {
+        return night_express::wall(w, h, board, day, uniform_from.map(|y| (y, band)));
+    }
     if let Lower::Lake { day, band } = spec.lower {
         let cliff = if uniform_from.is_some() { r0 } else { board };
         return firefly::lake(spec, w, h, cliff, board, k, day, band);
@@ -306,7 +313,7 @@ pub fn wall(spec: &WallSpec, w: i32, h: i32, board: i32, rail: Option<i32>, unif
                 let v = (xv * yv).clamp(0.52, 1.05);
                 match spec.lower {
                     // The Shelf look's band behind its spines: the panels' colour without their grooves.
-                    Lower::Lake { .. } => unreachable!(),
+                    Lower::Lake { .. } | Lower::Window { .. } => unreachable!(),
                     Lower::Panels { band, .. } if uniform => rgb(band).map(|ch| ch * v),
                     Lower::Panels { tint, contrast, .. } => {
                         let (tw, th, tp) = panel;
@@ -533,6 +540,8 @@ pub struct Backdrop {
 /// The wall spec of `era` on the dark (`light_page` false) or light page; `None` while an era has no spec for it yet.
 pub fn spec(era: Era, light_page: bool) -> Option<&'static WallSpec> {
     match (era, light_page) {
+        (Era::NightExpress, false) => Some(&night_express::NIGHT),
+        (Era::NightExpress, true) => Some(&night_express::DAY),
         (Era::Firefly, false) => Some(&firefly::NIGHT),
         (Era::Firefly, true) => Some(&firefly::DAY),
         (Era::Eighties, false) => Some(&EIGHTIES_DARK),

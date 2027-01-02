@@ -27,6 +27,7 @@ Start at [user/index.md](user/index.md).
 | [user/device-retroid.md](user/device-retroid.md) | Devices: Retroid Pocket 5, Flip 2, 6, Nova and Classic |
 | [user/device-odin-2.md](user/device-odin-2.md) | Devices: AYN Odin 2 family |
 | [user/device-anbernic-h700.md](user/device-anbernic-h700.md) | Devices: Anbernic H700 |
+| [user/device-paperplane.md](user/device-paperplane.md) | Devices: PaperPlaneOS pre-alpha for Anbernic H700 |
 | [user/device-r36s.md](user/device-r36s.md) | Devices: R36S and R36XX, the card and the pocket-ui beta for dArkOS |
 | [user/device-rk3566.md](user/device-rk3566.md) | Devices: RK3566 generic card |
 | [user/device-android.md](user/device-android.md) | Devices: pocket-ui for Android |

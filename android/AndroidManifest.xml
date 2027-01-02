@@ -13,6 +13,7 @@
          ActivityManager.moveTaskToFront). Granted at install, no dialog. -->
     <uses-permission android:name="android.permission.REORDER_TASKS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <queries>
         <package android:name="com.retroarch"/><package android:name="com.retroarch.aarch64"/><package android:name="com.retroarch.ra32"/>
         <package android:name="xyz.aethersx2.android"/><package android:name="org.dolphinemu.dolphinemu"/>
@@ -27,6 +28,8 @@
         <package android:name="moe.shizuku.privileged.api"/><package android:name="com.dsemu.drastic"/>
         <!-- The drawer under the shelf: every app with a start icon, as a home screen shows them. No QUERY_ALL_PACKAGES. -->
         <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent>
+        <!-- Pocket Media: whether this Android has a folder picker at all (some televisions have none). -->
+        <intent><action android:name="android.intent.action.OPEN_DOCUMENT_TREE" /></intent>
     </queries>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Settings → System → Run in background: Android's own question to leave pocket-ui off battery optimisation (a normal
@@ -35,12 +38,15 @@
     <!-- The view asks for these, explained at its start: it reads the games where they are (ROMs/<system>). -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <!-- Android extras (Settings → System → Android extras, docs/ANDROID-EXTRAS.md), off unless the player sets them up:
          Android grants WRITE_SECURE_SETTINGS only by adb, Shizuku or root, never by a dialog; Shizuku's API permission lets
          Shizuku ask the player whether pocket-ui may use it. -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
-    <application android:label="pocket-ui" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:banner="@drawable/tv_banner" android:theme="@style/PocketTheme" android:debuggable="false" android:extractNativeLibs="true" android:allowNativeHeapPointerTagging="false" android:allowBackup="false" android:hasFragileUserData="true" android:usesCleartextTraffic="false">
+    <!-- Android 10 reads the games folders by path only with legacy storage (FileAccess.java); Android 11 and newer ignore
+         the attribute for this targetSdkVersion, All files access counts there. -->
+    <application android:requestLegacyExternalStorage="true" android:label="pocket-ui" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:banner="@drawable/tv_banner" android:theme="@style/PocketTheme" android:debuggable="false" android:extractNativeLibs="true" android:allowNativeHeapPointerTagging="false" android:allowBackup="false" android:hasFragileUserData="true" android:usesCleartextTraffic="false">
         <!-- The app's view (android/handheld): the Linux app's pages for the built-in pad, a controller or touch, in a process
              of its own. A NativeActivity follows every configuration itself (a pad paired, the language): Android can't take
              it down and make it again in its process (its native loop never ends). -->
@@ -61,6 +67,11 @@
         </activity-alias>
         <!-- Inherit the launcher orientation until orientFor applies the controller, phone or square-panel rule. -->
         <activity android:name=".PlayerActivity" android:process=":player" android:theme="@style/PlayerTheme" android:screenOrientation="behind" android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|uiMode|fontScale" android:exported="false" android:enableOnBackInvokedCallback="true" />
+        <!-- Pocket Media: films and music with Android's own player, in a process of their own (MediaCore). It follows every
+             configuration itself, as the view does: a pad paired in the middle of a film changes nothing. -->
+        <activity android:name=".MediaActivity" android:process=":media" android:theme="@style/PlayerTheme" android:screenOrientation="behind" android:configChanges="orientation|keyboard|keyboardHidden|navigation|screenSize|screenLayout|smallestScreenSize|density|uiMode|fontScale|locale|layoutDirection" android:exported="false" android:enableOnBackInvokedCallback="true" />
+        <!-- Posters and covers from a card are decoded here, without any of the app's rights (MediaProbe). -->
+        <service android:name=".MediaProbe" android:process=":mediaprobe" android:isolatedProcess="true" android:exported="false" />
         <!-- The handheld view hands a game's file to another emulator app through this (RomProvider.authority: <package>.roms). -->
         <provider android:name=".RomProvider" android:authorities="xyz.pocketui.app.roms" android:exported="false" android:grantUriPermissions="true" />
         <service android:name=".PlayerWarm" android:process=":player" android:exported="false" />

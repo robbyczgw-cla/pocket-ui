@@ -14,7 +14,7 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from proc_group import is_running, spawn_group, stat_fields
+from proc_group import SPAWN_LOCK, is_running, spawn_group, stat_fields, write_script
 
 SCRIPT = Path(__file__).resolve().parents[1] / "deploy/brick/hwroot/usr/bin/brick-power-off"
 SHELLS = [[s] for s in ("dash",) if shutil.which(s)] or [["sh"]]
@@ -36,17 +36,14 @@ class Case:
     def __init__(self, top, shell):
         self.d, self.shell = Path(tempfile.mkdtemp(dir=top)), shell
         self.log = self.d / "log"
-        (self.d / "systemctl").write_text('#!/bin/sh\necho "$*" >>"$LOG"\n')
-        (self.d / "systemctl").chmod(0o755)
+        write_script(self.d / "systemctl", '#!/bin/sh\necho "$*" >>"$LOG"\n')
         self.env = dict(os.environ, LOG=str(self.log), BRICK_GAME_PIDFILE=str(self.d / "pid"), BRICK_QUIT_WAIT="1",
                         BRICK_SAVE_LIMIT="5", BRICK_SAVING_FILE=str(self.d / "mark"), BRICK_POWER_LOG=str(self.log),
                         BRICK_SYSTEMCTL=str(self.d / "systemctl"))
 
     @contextlib.contextmanager
     def game(self, body, name="pocket-core"):
-        program = self.d / name
-        program.write_text("#!/bin/sh\n" + body + "echo up >up\nwhile :; do sleep 0.1; done\n")
-        program.chmod(0o755)
+        program = write_script(self.d / name, "#!/bin/sh\n" + body + "echo up >up\nwhile :; do sleep 0.1; done\n")
         with spawn_group([str(program)], cwd=self.d, env=self.env, grace=0.1) as p:
             until = time.monotonic() + 10
             while not (self.d / "up").exists():
@@ -58,7 +55,17 @@ class Case:
 
     def power_off(self):
         """What the game and the stand-in systemctl said, in order, and the script's own lines."""
-        subprocess.run([*self.shell, str(SCRIPT)], env=self.env, check=True, timeout=60)
+        cmd = [*self.shell, str(SCRIPT)]
+        with SPAWN_LOCK:
+            proc = subprocess.Popen(cmd, env=self.env)
+        try:
+            rc = proc.wait(timeout=60)
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
+        if rc != 0:
+            raise subprocess.CalledProcessError(rc, cmd)
         lines = self.log.read_text().splitlines()
         return [x for x in lines if "power-off:" not in x], "\n".join(x for x in lines if "power-off:" in x)
 
@@ -67,7 +74,8 @@ class PowerOff(unittest.TestCase):
     def each(self, check, *values):
         """`check(case, value)` for every shell and value. Side by side, as they mostly wait."""
         with tempfile.TemporaryDirectory(prefix="brick-off-") as top, ThreadPoolExecutor(8) as pool:
-            runs = [(shell, value, pool.submit(check, Case(top, shell), value)) for shell in SHELLS for value in values]
+            cases = [(shell, value, Case(top, shell)) for shell in SHELLS for value in values]
+            runs = [(shell, value, pool.submit(check, case, value)) for shell, value, case in cases]
             for shell, value, run in runs:
                 with self.subTest(shell=shell[-1], case=getattr(value, "__name__", value)):
                     run.result()

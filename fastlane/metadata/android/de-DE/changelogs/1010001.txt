@@ -1,0 +1,5 @@
+• Design Nachtexpress und Laterne für Glühwürmchen.
+• Pocket Media (Einstellungen → System → Pocket Media) für eigene Filme (CRT-Look) und Musik.
+• Unser PS1-Player nutzt jetzt einen DualShock. Fehlen Sticks oder Vibration nach Fortsetzen, im Spiel speichern, Optionen → Spiel neu starten und laden.
+• Behoben: Start auf Android 8 bis 10; Dateizugriff lädt deine Spiele statt leerem Regal.
+• Lens-Ausschlüsse, smarte Regale, Saturn-Cheats und 6 neue GBA-Rückseiten.

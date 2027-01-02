@@ -18,6 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use crate::paperplane::services::{Place, TAILSCALE};
+
 // --- what `tailscale status --json` says ---------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -173,6 +175,12 @@ pub const SUGGESTED_HOSTNAME: &str = "pocket-mini";
 #[cfg(feature = "brick")]
 fn brick_card() -> bool {
     crate::remote::own_card()
+}
+
+/// Who leaves DNS and the firewall to the system: the cards above, and PaperPlane, whose own `ppts` says the same.
+#[cfg(feature = "brick")]
+fn leaves_the_system_alone() -> bool {
+    brick_card() || crate::paperplane::host()
 }
 
 /// `SUGGESTED_HOSTNAME`, the Brick's own, or on BaseOS `pocket-<model>` (start.sh gives brick-tailscale the same name).
@@ -397,12 +405,28 @@ pub struct Tools {
     /// Where the network interfaces are (`network_up`).
     pub net_dir: PathBuf,
     pub timeouts: Timeouts,
+    /// PaperPlane's own service instead of `systemctl` and `system_cfg`.
+    pub paperplane: Option<Place>,
+}
+
+/// On PaperPlane the CLI is a script beside the system's other stand-ins, with the socket of `ppts`.
+fn on_paperplane(tools: Tools) -> Tools {
+    if !crate::paperplane::host() {
+        return tools;
+    }
+    let path = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    Tools {
+        tailscale: path("POCKETUI_HW_ROOT").unwrap_or_default().join("usr/bin/tailscale"),
+        run_dir: path("XDG_RUNTIME_DIR").unwrap_or(tools.run_dir),
+        paperplane: Some(Place::here()),
+        ..tools
+    }
 }
 
 #[cfg(not(feature = "brick"))]
 impl Default for Tools {
     fn default() -> Self {
-        Tools {
+        on_paperplane(Tools {
             tailscale: PathBuf::from("/usr/sbin/tailscale"),
             systemctl: "systemctl".into(),
             system_cfg: PathBuf::from("/storage/.config/system/configs/system.cfg"),
@@ -411,7 +435,8 @@ impl Default for Tools {
             defaults_src: PathBuf::from("/usr/config/tailscaled.defaults"),
             net_dir: PathBuf::from("/sys/class/net"),
             timeouts: Timeouts::default(),
-        }
+            paperplane: None,
+        })
     }
 }
 
@@ -420,7 +445,7 @@ impl Default for Tools {
     fn default() -> Self {
         // On the Brick's card the CLI is the card's wrapper and the key file goes to the card's RAM folder (no /run there).
         let brick = brick_card();
-        Tools {
+        on_paperplane(Tools {
             tailscale: std::env::var_os("POCKETUI_TAILSCALE").filter(|_| brick).map_or_else(|| PathBuf::from("/usr/sbin/tailscale"), PathBuf::from),
             systemctl: "systemctl".into(),
             system_cfg: PathBuf::from("/storage/.config/system/configs/system.cfg"),
@@ -429,7 +454,8 @@ impl Default for Tools {
             defaults_src: PathBuf::from("/usr/config/tailscaled.defaults"),
             net_dir: PathBuf::from("/sys/class/net"),
             timeouts: Timeouts::default(),
-        }
+            paperplane: None,
+        })
     }
 }
 
@@ -457,7 +483,7 @@ pub fn up_args(hostname: Option<&str>, key_file: Option<&Path>, timeout: Option<
 
 #[cfg(feature = "brick")]
 pub fn up_args(hostname: Option<&str>, key_file: Option<&Path>, timeout: Option<Duration>) -> Vec<String> {
-    up_args_for(brick_card(), hostname, key_file, timeout)
+    up_args_for(leaves_the_system_alone(), hostname, key_file, timeout)
 }
 
 /// `up_args`; on the Brick's card (`brick`) also `--accept-dns=false --netfilter-mode=off`: the firmware's resolv.conf and firewall are
@@ -549,9 +575,46 @@ fn status(tools: &Tools) -> Result<Status, String> {
     }
 }
 
+/// Tailscale is on: the setting it is started by.
+pub fn switched_on(tools: &Tools) -> bool {
+    match &tools.paperplane {
+        Some(place) => place.enabled(&TAILSCALE),
+        None => std::fs::read_to_string(&tools.system_cfg).is_ok_and(|cfg| boot_enabled(&cfg)),
+    }
+}
+
+/// What the page says when PaperPlane's service gave up.
+const DID_NOT_START: &str = "Tailscale didn't start";
+
+/// [`snapshot`] on PaperPlane. Its service runs only with a network, so on is what the player chose: without a network it is on
+/// and waits.
+fn snapshot_of(place: &Place, tools: &Tools) -> Snapshot {
+    let (on, runs) = (place.enabled(&TAILSCALE), place.running(&TAILSCALE));
+    let mut snap = Snapshot {
+        installed: place.available(&TAILSCALE),
+        running: on || runs,
+        boot: on,
+        status: None,
+        error: None,
+        offline: !network_up(&tools.net_dir),
+    };
+    if runs {
+        match status(tools) {
+            Ok(s) => snap.status = Some(s),
+            Err(e) => snap.error = Some(e),
+        }
+    } else if on && place.failed(&TAILSCALE) {
+        snap.error = Some(DID_NOT_START.into());
+    }
+    snap
+}
+
 /// What `snapshot` reads: service state, the boot setting, `tailscale status --json`. Blocks up to two status timeouts.
 pub fn snapshot(tools: &Tools) -> Snapshot {
-    let boot = std::fs::read_to_string(&tools.system_cfg).is_ok_and(|cfg| boot_enabled(&cfg));
+    if let Some(place) = &tools.paperplane {
+        return snapshot_of(place, tools);
+    }
+    let boot = switched_on(tools);
     let installed = tools.tailscale.exists();
     let offline = !network_up(&tools.net_dir);
     if !installed || !service_active(tools) {
@@ -593,9 +656,17 @@ fn ensure_defaults(tools: &Tools) -> Result<(), String> {
 
 /// Sets `tailscale.up=1` (ROCKNIX starts it at every boot), starts the service, and reconnects when it was paused.
 pub fn enable(tools: &Tools, hostname: Option<&str>) -> Result<(), String> {
-    ensure_defaults(tools)?;
-    set_setting(tools, "tailscale.up", "1")?;
-    service(tools, "start")?;
+    if let Some(place) = &tools.paperplane {
+        place.switch(&TAILSCALE, true)?;
+        // Without a network the system starts it later: it is on.
+        if !place.running(&TAILSCALE) {
+            return if place.failed(&TAILSCALE) { Err(DID_NOT_START.into()) } else { Ok(()) };
+        }
+    } else {
+        ensure_defaults(tools)?;
+        set_setting(tools, "tailscale.up", "1")?;
+        service(tools, "start")?;
+    }
     // The service answers a moment after `start`; a login that was paused with `tailscale down` is picked up again.
     let deadline = Instant::now() + Duration::from_secs(6);
     loop {
@@ -625,6 +696,9 @@ pub fn enable(tools: &Tools, hostname: Option<&str>) -> Result<(), String> {
 
 /// Sets `tailscale.up=0` and stops the service. The login stays: switching on again reconnects.
 pub fn disable(tools: &Tools) -> Result<(), String> {
+    if let Some(place) = &tools.paperplane {
+        return place.switch(&TAILSCALE, false);
+    }
     set_setting(tools, "tailscale.up", "0")?;
     service(tools, "stop")
 }
@@ -686,9 +760,57 @@ impl Seen {
     }
 }
 
+/// A sign-in by link on PaperPlane. `ppts` asks for the link by itself whenever it starts signed out, and a second
+/// `tailscale up` beside its own would only take the link away again. The link is read from RAM and never printed.
+fn login_by_link(place: &Place, tools: &Tools, cancel: &AtomicBool, on_url: &mut dyn FnMut(String)) -> Result<(), String> {
+    let deadline = Instant::now() + tools.timeouts.login;
+    // The start's own request gets this long before it is asked for again.
+    let mut ask = Some(Instant::now() + tools.timeouts.status);
+    let mut look = Instant::now();
+    let mut seen = None;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled".into());
+        }
+        if Instant::now() >= deadline {
+            return Err("Timed out".into());
+        }
+        if !place.running(&TAILSCALE) {
+            return Err(if place.failed(&TAILSCALE) { DID_NOT_START } else { "tailscale did not answer" }.into());
+        }
+        let url = std::fs::read_to_string(place.run_file(&TAILSCALE, "login_url")).ok().and_then(|t| login_url(&t));
+        if let Some(url) = url.filter(|u| seen.as_ref() != Some(u)) {
+            ask = None;
+            seen = Some(url.clone());
+            on_url(url);
+        }
+        if Instant::now() >= look {
+            if status(tools).is_ok_and(|s| matches!(s.backend, Backend::Running | Backend::NeedsMachineAuth)) {
+                return Ok(());
+            }
+            look = Instant::now() + Duration::from_secs(2);
+        }
+        if ask.is_some_and(|at| Instant::now() >= at) {
+            ask = None;
+            place.helper_of(&TAILSCALE, &["login"], tools.timeouts.action).map_err(|_| "tailscale did not answer".to_string())?;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// `tailscale up`, until it succeeds, fails, `cancel` is set or the login timeout is over. `on_url` gets the sign-in
 /// address once it is printed. Output is read as it comes.
 pub fn login(tools: &Tools, opts: &Login, cancel: &AtomicBool, on_url: &mut dyn FnMut(String)) -> Result<(), String> {
+    let by_key = opts.auth_key.is_some_and(|k| !k.trim().is_empty());
+    let mut name = opts.hostname.map(str::to_string);
+    if let Some(place) = &tools.paperplane {
+        if !by_key {
+            return login_by_link(place, tools, cancel, on_url);
+        }
+        // The name the system gives the device; `up` would reset it.
+        let summary = std::fs::read_to_string(place.run_file(&TAILSCALE, "summary")).unwrap_or_default();
+        name = summary.lines().find_map(|l| l.strip_prefix("name=")).filter(|n| valid_hostname(n)).map(str::to_string);
+    }
     let mut key_file = KeyFile(None);
     let mut key_path = None;
     if let Some(key) = opts.auth_key.map(str::trim).filter(|k| !k.is_empty()) {
@@ -697,7 +819,7 @@ pub fn login(tools: &Tools, opts: &Login, cancel: &AtomicBool, on_url: &mut dyn 
         key_file = KeyFile(Some(path.clone()));
         key_path = Some(path);
     }
-    let args = up_args(opts.hostname, key_path.as_deref(), None);
+    let args = up_args(name.as_deref(), key_path.as_deref(), None);
     let mut child = Command::new(&tools.tailscale)
         .args(&args)
         .stdin(Stdio::null())
@@ -1147,6 +1269,7 @@ mod tests {
                 action: Duration::from_secs(5),
                 login: Duration::from_secs(5),
             },
+            paperplane: None,
         };
         (t, dir)
     }
@@ -1425,5 +1548,102 @@ mod tests {
         assert_eq!(calls(&dir), "ts logout\nts set --hostname=pocket-mini --ssh=false\n");
         assert!(set_hostname(&t, "Not Valid").is_err(), "checked before anything runs");
         assert_eq!(calls(&dir).lines().count(), 2);
+    }
+
+    // --- PaperPlane's own service ---
+
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    use crate::paperplane::services::tests::{calls as asked, system, Runs};
+
+    /// [`tools`] with PaperPlane's service in the place of `systemctl` and system.cfg.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    fn on_paperplane_with(name: &str, ts_body: &str) -> (Tools, crate::testutil::TestDir, Place, crate::testutil::TestDir) {
+        let (mut t, dir) = tools(name, ts_body);
+        let (place, tree) = system(name);
+        t.paperplane = Some(place.clone());
+        (t, dir, place, tree)
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    fn paperplane_keeps_the_switch_and_waits_for_the_network() {
+        let (t, dir, place, tree) = on_paperplane_with("pp-switch", "echo '{\"BackendState\":\"Running\"}'");
+        assert_eq!(snapshot(&t).state(), State::Off);
+        wifi(&t.net_dir, "down");
+        enable(&t, None).unwrap();
+        let s = snapshot(&t);
+        assert!(switched_on(&t) && s.running && s.boot, "on, though nothing runs yet");
+        assert_eq!((s.state(), s.error), (State::NoNetwork, None));
+        wifi(&t.net_dir, "up");
+        assert_eq!(snapshot(&t).state(), State::Starting);
+        let runs = Runs::start(&place, &TAILSCALE);
+        assert_eq!(snapshot(&t).state(), State::Connected);
+        drop(runs);
+        std::fs::write(place.run_file(&TAILSCALE, "state"), "failed\n").unwrap();
+        assert_eq!(snapshot(&t).error.as_deref(), Some(DID_NOT_START));
+        assert_eq!(enable(&t, None).unwrap_err(), DID_NOT_START);
+        disable(&t).unwrap();
+        assert_eq!((snapshot(&t).state(), switched_on(&t)), (State::Off, false));
+        assert_eq!(asked(&tree), "ppts on\nppts on\nppts off\n");
+        assert!(!calls(&dir).contains("systemctl") && !t.system_cfg.exists(), "{}", calls(&dir));
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    fn paperplane_hands_over_its_own_link_and_no_second_sign_in_runs() {
+        // Signed in once `approved` is there.
+        let body = "echo \"ts $*\" >> $(dirname $0)/calls\nif [ -e $(dirname $0)/approved ]; then s=Running; else s=NeedsLogin; fi\necho \"{\\\"BackendState\\\":\\\"$s\\\"}\"";
+        let (mut t, dir, place, tree) = on_paperplane_with("pp-link", body);
+        t.timeouts.status = Duration::from_millis(1500);
+        t.timeouts.login = Duration::from_secs(20);
+        let link = "https://login.tailscale.com/a/1b2c3d4e5f6a7b";
+        let _runs = Runs::start(&place, &TAILSCALE);
+        let sign_in = |on_url: &mut dyn FnMut(String)| login(&t, &Login { hostname: Some("pocket-h700"), auth_key: None }, &AtomicBool::new(false), on_url);
+        std::fs::write(place.run_file(&TAILSCALE, "login_url"), format!("{link}\n")).unwrap();
+        let mut urls = Vec::new();
+        let r = sign_in(&mut |u| {
+            urls.push(u);
+            std::fs::write(dir.join("approved"), "").unwrap();
+        });
+        assert_eq!((r, urls), (Ok(()), vec![link.to_string()]));
+        assert!(!calls(&dir).contains("ts up"), "{}", calls(&dir));
+        assert_eq!(asked(&tree), "", "the start had asked for it already");
+
+        // Signed out while it ran: nobody has asked for a link yet.
+        std::fs::remove_file(place.run_file(&TAILSCALE, "login_url")).unwrap();
+        std::fs::remove_file(dir.join("approved")).unwrap();
+        crate::testutil::write_executable(
+            &tree.join("lib/paperplane/ppts"),
+            format!("#!/bin/sh\necho \"ppts $*\" >>{t}/calls\necho {link} >{t}/run/ppts/login_url\n", t = tree.display()),
+        );
+        let mut urls = Vec::new();
+        let r = sign_in(&mut |u| {
+            urls.push(u);
+            std::fs::write(dir.join("approved"), "").unwrap();
+        });
+        assert_eq!((r, urls.len()), (Ok(()), 1));
+        assert_eq!(asked(&tree), "ppts login\n");
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    fn a_key_on_paperplane_keeps_the_name_the_system_gave() {
+        let (t, dir, place, _tree) = on_paperplane_with("pp-key", "echo \"ts $*\" >> $(dirname $0)/calls");
+        std::fs::write(place.run_file(&TAILSCALE, "summary"), "backend=NeedsLogin\nname=paperplane-rg35xx-sp\naddress=\n").unwrap();
+        let key = Login { hostname: Some("pocket-h700"), auth_key: Some(concat!("tsk", "ey-auth-kABC")) };
+        login(&t, &key, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert!(calls(&dir).contains("--hostname=paperplane-rg35xx-sp") && !calls(&dir).contains("tskey"), "{}", calls(&dir));
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    fn paperplane_keeps_its_dns_its_firewall_and_its_name() {
+        crate::paperplane::check_hosts(|h| {
+            let system_decides = matches!(h, "paperplane" | "baseos" | "brick-card");
+            assert_eq!(up_args(None, None, None).iter().any(|a| a == "--accept-dns=false"), system_decides, "{h}");
+            let names_itself = !crate::tailscale_page::rows().contains(&crate::tailscale_page::Row::Hostname);
+            assert_eq!(names_itself, h == "paperplane", "{h}");
+            assert_eq!(Tools::default().paperplane.is_some(), h == "paperplane");
+        });
     }
 }

@@ -33,7 +33,7 @@ esac
     mixer.chmod(0o755)
     for control, value in [('digital', '0'), ('dac', '160,160'), ('speaker', 'on'), ('headphone', 'on'), ('bt', '255')]:
         (d / control).write_text(value)
-    env = dict(os.environ, BRICK_AMIXER=str(mixer), BRICK_STATE=str(d), FAKE_MIXER=str(d), BRICK_VOLUME_RAMP_DELAY='0', BRICK_VOLUME_COMPAT_CURVE='new')
+    env = dict(os.environ, BRICK_AMIXER=str(mixer), BRICK_STATE=str(d), FAKE_MIXER=str(d), BRICK_VOLUME_RAMP_DELAY='0', BRICK_VOLUME_COMPAT_CURVE='new', BRICK_RUN=str(d / 'run'))
     env.pop('BRICK_HW', None)
     def run(*args):
         return subprocess.check_output([str(HELPERS / args[0]), *map(str, args[1:])], env=env, text=True)
@@ -304,3 +304,27 @@ esac
         assert not (d / 'brick-muted').exists() and val('speaker') == val('headphone') == 'on', again
         assert {c: val(c) for c in before_susp} == before_susp, again
     print('PASS: a mute from before survives a restore; a codec that refused gets another try')
+
+    # The mark for the player: there exactly while the codec is silent, also when a wrong one was left behind, and there
+    # before the switches go off (the clock stands from then on), gone before they come on.
+    for f in d.glob('brick-volume*'): f.unlink()
+    (d / 'brick-muted').unlink(missing_ok=True)
+    mark = d / 'run/codec-silent'
+    watched = d / 'amixer-watching'
+    watched.write_text(f'''#!/bin/sh
+case "$*" in *cset*Switch*) [ -e "{mark}" ] && now=silent || now=sounding; for v; do :; done; echo "$v $now" >>"{d}/switches" ;; esac
+exec "{mixer}" "$@"
+''')
+    watched.chmod(0o755)
+    env['BRICK_AMIXER'] = str(watched)
+    for args, silent in [((50,), False), ((0,), True), (('restore',), True), ((5,), False), ((60,), False), (('mute',), True),
+                         (('restore',), True), (('unmute',), False), (('suspend',), True), (('resume',), False)]:
+        mark.parent.mkdir(exist_ok=True)
+        # As after a crash: the opposite of what is right.
+        mark.unlink(missing_ok=True) if silent else mark.touch()
+        (d / 'switches').write_text('')
+        run('volume', *args)
+        assert mark.exists() == silent, (args, 'the mark is wrong')
+        for line in (d / 'switches').read_text().splitlines():
+            assert line in ('off silent', 'on sounding'), (args, line)
+    print('PASS: the silent-codec mark is there exactly while the outputs are off, whatever was left behind')

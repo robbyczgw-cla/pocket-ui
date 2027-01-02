@@ -1779,7 +1779,7 @@ fn i18n_no_two_entries_of_a_list_share_a_name() {
     assert!(bad.is_empty(), "{} entries share a name:\n{}", bad.len(), bad.join("\n"));
 }
 
-/// All 15 unified theme labels, their blurbs (in both Barlow and Retro) and the Settings › Look › Theme help line
+/// All 16 unified theme labels, their blurbs (in both Barlow and Retro) and the Settings › Look › Theme help line
 /// are covered in every one of the 9 shipped translation tables with zero dashes.
 #[test]
 fn unified_theme_labels_blurbs_and_help_line_cover_all_nine_languages() {

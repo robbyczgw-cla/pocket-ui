@@ -21,7 +21,7 @@ pub enum Tile {
 }
 
 pub struct Grid {
-    /// Every system pocket-ui can start, from es_systems.cfg.
+    /// Every system pocket-ui can start, from es_systems.cfg, each once ([`Grid::new`]).
     pub all: Vec<SysInfo>,
     /// Games per system id.
     pub counts: HashMap<String, usize>,
@@ -31,7 +31,19 @@ pub struct Grid {
 }
 
 impl Grid {
-    pub fn new(all: Vec<SysInfo>, counts: HashMap<String, usize>, cols: usize) -> Self {
+    /// `folders` may name a system once per games folder (Android's internal storage and an SD card): the first one stands
+    /// for it, or the first that is called like the system (dArkOS lists `/roms/sufami` as "snes" too). `counts` are per
+    /// system already, so a second tile would show all of its games again.
+    pub fn new(folders: Vec<SysInfo>, counts: HashMap<String, usize>, cols: usize) -> Self {
+        let named_so = |s: &SysInfo| s.path.file_name().is_some_and(|n| n.eq_ignore_ascii_case(&s.id));
+        let mut all: Vec<SysInfo> = Vec::with_capacity(folders.len());
+        for s in folders {
+            match all.iter_mut().find(|o| o.id == s.id) {
+                None => all.push(s),
+                Some(first) if !named_so(first) && named_so(&s) => *first = s,
+                Some(_) => {}
+            }
+        }
         Grid { all, counts, expanded: false, sel: 0, cols: cols.max(1) }
     }
 
@@ -81,6 +93,13 @@ impl Grid {
 
     pub fn games(&self, id: &str) -> usize {
         self.counts.get(id).copied().unwrap_or(0)
+    }
+
+    /// The systems that have games, with how many, the fullest first ("Your games").
+    pub fn with_games(&self) -> Vec<(&SysInfo, usize)> {
+        let mut with: Vec<(&SysInfo, usize)> = self.all.iter().map(|s| (s, self.games(&s.id))).filter(|(_, n)| *n > 0).collect();
+        with.sort_by(|a, b| b.1.cmp(&a.1));
+        with
     }
 }
 
@@ -217,6 +236,35 @@ mod tests {
             ["gb", "gbc", "gba", "nes", "snes", "megadrive", "psx", "n64", "psp", "nds", "ps2", "gamecube", "dreamcast", "pcengine", "+"],
             "PC Engine has games, so it is there before All systems; 3DO, MSX and WonderSwan wait behind it"
         );
+    }
+
+    /// Game Boy Advance and MSX in two games folders each: one tile per system, with the folder listed first, in the short
+    /// list, in the open one and in "Your games".
+    #[test]
+    fn a_system_in_two_games_folders_is_one_tile() {
+        let mut all = catalog();
+        for id in ["gba", "msx", "wonderswan"] {
+            let first = all.iter().find(|s| s.id == id).unwrap().clone();
+            all.push(SysInfo { path: format!("/sdcard/roms/{id}").into(), folder: format!("sdcard/{id}"), ..first });
+        }
+        let counts = HashMap::from([("gba".to_string(), 4), ("msx".to_string(), 7)]);
+        let mut g = Grid::new(all, counts, 4);
+        for expanded in [false, true] {
+            g.expanded = expanded;
+            let tiles = g.tiles();
+            let mut names = ids(&g, &tiles);
+            let shown = names.len();
+            names.sort();
+            names.dedup();
+            assert_eq!(names.len(), shown, "each system once (open: {expanded}): {names:?}");
+        }
+        assert_eq!(g.all.len(), catalog().len(), "\"All systems\" counts systems, not folders");
+        let with: Vec<(&str, usize, &str)> = g.with_games().into_iter().map(|(s, n)| (s.id.as_str(), n, s.folder.as_str())).collect();
+        assert_eq!(with, [("msx", 7, "roms/msx"), ("gba", 4, "roms/gba")]);
+        // dArkOS: the SuFami Turbo's folder is listed as "snes", before the Super Nintendo's own.
+        let snes = |folder: &str| SysInfo { path: format!("/roms/{folder}").into(), folder: format!("roms/{folder}"), ..info("snes", folder, &["sfc"]) };
+        let g = Grid::new(vec![snes("sufami"), snes("snes")], HashMap::from([("snes".to_string(), 2)]), 4);
+        assert_eq!(g.with_games().iter().map(|(s, _)| s.folder.as_str()).collect::<Vec<_>>(), ["roms/snes"]);
     }
 
     #[test]

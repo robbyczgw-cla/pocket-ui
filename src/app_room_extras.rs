@@ -27,6 +27,7 @@ const LOOK_AGAIN: Duration = Duration::from_secs(20);
 /// What the room's light and decorations were read as, and the framed "100 %" per scale.
 #[derive(Default)]
 pub(crate) struct Room {
+    pub(crate) luggage: pocket_ui::era_room::night_express::Luggage,
     light: Option<(Instant, Light)>,
     /// Polling is independent of the optional light cache: Decorations can stay on with the light off.
     next_poll: Option<Instant>,

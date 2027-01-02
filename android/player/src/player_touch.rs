@@ -9,6 +9,11 @@ thread_local! {
     /// Rows `y0..y1` the pad is painted into (`clipped_to`); None: the whole canvas.
     static CLIP: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
 }
+/// The row or key a finger tapped that went down at `down` and lifted at `up`.
+pub(super) fn tapped<T: Copy>(hits: &[(Area, T)], down: (f32, f32), up: (f32, f32)) -> Option<T> {
+    hits.iter().find(|(a, _)| a.contains(down.0, down.1) && a.contains(up.0, up.1)).map(|&(_, t)| t)
+}
+
 /// Runs `paint` with the pad's painters cut to rows `y0..y1` (the player repaints only a pressed control's band:
 /// `Player::paint_pad_band`). Pixels outside the band are left exactly as they are.
 pub(super) fn clipped_to<T>(rows: (i32, i32), paint: impl FnOnce() -> T) -> T {

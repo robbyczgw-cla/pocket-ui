@@ -18,6 +18,7 @@ use std::sync::Arc;
 use crate::keyboard::{Keyboard, Outcome};
 use crate::pad::Button;
 use crate::romm::{Account, Failure, Pairing};
+use crate::romm_saves::choice::{Choice, Resolved, Seen};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
@@ -754,6 +755,7 @@ pub fn saves_line(o: &crate::romm_saves::Outcome, game: &str, when: When, first:
         O::Waiting(_) if when == When::Start => "Couldn't reach RomM · playing this Pocket's save".into(),
         O::Waiting(_) if !waits => return None,
         O::Waiting(_) => format!("Couldn't reach RomM · {game} goes up with the next sync"),
+        O::Failed(why) if why == crate::romm_saves::TWO_SAVES => format!("{game}: two different saves · choose one on its card"),
         O::Failed(_) => format!("{game} couldn't sync · your save here stays as it is"),
         O::Late => "RomM took too long · playing this Pocket's save".into(),
     })
@@ -865,6 +867,7 @@ pub fn manual_sync_line_for(
     match o {
         O::Waiting(Failure::NoAccess) => ("Can't sync saves · Pair again in Settings › Games › RomM".into(), true),
         O::Waiting(f) | O::NotFetched(f) => (f.words(), true),
+        O::Failed(why) if why == crate::romm_saves::TWO_SAVES => ("Two different saves. Choose one on this card.".into(), false),
         O::Failed(_) => ("Couldn't sync saves. Your save here stays as it is.".into(), true),
         O::Late => ("Can't sync while a game is running.".into(), true),
         O::KeptAside => {
@@ -938,6 +941,141 @@ pub fn manual_sync_line_for(
     }
 }
 
+// ---- two saves of one game ----------------------------------------------------------------------------------------
+
+/// The game card's save row while RomM and this Pocket have different saves of the game (`romm_saves::Conflict`): its
+/// name and line. A opens [`SaveChoice`].
+pub const TWO_SAVES_ROW: (&str, &str) = ("Two different saves", "Choose this Pocket's save or RomM's. Nothing syncs until then.");
+
+/// One of the two saves as the choice shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChoiceRow {
+    pub label: &'static str,
+    /// When it was played, its size, and for RomM's the handheld it came from.
+    pub line: String,
+}
+
+/// What a press on [`SaveChoice`] asks the App to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChoiceAct {
+    None,
+    Close,
+    Keep(Seen, Choice),
+}
+
+/// The choice between the two saves, over the game's card. The App reads them and carries the choice out on a thread.
+#[derive(Clone, Debug)]
+pub struct SaveChoice {
+    pub game: String,
+    /// The two saves as they were read; None while they are.
+    seen: Option<Seen>,
+    /// Where RomM's save came from ("From RG35XX Plus"), once RomM said.
+    pub from: Option<String>,
+    pub sel: usize,
+    /// The choice is being carried out.
+    pub busy: bool,
+    /// Why the last choice didn't count.
+    pub message: Option<String>,
+}
+
+impl SaveChoice {
+    pub fn new(game: String) -> SaveChoice {
+        SaveChoice { game, seen: None, from: None, sel: 0, busy: false, message: None }
+    }
+
+    /// The two saves to choose from, read just now.
+    pub fn show(&mut self, seen: Seen, message: Option<String>) {
+        if self.seen.as_ref().is_none_or(|s| s.conflict.remote != seen.conflict.remote) {
+            self.from = None;
+        }
+        (self.seen, self.busy, self.message) = (Some(seen), false, message);
+    }
+
+    pub fn rows(&self) -> Vec<ChoiceRow> {
+        let Some(s) = &self.seen else { return Vec::new() };
+        let line = |time: u64, size: u64| {
+            let when = if time >= crate::romm_saves::CLOCK_SET { crate::sync_conflicts::when(time) } else { "Date unknown".into() };
+            // RomM may not say how big a save is.
+            if size > 0 { format!("{when} · {}", crate::storage::size_localized(size)) } else { when }
+        };
+        let r = &s.conflict.remote;
+        let mut theirs = line(r.played.unwrap_or(r.updated), r.size);
+        if let Some(from) = &self.from {
+            theirs = format!("{theirs} · {from}");
+        }
+        vec![ChoiceRow { label: "This Pocket's save", line: line(s.time, s.size) }, ChoiceRow { label: "RomM's save", line: theirs }]
+    }
+
+    pub fn hints(&self) -> &'static [(&'static str, &'static str)] {
+        if self.seen.is_some() && !self.busy { &[("B", "Back"), ("A", "Keep this one")] } else { &[("B", "Back")] }
+    }
+
+    pub fn press(&mut self, b: Button, confirm: Button, cancel: Button) -> ChoiceAct {
+        if b == cancel {
+            return ChoiceAct::Close;
+        }
+        let Some(seen) = self.seen.as_ref().filter(|_| !self.busy) else { return ChoiceAct::None };
+        if b == Button::Up || b == Button::Down {
+            self.sel = 1 - self.sel.min(1);
+        } else if b == confirm {
+            let act = ChoiceAct::Keep(seen.clone(), if self.sel == 0 { Choice::Ours } else { Choice::Romms });
+            (self.busy, self.message) = (true, None);
+            return act;
+        }
+        ChoiceAct::None
+    }
+}
+
+/// Where a look at the two saves, or a choice between them, leaves the player.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChoiceEnd {
+    /// There is (still) something to choose: the saves as they are now.
+    pub next: Option<Seen>,
+    /// What to say, and whether it went wrong.
+    pub say: Option<(String, bool)>,
+}
+
+/// The two saves to choose from. When they can't be told (`open` has none), the game's `sync` finds out what is left.
+pub fn choice_look(open: &dyn Fn() -> Option<Seen>, sync: &mut dyn FnMut() -> (String, bool)) -> ChoiceEnd {
+    if let Some(seen) = open() {
+        return ChoiceEnd { next: Some(seen), say: None };
+    }
+    let line = sync();
+    match open() {
+        Some(seen) => ChoiceEnd { next: Some(seen), say: None },
+        None => ChoiceEnd { next: None, say: Some(line) },
+    }
+}
+
+/// What follows a choice that ended as `done`. A save that changed since it was shown is never chosen for: the game's
+/// `sync` looks at both sides again, and what it leaves open is shown anew. `history` as in [`saves_line`].
+pub fn choice_end(done: &Resolved, choice: Choice, history: bool, open: &dyn Fn() -> Option<Seen>, sync: &mut dyn FnMut() -> (String, bool)) -> ChoiceEnd {
+    use crate::romm_saves::Outcome as O;
+    let as_sync = |o: O| manual_sync_line(&o, &crate::romm_states::Up::Nothing, None, history).0;
+    let why = match done {
+        Resolved::Cancelled => return ChoiceEnd { next: None, say: None },
+        Resolved::Done => {
+            // The Continue that waited for the choice goes now, and RomM's save where it isn't the newest there.
+            let _ = sync();
+            let kept = if choice == Choice::Ours { O::KeptOurs } else { O::KeptTheirs { from: None } };
+            return ChoiceEnd { next: None, say: Some((as_sync(kept), false)) };
+        }
+        Resolved::Changed | Resolved::Unknown => {
+            let line = sync();
+            let why = if *done == Resolved::Changed { "One of the saves changed. Choose again." } else { "RomM didn't confirm the save. Choose again." };
+            let next = open();
+            let say = if next.is_some() { (why.to_string(), true) } else { line };
+            return ChoiceEnd { next, say: Some(say) };
+        }
+        Resolved::Offline(f) => as_sync(O::Waiting(f.clone())),
+        Resolved::Playing => as_sync(O::Late),
+        Resolved::Hardcore => "RomM plays this game in Hardcore and takes no save from here.".into(),
+        Resolved::NoDevice => "Can't sync saves · Pair again in Settings › Games › RomM".into(),
+        Resolved::Failed(_) => "That didn't work. Both saves are still there.".into(),
+    };
+    ChoiceEnd { next: open(), say: Some((why, true)) }
+}
+
 /// "Saves synced just now", "Saves synced 5 min ago", …
 pub fn synced_line(at: u64, now: u64) -> String {
     let secs = now.saturating_sub(at);
@@ -991,6 +1129,77 @@ mod tests {
 
     fn account() -> Account {
         Account { server: "http://nas:8080".into(), user: "sam".into(), device_id: None, saves: true }
+    }
+
+    fn seen(save_id: u64) -> Seen {
+        use crate::romm_saves::{Conflict, Remote, Why};
+        let remote = Remote { save_id, md5: format!("m{save_id}"), size: 8192, updated: 1_790_000_000, played: None, device: Some("d-2".into()), snapshot_id: None, channel_id: None, rom_file_id: None };
+        Seen { conflict: Conflict { why: Why::Other, head: remote.clone(), remote, since: 1 }, md5: "ours".into(), size: 32_000, time: 1_800_000_000 }
+    }
+
+    #[test]
+    fn two_saves_are_shown_with_date_size_and_handheld_and_a_keeps_the_selected_one() {
+        let _lang = crate::i18n::for_this_thread(crate::i18n::Lang::En);
+        let mut p = SaveChoice::new("Golden Sun".into());
+        assert_eq!((p.press(A, A, B), p.rows()), (ChoiceAct::None, vec![]), "nothing to choose before both were read");
+        p.show(seen(7), None);
+        p.from = Some("From RG35XX Plus".into());
+        let rows = p.rows();
+        assert_eq!((rows[0].label, rows[1].label), ("This Pocket's save", "RomM's save"));
+        assert!(rows[0].line.contains("2027") && rows[0].line.ends_with("32 KB"), "{rows:?}");
+        assert!(rows[1].line.contains("2026") && rows[1].line.ends_with("From RG35XX Plus"), "{rows:?}");
+        p.press(Button::Down, A, B);
+        assert_eq!(p.press(A, A, B), ChoiceAct::Keep(seen(7), Choice::Romms));
+        assert_eq!(p.press(A, A, B), ChoiceAct::None, "one choice at a time");
+        assert_eq!(p.press(B, A, B), ChoiceAct::Close);
+        // Another save of RomM's by now: the handheld of the one before isn't said of it.
+        p.show(seen(8), Some("One of the saves changed. Choose again.".into()));
+        assert!(!p.rows()[1].line.contains("RG35XX"));
+        p.press(Button::Up, A, B);
+        assert_eq!(p.press(A, A, B), ChoiceAct::Keep(seen(8), Choice::Ours));
+        // A clock that was never set, and a size RomM doesn't say.
+        let mut odd = seen(9);
+        (odd.time, odd.conflict.remote.size) = (60, 0);
+        p.show(odd, None);
+        assert!(p.rows()[0].line.starts_with("Date unknown · ") && !p.rows()[1].line.contains('·'), "{:?}", p.rows());
+    }
+
+    /// A choice made for saves that changed since syncs the game first and then shows what is open now; one that
+    /// couldn't be carried out says why and stays open without a sync; one that counted ends.
+    #[test]
+    fn a_choice_that_didnt_count_is_asked_again_with_the_saves_of_now() {
+        use std::cell::RefCell;
+        let run = |done: Resolved, choice: Choice, after: Option<Seen>| {
+            let steps = RefCell::new(Vec::new());
+            let end = choice_end(&done, choice, true, &|| { steps.borrow_mut().push("open"); after.clone() }, &mut || { steps.borrow_mut().push("sync"); ("Up to date".into(), false) });
+            (end, steps.into_inner())
+        };
+        for done in [Resolved::Changed, Resolved::Unknown] {
+            let (end, steps) = run(done.clone(), Choice::Ours, Some(seen(8)));
+            assert_eq!((end.next, steps), (Some(seen(8)), vec!["sync", "open"]), "{done:?}");
+            assert!(end.say.is_some_and(|(l, bad)| bad && l.ends_with("Choose again.")));
+            let (end, _) = run(done, Choice::Ours, None);
+            assert_eq!(end, ChoiceEnd { next: None, say: Some(("Up to date".into(), false)) }, "the sync settled it");
+        }
+        for done in [Resolved::Offline(Failure::Unreachable), Resolved::Hardcore, Resolved::NoDevice, Resolved::Playing, Resolved::Failed("io".into())] {
+            let (end, steps) = run(done.clone(), Choice::Ours, Some(seen(7)));
+            assert_eq!((end.next, steps), (Some(seen(7)), vec!["open"]), "{done:?}");
+            assert!(end.say.is_some_and(|(l, bad)| bad && !l.is_empty()), "{done:?}");
+        }
+        let (end, steps) = run(Resolved::Done, Choice::Ours, None);
+        assert_eq!((end.say, steps), (Some(("Synced: kept yours, RomM's is in Older saves".into(), false)), vec!["sync"]));
+        assert_eq!(run(Resolved::Done, Choice::Romms, None).0.say.unwrap().0, "Synced: took RomM's save, yours is in Older saves");
+        assert_eq!(run(Resolved::Cancelled, Choice::Ours, Some(seen(7))), (ChoiceEnd { next: None, say: None }, vec![]));
+    }
+
+    #[test]
+    fn a_sync_that_found_two_saves_points_to_the_card() {
+        use crate::romm_saves::{Outcome as O, TWO_SAVES};
+        let two = O::Failed(TWO_SAVES.into());
+        for when in [When::Start, When::AfterGame] {
+            assert_eq!(saves_line(&two, "Golden Sun", when, false, false, true).unwrap(), "Golden Sun: two different saves · choose one on its card");
+        }
+        assert_eq!(manual_sync_line(&two, &crate::romm_states::Up::Nothing, None, true), ("Two different saves. Choose one on this card.".into(), false));
     }
 
     #[test]

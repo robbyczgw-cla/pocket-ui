@@ -230,24 +230,34 @@
         "psp"
       ],
       "source": "https://github.com/hrydgard/ppsspp",
-      "revision": "fa50bb1976065c4f8b1b47af227d367fe9771555",
-      "licence": "GPL-2.0-only",
+      "revision": "facf1f401c5fe1cf56c66463352c80ec1f2f7419",
+      "licence": "GPL-2.0-only AND GPL-2.0-or-later AND GPL-3.0-or-later AND GPL-3.0-only",
       "evidence": [
         "LICENSE.TXT",
         "Common/CPUDetect.cpp",
-        "Common/Arm64Emitter.cpp"
+        "Common/Arm64Emitter.cpp",
+        "Core/System.cpp",
+        "ext/libkirk/kirk_engine.c",
+        "ext/libkirk/kirk_engine.h",
+        "ext/aemu_postoffice/LICENSE",
+        "ext/aemu_postoffice/client/postoffice.c",
+        "ext/aemu_postoffice/server_cpp/server.cpp"
       ],
       "builder": "cmake",
       "target": "ppsspp_libretro",
       "binary": "ppsspp_libretro_android.so",
       "patches": [
         {
-          "path": "android/patches/ppsspp-no-xbrz.patch",
-          "sha256": "1d4645c8441dd36d90846d61a003d2cd163d2ae344c0e645c40a8d84ee5390b1"
+          "path": "scripts/ppsspp/no-xbrz-aarch64.patch",
+          "sha256": "3c4d031058914bfb348f536e03bdecda4f2f58b537b3418df9f63db31735c4e3"
         },
         {
-          "path": "android/patches/ppsspp-pause-drain.patch",
-          "sha256": "c15f329fb49a68a041d2f68fb95adab1a715d4368655c037367fe324037af1f8"
+          "path": "scripts/ppsspp/skip-buffer-effects-backbuffer.patch",
+          "sha256": "401251f1d44d6080f8030e3eff0411e3cafb8d22344cffe572eff8f25b366f15"
+        },
+        {
+          "path": "scripts/ppsspp/no-case-probe-write.patch",
+          "sha256": "0ef428dc0e4bc3e6a210ca2a0536490f23261966e47d4927f30ff3a16e42c76d"
         }
       ],
       "options": [
@@ -257,7 +267,24 @@
         "USE_DISCORD=OFF",
         "UNITTEST=OFF",
         "HEADLESS=OFF",
-        "USING_QT_UI=OFF"
+        "USING_QT_UI=OFF",
+        "USE_CCACHE=OFF",
+        "USE_SYSTEM_LIBPNG=OFF"
+      ],
+      "submodules": [
+        "libretro/libretro-common",
+        "ext/armips",
+        "ext/glslang",
+        "ext/SPIRV-Cross",
+        "ext/rcheevos",
+        "ext/libchdr",
+        "ext/zstd",
+        "ext/lua",
+        "ext/aemu_postoffice",
+        "ext/rapidjson",
+        "ext/OpenXR-SDK",
+        "ext/miniupnp",
+        "ext/libadrenotools"
       ]
     },
     {
@@ -518,7 +545,14 @@
         {
           "path": "scripts/dsperate/vk-nx.patch",
           "sha256": "bc5c252d85a592cd46608f5f5c350ecdab94e3c18be8f7607350fb21ba168ccc"
+        },
+        {
+          "path": "scripts/dsperate/no-analog-db.patch",
+          "sha256": "477e13eafa39c57efe541646529eb97d33e58af77aecd9196908d6f5cfa8d7c4"
         }
+      ],
+      "left_out": [
+        "DSperate/src/core/cheat/analog_db"
       ]
     },
     {
@@ -528,23 +562,37 @@
         "gb",
         "gbc"
       ],
-      "source": "https://github.com/MagnominusGit/armGBA",
-      "revision": "a70182ade0ff4e8eef3f0c987627739e0aa12401",
-      "licence": "GPL-2.0-or-later AND MPL-2.0 AND MIT",
+      "source": "https://github.com/Arqulation/arqGBA",
+      "revision": "06ce1ec11cfb9dccd05b7ca287f622b181f3310a",
+      "licence": "GPL-2.0-or-later AND MPL-2.0 AND MIT AND BSD-3-Clause AND ISC AND OFL-1.1",
       "evidence": [
         "LICENSE",
         "LICENSES/MPL-2.0.txt",
         "LICENSES/SameBoy.txt",
-        "libretro/megaduck/LICENSE"
+        "libretro/megaduck/LICENSE",
+        "arqulators/LICENSE",
+        "arqulators/LICENSES/BSD-3-Clause-MAME.txt",
+        "arqulators/LICENSES/BSD-3-Clause-SGSR.txt",
+        "arqulators/LICENSES/BSD-3-Clause-ymfm.txt",
+        "arqulators/LICENSES/ISC-ares.txt",
+        "arqulators/LICENSES/MIT-emu2413.txt",
+        "arqulators/LICENSES/OFL-1.1.txt",
+        "arqulators/LICENSES/SameBoy.txt"
       ],
       "builder": "cmake",
-      "target": "armgba_libretro",
-      "binary": "armgba_libretro_android.so",
+      "target": "arq_gba_libretro",
+      "binary": "arq_gba_libretro_android.so",
       "options": [
-        "ARMGBA_JIT=ON",
-        "ARMGBA_SDL=OFF"
+        "ARQ_GBA_JIT=ON",
+        "ARQ_GBA_SDL=OFF"
       ],
-      "submodules": []
+      "submodules": [],
+      "submodule_revisions": {
+        "arqulators": {
+          "source": "https://github.com/Arqulation/Arqulators",
+          "revision": "ff0bf482daabb1fe4439c324e0b5d67ee6b1a89b"
+        }
+      }
     },
     {
       "id": "gba_ds",

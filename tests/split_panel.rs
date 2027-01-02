@@ -64,6 +64,11 @@ fn split_library(dir: &Path) -> PathBuf {
 
 /// pocket-ui `--snapshot <state>` at `size` as `device`: its stdout and the picture (width, height, RGB).
 fn shot(lib: &Path, stub: &Option<Stub>, size: &str, device: &str, state: &str) -> (String, (i32, i32, Vec<u8>)) {
+    shot_with(lib, stub, size, device, state, &[])
+}
+
+/// [`shot`] with more of the environment.
+fn shot_with(lib: &Path, stub: &Option<Stub>, size: &str, device: &str, state: &str, envs: &[(&str, &str)]) -> (String, (i32, i32, Vec<u8>)) {
     let png = lib.join(format!("{size}-{}.png", state.replace(':', "_")));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
     if let Some(s) = stub {
@@ -83,6 +88,7 @@ fn shot(lib: &Path, stub: &Option<Stub>, size: &str, device: &str, state: &str) 
         .env("POCKETUI_SNAPSHOT_SIZE", size)
         .env("POCKETUI_ES_SYSTEMS", lib.join("es_systems.cfg"))
         .env("POCKETUI_DATA", lib.join("data"))
+        .envs(envs.iter().copied())
         .output()
         .expect("run pocket-ui");
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -212,6 +218,57 @@ fn a_long_name_ends_before_its_rows_continue() {
                 }
                 let faults = std::fs::read_to_string(&boxes).unwrap_or_default();
                 bad.extend(faults.lines().filter(|l| (l.starts_with('O') || l.starts_with('T')) && l.contains("Continue")).map(|l| format!("{at}: {l}")));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A game's cover in Split, about a third of the height on the 4:3 panels and the Smart Pro (it was a quarter, the panel
+/// giving up every line the screen lacked to 1080), in both text sizes and styles; a name of three lines and the line under it stay
+/// over the hints; a system keeps its lower panel, and with it the facts under its name.
+#[test]
+fn a_games_cover_is_a_third_of_the_height_and_its_words_stay_over_the_hints() {
+    let tmp = tempfile::Builder::new().prefix("pui-split-cover-").tempdir().unwrap();
+    let stub = wayland(tmp.path());
+    let lib = split_library(&tmp.path().join("lib"));
+    let long = "Professor Layton and the Curious Village of the Very Long Road Home (USA)";
+    std::fs::write(lib.join(format!("roms/psx/{long}.chd")), b"\0").unwrap();
+    std::fs::copy(lib.join("data/covers/psx/Crash Bandicoot (USA).png"), lib.join(format!("data/covers/psx/{long}.png"))).unwrap();
+    let probe = tmp.path().join("placed.tsv");
+    let mut bad = Vec::new();
+    for (size, device) in [("640x480", "rg40xx-h"), ("960x720", "rg40xx-h"), ("1024x768", "brick"), ("1280x720", "smartpro")] {
+        for (text, font) in [("normal", "barlow"), ("normal", "retro"), ("large", "barlow"), ("large", "retro")] {
+            let at = format!("{size} {text} {font}");
+            let envs = [("POCKETUI_TEXT_SIZE", text), ("POCKETUI_FONT", font), ("POCKETUI_NAV_PROBE", probe.to_str().unwrap())];
+            let words = |state: &str| {
+                let _ = std::fs::remove_file(&probe);
+                let (out, picture) = shot_with(&lib, &stub, size, device, state, &envs);
+                let words: Vec<(Vec<i32>, String)> = std::fs::read_to_string(&probe).unwrap().lines().filter(|l| !l.contains('‹')).filter_map(|l| {
+                    let p: Vec<&str> = l.splitn(5, '\t').collect();
+                    Some((p.iter().take(4).map(|v| v.parse().ok()).collect::<Option<Vec<i32>>>()?, p.get(4)?.to_string()))
+                }).collect();
+                (seen(&out), picture, words)
+            };
+            let row = (0..5).map(|i| words(&format!("shelf:psx:split:games:{i}"))).find(|(s, _, w)| w.iter().any(|(b, t)| b[0] >= s.panel[0] && t.starts_with("Professor")));
+            let (s, picture, w) = row.unwrap_or_else(|| panic!("{at}: the long name's row"));
+            let (_, y0, _, y1) = cover_box(&picture).unwrap_or_else(|| panic!("{at}: no cover"));
+            let cover = (y1 - y0) as f32 / picture.1 as f32;
+            // The words under the panel, and the hint bar's first key.
+            let under: Vec<_> = w.iter().filter(|(b, _)| (b[0] - s.panel[0]).abs() < 12 && b[1] >= s.panel[1] + s.panel[3]).collect();
+            let last = under.iter().find(|(_, t)| t == "Not played yet").unwrap_or_else(|| panic!("{at}: the line under the name: {w:?}"));
+            let key = w.iter().find(|(_, t)| t == "Back").unwrap_or_else(|| panic!("{at}: the hints: {w:?}"));
+            println!("{at}: the cover {cover:.3} of the height, {} lines under it, the last ends {} over the hints' letters", under.len(), key.0[1] - last.0[3]);
+            if cover < 0.27 {
+                bad.push(format!("{at}: the cover is {cover:.3} of the height"));
+            }
+            // The bar's edge and the air round its letters take about 20 of these.
+            if last.0[3] + 28 > key.0[1] {
+                bad.push(format!("{at}: {last:?} runs into the hints {key:?}"));
+            }
+            let (_, _, w) = words("shelf:snes:split");
+            if !w.iter().any(|(_, t)| t == "Your games") {
+                bad.push(format!("{at}: a system's facts lost \"Your games\": {w:?}"));
             }
         }
     }

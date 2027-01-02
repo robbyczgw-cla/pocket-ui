@@ -1,0 +1,33 @@
+#!/bin/sh
+resume() {
+    "$PAPERPLANE_LIB/ppwifi" resume
+    wifictl status || :
+    "$PAPERPLANE_LIB/ppbt" resume
+}
+# The kernel adds the time asleep to its clock from rtc0 only, which the H700 doesn't have, and the system asks for the
+# time again only after an hour awake. How far the hardware clock is ahead grows by just that time.
+rtc=/sys/class/rtc/rtc1/since_epoch
+ahead() { now=$(date +%s) && read -r kept <"$rtc" && [ "$kept" -gt 0 ] && echo $((kept - now)); } 2>/dev/null
+if [ "$1" = --recover ]; then resume; exit 0; fi
+"$PAPERPLANE_LIB/ppwifi" suspend &
+wifi=$!
+result=0
+PPBT_WIFI_PID=$wifi "$PAPERPLANE_LIB/ppbt" suspend || result=1
+wait "$wifi" || result=1
+if [ "$result" = 0 ]; then
+    case $POCKETUI_DEVICE in rg35xx-sp|rg34xx-sp|rg-sp) lid=1;; *) lid=;; esac
+    if [ "$lid" = 1 ] && [ "$POCKETUI_LID_SLEEP" = 1 ] && [ -f "$XDG_RUNTIME_DIR/lid-opened" ]; then
+        result=90
+    else
+        before=$(ahead)
+        echo mem >/sys/power/state || result=1
+        after=$(ahead)
+        if [ -n "$before" ] && [ -n "$after" ] && [ $((after - before)) -gt 1 ]; then
+            date -s "@$(($(date +%s) + after - before))" >/dev/null || :
+        fi
+    fi
+fi
+resume
+# Writes the chip again. Unlike "restore", "jack" keeps a mute from before the sleep.
+if [ "$result" = 0 ]; then volume jack || :; fi
+exit "$result"

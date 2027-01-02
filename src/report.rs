@@ -490,7 +490,7 @@ pub fn entries(src: &Sources, games: &[GameName], now: u64, local: &Stamp) -> Ve
         }
     }
 
-    let clean = |name: &str, text: &str| if name == "system.txt" { redactor.clean_around(text, &version_line()) } else { redactor.clean(text) };
+    let clean = |name: &str, text: &str| if name == "system.txt" { redactor.clean_around(text, &own_lines(src)) } else { redactor.clean(text) };
     let mut out: Vec<(String, Vec<u8>)> = files.into_iter().map(|(n, t)| { let t = clean(&n, &t).into_bytes(); (n, t) }).collect();
     // README.txt is pocket-ui's own text (the template, the files' names and sizes, the fixed "not found" lines, the
     // version and time): nothing in it comes from the player, so it is not cleaned. Cleaning it took "wifi" out of
@@ -682,6 +682,15 @@ fn memory_line(src: &Sources) -> String {
 /// system.txt's line about this build, all of it our own words: which version, from which commit.
 fn version_line() -> String {
     format!("pocket_ui = {} (commit {})", crate::update::app_version(), option_env!("POCKETUI_COMMIT").unwrap_or("not recorded, a build of its own"))
+}
+
+/// system.txt's lines whose numbers are ours, as [`system_txt`] writes them and in its order: this build's version and commit,
+/// pocket-core's when it is this very build's, and the BaseOS version the system names. The cleaning leaves these alone, once
+/// each and nowhere else.
+fn own_lines(src: &Sources) -> Vec<String> {
+    let mut own = vec![version_line(), format!("pocket_core = pocket-core {}", crate::update::app_version())];
+    own.extend(crate::update::system::version_at(&src.root).filter(|v| crate::report_redact::own_version_shape(v)).map(|v| format!("baseos = {v}")));
+    own
 }
 
 fn system_txt(src: &Sources, now: u64) -> String {
@@ -1183,7 +1192,7 @@ mod tests {
         assert_eq!(r.clean("password=\"a\\µ\" µs"), "password=\"[removed]\" µs");
     }
 
-    /// Four numbers that are a version stay; the same numbers as an address go. The kernel's serial driver line stays,
+    /// Four numbers below 1.0 are no address and stay; any others go, whatever the text calls them. The kernel's serial driver line stays,
     /// a serial number goes.
     #[test]
     fn report_versions_and_drivers_stay_addresses_and_serials_go() {
@@ -1194,14 +1203,8 @@ mod tests {
             "core_version=0.8.1.1",
             "launching EasyRPG-0.8.1.1 for rpg2k",
             "player 0.8.1.1-rc2 built 2026",
-            "mupen64plus v2.6.0.1 starts",
-            "pocket_ui = 0.11.0.1 (commit 13a8fc1cd5b2)",
-            "pocket_ui = 0.11.0 (commit 13a8fc1cd5b2)",
-            "pocket_ui = 0.12.0-beta.1 (commit 13a8fc1cd5b2)",
-            "pocket_ui = 0.11.0.1-rc.1 (commit 13a8fc1cd5b2)",
-            "pocket_ui = 0.12.0-dev (commit 13a8fc1cd5b2)",
-            "pocket_ui = 0.1.14-brick.6 (commit 13a8fc1cd5b2)\r\nnext = 1",
-            "[pocket]\npocket_ui = 0.11.0.1 (commit 13a8fc1cd5b2)\npocket_core = pocket-core 0.11.0.1\n",
+            "pocket-ui 1.0.2, pocket-core 1.1.0",
+            "pocket_ui = 1.0.2",
             "pocket-ui 0.11.0.1",
             "pocket_core = pocket-core 0.11.0.1",
             "[    1.234] Serial: 8250/16550 driver, 4 ports, IRQ sharing disabled",
@@ -1218,7 +1221,30 @@ mod tests {
             ("peer pocket-ui 198.51.100.7 joined", "peer pocket-ui [ip] joined"),
             ("wlan0 00005e00537f up", "wlan0 [mac] up"),
             ("commit 00:00:5e:00:53:7f", "commit [mac]"),
-            // pocket-ui's own version and commit stay only in their exact lines, never for an address after the name.
+            // Whatever touches the address, it goes: a letter, a dash, a port, a network's size, a dot.
+            ("peer192.168.1.42", "peer[ip]"),
+            ("100.101.102.103up", "[ip]up"),
+            ("peer-192.168.1.42", "peer-[ip]"),
+            ("peer-203.0.113.9 joined", "peer-[ip] joined"),
+            ("peer_203.0.113.9_wlan0", "peer_[ip]_wlan0"),
+            ("client=192.168.1.42:443", "client=[ip]:443"),
+            ("route 203.0.113.0/24 dev wlan0", "route [ip]/24 dev wlan0"),
+            ("eth0.192.168.1.42 eth0.203.0.113.9", "eth0.[ip] eth0.[ip]"),
+            ("IP 203.0.113.9.443 > 198.51.100.7.22: S", "IP [ip].443 > [ip].22: S"),
+            ("IP 192.168.1.42.443 > 100.101.102.103.22: S", "IP [ip].443 > [ip].22: S"),
+            ("from ::ffff:192.168.1.42", "from ::ffff:[ip]"),
+            ("192.168.1.42-rc1 192.168.1.42+git 192.168.1.42~pre", "[ip]-rc1 [ip]+git [ip]~pre"),
+            // The word "version" makes no version of an address.
+            ("version 192.168.1.42", "version [ip]"),
+            ("host_version=100.101.102.103", "host_version=[ip]"),
+            ("v192.168.1.42", "v[ip]"),
+            ("version 203.0.113.9", "version [ip]"),
+            ("version 8.8.8.8:53", "version [ip]:53"),
+            ("version 8.8.8.8/32", "version [ip]/32"),
+            ("v8.8.8.8up", "v[ip]up"),
+            ("rev8.8.8.8", "rev[ip]"),
+            // pocket-ui's own version and commit stay only in the line the report wrote, never for an address after the name.
+            ("pocket_ui = 0.11.0.1 (commit 13a8fc1cd5b2)", "pocket_ui = 0.11.0.1 (commit [mac])"),
             ("pocket-ui 198.51.100.50", "pocket-ui [ip]"),
             ("pocket_ui = 198.51.100.50", "pocket_ui = [ip]"),
             ("pocket_core = pocket-core 203.0.113.7", "pocket_core = pocket-core [ip]"),
@@ -1232,7 +1258,7 @@ mod tests {
             ("pocket_ui = 0.11.0.1 (commit 00005e00537f)x", "pocket_ui = 0.11.0.1 (commit [mac])x"),
             ("pocket_ui = version (commit 00005e00537f)", "pocket_ui = version (commit [mac])"),
             ("pocket_ui = 0.11 (commit 00005e00537f)", "pocket_ui = 0.11 (commit [mac])"),
-            ("pocket_ui = 0.1.2.3.4 (commit 00005e00537f)", "pocket_ui = 0.1.2.3.4 (commit [mac])"),
+            ("pocket_ui = 0.1.2.3.4 (commit 00005e00537f)", "pocket_ui = 0.[ip] (commit [mac])"),
             ("pocket_ui = 1.2.3 (commit 00005e00537f)", "pocket_ui = 1.2.3 (commit [mac])"),
             ("pocket_ui = 0.11.0- (commit 00005e00537f)", "pocket_ui = 0.11.0- (commit [mac])"),
             ("pocket_ui = 0.11.0-rc..1 (commit 00005e00537f)", "pocket_ui = 0.11.0-rc..1 (commit [mac])"),
@@ -1248,6 +1274,35 @@ mod tests {
         }
     }
 
+    /// A public address goes also where the text calls it a version, a library's number or the end of a longer row. Only the lines
+    /// the report wrote itself keep such numbers.
+    #[test]
+    fn a_public_address_called_a_version_goes() {
+        let r = Redactor::new(vec![], &[]);
+        for (line, want) in [
+            ("version 8.8.8.8", "version [ip]"),
+            ("Version: 8.8.8.8", "Version: [ip]"),
+            ("ver=1.1.1.1", "ver=[ip]"),
+            ("v8.8.8.8", "v[ip]"),
+            ("v 9.9.9.9 up", "v [ip] up"),
+            (r#"{"version": "8.8.4.4"}"#, r#"{"version": "[ip]"}"#),
+            ("peer_version=8.8.8.8", "peer_version=[ip]"),
+            ("peer.so.8.8.8.8", "peer.so.[ip]"),
+            ("0.203.0.113.9:443", "0.[ip]:443"),
+            ("1 0.8.8.8.8", "1 0.[ip]"),
+            ("mupen64plus v2.6.0.1 starts", "mupen64plus v[ip] starts"),
+            ("baseos = 1.7.2.1", "baseos = [ip]"),
+            ("pocket-ui version 1.1.0.1", "pocket-ui version [ip]"),
+        ] {
+            for out in [r.clean(line), r.clean_phone(line), r.clean_around(line, &["baseos = 1.7.2.2".into()])] {
+                assert_eq!(out, want);
+            }
+        }
+        let ours = ["pocket_ui = 1.1.0.1 (commit 13a8fc1cd5b2)".to_string(), "baseos = 1.7.2.1".to_string()];
+        let text = format!("{}\n{}\n", ours[0], ours[1]);
+        assert_eq!(r.clean_around(&format!("{text}version 8.8.8.8\n"), &ours), format!("{text}version [ip]\n"));
+    }
+
     /// The build's own line in system.txt keeps its commit whatever the version is. The same words anywhere else (another log, a
     /// second time in system.txt) may hold an address.
     #[test]
@@ -1256,10 +1311,10 @@ mod tests {
         let own = "pocket_ui = 1.0.0 (commit 13a8fc1cd5b2)";
         let foreign = "pocket_ui = 1.0.0 (commit 00005e00537f)";
         let gone = "pocket_ui = 1.0.0 (commit [mac])";
-        assert_eq!(r.clean_around(&format!("made = now\n{own}\nlast_crash = {foreign}\n{foreign}\n{own}\n"), own),
+        assert_eq!(r.clean_around(&format!("made = now\n{own}\nlast_crash = {foreign}\n{foreign}\n{own}\n"), &[own.to_string()]),
             format!("made = now\n{own}\nlast_crash = {gone}\n{gone}\n{gone}\n"));
-        assert_eq!(r.clean_around(own, own), own);
-        assert_eq!(r.clean_around(&format!("x {own}\n{own}x"), own), format!("x {gone}\n{gone}x"));
+        assert_eq!(r.clean_around(own, &[own.to_string()]), own);
+        assert_eq!(r.clean_around(&format!("x {own}\n{own}x"), &[own.to_string()]), format!("x {gone}\n{gone}x"));
         assert_eq!(r.clean(own), gone);
 
         // In the report itself: what stands for the commit is the player's network name here as well. It stays in system.txt's own
@@ -1350,14 +1405,85 @@ mod tests {
         assert!(system("HW_DEVICE=\"SM8250\"\n").contains("rocknix = unknown (no name or version in /etc/os-release)\n"));
     }
 
+    /// BaseOS's four numbers stay in the one line of system.txt the report writes them in. The same line in a log, a second time
+    /// in system.txt, or with anything else in it is no such line.
     #[test]
     fn report_keeps_the_complete_baseos_build_number() {
         let d = tmp("baseos");
         let src = pocket(&d);
         assert!(!system_txt(&src, NOW).contains("baseos = "));
-        std::fs::write(d.join("root/etc/baseos-release"),
-            "BASEOS_PLATFORM=h700\nBASEOS_TARGET=rg40xxv\nBASEOS_VERSION=1.7.2.1\nBASEOS_BUILD=v1.7.2-pocket.1\n").unwrap();
-        assert!(system_txt(&src, NOW).contains("baseos = 1.7.2.1\n"));
+        std::fs::write(d.join("root/etc/baseos-release"), BASEOS_RELEASE).unwrap();
+        // What another program wrote into the system's own file and into a log.
+        std::fs::write(d.join("root/etc/os-release"), "OS_NAME=\"ROCKNIX\"\nbaseos = 1.7.2.1\nbaseos = 8.8.8.8\n").unwrap();
+        std::fs::write(d.join("data/logs/net.log"), "baseos = 1.7.2.1\nbaseos = 8.8.8.8\n").unwrap();
+        let files = entries(&src, &games(), NOW, &LOCAL);
+        let text = |name: &str| String::from_utf8_lossy(&files.iter().find(|(n, _)| n == name).unwrap().1).into_owned();
+        let system = text("system.txt");
+        let of = |t: &str| t.lines().filter(|l| l.starts_with("baseos = ")).map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(of(&system), ["baseos = 1.7.2.1", "baseos = [ip]", "baseos = [ip]"], "{system}");
+        assert_eq!(of(&text("logs/net.log")), ["baseos = [ip]", "baseos = [ip]"]);
+        let r = Redactor::new(vec![], &[]);
+        for (line, want) in [
+            ("baseos = 8.8.8.8", "baseos = [ip]"),
+            ("baseos = 192.168.1.42", "baseos = [ip]"),
+            ("baseos = 100.101.102.103\n", "baseos = [ip]\n"),
+            ("baseos 1.7.2.1", "baseos [ip]"),
+            ("peer baseos = 1.7.2.1", "peer baseos = [ip]"),
+            ("baseos = 1.7.2.1 up", "baseos = [ip] up"),
+            ("baseos = 1.7.2.1:443", "baseos = [ip]:443"),
+            ("baseos = 1.7.2.1up", "baseos = [ip]up"),
+        ] {
+            assert_eq!(r.clean(line), want);
+            if line.trim_end() != "baseos = 1.7.2.1" {
+                assert_eq!(r.clean_around(line, &["baseos = 1.7.2.1".into()]), want);
+            }
+        }
+        // A file that names an address as BaseOS's version is not believed.
+        std::fs::write(d.join("root/etc/baseos-release"), BASEOS_RELEASE.replace("1.7.2.1", "192.168.1.42")).unwrap();
+        assert!(own_lines(&src).iter().all(|l| !l.starts_with("baseos = ")));
+    }
+
+    const BASEOS_RELEASE: &str = "BASEOS_PLATFORM=h700\nBASEOS_TARGET=rg40xxv\nBASEOS_VERSION=1.7.2.1\nBASEOS_BUILD=v1.7.2-pocket.1\n";
+
+    /// From 1.0 on as before it: the versions of a release and of a test build stay in system.txt's own lines, once each. A log
+    /// says nothing about who wrote a line: a release's three numbers are no address there, four are.
+    #[test]
+    fn report_keeps_its_own_version_from_1_0_on() {
+        let d = tmp("own-1-0");
+        let src = pocket(&d);
+        std::fs::write(d.join("root/etc/baseos-release"), BASEOS_RELEASE).unwrap();
+        let raw = system_txt(&src, NOW);
+        let own = own_lines(&src);
+        assert_eq!(own.len(), 3);
+        let core = raw.lines().find(|l| l.starts_with("pocket_core = ")).unwrap();
+        let (mut at, whole) = (0, raw.replace(core, &own[1]));
+        for line in &own {
+            at += whole[at..].find(&format!("\n{line}\n")).unwrap_or_else(|| panic!("{line} in this order: {whole}")) + 1;
+        }
+        let r = Redactor::new(vec![], &[]);
+        for version in ["1.0.2", "1.1.0", "1.1.0.1", "2.0.0.12", "3.4.0.2", "1.2.0-beta.1", "1.1.0.1-rc.1"] {
+            let ours = [format!("pocket_ui = {version} (commit 13a8fc1cd5b2)"), format!("pocket_core = pocket-core {version}"), "baseos = 1.7.2.1".to_string()];
+            let text = format!("report_made = now\n{}\npeers = 192.168.1.42, 100.101.102.103\n", ours.join("\n"));
+            assert_eq!(r.clean_around(&text, &ours), text.replace("192.168.1.42, 100.101.102.103", "[ip], [ip]"));
+            // Said a second time, with something behind it or in another order, a line is like any other.
+            let twice = r.clean_around(&format!("{text}{text}"), &ours);
+            assert_eq!(twice.matches("13a8fc1cd5b2").count(), 1, "{twice}");
+            assert_eq!(twice.matches("1.7.2.1").count(), 1, "{twice}");
+        }
+        // This build's own numbers are no licence for a port, a foreign address or a foreign commit after its name.
+        let ours = ["pocket_ui = 1.1.0.1 (commit 13a8fc1cd5b2)".to_string(), "pocket_core = pocket-core 1.1.0.1".to_string()];
+        for (line, want) in [
+            ("pocket-ui 1.1.0.1:443", "pocket-ui [ip]:443"),
+            ("pocket-ui 1.1.0.1", "pocket-ui [ip]"),
+            ("pocket-ui 1.1.0 started", "pocket-ui 1.1.0 started"),
+            ("pocket_core = pocket-core 1.1.0.1:443", "pocket_core = pocket-core [ip]:443"),
+            ("pocket_core = pocket-core 1.1.0.1up", "pocket_core = pocket-core [ip]up"),
+            ("pocket_ui = 1.1.0.1 (commit 00005e00537f)", "pocket_ui = [ip] (commit [mac])"),
+            ("pocket_ui = 1.1.0 (commit 00005e00537f)", "pocket_ui = 1.1.0 (commit [mac])"),
+        ] {
+            assert_eq!(r.clean_around(line, &ours), want);
+            assert_eq!(r.clean(line), want);
+        }
     }
 
     #[test]

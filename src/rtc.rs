@@ -58,6 +58,16 @@ pub fn for_time(sys: &Path) -> Option<String> {
     read_at_boot.or(names.first()).cloned()
 }
 
+/// The time the hardware clock kept, where the system starts without reading it: PaperPlaneOS looks for `rtc0`, and the
+/// H700 has only `rtc1`. Some only when the system's clock (`now`) is from before this build and the kept time is not.
+pub fn kept_time(sys: &Path, now: i64, built: i64) -> Option<i64> {
+    if !crate::clock_check::looks_wrong(now, built) {
+        return None;
+    }
+    let kept = std::fs::read_to_string(sys.join(for_time(sys)?).join("since_epoch")).ok()?.trim().parse().ok()?;
+    (!crate::clock_check::looks_wrong(kept, built)).then_some(kept)
+}
+
 /// The `wakealarm` file, and whether an alarm there can wake the system. The RTC `for_alarm` finds (true); else one whose
 /// wakeup is switched off (false: never armed, as no wake would come, but still cleared before a power off and read
 /// back in the logs); else `rtc0`'s path (false; it does not exist, and the logs say so).
@@ -166,6 +176,22 @@ mod tests {
         std::fs::write(sys.join("rtc2/hctosys"), "1\n").unwrap();
         std::fs::write(sys.join("rtc0/hctosys"), "0\n").unwrap();
         assert_eq!(for_time(&sys).as_deref(), Some("rtc2"), "the one the kernel set the clock from");
+    }
+
+    /// An H700 on PaperPlaneOS without Wi-Fi: every start is in 1970, and the time set by hand lives on in rtc1.
+    #[test]
+    fn a_start_in_1970_goes_on_from_the_time_the_hardware_clock_kept() {
+        let d = TestDir::new("rtc-kept");
+        let sys = d.join("sys/class/rtc");
+        let (built, set) = (1_793_000_000, 1_793_019_900);
+        assert_eq!(kept_time(&sys, 60, built), None, "no hardware clock");
+        rtc(&sys, "rtc1", true, None);
+        let keeps = |t: i64| std::fs::write(sys.join("rtc1/since_epoch"), format!("{t}\n")).unwrap();
+        keeps(637_513);
+        assert_eq!(kept_time(&sys, 60, built), None, "it was never set either");
+        keeps(set);
+        assert_eq!(kept_time(&sys, 60, built), Some(set));
+        assert_eq!(kept_time(&sys, set + 500, built), None, "a clock that is right is left alone");
     }
 
     #[test]

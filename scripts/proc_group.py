@@ -6,12 +6,43 @@ and at the end every process that carries it is stopped, in whatever group it ru
 """
 import contextlib
 import os
+from pathlib import Path
 import signal
 import subprocess
+import tempfile
+import threading
 import time
 import uuid
 
 MARK = "POCKETUI_TEST_SPAWN"
+# Serializes executable script writes against fork() so a child process cannot inherit an open
+# writable descriptor and trigger ETXTBSY when execve() runs right after close() and rename().
+SPAWN_LOCK = threading.Lock()
+
+
+def write_script(path, text: str) -> Path:
+    """Write an executable script to a temp file, close it, mark it executable, and rename it into place."""
+    target = Path(path)
+    with SPAWN_LOCK:
+        fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".script.")
+        f = None
+        try:
+            f = os.fdopen(fd, "w")
+            f.write(text)
+            f.close()
+            os.chmod(tmp, 0o755)
+            os.replace(tmp, target)
+        except BaseException:
+            if f is None:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+            else:
+                with contextlib.suppress(OSError):
+                    f.close()
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+    return target
 
 
 def stat_fields(pid) -> list:
@@ -65,7 +96,8 @@ def spawn_group(cmd, *, env=None, grace: float = 1.5, **kwargs):
     """`subprocess.Popen` in a group of its own. At the end of the block, also after an exception, whatever still runs
     gets SIGTERM and `grace` seconds, then SIGKILL, helpers in sessions of their own included."""
     mark = uuid.uuid4().hex
-    proc = subprocess.Popen(cmd, env=dict(os.environ if env is None else env, **{MARK: mark}), start_new_session=True, **kwargs)
+    with SPAWN_LOCK:
+        proc = subprocess.Popen(cmd, env=dict(os.environ if env is None else env, **{MARK: mark}), start_new_session=True, **kwargs)
     try:
         yield proc
     finally:

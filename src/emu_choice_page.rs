@@ -24,11 +24,25 @@ pub struct Subject {
     pub pocket_core: Option<String>,
     pub pocket_cores: &'static [&'static str],
     pub default_override: Option<(String, String)>,
+    /// The console's other games and the console as a whole: a save here must not leave one of them without its emulator
+    /// (`EmuChoicePage::lost_by_others`). Empty where everything the console can start with is installed, and on Android.
+    pub others: Vec<OtherStart>,
     /// pocket-core takes the game's file; pocket-core couldn't start it before (`fallback.json`).
     pub file_ok: bool,
     pub fell_back: bool,
     /// Android's handheld view: the page speaks of the phone's ways (our player, apps) instead of ROCKNIX's emulators.
     pub phone: Option<PhoneSubject>,
+}
+
+/// What another game of the console starts with where nobody chose. It can differ from the page's game: a Game Boy Advance
+/// game with mGBA's moment starts with mGBA, a new one with gpSP (`h700_gba::default_core`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OtherStart {
+    /// The game's file name. None: the console as a whole.
+    pub file: Option<String>,
+    pub pocket_core: Option<String>,
+    pub file_ok: bool,
+    pub fell_back: bool,
 }
 
 /// Runs on's value where nothing plays the console, the words of Settings › Games › Emulators.
@@ -155,6 +169,9 @@ pub enum Action {
     },
     /// Open the list of the game's HOME shortcuts (the Shortcuts row).
     Shortcuts,
+    /// "Save changes" would have left games with an emulator that isn't here (`EmuChoicePage::unplayable`): nothing
+    /// changed, the page's note says why.
+    Refused,
 }
 
 /// `EmuChoicePage::mark`: the selection, the mode, the runner, `Play on`, and the RetroArch values.
@@ -167,6 +184,8 @@ pub struct EmuChoicePage {
     shipped: Cfg,
     /// What can be picked, and whether it is installed.
     choices: Vec<(Runner, bool)>,
+    /// What isn't installed among what only the other games can start with (`Subject::others`).
+    absent: Vec<Runner>,
     /// What runs when nothing is chosen at this page's level (`default_runner`): first in the list, as "Default (…)".
     default: Runner,
     /// The values on screen.
@@ -198,6 +217,7 @@ impl EmuChoicePage {
             cfg,
             shipped,
             choices: Vec::new(),
+            absent: Vec::new(),
             default: Runner::default(),
             runner: Runner::default(),
             ra: HashMap::new(),
@@ -221,8 +241,53 @@ impl EmuChoicePage {
                 (r, ok)
             })
             .collect();
+        let others = std::mem::take(&mut page.subject.others);
+        page.set_others(others, installed);
         page.reload();
         page
+    }
+
+    /// The console's other games as they are now (`Subject::others`), at the start and again before a save. `installed` as in
+    /// [`Self::new`].
+    pub fn set_others(&mut self, others: Vec<OtherStart>, installed: impl Fn(&Runner) -> bool) {
+        self.subject.others = others;
+        self.keep_distinct_others();
+        let mut absent = Vec::new();
+        for o in &self.subject.others {
+            for r in emu_choice::choices(&Ctx { file_ok: true, ..self.ctx_of(o) }) {
+                if !absent.contains(&r) && !self.choices.iter().any(|(c, _)| *c == r) && !installed(&r) {
+                    absent.push(r);
+                }
+            }
+        }
+        self.absent = absent;
+    }
+
+    /// One of the other games stands for all that start alike; one with lines of its own in system.cfg stays itself.
+    fn keep_distinct_others(&mut self) {
+        let mut others = std::mem::take(&mut self.subject.others);
+        let mut seen = Vec::new();
+        others.retain(|o| {
+            let Some(file) = o.file.as_deref() else { return true };
+            let sys = self.subject.system.as_str();
+            if self.file() == Some(file) {
+                return false;
+            }
+            if ["emulator", "core"].iter().any(|n| self.cfg.get(&emu_choice::key(sys, Some(file), Level::Game, n)).is_some()) {
+                return true;
+            }
+            let alike = (o.pocket_core.clone(), o.file_ok, o.fell_back, emu_choice::game_default(&self.ctx_of(o), file));
+            let new = !seen.contains(&alike);
+            if new {
+                seen.push(alike);
+            }
+            new
+        });
+        self.subject.others = others;
+    }
+
+    fn ctx_of<'a>(&'a self, o: &'a OtherStart) -> Ctx<'a> {
+        Ctx { pocket_core: o.pocket_core.as_deref(), file_ok: o.file_ok, fell_back: o.fell_back, ..self.ctx(false) }
     }
 
     fn ctx(&self, fell_back: bool) -> Ctx<'_> {
@@ -391,7 +456,7 @@ impl EmuChoicePage {
     pub fn runner_label(&self, r: &Runner) -> String {
         if let Some(phone) = &self.subject.phone {
             return match phone.labels.iter().find(|(package, _)| *package == r.emulator) {
-                // Consoles with named built-in cores (DS, PlayStation with SwanStation, Game Boys with armGBA / GBA DS, optional Azahar / Dolphin): each says its name.
+                // Consoles with named built-in cores (DS, PlayStation with SwanStation, Game Boys with arqGBA / GBA DS, optional Azahar / Dolphin): each says its name.
                 _ if r.is_pocket_core() && !r.core.is_empty() && (self.subject.system=="nds" || !self.subject.pocket_cores.is_empty()) => format!("pocket-ui · {}",emu_choice::core_label(&r.core)),
                 _ if r.is_pocket_core() => "pocket-ui player".to_string(),
                 Some((_, name)) => name.clone(),
@@ -399,6 +464,55 @@ impl EmuChoicePage {
             };
         }
         emu_choice::label(r, &self.subject.emulators)
+    }
+
+    /// Whether the emulator on show can start here; one the console's list doesn't name counts as there.
+    fn runner_installed(&self) -> bool {
+        self.installed(&self.runner)
+    }
+
+    fn installed(&self, runner: &Runner) -> bool {
+        self.choices.iter().find(|(r, _)| r == runner).map_or_else(|| !self.absent.contains(runner), |(_, ok)| *ok)
+    }
+
+    /// `next` would take a start that works away, or is a choice made at `level` for something that isn't here.
+    fn lost(&self, now: &emu_choice::Resolved, next: &emu_choice::Resolved, level: From) -> bool {
+        let named = |r: &Runner| !r.emulator.is_empty();
+        next.runner != now.runner
+            && named(&next.runner)
+            && !self.installed(&next.runner)
+            && ((named(&now.runner) && self.installed(&now.runner)) || next.from == level)
+    }
+
+    /// The emulator that isn't here and that another game of the console would be left with under `after`: each with its
+    /// own default, which the page's game need not share.
+    fn lost_by_others(&self, after: &Cfg) -> Option<Runner> {
+        self.subject.others.iter().find_map(|o| {
+            let (ctx, file) = (self.ctx_of(o), o.file.as_deref());
+            let next = emu_choice::resolve(&ctx, after, file);
+            self.lost(&emu_choice::resolve(&ctx, &self.cfg, file), &next, From::Console).then_some(next.runner)
+        })
+    }
+
+    /// The emulator that isn't here and that `edits` would give to games that don't start with it now: the page's game
+    /// (or console) losing one that works, or the console's other games getting one from this game. What was saved
+    /// before its emulator went stays as it is, and saving it again where it already stands is no change.
+    /// Android has a way of its own for this (`own_unavailable`).
+    fn unplayable(&self, edits: &[(String, Option<String>)], clear_fallback: bool) -> Option<Runner> {
+        if self.subject.phone.is_some() {
+            return None;
+        }
+        let mut after = self.cfg.clone();
+        after.apply(edits);
+        let (now, next) = (self.resolved(), emu_choice::resolve(&self.ctx(self.subject.fell_back && !clear_fallback), &after, self.file()));
+        // Another game of the console without a choice of its own: a file its emulator takes, no failed start.
+        let others = Ctx { file_ok: true, ..self.ctx(false) };
+        let (now_others, next_others) = (emu_choice::resolve(&others, &self.cfg, None), emu_choice::resolve(&others, &after, None));
+        [(now, next, From::Game), (now_others, next_others, From::Console)]
+            .into_iter()
+            .find(|(now, next, level)| self.lost(now, next, *level))
+            .map(|(_, next, _)| next.runner)
+            .or_else(|| self.lost_by_others(&after))
     }
 
     pub fn value(&self, row: Row) -> String {
@@ -409,7 +523,15 @@ impl EmuChoicePage {
             Row::RunsOn if self.runner.emulator.is_empty() => {
                 self.subject.phone.as_ref().and_then(|_| crate::consoles::app_missing(&self.subject.system)).unwrap_or_else(|| NO_EMULATOR.to_string())
             }
+            // The default can be missing too (the console's choice, or a core that isn't in the card's package). Its core's
+            // name alone: with the emulator's in front, a small screen would cut off the end, which is what matters here.
+            Row::RunsOn if self.runner == self.default && self.subject.phone.is_none() && !self.runner_installed() => {
+                let label = self.runner_label(&self.runner);
+                format!("Default ({} (not installed))", label.rsplit(" · ").next().unwrap_or(&label))
+            }
             Row::RunsOn if self.runner == self.default => format!("Default ({})", self.runner_label(&self.runner)),
+            // A choice saved before what plays it went: said in the row itself, not only in its explanation.
+            Row::RunsOn if self.subject.phone.is_none() && !self.runner_installed() => format!("{} (not installed)", self.runner_label(&self.runner)),
             Row::RunsOn => self.runner_label(&self.runner),
             Row::Ra(i) => {
                 let s = &RA_SETTINGS[i];
@@ -484,7 +606,7 @@ impl EmuChoicePage {
                 if self.runner.emulator.is_empty() {
                     return [what, NO_EMULATOR_LINE.to_string()];
                 }
-                let installed = self.choices.iter().find(|(r, _)| *r == self.runner).is_none_or(|(_, ok)| *ok);
+                let installed = self.runner_installed();
                 let mut choice = emu_choice::note(&self.runner, &self.subject.system);
                 if !installed {
                     choice = format!("Not installed on this Pocket, so it can't start. {choice}");
@@ -675,6 +797,13 @@ impl EmuChoicePage {
                         let (mut edits, clear_fallback, note) = self.edits(choice);
                         // Only what changes goes to the file: no line removed that isn't there, none rewritten as it is.
                         edits.retain(|(k, v)| self.cfg.get(k) != v.as_deref().filter(|v| !v.is_empty()));
+                        // Before anything changes: the page's copy, the App's cache and the file follow from here.
+                        if let Some(gone) = self.unplayable(&edits, clear_fallback) {
+                            self.mode = Mode::List;
+                            self.closing = false;
+                            self.note = Some(format!("Not saved: {} isn't installed on this Pocket, so games couldn't start with it.", self.runner_label(&gone)));
+                            return Action::Refused;
+                        }
                         self.cfg.apply(&edits);
                         if clear_fallback {
                             self.subject.fell_back = false;
@@ -691,7 +820,13 @@ impl EmuChoicePage {
                         }
                         self.reload();
                         self.mode = Mode::List;
-                        self.note = Some(note);
+                        // What was missing before stays saved, but the games still don't start with it.
+                        let gone = self.subject.phone.is_none() && !self.runner.emulator.is_empty() && !self.runner_installed();
+                        self.note = Some(if gone {
+                            format!("Saved, but {} isn't installed on this Pocket, so games can't start with it.", self.runner_label(&self.runner))
+                        } else {
+                            note
+                        });
                         return Action::Save { edits, clear_fallback };
                     }
                     _ => {}
@@ -780,7 +915,10 @@ impl EmuChoicePage {
                 // A game with a runner of its own by default (Jeanne d'Arc): what its page saves for the console is a
                 // choice for the other games too, even when it matches what this one starts with.
                 let own_default = file.is_some_and(|f| emu_choice::game_default(&self.ctx(false), f).is_some());
-                if self.runner == auto && !own_default {
+                // Nor do the lines go while another game plays only because of them: its own default isn't here.
+                let mut cleared = self.cfg.clone();
+                cleared.apply(&[(ek.clone(), None), (ck.clone(), None)]);
+                if self.runner == auto && !own_default && self.lost_by_others(&cleared).is_none() {
                     edits.extend([del(ek), del(ck)]);
                 } else {
                     edits.push(set(ek, &self.runner.emulator));
@@ -835,7 +973,9 @@ impl EmuChoicePage {
                             .any(|(k, v)| RA_SETTINGS.iter().any(|s| s.key == *k && *v != emu_choice::console_value(&self.cfg, sys, s)));
                     }
                 }
-                let note = if unreadable {
+                let note = if unreadable && crate::card_host::without_rocknix() {
+                    "Saved the emulator for this game. RetroArch settings can't be kept for this file name; save them for the console instead."
+                } else if unreadable {
                     "Saved the emulator for this game. ROCKNIX can't read RetroArch settings for this file name; save them for the console instead."
                 } else if own || (self.play_on_offered() && self.play_on != self.play_on_saved) {
                     "Saved for this game."
@@ -897,6 +1037,7 @@ mod tests {
             pocket_core: Some("mgba".into()),
             pocket_cores: &[],
             default_override: None,
+            others: Vec::new(),
             file_ok: true,
             fell_back: false,
             phone: None,
@@ -923,6 +1064,7 @@ mod tests {
             pocket_core: Some("ppsspp".into()),
             pocket_cores: &[],
             default_override: None,
+            others: Vec::new(),
             file_ok: true,
             fell_back: false,
             phone: None,
@@ -1109,12 +1251,168 @@ mod tests {
             Some("Zelda.gba"),
             &format!("{SHIPPED}gba.emulator=retroarch\ngba.core=gpsp\ngba.shaderset=crt/crt-royale.slangp\n"),
         );
-        assert_eq!(p.value(Row::RunsOn), "Default (RetroArch · gpSP)", "the console's choice is the game's default");
+        assert_eq!(p.value(Row::RunsOn), "Default (gpSP (not installed))", "the console's choice is the game's default");
         assert!(p.describe(Row::RunsOn)[1].starts_with("Not installed"));
         assert_eq!(p.value(Row::Ra(3)), "crt-royale", "a shader chosen in ES");
         assert_eq!(p.level(), Some(Level::Console));
         assert_eq!(p.level_line(), "Using this console's settings.");
         assert!(!p.unsaved());
+    }
+
+    /// The save choice on the real page: the edits, or None when it was refused.
+    fn try_save(p: &mut EmuChoicePage, choice: SaveChoice) -> Option<Vec<(String, Option<String>)>> {
+        p.mode = Mode::Save { sel: p.save_choices().iter().position(|c| *c == choice).unwrap() };
+        match p.press(A, A, B) {
+            Action::Save { edits, .. } => Some(edits),
+            Action::Refused => None,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A game kept a core that went (gpSP isn't here): saving it for the console would break the console's other games.
+    /// The game's own line stays, and an emulator that is here can still be saved for all of them.
+    #[test]
+    fn a_missing_core_is_not_spread_from_a_game_to_the_console() {
+        let own = "gba[\"Zelda.gba\"].emulator=retroarch\ngba[\"Zelda.gba\"].core=gpsp\n";
+        for console in ["", "gba.emulator=retroarch\ngba.core=vbam\n"] {
+            let cfg = format!("{SHIPPED}{own}{console}");
+            let mut p = page(Some("Zelda.gba"), &cfg);
+            assert_eq!(p.value(Row::RunsOn), "RetroArch · gpSP (not installed)");
+            assert_eq!(try_save(&mut p, SaveChoice::Console), None);
+            assert_eq!(p.note.as_deref(), Some("Not saved: RetroArch · gpSP isn't installed on this Pocket, so games couldn't start with it."));
+            assert_eq!(p.cfg.choice_lines(), Cfg::parse(&cfg).choice_lines(), "nothing changed");
+            assert_eq!((p.mode, p.value(Row::RunsOn).as_str()), (Mode::List, "RetroArch · gpSP (not installed)"), "still on show");
+            // Where it already stands it is no change.
+            assert_eq!(try_save(&mut p, SaveChoice::Game), Some(Vec::new()));
+            p.runner = Runner::new("retroarch", "mgba");
+            let edits = try_save(&mut p, SaveChoice::Console).expect("mGBA is here");
+            assert!(edits.contains(&("gba.core".into(), Some("mgba".into()))), "{edits:?}");
+        }
+    }
+
+    /// The console's choice (gpSP) went: a game with an emulator that is here must not lose it for that, whichever save
+    /// does it. On the console's own page a missing default doesn't take the place of a working choice either.
+    #[test]
+    fn a_missing_default_does_not_replace_a_choice_that_works() {
+        let cfg = format!("{SHIPPED}gba.emulator=retroarch\ngba.core=gpsp\ngba[\"Zelda.gba\"].emulator=retroarch\ngba[\"Zelda.gba\"].core=vbam\n");
+        for choice in [SaveChoice::Game, SaveChoice::Console] {
+            let mut p = page(Some("Zelda.gba"), &cfg);
+            assert_eq!(p.value(Row::RunsOn), "RetroArch · VBA-M");
+            for _ in 0..9 { p.press(Button::Left, A, B); }
+            assert_eq!(p.value(Row::RunsOn), "Default (gpSP (not installed))");
+            assert_eq!(try_save(&mut p, choice), None, "{choice:?}");
+            assert_eq!(p.cfg.choice_lines(), Cfg::parse(&cfg).choice_lines(), "{choice:?}");
+            assert_eq!(p.resolved().runner, Runner::new("retroarch", "vbam"));
+        }
+        // The console's defaults are here, so going back to them mends both.
+        assert!(try_save(&mut page(Some("Zelda.gba"), &cfg), SaveChoice::Defaults).is_some());
+
+        // Nothing but VBA-M here: the console's default is gone.
+        let only = |game: Option<&str>, cfg: &str| EmuChoicePage::new(subject(game), Cfg::parse(cfg), Cfg::parse(SHIPPED), |r| r.core == "vbam");
+        let cfg = format!("{SHIPPED}gba.emulator=retroarch\ngba.core=vbam\n");
+        for game in [None, Some("Zelda.gba")] {
+            assert_eq!(try_save(&mut only(game, &cfg), SaveChoice::Defaults), None, "{game:?}");
+        }
+        let mut p = only(None, &cfg);
+        for _ in 0..9 { p.press(Button::Left, A, B); }
+        assert_eq!(p.value(Row::RunsOn), "Default (mGBA (not installed))");
+        assert_eq!(try_save(&mut p, SaveChoice::Console), None);
+        // Without a working choice there is nothing to lose, and VBA-M can be chosen from there.
+        let mut p = only(None, SHIPPED);
+        assert_eq!(try_save(&mut p, SaveChoice::Defaults), Some(Vec::new()));
+        p.press(Button::Up, A, B);
+        p.sel = 0;
+        p.press(Button::Right, A, B);
+        assert_eq!(p.value(Row::RunsOn), "RetroArch · VBA-M");
+        assert!(try_save(&mut p, SaveChoice::Console).is_some());
+    }
+
+    /// Saving again what was missing already is no loss, so it isn't refused, but "Saved for this console." alone promised
+    /// games that start. With an emulator that is here the old words stay.
+    #[test]
+    fn a_save_with_a_missing_core_says_that_games_cannot_start() {
+        let gone = |name: &str| format!("Saved, but {name} isn't installed on this Pocket, so games can't start with it.");
+        let chosen = format!("{SHIPPED}gba.emulator=retroarch\ngba.core=gpsp\n");
+        for (game, choice, plain) in [(None, SaveChoice::Console, "Saved for this console."), (Some("Zelda.gba"), SaveChoice::Console, "Saved for this console."),
+                                      (Some("Zelda.gba"), SaveChoice::Game, "Nothing differs from the console's settings: the game uses those.")] {
+            // The console's choice went.
+            let mut p = page(game, &chosen);
+            assert!(try_save(&mut p, choice).is_some(), "{game:?} {choice:?}");
+            assert_eq!(p.note.as_deref(), Some(gone("RetroArch · gpSP").as_str()), "{game:?} {choice:?}");
+            // Nobody chose, and the default itself is missing: also after Restore defaults.
+            for choice in [choice, SaveChoice::Defaults] {
+                let mut p = EmuChoicePage::new(subject(game), Cfg::parse(SHIPPED), Cfg::parse(SHIPPED), |r| r.core == "vbam");
+                assert!(try_save(&mut p, choice).is_some());
+                assert_eq!(p.note.as_deref(), Some(gone("pocket-core · mGBA").as_str()), "{game:?} {choice:?}");
+            }
+            // It is here.
+            let mut p = page(game, SHIPPED);
+            assert!(try_save(&mut p, choice).is_some());
+            assert_eq!(p.note.as_deref(), Some(plain));
+        }
+        // The game's own choice went.
+        let mut p = page(Some("Zelda.gba"), &format!("{SHIPPED}gba[\"Zelda.gba\"].emulator=retroarch\ngba[\"Zelda.gba\"].core=gpsp\n"));
+        assert_eq!(try_save(&mut p, SaveChoice::Game), Some(Vec::new()));
+        assert_eq!(p.note.as_deref(), Some(gone("RetroArch · gpSP").as_str()));
+    }
+
+    /// The words for a file name RetroArch settings can't be kept for name ROCKNIX only where it reads them.
+    #[cfg(all(feature = "brick", target_os = "linux"))]
+    #[test]
+    fn a_file_name_without_settings_names_rocknix_only_where_it_is() {
+        let odd = "Zelda \"2\".gba";
+        assert!(!emu_choice::findable(odd));
+        crate::paperplane::check_hosts(|h| {
+            let mut p = page(Some(odd), SHIPPED);
+            p.runner = Runner::new("retroarch", "mgba");
+            p.ra.insert("integerscale", "1".into());
+            let (_, _, note) = p.edits(SaveChoice::Game);
+            assert!(note.starts_with("Saved the emulator for this game.") && note.contains("RetroArch settings"), "{note}");
+            assert_eq!(note.contains("ROCKNIX"), h == "linux", "{h}: {note}");
+        });
+    }
+
+    /// What the console's other games start with by default need not be the page's own: a console's choice they play by is
+    /// neither taken for the default and dropped, nor reset, from whichever page.
+    #[test]
+    fn a_consoles_choice_stays_while_another_game_needs_it() {
+        const CORES: &[&str] = &["gpsp", "mgba"];
+        let other = |file: Option<&str>, core: &str| OtherStart { file: file.map(str::to_string), pocket_core: Some(core.into()), file_ok: true, fell_back: false };
+        let open = |game: Option<&str>, core: &str, file_ok: bool, others: Vec<OtherStart>, gone: &str, chosen: &str| {
+            let s = Subject { pocket_core: Some(core.into()), pocket_cores: CORES, file_ok, others, ..subject(game) };
+            let cfg = format!("{SHIPPED}gba.emulator=pocket-core\ngba.core={chosen}\n");
+            EmuChoicePage::new(s, Cfg::parse(&cfg), Cfg::parse(SHIPPED), |r| !(r.is_pocket_core() && r.core == gone))
+        };
+        // The page's game has mGBA's moment, gpSP is gone: the console as a whole and its new games would ask for gpSP.
+        for others in [vec![other(None, "gpsp")], vec![other(Some("New.gba"), "gpsp"), other(Some("Newer.gba"), "gpsp")]] {
+            let mut p = open(Some("Played.gba"), "mgba", true, others.clone(), "gpsp", "mgba");
+            assert_eq!(p.subject.others.len(), 1, "games that start alike are looked at once");
+            assert_eq!(try_save(&mut p, SaveChoice::Console), Some(Vec::new()), "the choice stays");
+            assert_eq!(try_save(&mut p, SaveChoice::Defaults), None);
+            assert_eq!(p.note.as_deref(), Some("Not saved: pocket-core · gpSP isn't installed on this Pocket, so games couldn't start with it."));
+            assert_eq!(p.cfg.get("gba.core"), Some("mgba"));
+            // Everything is here: the lines go as before.
+            assert_eq!(try_save(&mut open(Some("Played.gba"), "mgba", true, others, "", "mgba"), SaveChoice::Console).map(|e| e.len()), Some(2));
+        }
+        // From the page of a file pocket-core doesn't take, whose own list names no pocket-core core.
+        let mut p = open(Some("Odd.gb"), "gpsp", false, vec![other(Some("Played.gba"), "mgba")], "mgba", "gpsp");
+        assert_eq!(try_save(&mut p, SaveChoice::Defaults), None);
+        // The page's own game is not another one.
+        let p = open(Some("Played.gba"), "mgba", true, vec![other(Some("Played.gba"), "mgba")], "mgba", "gpsp");
+        assert!(p.subject.others.is_empty());
+    }
+
+    /// B asks where a change goes. A refused answer brings the page back with the reason, and B still leaves.
+    #[test]
+    fn a_refused_save_from_the_leaving_question_keeps_the_way_out() {
+        let cfg = format!("{SHIPPED}gba.emulator=retroarch\ngba.core=gpsp\ngba[\"Zelda.gba\"].emulator=retroarch\ngba[\"Zelda.gba\"].core=vbam\n");
+        let mut p = page(Some("Zelda.gba"), &cfg);
+        for _ in 0..9 { p.press(Button::Left, A, B); }
+        assert_eq!(p.press(B, A, B), Action::Nothing);
+        assert!(p.closing);
+        assert_eq!(try_save(&mut p, SaveChoice::Game), None);
+        assert!(!p.closing && p.mode == Mode::List && p.note.is_some());
+        assert_eq!((p.press(B, A, B), p.press(B, A, B)), (Action::Nothing, Action::Close));
     }
 
     #[test]
@@ -1260,6 +1558,7 @@ mod tests {
             pocket_core: Some("ppsspp".into()),
             pocket_cores: &[],
             default_override: None,
+            others: Vec::new(),
             file_ok: true,
             fell_back: false,
             phone: Some(PhoneSubject {
@@ -1270,6 +1569,30 @@ mod tests {
             }),
         };
         EmuChoicePage::new(subject, Cfg::parse(cfg), Cfg::default(), |r| !r.is_pocket_core() || present)
+    }
+
+    /// A saved choice that is gone says so in the player's language, plain and between the selected row's arrows: the lines for
+    /// "pocket-core · {s}" and its like, which keep the emulator's name, must not take the note for a part of it.
+    #[test]
+    fn a_missing_choice_is_named_in_every_language() {
+        use crate::i18n::{tr_in, Lang};
+        for lang in Lang::ALL.into_iter().filter(|l| *l != Lang::En) {
+            let note = tr_in(lang, "Cemu (not installed)").replace("Cemu", "");
+            assert!(!note.contains("not installed"), "{lang:?}: {note}");
+            for (kind, core) in [("pocket-core", "gpSP"), ("pocket-core", "Mupen64Plus-Next"), ("RetroArch", "mGBA"), ("Standalone", "DuckStation")] {
+                for (before, after) in [("", ""), ("‹ ", " ›")] {
+                    let said = tr_in(lang, &format!("{before}{kind} · {core} (not installed){after}"));
+                    assert!(said.contains(core) && said.contains(&note) && !said.contains("not installed"), "{lang:?}: {said}");
+                    // The default's row, and the line that says why it wasn't saved.
+                    let default = tr_in(lang, &format!("{before}Default ({core} (not installed)){after}"));
+                    assert!(default.contains(core) && default.contains(&note) && !default.contains("Default"), "{lang:?}: {default}");
+                    let refused = tr_in(lang, &format!("Not saved: {kind} · {core} isn't installed on this Pocket, so games couldn't start with it."));
+                    assert!(refused.contains(core) && !refused.contains("installed on this") && !refused.contains("{"), "{lang:?}: {refused}");
+                    let saved = tr_in(lang, &format!("Saved, but {kind} · {core} isn't installed on this Pocket, so games can't start with it."));
+                    assert!(saved.contains(core) && !saved.contains("installed on this") && !saved.contains("Saved") && !saved.contains("{"), "{lang:?}: {saved}");
+                }
+            }
+        }
     }
 
     /// Snapshots 03.12.2026: GameCube on a phone without an app for it said "No emulator yet" in Settings › Games ›
@@ -1289,6 +1612,7 @@ mod tests {
                 pocket_core: None,
                 pocket_cores: &[],
                 default_override: None,
+                others: Vec::new(),
                 file_ok: true,
                 fell_back: false,
                 phone: phone.then(PhoneSubject::default),
@@ -1397,6 +1721,7 @@ mod tests {
             pocket_core: Some(core.into()),
             pocket_cores: if core == "azahar" { &["azahar"] } else { &["dolphin"] },
             default_override: None,
+            others: Vec::new(),
             file_ok: true,
             fell_back: false,
             phone: Some(PhoneSubject {
@@ -1492,6 +1817,7 @@ mod tests {
             pocket_core: phone.own_core("nds").map(str::to_string),
             pocket_cores: crate::ds::CORES,
             default_override: None,
+            others: Vec::new(),
             file_ok: true,
             fell_back: false,
             phone: Some(PhoneSubject {
@@ -1538,6 +1864,7 @@ mod tests {
             pocket_core: phone.own_core("n64").map(str::to_string),
             pocket_cores: &[],
             default_override: None,
+            others: Vec::new(),
             file_ok: true,
             fell_back: false,
             phone: Some(PhoneSubject {
@@ -1582,6 +1909,7 @@ mod tests {
             emulators: Vec::new(),
             pocket_core: Some("armgba".into()),
             pocket_cores: &["mgba", "armgba", "gba_ds"],
+            others: Vec::new(),
             file_ok: true,
             fell_back: false,
             default_override: None,
@@ -1593,7 +1921,7 @@ mod tests {
             }),
         };
         let mut p = EmuChoicePage::new(subject, Cfg::default(), Cfg::default(), |_| true);
-        assert_eq!(p.value(Row::RunsOn), "Default (pocket-ui · armGBA)");
+        assert_eq!(p.value(Row::RunsOn), "Default (pocket-ui · arqGBA)");
         let mut labels = vec![p.value(Row::RunsOn)];
         for _ in 0..4 {
             press(&mut p, Button::Right);
@@ -1618,6 +1946,7 @@ mod tests {
                 emulators: Vec::new(),
                 pocket_core: Some("armgba".into()),
                 pocket_cores: &["mgba", "armgba", "gba_ds"],
+                others: Vec::new(),
                 file_ok: true,
                 fell_back: false,
                 default_override: None,
@@ -1653,6 +1982,7 @@ mod tests {
             pocket_core: phone.own_core("psx").map(str::to_string),
             pocket_cores: &["pcsx_rearmed", "swanstation"],
             default_override: None,
+            others: Vec::new(),
             file_ok: true,
             fell_back: false,
             phone: Some(PhoneSubject {
@@ -1694,6 +2024,7 @@ mod tests {
                 pocket_core: Some(core.into()),
                 pocket_cores,
                 default_override: None,
+                others: Vec::new(),
                 file_ok: true,
                 fell_back: false,
                 phone: Some(PhoneSubject {
@@ -1726,6 +2057,7 @@ mod tests {
             emulators: Vec::new(),
             pocket_core: Some("snes9x".into()),
             pocket_cores: &[],
+            others: Vec::new(),
             file_ok: true,
             fell_back: false,
             default_override: None,
@@ -1747,6 +2079,7 @@ mod tests {
             emulators: Vec::new(),
             pocket_core: Some("snes9x".into()),
             pocket_cores: &[],
+            others: Vec::new(),
             file_ok: true,
             fell_back: false,
             default_override: None,
@@ -1778,6 +2111,7 @@ mod tests {
             emulators: Vec::new(),
             pocket_core: Some("melondsds".into()),
             pocket_cores: crate::ds::CORES,
+            others: Vec::new(),
             file_ok: true,
             fell_back: false,
             default_override: None,
@@ -1791,7 +2125,7 @@ mod tests {
         let p_nds = EmuChoicePage::new(dual_nds, Cfg::default(), Cfg::default(), |_| true);
         assert!(!p_nds.rows().contains(&Row::PlayOn), "NDS must hide Play on");
 
-        // Dual-screen Android on GBA: Play on is visible on armGBA and disappears dynamically when switching to GBA DS!
+        // Dual-screen Android on GBA: Play on is visible on arqGBA and disappears dynamically when switching to GBA DS!
         let dual_gba = Subject {
             system: "gba".into(),
             system_name: "Game Boy Advance".into(),
@@ -1799,6 +2133,7 @@ mod tests {
             emulators: Vec::new(),
             pocket_core: Some("armgba".into()),
             pocket_cores: &["mgba", "armgba", "gba_ds"],
+            others: Vec::new(),
             file_ok: true,
             fell_back: false,
             default_override: None,
@@ -1810,7 +2145,7 @@ mod tests {
             }),
         };
         let mut p_gba = EmuChoicePage::new(dual_gba, Cfg::default(), Cfg::default(), |_| true);
-        assert!(p_gba.rows().contains(&Row::PlayOn), "GBA on armGBA offers Play on");
+        assert!(p_gba.rows().contains(&Row::PlayOn), "GBA on arqGBA offers Play on");
         while p_gba.value(Row::RunsOn) != "pocket-ui · GBA DS" {
             press(&mut p_gba, Button::Right);
         }
@@ -1828,6 +2163,7 @@ mod tests {
             emulators: Vec::new(),
             pocket_core: Some("snes9x".into()),
             pocket_cores: &["snes9x", "bsnes"],
+            others: Vec::new(),
             file_ok: true,
             fell_back: false,
             default_override: None,

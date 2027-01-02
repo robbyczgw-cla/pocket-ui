@@ -56,6 +56,13 @@ pub fn turn_pixels<T: Copy>(w: u32, h: u32, px: &[T], turns: u32) -> (u32, u32, 
 }
 
 
+/// `picture_fx::film_lines` for a picture at `r` on a `view_w`×`view_h` screen: only what the screen shows of it counts, and for one
+/// `turned` by a quarter its height lies across the screen.
+pub fn film_lines(r: Rect, (view_w, view_h): (u32, u32), turned: bool) -> u32 {
+    let seen = |at: u32, size: u32, view: u32| at.saturating_add(size).min(view).saturating_sub(at);
+    crate::picture_fx::film_lines(if turned { seen(r.x, r.w, view_w) } else { seen(r.y, r.h, view_h) })
+}
+
 pub use crate::video_basics::{dest_rect, Rect, Scaling};
 pub use crate::video_settings::{FrameMode, Orientation, Placing, VideoSettings};
 
@@ -150,6 +157,8 @@ pub struct Renderer {
     ambient: crate::ambient::Layer,
     /// The framebuffer `draw` draws into: the screen, or the preview's offscreen one.
     target: Option<glow::Framebuffer>,
+    /// The last `draw` drew its picture in two parts (`Programs::prepare`).
+    split_drawn: bool,
     /// Offscreen target for previews: (framebuffer, its texture, size).
     offscreen: Option<(glow::Framebuffer, glow::Texture, (u32, u32))>,
     /// Read and draw framebuffers for `copy_texture` (hardware-rendered cores).
@@ -161,6 +170,8 @@ pub struct Renderer {
     squeeze: Option<(f32, f32)>,
     /// Soft look / Night Light RGB multiplier (`[1.0; 3]` neutral) applied directly inside the picture, bezel, and ambient shaders.
     tint: [f32; 3],
+    /// How many lines the scanline effects draw (`set_lines`); None: the console's (`picture_fx::crt_lines`).
+    lines: Option<u32>,
     /// Reusable scratch buffer for `0RGB1555 -> RGB565` conversion (zero per-frame heap allocation).
     scratch_1555: Vec<u8>,
     /// Per-context framebuffer invalidator (`glInvalidateFramebuffer` / `glDiscardFramebufferEXT`).
@@ -172,7 +183,10 @@ pub struct Renderer {
 /// pocket-core log "gpu picture: …" every 600 pictures.
 struct GpuTimer {
     free: Vec<glow::Query>,
-    pending: std::collections::VecDeque<glow::Query>,
+    /// In the order begun; true: its time belongs to the picture of the next one (a split look's per-game-pixel part).
+    pending: std::collections::VecDeque<(glow::Query, bool)>,
+    /// The time of the parts read so far of a picture whose last one is not in yet; None after a spoiled result.
+    part_ms: Option<f32>,
     /// Milliseconds per picture pass since the last report.
     samples: Vec<f32>,
     /// Log a report every this many samples (0: never; the caller asks with `gpu_timer_report`).
@@ -190,8 +204,19 @@ impl GpuTimer {
             eprintln!("video: no timer queries on this GL ({}), GPU timing is off", unsafe { gl.get_parameter_string(glow::RENDERER) });
             return None;
         }
-        let free = (0..6).filter_map(|_| unsafe { gl.create_query().ok() }).collect();
-        Some(GpuTimer { free, pending: Default::default(), samples: Vec::new(), log_every })
+        let free = (0..12).filter_map(|_| unsafe { gl.create_query().ok() }).collect();
+        Some(GpuTimer { free, pending: Default::default(), part_ms: Some(0.0), samples: Vec::new(), log_every })
+    }
+
+    fn begin(&mut self, gl: &glow::Context) -> Option<glow::Query> {
+        let query = self.free.pop()?;
+        unsafe { gl.begin_query(TIME_ELAPSED, query) };
+        Some(query)
+    }
+
+    fn end(&mut self, gl: &glow::Context, query: glow::Query, more: bool) {
+        unsafe { gl.end_query(TIME_ELAPSED) };
+        self.pending.push_back((query, more));
     }
 
     /// Reads the results that are in, oldest first, without waiting.
@@ -199,15 +224,18 @@ impl GpuTimer {
         unsafe {
             // A disjoint event (the GPU's clock changed) spoils the results in flight.
             let disjoint = gl.version().is_embedded && gl.get_parameter_i32(GPU_DISJOINT) != 0;
-            while let Some(&q) = self.pending.front() {
+            while let Some(&(q, more)) = self.pending.front() {
                 if !wait && gl.get_query_parameter_u32(q, glow::QUERY_RESULT_AVAILABLE) == 0 {
                     break;
                 }
                 let ns = gl.get_query_parameter_u32(q, glow::QUERY_RESULT);
-                if !disjoint {
-                    self.samples.push(ns as f32 / 1e6);
+                self.part_ms = self.part_ms.filter(|_| !disjoint).map(|ms| ms + ns as f32 / 1e6);
+                if !more {
+                    self.samples.extend(self.part_ms);
+                    self.part_ms = Some(0.0);
                 }
-                self.free.push(self.pending.pop_front().unwrap());
+                self.pending.pop_front();
+                self.free.push(q);
             }
         }
     }
@@ -270,6 +298,7 @@ impl Renderer {
             rotation: 0,
             bezel: Default::default(),
             frame_pending: false,
+            split_drawn: false,
             ambient,
             target: None,
             offscreen: None,
@@ -277,6 +306,7 @@ impl Renderer {
             timer: None,
             squeeze: None,
             tint: [1.0; 3],
+            lines: None,
             scratch_1555: Vec::new(),
             invalidator,
         })
@@ -325,8 +355,7 @@ impl Renderer {
     }
 
     /// Compiles the variant `settings` will draw with, if it isn't yet, so the first picture doesn't wait for the driver (the Brick's
-    /// `brick_picture`). A variant the driver rejects is remembered as such, as `draw` does.
-    #[cfg(feature = "brick")]
+    /// `brick_picture`, a film's window). A variant the driver rejects is remembered as such, as `draw` does.
     pub fn warm(&mut self, settings: &VideoSettings) {
         let lcd = settings.lcd_colours(self.bezel.system());
         self.programs.warm(&self.gl, (settings.sharpness, settings.effect, lcd));
@@ -562,6 +591,16 @@ impl Renderer {
         }
     }
 
+    /// `texture` (`bind_hw_texture`) is about to be deleted: GL gives its name to the next one, which must not count as set up. When
+    /// it is the picture, there is none until the next frame.
+    pub fn forget_texture(&mut self, texture: glow::Texture) {
+        self.direct_filters.retain(|(t, _, _)| *t != texture);
+        if self.direct_hw.is_some_and(|d| d.texture == texture) {
+            self.direct_hw = None;
+            self.tex_size = (0, 0, u32::MAX);
+        }
+    }
+
     /// The frame texture with its size when it holds a hardware-rendered core's frame (`copy_texture`), for a copy on the GPU (the
     /// Brick's direct way keeps one every 2 s for a moment's photo).
     #[cfg(feature = "brick")]
@@ -660,6 +699,17 @@ impl Renderer {
         self.ambient.set_tint(tint);
     }
 
+    /// How many lines the scanline effects draw from now on, whatever the picture's own rows are: for films (`film_lines`). None, as it
+    /// starts: the console's lines.
+    pub fn set_lines(&mut self, lines: Option<u32>) {
+        self.lines = lines;
+    }
+
+    /// The lines for the picture as `draw` places it on this screen, when it is a film; None before the first picture.
+    pub fn film_lines(&self, view_w: u32, view_h: u32, aspect: f32, settings: &VideoSettings) -> Option<u32> {
+        self.placement(view_w, view_h, aspect, settings).map(|(r, turned)| film_lines(r, (view_w, view_h), turned))
+    }
+
     /// Clears the viewport to black and draws the last uploaded frame. `aspect` is the core's
     /// display aspect ratio (0: the frame's own).
     pub fn draw(&mut self, view_w: u32, view_h: u32, aspect: f32, settings: &VideoSettings) {
@@ -721,13 +771,47 @@ impl Renderer {
         if let (true, Some((r, _))) = (ambient, placement) {
             self.ambient.update(&self.gl, self.target, view_w, view_h, r, self.texture, self.swizzle, self.turns(settings));
         }
+        // The picture pass, worked out before anything goes to the screen: a split look does its per-game-pixel part
+        // first (`Programs::prepare`).
+        let turns = self.turns(settings);
+        let sample_tex = self.direct_hw.map_or(self.texture, |d| d.texture);
+        let (flip_y, active_uv) = self.direct_hw.map_or((false, (1.0, 1.0)), |d| {
+            (d.bottom_left, (fw as f32 / d.tex_size.0.max(1) as f32, fh as f32 / d.tex_size.1.max(1) as f32))
+        });
+        let pass = draw_rect.map(|r| {
+            // Pixel rectangle (top-left origin) to NDC (bottom-left, -1..1).
+            let (vw, vh) = (view_w as f32, view_h as f32);
+            let ndc = |px: u32, total: f32| px as f32 / total * 2.0 - 1.0;
+            let lines = match self.lines {
+                Some(lines) => lines.max(1) as f32,
+                None => crate::picture_fx::crt_lines(fh, self.tex_size.2 == FORMAT_HW, crate::picture_fx::native_lines(self.bezel.system())),
+            };
+            let pt = crate::picture_fx::pt_profile(self.bezel.system());
+            Pass { rect: [ndc(r.x, vw), -ndc(r.y + r.h, vh), ndc(r.x + r.w, vw), -ndc(r.y, vh)], src: (fw as f32, fh as f32), scale: scale.unwrap_or((1.0, 1.0)), turns, bgr: self.swizzle == 1, lines, pt, pt_strength: settings.pt_strength, tint: self.tint }
+        });
+        // The GPU timer (debug) brackets the picture's own passes, not the frame around it or the HUD.
+        let (mut prepared, mut untimed) = (false, false);
+        let from_cpu = self.tex_size.2 != FORMAT_HW;
+        if let Some(pass) = pass.as_ref().filter(|p| crate::video_program::splits(variant, p.scale, from_cpu)) {
+            // Both queries or none: a picture's time is the sum of its two passes.
+            let timed = self.timer.as_mut().filter(|t| t.free.len() >= 2).and_then(|t| t.begin(&self.gl));
+            untimed = timed.is_none();
+            unsafe {
+                self.gl.active_texture(glow::TEXTURE0);
+                self.gl.bind_texture(glow::TEXTURE_2D, Some(sample_tex));
+            }
+            prepared = self.programs.prepare(&self.gl, variant, pass, from_cpu);
+            if let (Some(q), Some(t)) = (timed, self.timer.as_mut()) {
+                t.end(&self.gl, q, true);
+            }
+        }
+        self.split_drawn = prepared;
         unsafe {
             self.gl.viewport(0, 0, view_w as i32, view_h as i32);
             self.gl.clear_color(0.0, 0.0, 0.0, 1.0);
             self.gl.clear(glow::COLOR_BUFFER_BIT);
         }
-        let turns = self.turns(settings);
-        let Some((r, turned)) = placement else { return };
+        let Some(((r, turned), pass)) = placement.zip(pass) else { return };
         let dh = if turned { fw } else { fh };
         if ambient {
             self.ambient.show(&self.gl, view_w, view_h, r);
@@ -743,34 +827,18 @@ impl Renderer {
         }
 
         let r = draw_rect.unwrap_or(r);
-        let (sx, sy) = scale.unwrap_or((1.0, 1.0));
         let gl = &self.gl;
-        // The GPU timer (debug) brackets the picture pass alone, not the frame around it or the HUD.
-        let timed = self.timer.as_mut().and_then(|t| t.free.pop());
-        if let Some(q) = timed {
-            unsafe { gl.begin_query(TIME_ELAPSED, q) };
-        }
-        let sample_tex = self.direct_hw.map_or(self.texture, |d| d.texture);
+        let timed = self.timer.as_mut().filter(|_| !untimed).and_then(|t| t.begin(gl));
         unsafe {
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(sample_tex));
         }
-        // Pixel rectangle (top-left origin) to NDC (bottom-left, -1..1).
-        let (vw, vh) = (view_w as f32, view_h as f32);
-        let ndc = |px: u32, total: f32| px as f32 / total * 2.0 - 1.0;
-        let upscaled_3d = self.tex_size.2 == FORMAT_HW;
-        let lines = crate::picture_fx::crt_lines(fh, upscaled_3d, crate::picture_fx::native_lines(self.bezel.system()));
-        let pt = crate::picture_fx::pt_profile(self.bezel.system());
-        let pass = Pass { rect: [ndc(r.x, vw), -ndc(r.y + r.h, vh), ndc(r.x + r.w, vw), -ndc(r.y, vh)], src: (fw as f32, fh as f32), scale: (sx, sy), turns, bgr: self.swizzle == 1, lines, pt, pt_strength: settings.pt_strength, tint: self.tint };
-        if let Some(d) = self.direct_hw {
-            let active_uv = (fw as f32 / d.tex_size.0.max(1) as f32, fh as f32 / d.tex_size.1.max(1) as f32);
-            self.programs.get(&self.gl, variant).draw_region(&self.gl, &pass, d.bottom_left, active_uv);
-        } else {
-            self.programs.get(&self.gl, variant).draw(&self.gl, &pass);
-        }
-        if let (Some(q), Some(t)) = (timed, self.timer.as_mut()) {
-            unsafe { gl.end_query(TIME_ELAPSED) };
-            t.pending.push_back(q);
+        self.programs.draw(&self.gl, variant, prepared, &pass, flip_y, active_uv);
+        if let Some(t) = self.timer.as_mut() {
+            if let Some(q) = timed {
+                t.end(gl, q, false);
+            }
+            // Also with no query left to time this picture: collecting is what frees them.
             t.collect(gl, false);
             if t.log_every > 0 && t.samples.len() >= t.log_every {
                 if let Some(r) = t.report() {
@@ -785,6 +853,16 @@ impl Renderer {
         if settings.shows_frame() && !ambient && !self.frame_pending {
             self.bezel.draw_inlay(&self.gl, view_w, view_h, r);
         }
+    }
+
+    /// Off: split looks draw every picture whole (`Programs::set_split`); for tests and tools.
+    pub fn set_split(&mut self, on: bool) {
+        self.programs.set_split(on);
+    }
+
+    /// Whether the last `draw` drew its picture in two parts.
+    pub fn drew_split(&self) -> bool {
+        self.split_drawn
     }
 
     /// A state was saved: the frame's power light flashes.
@@ -1445,7 +1523,7 @@ mod tests {
                 ],
                 "copy_texture must invalidate before blit (ext={expect_ext})"
             );
-            assert_eq!(READ_FROM.load(Ordering::Relaxed), 0, "a copied texture stays attached to the read framebuffer");
+            assert_eq!(READ_FROM.load(Ordering::Relaxed), 0, "a copied texture stays attached to the read framebuffer, and its memory with it");
             READ_FROM.store(u32::MAX, Ordering::Relaxed);
             assert!(renderer.read_frame().is_some());
             assert_eq!(READ_FROM.load(Ordering::Relaxed), 0, "a texture read back stays attached to the read framebuffer");
@@ -1515,5 +1593,71 @@ mod tests {
         assert_eq!(flipped, vec![255, 0, 0, 255, 255, 255, 255, 255, 0, 0, 255, 255, 0, 255, 0, 255]);
         let upright = rgba_to_upright_xrgb(rgba, 2, 2, false);
         assert_eq!(upright, vec![0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn a_films_lines_count_only_the_rows_the_screen_shows() {
+        let on = (1024, 768);
+        assert_eq!(film_lines(R(0, 184, 1024, 400), on, false), 200);
+        assert_eq!(film_lines(R(0, 0, 1024, 768), on, false), 240, "never more than a TV");
+        assert_eq!(film_lines(R(0, 568, 1024, 400), on, false), 100, "half of it is below the screen");
+        assert_eq!(film_lines(R(362, 0, 300, 768), on, true), 150, "turned, its height lies across the screen");
+        assert_eq!(film_lines(R(0, 0, 0, 0), on, false), 1);
+    }
+
+    /// What the phosphor look draws on a 1024x768 screen, in its middle column (three wide, one of each mask colour).
+    #[test]
+    fn a_wide_film_gets_200_lines_on_400_rows_and_a_games_picture_stays_as_it_was() {
+        let (gl, _headless) = match crate::headless_gl::context() {
+            Ok(both) => both,
+            Err(e) if std::env::var_os("POCKET_REQUIRE_GL").is_some() => panic!("no headless GLES 3: {e}"),
+            Err(e) => {
+                eprintln!("SKIPPED: no headless GLES 3 context ({e}); POCKET_REQUIRE_GL=1 requires it");
+                return;
+            }
+        };
+        const W: u32 = 1024;
+        const H: u32 = 768;
+        let mut r = Renderer::new(gl).unwrap();
+        let grey = |w: u32, h: u32| crate::libretro::Frame { width: w, height: h, pitch: w as usize * 4, format: crate::libretro::PIXEL_XRGB8888, data: vec![0x80; (w * h * 4) as usize] };
+        let mut settings = VideoSettings::default();
+        for (k, v) in [("scaling", "aspect"), ("sharpness", "crisp"), ("effect", "phosphor"), ("frame", "none")] {
+            assert!(settings.set(k, v), "{k}={v}");
+        }
+        // The picture's rows, and how many dark ones follow a brighter one.
+        let lines = |shot: &[u8]| {
+            let light = |y: u32| (510..513).map(|x| i32::from(shot[((y * W + x) * 4 + 1) as usize])).sum::<i32>();
+            let picture: Vec<i32> = (0..H).map(light).filter(|l| *l > 0).collect();
+            let steps = picture.windows(2).map(|w| w[1] - w[0]).filter(|step| step.abs() > 24);
+            let gaps = steps.scan(0, |last, step| Some(std::mem::replace(last, step) >= 0 && step < 0)).filter(|falls| *falls).count();
+            (picture.len(), gaps)
+        };
+
+        r.set_frame_source("", &[]);
+        r.upload(&grey(1920, 750));
+        let of_the_film = r.film_lines(W, H, 2.56, &settings);
+        assert_eq!(of_the_film, Some(200));
+        let without = r.render_offscreen(W, H, 2.56, &settings);
+        assert_eq!(lines(&without), (400, 0), "750 lines are too fine for 400 rows");
+        r.set_lines(of_the_film);
+        let film = r.render_offscreen(W, H, 2.56, &settings);
+        assert_eq!(lines(&film), (400, 200));
+
+        // Held upright, the film is 300 wide and 768 high on the screen's own axes, turned by the player or by itself.
+        let mut upright = settings.clone();
+        assert!(upright.set("orientation", "left"));
+        assert_eq!(r.film_lines(W, H, 2.56, &upright), Some(150));
+        r.set_rotation(1);
+        assert_eq!(r.film_lines(W, H, 1.0 / 2.56, &settings), Some(150));
+        r.set_rotation(0);
+        r.set_lines(None);
+
+        // A game after the film: the console's own lines, exactly as from a renderer that never drew one.
+        r.set_frame_source("snes", &[]);
+        r.upload(&grey(256, 224));
+        let game = r.render_offscreen(W, H, 4.0 / 3.0, &settings);
+        assert_eq!(lines(&game).1, 224);
+        r.set_lines(Some(224));
+        assert!(r.render_offscreen(W, H, 4.0 / 3.0, &settings) == game, "its rows are its lines");
     }
 }

@@ -1,0 +1,114 @@
+/* The Lens builder (lens.js): the filters of a smart shelf. A phone gets one column with the groups folded and the
+   buttons kept at the bottom; from 1000 px on it is groups, filters and shelf side by side. `lens-on` is on <html> only
+   while the builder is open, so nothing here reaches another view. */
+
+/* What the keyboard or a tap brings into view stays clear of the bars. */
+html.lens-on { scroll-padding: 12px 0 calc(var(--lens-bar, 80px) + 12px); }
+html.lens-on .toast { bottom: calc(var(--lens-bar, 80px) + 16px); }
+@media (max-width: 999px) {
+  html.lens-on .top { position: static; }
+}
+
+.lens { overflow-wrap: anywhere; }
+.lens button[aria-disabled="true"] { opacity: .5; cursor: default; }
+.lens a:focus-visible, .lens [tabindex="-1"]:focus-visible { outline: 2px solid var(--chalk); outline-offset: 2px; border-radius: 4px; }
+.lens button, .lens select, .lens input[type=text] { min-height: 44px; }
+.lens .back { min-width: 44px; padding: 10px 12px 10px 0; margin-top: 4px; }
+
+/* Head: the name, the number of games, the chips */
+.lens-line { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 16px; }
+.lens-title { margin: 0; min-width: 0; }
+.lens-count { margin: 0; font-family: "Barlow Condensed", sans-serif; font-weight: 600; font-size: 26px; min-height: 1.45em; }
+.lens .stale { opacity: .55; }
+.lens-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.lens-chips:empty { display: none; }
+.lens-chip { display: inline-flex; align-items: center; max-width: 100%; padding-left: 16px; border-radius: 999px; background: var(--spine); border: 1px solid var(--line); }
+.lens-chip.include { background: var(--chalk); border-color: var(--chalk); color: var(--void); }
+.lens-chip.exclude { border-color: var(--alert); }
+.lens-chip.missing { background: transparent; border-style: dashed; border-color: var(--dust); color: var(--chalk); }
+.lens-chip-name { min-width: 0; }
+.lens-chip button { flex: none; width: 44px; padding: 0; background: none; border: 0; color: inherit; position: relative; }
+.lens-chip button::before, .lens-chip button::after { content: ""; position: absolute; left: 15px; top: 21px; width: 14px; height: 2px; background: currentColor; transform: rotate(45deg); }
+.lens-chip button::after { transform: rotate(-45deg); }
+.lens-chip.include button:focus-visible { outline-color: var(--void); outline-offset: -5px; }
+.lens-reset { background: none; border-color: transparent; color: var(--dust); text-decoration: underline; text-underline-offset: 3px; padding: 7px 10px; }
+
+/* Include is a tick, exclude a bar in a circle, as on the device: they differ in shape, not only in colour. */
+.lens-sign, .lens-knob { position: relative; flex: none; }
+.lens-sign { display: inline-block; width: 18px; height: 18px; border-radius: 50%; }
+.lens-sign::before, .lens-knob::before { content: ""; position: absolute; left: 50%; top: 50%; }
+.lens-sign.include::before { width: 5px; height: 10px; margin: -7px 0 0 -4px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.lens-sign.exclude { background: var(--alert); }
+.lens-sign.exclude::before { width: 10px; height: 2px; margin: -1px 0 0 -5px; background: var(--void); }
+.lens-knob { width: 44px; height: 44px; padding: 0; border-radius: 50%; border: 1px solid var(--dust); background: transparent; color: var(--dust); }
+.lens-knob.include::before { width: 8px; height: 16px; margin: -11px 0 0 -5px; border: solid currentColor; border-width: 0 3px 3px 0; transform: rotate(45deg); }
+.lens-knob.exclude::before { width: 18px; height: 3px; margin: -1.5px 0 0 -9px; background: currentColor; }
+.lens-knob.include[aria-pressed="true"] { background: var(--chalk); border-color: var(--chalk); color: var(--void); }
+.lens-knob.exclude[aria-pressed="true"] { background: var(--alert); border-color: var(--alert); color: var(--void); }
+
+/* Groups and their filters */
+.lens-facets { display: grid; gap: 6px; align-content: start; margin-top: 12px; }
+.lens-facet { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 52px; padding: 6px 14px; border: 0; border-radius: var(--r); text-align: left; }
+.lens-facet::after { content: ""; flex: none; width: 8px; height: 8px; margin-top: -4px; border: solid var(--dust); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.lens-facet.on::after { margin-top: 4px; transform: rotate(-135deg); }
+.lens-facet-name { flex: 1; min-width: 0; font-family: "Barlow Condensed", sans-serif; font-weight: 600; font-size: 21px; line-height: 1.2; }
+.lens-facet.dim .lens-facet-name, .lens-row.dim .lens-row-name, .lens-row.dim .lens-n { color: var(--dust); }
+.lens-badge { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+.lens-values { min-width: 0; padding: 0 4px 10px 14px; }
+.lens-pick { display: none; }
+.lens-legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 4px 0; }
+.lens-legend > span { display: inline-flex; align-items: center; gap: 5px; }
+.lens-rows { list-style: none; margin: 0; padding: 0; }
+.lens-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 44px 44px; align-items: center; gap: 8px; padding: 5px 0; border-top: 1px solid var(--line); }
+.lens-row:first-child { border-top: 0; }
+.lens-row.rest { border-top: 2px solid var(--dust); }
+.lens-row-name { line-height: 1.25; }
+.lens-n { min-width: 2.6em; text-align: right; font-variant-numeric: tabular-nums; }
+.lens-more { display: block; width: 100%; margin: 8px 0; }
+
+/* The shelf's own card and its games */
+.lens-card { background: var(--spine); border-radius: var(--r); padding: 14px 16px; margin-top: 16px; }
+.lens-card h3, .lens-games h3 { margin: 0; }
+.lens-field { display: block; margin: 12px 0 5px; color: var(--dust); font-size: 15px; }
+.lens-card input[type=text], .lens-card select { width: 100%; background: var(--void); border-color: var(--dust); border-radius: 8px; padding: 7px 12px; }
+.lens-card select { padding-left: 8px; }
+.lens-card input[aria-invalid="true"] { border: 2px solid var(--alert); }
+.lens-suggest { margin-top: 8px; max-width: 100%; border-radius: 22px; background: var(--keycap); text-align: left; line-height: 1.25; }
+.lens-check { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 8px; cursor: pointer; }
+.lens-check input { flex: none; width: 24px; height: 24px; margin: 0; accent-color: var(--amber); }
+.lens-off { border-top: 1px solid var(--dust); margin-top: 8px; padding-top: 4px; }
+.lens-games { margin-top: 22px; scroll-margin-top: 12px; }
+.lens-games .shelf { margin-top: 8px; }
+.lens-game { flex: 1; min-width: 0; display: grid; line-height: 1.2; }
+.lens-game .name { white-space: normal; line-height: 1.15; }
+
+/* The buttons, always in reach: the bar is the last part of the builder and sticks to the bottom, so the last row
+   can always be scrolled clear of it. */
+.lens-bar { position: sticky; bottom: 0; z-index: 4; margin: 18px -16px 0; padding: 10px 16px max(10px, env(safe-area-inset-bottom)); background: var(--void); border-top: 1px solid var(--line); }
+/* The bar is in view already: without this, the scroll-padding made for it would move the page when its buttons get the focus. */
+.lens-bar :is(button, .lens-message) { scroll-margin-bottom: calc(-24px - var(--lens-bar, 80px)); }
+.lens-actions { display: flex; align-items: center; gap: 8px; }
+.lens-bar-count { flex: 1; min-width: 0; font-family: "Barlow Condensed", sans-serif; font-weight: 600; font-size: 21px; line-height: 1.1; }
+.lens-message { margin-bottom: 10px; max-height: 45vh; overflow: auto; }
+.lens-message p { margin: 0 0 4px; }
+.lens-message .small { color: var(--dust); }
+.lens-message-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+
+@media (min-width: 1000px) {
+  html.lens-on { scroll-padding-top: 132px; }
+  html.lens-on :is(main, .now, .top .bar, .tabs, .foot) { max-width: 1200px; }
+  .lens-body { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 28px; align-items: start; margin-top: 12px; }
+  /* The groups are the first column, the open group's filters the second; the last row takes what is left over. */
+  .lens-facets { grid-template-columns: 250px minmax(0, 1fr); grid-template-rows: repeat(var(--groups), auto) 1fr; gap: 6px 24px; margin-top: 0; }
+  .lens-facet { grid-column: 1; min-height: 44px; }
+  .lens-facet::after, .lens-facet.on::after { margin-top: 0; transform: rotate(-45deg); }
+  .lens-facet.on { background: var(--label); color: var(--ink); }
+  .lens-facet.on::after { border-color: currentColor; }
+  .lens-values, .lens-pick { display: block; grid-column: 2; grid-row: 1 / -1; }
+  .lens-values, .lens-side { position: sticky; top: 124px; max-height: calc(100vh - 142px - var(--lens-bar, 80px)); min-height: 220px; overflow-y: auto; padding: 0 12px 0 4px; align-self: start; }
+  .lens-side { padding-right: 0; scrollbar-width: thin; }
+  .lens-card { margin-top: 0; }
+  .lens-games { scroll-margin-top: 0; }
+  .lens-bar { margin: 18px 0 0; padding-left: 0; padding-right: 0; }
+  .lens-actions button { min-width: 120px; }
+}

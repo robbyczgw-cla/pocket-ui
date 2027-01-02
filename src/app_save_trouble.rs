@@ -3,19 +3,17 @@
 //!
 //! When the menu opens over a pocket-core game, the note pocket-core leaves while its saves fail is read (one small
 //! read on tmpfs, as the Disc row's). While there is one, the main page says so under the title, and Quit asks once
-//! before it goes: "Couldn't save. Quit anyway?", with what is at stake. Keep playing (the first row, and A on it)
-//! goes back to the game, which goes on trying; B comes back to the menu; Quit anyway quits as Quit always does, and
-//! that quit still tries the save once more. Nothing waits for the card.
+//! before it goes: "Couldn't save. Quit anyway?", with what is at stake. The same question comes when the game was asked to
+//! end and stayed, or didn't answer (`app_fast_switch`, `save_trouble::Unsaved`). Keep playing (the first row, and A on it)
+//! goes back to the game, which goes on trying; B comes back to the menu; Quit without saving ends the game as it is.
+//! Nothing waits for the card.
 
 use pocket_ui::gfx::Canvas;
 use pocket_ui::image::Image;
 use pocket_ui::pad::Button;
-use pocket_ui::save_trouble::{self, Trouble};
+use pocket_ui::save_trouble::{self, Trouble, Unsaved};
 
 use super::{App, MainItem, Page, QuickMenu, CANCEL, CONFIRM};
-
-/// The question's rows, Keep playing first.
-const ROWS: [&str; 2] = [save_trouble::KEEP_PLAYING, save_trouble::QUIT_ANYWAY];
 
 /// Save & quit's line while saves fail: what A does then (the question), not the moment it can't promise
 /// (before, "Next time, A continues from this moment." stood beside the warning that saves fail).
@@ -57,9 +55,9 @@ impl App {
     /// Input on the question before Quit.
     pub(crate) fn quit_question_input(&mut self, b: Button) {
         let Some(menu) = self.menu.as_mut() else { return };
-        let Page::QuitUnsaved { sel } = menu.page else { return };
+        let Page::QuitUnsaved { sel, why } = menu.page else { return };
         match b {
-            Button::Up | Button::Down => menu.page = Page::QuitUnsaved { sel: 1 - sel },
+            Button::Up | Button::Down => menu.page = Page::QuitUnsaved { sel: 1 - sel, why },
             b if b == CANCEL => {
                 // Cartridge mode: a Shelf chosen before this question is taken back with it (`app_cartridge`).
                 menu.to_shelf = false;
@@ -68,11 +66,10 @@ impl App {
             }
             b if b == CONFIRM && sel == 0 => self.resume_game(None),
             b if b == CONFIRM => {
-                // Answered: Quit goes on as it always does (it tries the save once more on the way out).
-                menu.save_trouble = None;
-                menu.page = Page::Main;
                 menu.sel = menu.items().iter().position(|i| *i == MainItem::Quit).unwrap_or(0);
-                self.menu_input(CONFIRM);
+                if !self.quit_without_saving() {
+                    pocket_ui::ui_sound::refuse();
+                }
             }
             _ => {}
         }
@@ -139,19 +136,13 @@ impl App {
     }
 
     /// The question's rows with their explanation, for `paint_options` (the heading is the question).
-    pub(crate) fn quit_question_rows(trouble: Trouble) -> Vec<(String, String, String)> {
-        // The warning under the pause menu's title (no banner stands on this page). An unreadable
-        // save booted fresh and skips writes this session, so nothing retries or clears.
-        let keep = match trouble {
-            Trouble::Unreadable => "Return to the game. Nothing is written over your save on the SD card this session.",
-            Trouble::Full | Trouble::Unwritable => "Return to the game. It keeps retrying; the warning clears once a save succeeds.",
-        };
-        ROWS.iter().zip([keep, trouble.risk()]).map(|(name, desc)| (name.to_string(), String::new(), desc.to_string())).collect()
+    pub(crate) fn quit_question_rows(why: Unsaved) -> Vec<(String, String, String)> {
+        why.rows().iter().map(|(name, desc)| (name.to_string(), String::new(), desc.to_string())).collect()
     }
 
     /// Snapshots: "…:save=<full|unwritable>" gives the pause menu the line (the menu: `menu:pocket-core:5:save=full`
     /// has Quit selected; `:nosave` turns resume saving off, `:cartridge` turns cartridge mode on);
-    /// "quit-unsaved[:<row>][:full|:unwritable]" is the question with that row selected;
+    /// "quit-unsaved[:<row>][:full|:unwritable|:stayed|:frozen|:silent]" is the question with that row selected;
     /// "power-unsaved[:<row>][:full|:hung][:restart]" the question after a refused power off (`power_refused`).
     pub(crate) fn save_trouble_snapshot(&mut self, state: &str) {
         let kind = |s: &str| if s.contains("unwritable") { Trouble::Unwritable } else { Trouble::Full };
@@ -176,9 +167,18 @@ impl App {
             menu.page = Page::PowerOffUnsaved { sel, refusal };
         }
         if let Some(rest) = state.strip_prefix("quit-unsaved") {
-            menu.save_trouble = Some(kind(rest));
-            let sel = rest.split(':').find_map(|p| p.parse::<usize>().ok()).unwrap_or(0).min(1);
-            menu.page = Page::QuitUnsaved { sel };
+            let parts: Vec<&str> = rest.split(':').collect();
+            let why = match () {
+                _ if parts.contains(&"stayed") => Unsaved::Stayed(None),
+                _ if parts.contains(&"frozen") => Unsaved::Frozen,
+                _ if parts.contains(&"silent") => Unsaved::Silent,
+                _ => Unsaved::Known(kind(rest)),
+            };
+            if let Unsaved::Known(t) = why {
+                menu.save_trouble = Some(t);
+            }
+            let sel = parts.iter().find_map(|p| p.parse::<usize>().ok()).unwrap_or(0).min(1);
+            menu.page = Page::QuitUnsaved { sel, why };
         }
     }
 }
@@ -225,15 +225,27 @@ fn blend(under: u32, over: u32, a: f32) -> u32 {
 mod tests {
     use super::*;
 
+    /// Whatever the reason, there is a way back and a way out, and each says what it means.
+    #[test]
+    fn the_question_always_has_both_its_rows() {
+        let known = [Trouble::Full, Trouble::Unwritable, Trouble::Unreadable, Trouble::Conflict];
+        let whys = known.map(Unsaved::Known).into_iter().chain(known.map(|t| Unsaved::Stayed(Some(t)))).chain([Unsaved::Stayed(None), Unsaved::Frozen, Unsaved::Silent]);
+        for why in whys {
+            let rows = App::quit_question_rows(why);
+            assert_eq!(rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), [save_trouble::KEEP_PLAYING, save_trouble::QUIT_WITHOUT_SAVING], "{why:?}");
+            assert!(rows.iter().all(|r| !r.2.is_empty()) && rows[0].2 != rows[1].2, "{why:?}: {rows:?}");
+        }
+    }
+
     /// Keep playing's line on the question said "this banner clears once a save succeeds", and no
     /// banner is on that page; for an unreadable save the core skips writes this session, so nothing retries or clears.
     #[test]
     fn keep_playing_names_no_banner_the_page_does_not_show() {
         for trouble in [Trouble::Full, Trouble::Unwritable] {
-            let rows = App::quit_question_rows(trouble);
+            let rows = App::quit_question_rows(Unsaved::Known(trouble));
             assert!(!rows[0].2.contains("banner") && rows[0].2.contains("warning"), "{}", rows[0].2);
         }
-        let unreadable = App::quit_question_rows(Trouble::Unreadable);
+        let unreadable = App::quit_question_rows(Unsaved::Known(Trouble::Unreadable));
         assert!(!unreadable[0].2.contains("banner") && !unreadable[0].2.contains("retrying") && !unreadable[0].2.contains("clears"), "{}", unreadable[0].2);
     }
 }

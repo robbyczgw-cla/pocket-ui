@@ -1,7 +1,8 @@
 # The update channel on pocketui.xyz
 
-Status: 2026-11-06. The stable signed channel is live. Since 0.2.1 its app update and install package are served directly by pocketui.xyz. How the device installs an update and
-rolls back is in [UPDATES.md](UPDATES.md); this page is about where the files live and how a release gets there.
+The signed lists live on pocketui.xyz, the files they name on the public repository's GitHub releases. How the device
+installs an update and rolls back is in [UPDATES.md](UPDATES.md); this page is about where the files live and how a
+release gets there.
 
 ## Bounded downloads and alternate sources (0.3)
 
@@ -10,9 +11,10 @@ Without `preferred_sources`, `url` is the first source. From 0.3.2, an optional 
 `"preferred_sources": ["https://github.com/owner/repo/releases/download/vX/file"]`
 is tried before `url`, then `mirrors`. Duplicate resolved addresses are tried once; at most four distinct
 sources are allowed. Every source serves **identical bytes**, with the same mandatory size and SHA-256 check.
-The stable channel keeps the website in `url`: clients 0.1.0 through 0.2.5 ignore both optional source fields,
-and 0.3.0 through 0.3.1 ignore `preferred_sources`. They can still install the normal transition update.
-New clients prefer GitHub and fall back to that website copy. A changed preference requires a new signature.
+Every channel names one source, the GitHub release, in `url`, and leaves `mirrors` empty. Clients 0.1.0 through 0.2.5
+read only `url`, and 0.3.0 through 0.3.1 ignore `preferred_sources`, so all of them can install such an update. A
+website copy is for an emergency only ([below](#when-github-cannot-serve-the-files)). A changed source requires a new
+signature.
 The complete list of sources is signed with the existing Ed25519 key. Size and SHA-256 checks
 apply equally to every source. HTTPS and HTTPS-only redirects remain enforced (`file://` for offline tests).
 A changed mirror list without a fresh signature is refused.
@@ -30,7 +32,9 @@ full, not Wi-Fi. A failed secure connection (curl 35, 60) with the clock before 
 the clock.
 Cancellation stops the operation rather than starting the next host. On a host change, partial
 bytes are discarded: a corrupt prefix from one host cannot poison the next. A partial file from
-the same source can still resume on a later attempt; the final full-file hash remains mandatory.
+the same source can still resume on a later attempt; the final full-file hash remains mandatory. A file that is
+complete already is used as it is once its hash matches: the server then answers 416, which curl before 8 reports
+as an error.
 
 The page names connecting, trying the next server, downloading, checking and preparing phases;
 a stalled final source reports “The download server stopped responding. Nothing was installed.
@@ -43,12 +47,10 @@ The new app does this after its first frame confirms the release. It uses copies
 checks SHA-256 before each replacement and keeps the previous file as `.bak`. The games-card script takes
 effect the next time ROCKNIX runs automount, including on reboot.
 
-`scripts/release-channel.sh` prepares the app beside the signed website list under
-`/updates/<channel>/`, with GitHub as the signed fallback (the default since 0.3; `--github-primary` keeps a
-test channel on GitHub only, and so does a `--base-url` of its own unless `--direct-app` is given). pocket-ui
-up to 0.2.x knows no mirrors and downloads only `url`: an app that only GitHub's download host serves would
-reach none of the players whose network blocks it. It refuses an app over 80,000,000 bytes to leave margin below the Hobby upload limit, and a version on the stable
-channel that is not plain `X.Y.Z` (older pocket-ui clients up to 0.11.0 compared versions by bare number groups only,
+`scripts/release-channel.sh` writes the signed website list under `/updates/<channel>/`; the app it names is on the
+GitHub release only (`--github-primary` is still accepted and says the same). With `--direct-app` the website carries
+the app, and hakuX if the release has it, as well; neither may then be over 80,000,000 bytes, to leave margin below the
+Hobby upload limit. The script refuses a version on the stable channel that is not plain `X.Y.Z` (older pocket-ui clients up to 0.11.0 compared versions by bare number groups only,
 where `0.3.0-rc1` would count as newer than `0.3.0`). From 0.11.1 on, `update::channel::newer` uses SemVer pre-release
 ordering (`0.12.0 > 0.12.0-rc.2 > 0.12.0-rc.1 > 0.12.0-beta.2 > 0.12.0-beta.1 > 0.11.1`) while keeping full
 compatibility with Android build counters (`0.11.0-android.2 > 0.11.0-android.1 > 0.11.0-rc.1`,
@@ -59,19 +61,18 @@ The ROCKNIX stable channel still requires three groups; beta and test channels (
 `store-tool mirror KEY update.json app URL [URL] [URL]` signs alternate sources;
 `store-tool prefer KEY update.json app URL [URL] [URL]` signs preferred sources for new clients;
 `store-tool list` and `release-channel.sh --check` check every source, not only the primary.
-Card images, source archives and installers can stay on the release. Check the complete
-website deployment size and remaining monthly transfer before requesting a public deploy.
+Card images, source archives and installers are only on the release.
 
 ## Layout
 
-A small signed list and the app update on the website, the big files on GitHub Releases of the public repository:
+A small signed list on the website, every file it names on GitHub Releases of the public repository:
 
 | What | Where | Size |
 |---|---|---|
 | The update list | `https://pocketui.xyz/updates/stable/update.json` (`update::DEFAULT_URL`) | about 1 KB |
 | Its signature | `https://pocketui.xyz/updates/stable/update.json.sig` (base64 Ed25519 of the exact bytes) | 88 bytes |
 | The store catalog, once there is one | `https://pocketui.xyz/updates/store/catalog.json` and `.sig` ([below](#the-store-catalog)) | a few KB |
-| The app update | `https://pocketui.xyz/updates/stable/pocket-ui-<version>-aarch64.tar.gz`, the same file on `https://github.com/<owner>/pocket-ui/releases/download/v<version>/` as its signed mirror | about 15 MB |
+| The app update | `https://github.com/<owner>/pocket-ui/releases/download/v<version>/pocket-ui-<version>-aarch64.tar.gz` | about 15 MB |
 | The install package for a ROCKNIX card | `https://github.com/<owner>/pocket-ui/releases/download/v<version>/pocket-ui-<version>-rocknix-install.zip` | about 15 MB |
 | The SD card image and its notes | `…/v<version>/pocket-ui-<version>-rp-mini-v2.img.xz`, `.txt` | about 1.5 GB |
 | Checksums for people | `…/v<version>/SHA256SUMS` | |
@@ -102,9 +103,26 @@ Why the split:
 - **Neither host is trusted.** The list is signed and every file is checked against its sha256, so a changed file or
   list on either host is refused. What the hosts have to provide is HTTPS, anonymous reads and stable URLs.
 
-The stable release tooling emits the signed GitHub preference by default while retaining the website
-copy and legacy `url`. `--github-primary` remains an explicit test-channel option with no website copy.
-Release tooling must use a rebuilt `store-tool` that supports `prefer`.
+### When GitHub cannot serve the files
+
+Each packer has a switch that adds the website as a second source, for a release that players could not get otherwise:
+
+| Channel | Switch | Where the app comes from | Where the parts come from |
+|---|---|---|---|
+| stable | `release-channel.sh --direct-app` | website in `url`; GitHub in `preferred_sources` and `mirrors` | no parts |
+| brick | `brick-update-pack.py --site-mirror` | website only | GitHub, then the website |
+| dArkOS | `SITE_MIRROR=1 deploy/darkos/prepare-update.sh` | website only | GitHub, then the website |
+
+The parts' addresses are inside the app archive, so an archive with website sources has other bytes, and another hash,
+than the one on the GitHub release. That is why such a Brick or dArkOS app comes from the website alone, and why the
+archive on the release is never replaced.
+
+`scripts/check-channel-sources.py CHANNEL update.json` refuses a list whose app, hakuX, system, card image, install
+package or parts name any other source than the repository's GitHub releases; `--app TARBALL` lets it read the parts of the
+archive the list names. `--site-mirror` allows the website addresses of the table above and nothing else.
+
+Before a deploy with website copies, check the complete website deployment size and the remaining monthly transfer.
+To end the emergency, sign the next version without the switch.
 
 ## The Brick card
 
@@ -412,7 +430,7 @@ On the build machine, from a clean checkout of the release commit. Nothing below
 
    ```
    site-updates/updates/stable/update.json, update.json.sig   → the website
-   site-updates/updates/stable/pocket-ui-$V-aarch64.tar.gz    → the website (the app's first source)
+   site-updates/updates/stable/pocket-ui-$V-aarch64.tar.gz    → the website (only with --direct-app)
    site-updates/updates/store/…                               → the website (only with release-out/store/)
    site-updates/github/pocket-ui-$V-aarch64.tar.gz, SHA256SUMS, notes.md, assets.txt
    site-updates/vercel-headers.json, NEXT-STEPS.txt
@@ -440,8 +458,9 @@ On the build machine, from a clean checkout of the release commit. Nothing below
 
    It downloads every file the list names the way a device does (https only, GitHub's redirect followed) and compares
    size and sha256: `ok`, `MISSING` or `CHANGED` per file, exit 1 unless all are ok. The image is 1.5 GB, so this takes
-   a while. The app's website copy is not live yet at this point: the one next to the list is compared instead
-   ("not live yet"); run the check once more after step 8.
+   a while. A list made with `--direct-app` also names a website copy that is not live yet at this point: with
+   `--site-copy` the file next to the list is compared instead ("not live yet"). Run the check once more after step 8,
+   without `--site-copy`.
 8. **Deploy the list**: copy `site-updates/updates/` into the website's folder (as `updates/`, next to `index.html`;
    `cp -R site-updates/updates/. <website>/updates/`, which keeps the files of earlier versions that are there), check that its `vercel.json` still has the `/updates/(.*)` rule
    ([Caching](#caching)), and deploy the website as usual (`vercel deploy --prod` from its folder).
@@ -470,8 +489,9 @@ ran well ([UPDATES.md](UPDATES.md#app-live-with-automatic-way-back)).
 2. **Devices that installed it** are not taken back by the channel: a device only offers a version newer than its own
    (`update::newer`), so that an old signed list can never downgrade a device. The fix goes forward: release the next
    version (0.2.1) with the fix, and the devices get it as a normal update.
-3. **Keep the GitHub release** of every version a live list names: deleting its files turns every install of it into
-   "The update file isn't on the server". Mark a bad release as such in its notes instead.
+3. **Never delete a GitHub release, or a file of one, and never replace a file.** Devices may still hold an older signed
+   list, a rollback needs the older files, and unchanged parts are named by later versions too. Without the file they
+   say "The update file isn't on the server". Mark a bad release as such in its notes instead.
 
 A stale or replayed old list (a cache that ignored the headers, someone between a device and the website) can only
 hide a newer version, never install an older one. The update list has no serial number or expiry yet, unlike the
@@ -507,7 +527,7 @@ What the page says when something is not right:
 | Not enough room on the SD card (before the download) | The SD card is too full for this update: it needs … MB more. Nothing was changed. |
 | The card filled up during the download | The update couldn't be saved: the SD card is full or can't be written. Nothing was installed. |
 | Still coming, but too slowly for the file's time | The download is too slow on this network. Nothing was installed. Try again on a faster Wi-Fi. |
-| The clock is before this build and the secure connection fails | The clock looks wrong, so the update server can't be checked. Set it in Settings › System › Time, or wait for network time over Wi-Fi. |
+| The clock is before this build and the secure connection fails | The clock looks wrong, so the update server can't be checked. Set it in Settings › System › Advanced › Time, or wait for network time over Wi-Fi. |
 
 **Overrides, for tests and development:** `"update_url"` in `/storage/.config/pocket-ui/settings.json` replaces
 `update::DEFAULT_URL` (`https://…` or `file:///…`); `"store_url"` is still kept by
@@ -534,15 +554,19 @@ curl that reads only local files.
   file is resumed, other bytes are refused and deleted, a missing file gives its message, and with the production
   redirect rule a redirect to plain http is not followed. The test server speaks http, so that test allows http for
   the first request; the curl arguments and the scheme check of the production setting have tests of their own.
-  Plus the messages for each curl exit code (stand-in curl).
+  Plus the messages for each curl exit code (stand-in curl). Further cases go through two redirects (307, then 302),
+  and one lets the last of three Brick or dArkOS parts be missing: the card is never written, and the next try
+  resumes. Without curl these tests are left out; `POCKETUI_REQUIRE_CURL=1` makes them fail instead.
 - `tests/release_channel.rs`: `release-channel.sh` with made-up artefacts and a throwaway key from `store-tool
   keygen`: the signed list (verified with the key's public half and read with `update::parse_manifest`), the tarball's
   contents and that a rebuild gives the same bytes, the files for GitHub and their checksums, the headers file, that
   the private key ends up in none of the output; refusals (a key pocket-ui doesn't trust, no key, another
   architecture or version, 2 GiB, http); carrying a system update over from the live list and refusing a changed
-  one; `--check` with all files there, one changed and one missing, and with the app's website copy not live yet.
+  one; `--check` with all files there, one changed and one missing, and with a website copy that is not live yet.
+  The lists and packages of every channel name GitHub only by default and the website only with the emergency
+  switches, and `check-channel-sources.py` refuses a website address in any field of the list and in the parts.
   Every list it writes, and the live 0.2.2 list (`testdata/update-channel/`), is read with a frozen copy of the list
-  as pocket-ui 0.1.7 to 0.2.2 read it: the app it finds is the same, on pocketui.xyz. Versions other than plain `X.Y.Z`
+  as pocket-ui 0.1.7 to 0.2.2 read it: the app it finds is the same. Versions other than plain `X.Y.Z`
   are refused outside the Brick-only four-part hotfix exception above.
 
 Not tested: anything against the real pocketui.xyz or GitHub (nothing is published), the real key (not on the build
@@ -602,11 +626,10 @@ site-updates/github` adds the ROCKNIX file to the release's assets; the Brick's 
 
 ## Small standalone-card updates (public Brick channel)
 
-All public Brick clients support `mirrors`. New Brick app and component packages use GitHub as `url`
-and pocketui.xyz as the signed fallback. Keep both copies. Package hashes and names remain content-based;
-releases retain old GitHub parts tags for unchanged bytes. Existing 0.3.1 app archives keep their embedded
-package source order and hashes; changing the outer app URL does not repack that archive.
-
+New Brick app and component packages name GitHub as their only source. `--site-mirror` adds pocketui.xyz for an
+[emergency](#when-github-cannot-serve-the-files). Package hashes and names remain content-based;
+releases retain old GitHub parts tags for unchanged bytes. Existing app archives keep their embedded
+package sources and hashes; changing the outer app URL does not repack that archive.
 
 The first public card must be rebuilt with `update/brick_assets.rs`. The publisher
 refuses a UI binary without the updater's work-file names `.asset-moves` and `.restore-assets` (the manifest's own name is not
@@ -619,7 +642,7 @@ The public package builder (`scripts/brick-update-pack.py`) excludes `cores/`, `
 and six infrequently changing helper programs (`brick-egl`, `curl`, `dropbearmulti`, `syncthing`,
 `tailscale`, `tailscaled`). Everything else is a complete app archive. Its embedded
 `asset-packages.json` names each required file's exact size and SHA-256, and an immutable
-one-file package with signed primary/fallback URLs. From 0.3.2 the cheat database is optional: the app contains
+one-file package with its signed addresses. From 0.3.2 the cheat database is optional: the app contains
 `database/cheats-download.json`, never a required cheat asset. The publisher prepares a raw hash-named `.pack` in
 `assets/` and the release folder; release preflight checks this optional URL too. Only opening Options → Cheats downloads
 it, via RAM first, then paced card writes after curl exits. The verified pack stays in
@@ -650,12 +673,12 @@ update after the one that brings it. The release check measures nothing here: a 
 all of them.
 
 `release-channel.sh --check` checks every embedded asset source after verifying the app tar,
-including the fallback URL. It publishes nothing. The cores' sources remain provided alongside the full
+including any website copy. It publishes nothing. The cores' sources remain provided alongside the full
 card on the public release; they are never downloaded on the device during an app update.
 Budget regular app releases separately from core changes and first installs.
 
-When deploying prepared files after approval, retain the currently offered app and at least the
-two previous app archives, plus every immutable asset any retained app references. Merge the
-new files into the website tree; do not replace its complete updates folder with the new output.
+Keep every GitHub release and every parts tag: retained apps reference their immutable assets. Merge new files into
+the website tree; do not replace its complete updates folder with the new output, and keep website copies of an
+emergency release as long as a list names them.
 A player may have opened an older signed offer before the new deployment. Never overwrite an
 asset filename: its archive SHA-256 is its name. A changed asset receives a different name.

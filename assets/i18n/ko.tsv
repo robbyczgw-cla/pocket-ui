@@ -224,7 +224,7 @@ Preferred	기본
 Off >	꺼짐 >
 On >	켜짐 >
 Lens & smart shelves	Lens 및 스마트 선반
-The Curator row on Home: combine filters, and keep a filter as a smart shelf that updates itself.	홈의 Curator 행이에요. 필터를 조합하고, 자동 업데이트되는 스마트 선반으로 저장할 수 있어요.
+On Home: find a game by mood, time or how you like to play, and keep what you picked as a smart shelf that updates itself.	홈에 표시돼요. 기분, 시간, 플레이 방식으로 게임을 찾고, 고른 조건을 자동 업데이트되는 스마트 선반으로 저장할 수 있어요.
 Just Play on Home	홈의 바로 플레이
 A row on Home: A starts a game that suits you now, X shows it first, with a line why, and Right on that card brings another.	홈의 행이에요. A로 지금 어울리는 게임을 바로 시작하고, X로 추천 이유와 함께 먼저 볼 수 있어요. 카드에서 오른쪽을 누르면 다른 게임을 제안해요.
 Similar games on the game card	게임 카드의 비슷한 게임
@@ -264,7 +264,7 @@ Nothing in your library matches these filters right now.	현재 라이브러리�
 1 label	라벨 1개
 {n} labels	라벨 {n}개
 Lens, smart shelves and labels	Lens, 스마트 선반 및 라벨
-Combine filters; the count follows as you pick	필터를 조합하면 개수가 바로 바뀌어요
+Pick by mood, time or how you like to play	기분, 시간, 플레이 방식으로 골라요
 Smart shelf, on Home. It updates itself	홈의 스마트 선반. 자동으로 업데이트돼요
 Smart shelf. It updates itself	스마트 선반. 자동으로 업데이트돼요
 Label, on Home	라벨, 홈에 표시
@@ -763,6 +763,9 @@ This game needs too much memory for rewind.	이 게임은 되감기에 메모리
 Rewind stopped working. It is back the next time you start the game.	되감기가 작동을 멈췄어요. 다음에 게임을 시작하면 다시 쓸 수 있어요.
 In-game save is newer: not resumed	게임 내 세이브가 더 최신이에요: 이어하지 않음
 Took over the DraStic save	DraStic 세이브 가져옴
+Another system's save for this game is on the card. A copy is used if it fits, else the game starts as new. The original stays.	카드에 이 게임의 다른 시스템 세이브가 있어요. 맞으면 복사본을 쓰고, 아니면 처음부터 시작해요. 원본은 그대로예요.
+Took over the save from {s}	{s}에서 세이브 가져옴
+The card's save was not taken over. The original is unchanged.	카드의 세이브를 가져오지 않았어요. 원본은 그대로예요.
 Saved to slot {n}	슬롯 {n}에 저장됨
 This emulator has no save states	이 에뮬레이터는 스테이트를 지원하지 않아요
 Couldn't save slot {n}	슬롯 {n} 저장 실패
@@ -847,6 +850,8 @@ All off	모두 끄기
 {n} cheats use a format pocket-core can't apply yet	치트 {n}개가 pocket-core에서 아직 지원하지 않는 형식이에요
 It sets a value in memory instead of giving a code. It is in the cheat file, but pocket-core can't use it yet.	코드 대신 메모리 값을 직접 설정하는 방식이에요. 치트 파일에 들어 있지만 pocket-core는 아직 사용할 수 없어요.
 They set a value in memory instead of giving a code. They are in the cheat file, but pocket-core can't use them yet.	코드 대신 메모리 값을 직접 설정하는 방식이에요. 치트 파일에 들어 있지만 pocket-core는 아직 사용할 수 없어요.
+It is in the cheat file, but pocket-core can't use it yet.	치트 파일에 들어 있지만 pocket-core는 아직 사용할 수 없어요.
+They are in the cheat file, but pocket-core can't use them yet.	치트 파일에 들어 있지만 pocket-core는 아직 사용할 수 없어요.
 [Your file]	[내 파일]
 {s} [Your file]	{s} [내 파일]
 Your cheat file is too big	치트 파일이 너무 커요
@@ -855,6 +860,11 @@ Your cheat file can't be read	치트 파일을 읽을 수 없어요
 Found a .cht file for this game but couldn't read it, so it was skipped.	pocket-ui가 이 게임의 .cht 파일을 찾았지만 열 수 없어 제외했어요.
 Your cheat file has no cheats in it	치트 파일에 치트가 없어요
 Found a .cht file, but it has no valid cheats (cheat0_desc and cheat0_code), so it was skipped.	pocket-ui가 이 게임의 .cht 파일을 찾았지만 치트 항목(cheat0_desc 및 cheat0_code)이 없어 제외했어요.
+Cheats aren't available with this PSP core	이 PSP 코어에서는 치트를 쓸 수 없어요
+The game didn't take these cheats, so they stay off	게임이 이 치트를 받아들이지 않아 꺼진 채로 둬요
+Not every cheat could be applied	일부 치트를 적용하지 못했어요
+Cheats go off when the game starts again	게임을 다시 시작하면 치트가 꺼져요
+Your own PSP cheat file rests until the next start	내 PSP 치트 파일은 다음 시작 때까지 쉬어요
 
 # --- Console pages
 Before	이전
@@ -1005,6 +1015,7 @@ not known for grinding	그라인딩 적은 편
 little reading	텍스트 적음
 some story	약간의 스토리
 Fan translation	팬 번역
+Two or more	2인 이상
 System	시스템
 Sub-genre	세부 장르
 Mechanics	메커니즘
@@ -1049,9 +1060,12 @@ Normal	보통
 
 # --- Runs on: emulators and RetroArch settings
 pocket-core · {s}	pocket-core · {s}
+pocket-core · {s} (not installed)	pocket-core · {s} (설치되지 않음)
+RetroArch · {s} (not installed)	RetroArch · {s} (설치되지 않음)
 RetroArch · {s}	RetroArch · {s}
 Standalone · {s} ({s2})	독립 실행 · {s} ({s2})
 Standalone · {s}	독립 실행 · {s}
+Standalone · {s} (not installed)	독립 실행 · {s} (설치되지 않음)
 pocket-ui's own host: continues at once where you left off, eight save slots, Options, run-ahead, fast switching and achievements.	pocket-ui 자체 호스트예요. 멈춘 곳에서 바로 계속하기, 저장 슬롯 8개, 옵션, Run-ahead, 빠른 전환, 업적을 지원해요.
 ROCKNIX's RetroArch: one save, Quit saves the moment. Starts slower; no pocket-ui slots, Options, run-ahead, fast switching or achievements.	ROCKNIX의 RetroArch예요. 스테이트 1개만 지원하며 종료 시 순간이 저장돼요. 시작이 느리고 pocket-ui 슬롯, 옵션, Run-ahead, 빠른 전환, 업적은 쓸 수 없어요.
 {s} on its own, with pocket-ui's Save, Load, Options and continuing where you left off.	{s} 독립 실행이에요. pocket-ui의 저장, 불러오기, 옵션과 이어서 계속하기를 지원해요.
@@ -1084,6 +1098,8 @@ Save changes	변경 사항 저장
 Which emulator plays this game. Save states don't carry over to another one.	이 게임을 실행할 에뮬레이터예요. 스테이트는 다른 에뮬레이터로 이어지지 않아요.
 Which emulator plays this console's games. Save states don't carry over to another one.	이 콘솔의 게임을 실행할 에뮬레이터예요. 스테이트는 다른 에뮬레이터로 이어지지 않아요.
 Not installed on this Pocket, so it can't start. {t}	이 Pocket에 설치되지 않아 실행할 수 없어요. {t}
+Not saved: {t} isn't installed on this Pocket, so games couldn't start with it.	저장되지 않았어요. {t}: 이 Pocket에 설치되지 않아 게임을 실행할 수 없어요.
+Saved, but {t} isn't installed on this Pocket, so games can't start with it.	저장했어요. 하지만 {t}: 이 Pocket에 설치되지 않아 게임을 실행할 수 없어요.
 No presets found yet.	아직 프리셋이 없어요.
 RetroArch reads it the next time the game starts.	다음에 게임을 시작할 때 RetroArch가 불러와요.
 Keeps these choices for this console or this game.	이 선택을 이 콘솔 또는 이 게임에 저장해요.
@@ -1094,6 +1110,7 @@ Using the defaults.	기본 설정을 사용 중이에요.
 RetroArch's shortcuts: HOME + R1 save, HOME + L1 load, HOME + R2 fast-forward, hold HOME + L2 to rewind (with Rewind on).	RetroArch 단축키: HOME + R1 저장, HOME + L1 불러오기, HOME + R2 빨리감기, HOME + L2 길게 누르기 되감기(되감기 켜짐 시).
 Saved for this console.	이 콘솔에 저장했어요.
 Saved the emulator for this game. ROCKNIX can't read RetroArch settings for this file name; save them for the console instead.	이 게임의 에뮬레이터를 저장했어요. ROCKNIX는 이 파일 이름의 RetroArch 설정을 읽지 못하니 콘솔 설정으로 저장하세요.
+Saved the emulator for this game. RetroArch settings can't be kept for this file name; save them for the console instead.	이 게임의 에뮬레이터를 저장했어요. 이 파일 이름으로는 RetroArch 설정을 저장할 수 없으니 콘솔 설정으로 저장하세요.
 Saved for this game.	이 게임에 저장했어요.
 Nothing differs from the console's settings: the game uses those.	콘솔 설정과 다른 점이 없어요. 이 게임은 콘솔 설정을 따라요.
 For this console	이 콘솔용
@@ -1323,7 +1340,7 @@ A on a controller makes it the selected player.	컨트롤러에서 A를 누르�
 This controller	이 컨트롤러
 
 # --- Feature cards (first start, Settings → Tour, New in this version)
-Pick each feature with a preview: on, off, or later.	기능마다 미리보기 카드가 하나씩 나와요. 켜기, 끄기, 나중에 중 고르세요.
+Pick each feature with a preview: on, off, or later.	기능마다 미리보기를 보고 켜기, 끄기, 나중에 중에서 골라요.
 Combine mood, genre and length filters, then pin any mix as an auto-updating shelf.	분위기, 장르, 길이 필터를 조합하고, 원하는 조합을 자동으로 갱신되는 선반으로 고정하세요.
 On every game card: similar games you already own, with a short reason why.	모든 게임 카드의 '비슷한 게임'이에요. 보유 게임 중 플레이 감각이 비슷한 게임을 이유와 함께 보여 줘요.
 When you quit a game, one line on the shelf suggests a game of yours like it. X plays it; nothing starts by itself.	게임을 종료하면 선반의 한 줄에 비슷한 보유 게임을 추천해요. X로 실행하며 자동으로 시작되지 않아요.
@@ -1375,7 +1392,7 @@ The shelf	선반
 Enthusiast	마니아
 Choose for yourself	직접 선택
 How do you like to play?	어떻게 플레이하고 싶으세요?
-Pick a starting vibe. You can toggle every option in Settings.	부가 기능의 시작점이에요. 모든 항목은 설정에서 언제든 바꿀 수 있어요.
+Pick a starting point. You can change every option in Settings.	시작점을 골라요. 모든 항목은 설정에서 바꿀 수 있어요.
 {n} cards, each with a small picture of what it does.	카드 {n}장, 각각 어떤 기능인지 작은 이미지로 보여줘요.
 Press START to skip the rest; what you haven't picked stays as it is.	START로 나머지를 건너뛰어요. 고르지 않은 항목은 그대로 유지돼요.
 On: {t}.	켜짐: {t}.
@@ -1397,8 +1414,8 @@ soft clicks in the menus	메뉴의 부드러운 클릭음
 a light tick as you move	이동 시 가벼운 진동
 lights around the sticks	스틱 주변 조명
 less input delay in older games	구형 게임의 입력 지연 감소
-Clean shelf, ready out of the box.	기본 구성 그대로 선반에 놓인 게임들이에요.
-Curator picks, play stats, Pixel Path and frames, all on.	Curator 추천, 플레이 통계, Pixel Path, 프레임이 모두 켜져요.
+Clean shelf, ready out of the box.	깔끔한 선반, 바로 즐길 수 있어요.
+Curator picks, play stats, Pixel Path and frames.	Curator 추천, 플레이 통계, Pixel Path, 프레임.
 Take this	이대로 적용
 Skip	건너뛰기
 
@@ -2269,7 +2286,7 @@ Cards	카드
 Cabinet	진열장
 Games lined up on a shelf, showing the selected game's box art.	게임이 선반에 세워져 있어요. 고른 게임의 표지가 보여요.
 List on the left, details on the right.	왼쪽은 목록, 오른쪽은 상세 정보예요.
-Cases lined up on a wooden shelf. Pull any case out to see its box art.	케이스에 담긴 게임이 나무 선반에 놓여 있어요. 꺼내면 표지가 보여요.
+Cases lined up on a wooden shelf. Up and Down switch consoles.	나무 선반에 케이스가 놓여 있어요. 위아래로 콘솔을 바꿔요.
 Dark	다크
 Light	라이트
 Automatic	자동
@@ -2589,6 +2606,9 @@ Syncing 1 file	파일 1개 동기화 중
 Syncing {n} files	파일 {n}개 동기화 중
 Up to date	최신 상태
 Syncthing did not answer	Syncthing이 응답하지 않았어요
+Syncthing didn't start	Syncthing이 시작되지 않았어요
+Syncthing doesn't pause	Syncthing이 일시정지되지 않아요
+Tailscale didn't start	Tailscale이 시작되지 않았어요
 Saves	세이브
 Save states	스테이트
 PS2 memory cards	PS2 메모리 카드
@@ -3153,7 +3173,7 @@ No PC paired	페어링된 PC 없음
 {n} PCs	PC {n}대
 Power…	전원…
 Asked again in Settings › Help & tools › Tour. Changed any time in	설정 › 도움말 및 도구 › 둘러보기에서 다시 물어봐요. 변경 위치:
-More in Settings › System › Time.	나머지는 설정 › 시스템 › 시간에 있어요.
+More in Settings › System › Advanced › Time.	나머지는 설정 › 시스템 › 고급 › 시간에 있어요.
 Hidden systems stay out of this list (Settings › Games › Systems on the shelf).	선반에서 내린 시스템의 게임은 이 목록에 표시되지 않아요(설정 › 게임 › 선반에 표시할 시스템).
 {s} ended at once with an error. The log has the details (Settings › Help & tools › About shows where it is).	{s} 실행이 오류로 즉시 종료됐어요. 자세한 내용은 로그에 있어요(위치: 설정 › 도움말 및 도구 › 정보).
 File sharing is off. Turn it on in Settings › Games › Add games (X).	파일 공유가 꺼져 있어요. 설정 › 게임 › 게임 추가에서 켜세요(X).
@@ -3657,6 +3677,7 @@ Every game in the pack is already here.	팩의 모든 게임이 이미 있어요
 {s} is already here.	{s}: 이미 있어요.
 {s} is already here. Nothing was changed.	{s}: 이미 있어요. 변경된 내용은 없어요.
 This Pocket is offline. Connect to Wi-Fi in Settings and try again.	Pocket이 오프라인이에요. 설정에서 Wi-Fi에 연결한 뒤 다시 시도하세요.
+This device is offline. Connect to Wi-Fi in Android's settings, then try again.	이 기기가 오프라인이에요. Android 설정에서 Wi-Fi에 연결한 뒤 다시 시도하세요.
 Not enough space on the SD card: {n} MB free, {m} MB needed.	SD 카드 공간이 부족해요: {n} MB 여유, {m} MB 필요.
 Download failed verification. Nothing was added.	다운로드 파일 검증에 실패했어요. 아무것도 추가하지 않았어요.
 Download didn't match the expected game. Nothing was added.	다운로드에 해당 게임이 들어 있지 않아요. 아무것도 추가하지 않았어요.
@@ -3701,6 +3722,19 @@ Couldn't read your save from the SD card, so nothing overwrote it. It stays inta
 Couldn't save. Quit anyway?	저장하지 못했어요. 그래도 종료할까요?
 Keep playing	계속 플레이
 Quit anyway	그래도 종료
+Quit without saving	저장하지 않고 종료
+The save couldn't be confirmed on the SD card. Quitting now can lose progress since your last good save (that save stays safe).	SD 카드에 저장됐는지 확인하지 못했어요. 지금 종료하면 마지막 정상 저장 이후의 진행 내용이 사라질 수 있어요(그 세이브는 유지돼요).
+The game looked frozen, so this moment wasn't saved. Quitting now keeps your last good save.	게임이 멈춘 것 같아 이 순간은 저장되지 않았어요. 지금 종료해도 마지막 정상 저장은 유지돼요.
+The game doesn't answer. Quitting now ends it and can lose progress since your last good save.	게임이 응답하지 않아요. 지금 종료하면 게임이 닫히고 마지막 정상 저장 이후의 진행 내용이 사라질 수 있어요.
+Return to the game. What it saves from now on goes into the copy.	게임으로 돌아가요. 이제부터 저장하는 내용은 사본에 들어가요.
+Another save arrived for this game. Yours goes into a copy.	이 게임의 다른 세이브가 들어왔어요. 내 세이브는 사본에 저장돼요.
+Another save took this one's place on the SD card, and the game starts from that one next time. Yours is kept beside it, named .conflict.	SD 카드에서 다른 세이브가 그 자리를 차지했고, 다음에는 게임이 그 세이브로 시작해요. 내 세이브는 옆에 .conflict라는 이름으로 남아 있어요.
+Another save arrived while you played. It is the game's save now; yours is beside it, named .conflict.	플레이하는 동안 다른 세이브가 들어왔어요. 이제 그것이 이 게임의 세이브이고, 내 세이브는 옆에 .conflict라는 이름으로 있어요.
+The game is still starting. Try again in a moment.	게임이 아직 시작되는 중이에요. 잠시 후 다시 시도하세요.
+The game has to start again. Pick it once more.	게임을 다시 시작해야 해요. 한 번 더 선택하세요.
+The emulator's graphics couldn't start. Start the game again: it uses OpenGL ES then.	에뮬레이터 그래픽을 시작하지 못했어요. 게임을 다시 시작하면 OpenGL ES를 사용해요.
+{s} ended while it started	{s}이(가) 시작하는 중에 종료됐어요
+the graphics have started already	그래픽이 이미 시작됐어요
 Couldn't save. Switch off?	저장하지 못했어요. 끌까요?
 Couldn't save. Restart?	저장하지 못했어요. 다시 시작할까요?
 Game didn't quit. Switch off?	게임이 종료되지 않았어요. 끌까요?
@@ -3718,6 +3752,7 @@ Stayed on: the game closed without a confirmed save. Switch off again to go on.	
 Didn't restart: the game closed without a confirmed save. Restart again to go on.	다시 시작하지 않았어요: 확인된 저장 없이 게임이 종료됐어요. 계속하려면 다시 시작하세요.
 The game closed before its save was confirmed. Your last good save is safe.	저장이 확인되기 전에 게임이 종료됐어요. 마지막 정상 저장은 안전해요.
 The SD card isn't answering. Nothing was changed.	SD 카드가 응답하지 않아요. 아무것도 바뀌지 않았어요.
+Your watch history is full. Remove some titles from it first. Nothing was changed.	시청 기록이 가득 찼습니다. 먼저 몇몇 제목을 삭제하세요. 변경된 것은 없습니다.
 Return to the game. It keeps retrying; the warning clears once a save succeeds.	게임으로 돌아가요. 저장을 계속 시도하며, 저장에 성공하면 경고가 사라져요.
 Return to the game. Nothing is written over your save on the SD card this session.	게임으로 돌아가요. 이번 세션에서는 SD 카드의 세이브를 덮어쓰지 않아요.
 # Saves with two versions (src/sync_conflicts.rs, sync_conflict_page.rs, app_sync_conflicts.rs)
@@ -3761,6 +3796,7 @@ Two versions of the memory card. Choose one…	메모리 카드에 버전이 2�
 That version is not there any more.	해당 버전이 더 이상 없어요.
 That version is not there any more. Nothing was moved.	해당 버전이 더 이상 없어요. 이동된 항목이 없어요.
 The version in use is not there any more. Nothing was moved.	사용 중인 버전이 더 이상 없어요. 이동된 항목이 없어요.
+The version in use changed. Nothing was moved.	사용 중인 버전이 바뀌었어요. 이동된 항목이 없어요.
 # A genre of the offline game list (Advance Wars)
 Turn-based tactics	턴제 전술
 Showing on the TV	TV로 출력 중
@@ -3877,7 +3913,7 @@ Output unknown	출력 알 수 없음
 The clock looks wrong. Play history, the night light and the dates on saves follow it. Set it under Date and time, or wait for network time to set it over Wi-Fi.	시계가 맞지 않는 것 같아요. 플레이 기록, 야간 모드, 세이브 날짜가 이 시간을 따라가요. 날짜 및 시간에서 설정하거나 Wi-Fi로 네트워크 시간이 맞춰질 때까지 기다리세요.
 The clock looks wrong. Play history, the night light and the dates on saves follow it. Set it under Date and time, or turn Wi-Fi on.	시계가 맞지 않는 것 같아요. 플레이 기록, 야간 모드, 세이브 날짜가 이 시간을 따라가요. 날짜 및 시간에서 설정하거나 Wi-Fi를 켜세요.
 Wi-Fi is off, and no time server has set the clock since it started, so it may be a little off. Set it under Date and time, or turn Wi-Fi on.	Wi-Fi가 꺼져 있고 시작한 뒤 시간 서버로 시계를 맞춘 적이 없어 조금 어긋날 수 있어요. 날짜 및 시간에서 설정하거나 Wi-Fi를 켜세요.
-# Settings › System › Time › Date and time (manual_time)
+# Settings › System › Advanced › Time › Date and time (manual_time)
 Date and time	날짜 및 시간
 Day	일
 Hour	시
@@ -4343,7 +4379,7 @@ Look​	보기
 Help & tools	도움말 및 도구
 Shelf, Cabinet, Minimal, Cards or Split, with a live preview.	선반, 진열장, 미니멀, 카드, 분할을 실시간 미리보기로 선택해요.
 Dark, Light, or Automatic by the time of day.	다크, 라이트 또는 시간대별 자동이에요.
-Press left or right for colours, Firefly or an 80s, 90s or 2000s room.	왼쪽/오른쪽으로 색상, 반딧불이, 80년대, 90년대, 2000년대 방을 골라요.
+Choose colours, Night Express, Firefly or an 80s, 90s or 2000s room.	색상, 야간 특급, 반딧불이 또는 80년대, 90년대, 2000년대 방을 골라.
 Which systems are on Home. Their games stay either way.	홈에 표시할 시스템이에요. 숨겨도 게임은 그대로 유지돼요.
 Full: selections glide. Reduced: only fades. Off: nothing moves.	전체: 선택이 부드럽게 이동해요. 줄이기: 페이드만 적용돼요. 끄기: 움직임이 없어요.
 Which button confirms, and how the buttons look in the hints.	확인 버튼과 안내에 표시되는 버튼 모양이에요.
@@ -4488,6 +4524,10 @@ Zips that won't start	실행되지 않는 ZIP 파일
 Same game twice	중복된 게임
 Wrong folder or file type	잘못된 폴더 또는 파일 형식
 Needs a stronger handheld	더 높은 기기 성능 필요
+Emulator missing	에뮬레이터 없음
+{s}: its emulator ({s2}) is missing.	{s}: 에뮬레이터({s2})가 없어요.
+Your games are fine. Check Settings › System › Updates.	게임 파일은 문제없어요. 설정 › 시스템 › 업데이트를 확인하세요.
+Your games are fine. Copy the emulator to {s} on your card.	게임 파일은 문제없어요. 카드의 {s}에 에뮬레이터를 복사하세요.
 Tips	팁
 This file is empty.	이 파일이 비어 있어요.
 This file is empty inside.	이 파일 안이 비어 있어요.
@@ -4584,6 +4624,9 @@ Copy games with a USB cable. Windows and Linux open it by themselves; a Mac need
 USB file transfer is on. Connect a computer: your games are under Roms.	USB 파일 전송이 켜졌어요. 컴퓨터를 연결하면 게임이 Roms 아래에 있어요.
 USB file transfer didn't start. Take out what's in the USB port and try again.	USB 파일 전송을 시작하지 못했어요. USB 포트에 연결된 장치를 빼고 다시 시도하세요.
 Your games card came out. Put it back to play: your games and saves are on it. A game that was running couldn't save after that moment.	게임용 SD 카드가 빠졌어요. 게임과 세이브가 들어 있으니 다시 꽂으세요. 실행 중이던 게임은 그 시점 이후 저장되지 않았어요.
+pocket-ui can't read the card in the second slot. It needs FAT32, exFAT or ext4. Check it on a computer.	pocket-ui가 두 번째 슬롯의 카드를 읽을 수 없어요. FAT32, exFAT 또는 ext4가 필요해요. 컴퓨터에서 확인하세요.
+The card in the second slot can't be written to, so it isn't used: your games couldn't save on it.	두 번째 슬롯의 카드에는 데이터를 쓸 수 없어요. 게임 진행 상황을 저장할 수 없어 이 카드는 사용하지 않아요.
+No games found on the card in the second slot. Put them in a Roms folder, one folder per system.	두 번째 슬롯의 카드에서 게임을 찾지 못했어요. Roms 폴더 안에 시스템별 폴더로 넣어 주세요.
 Games card found. Its games show together with the games on your first card.	게임용 SD 카드를 찾았어요. 이 카드의 게임이 첫 번째 카드의 게임과 함께 표시돼요.
 Games card in	게임용 SD 카드 삽입됨
 Games load from your second SD card. To add more, pop it into a computer and copy to its roms folder.	두 번째 SD 카드에서 게임을 읽어요. 게임을 더 넣으려면 카드를 컴퓨터에 꽂고 roms 폴더에 복사하세요.
@@ -4694,7 +4737,7 @@ This game won't start right now. Press a button to pick another one.	지금은 �
 {n} hidden	{n}개 숨김
 No Wi-Fi on this handheld, so downloads aren't available.	이 기기에는 Wi-Fi가 없어 다운로드할 수 없어요.
 Splore is PICO-8's game browser, not a game, and it needs the PICO-8 program from lexaloffle.com in roms/pico-8. Your own PICO-8 games work without it.	Splore는 게임이 아니라 PICO-8 게임 브라우저로, lexaloffle.com의 PICO-8 프로그램이 roms/pico-8에 필요해요. 보유한 PICO-8 게임은 없이도 실행돼요.
-The clock is on UTC. Set your time zone in Settings › System › Time.	시계가 UTC로 되어 있어요. 설정 › 시스템 › 시간에서 시간대를 설정하세요.
+The clock is on UTC. Set your time zone in Settings › System › Advanced › Time.	시계가 UTC로 되어 있어요. 설정 › 시스템 › 고급 › 시간에서 시간대를 설정하세요.
 Forgot it? Put a file called {s} on the card and restart.	잊으셨나요? 카드에 {s} 파일을 넣고 재시작하세요.
 Grown-ups: hold SELECT and START.	어른용: SELECT와 START를 길게 누르세요.
 1 of the picked games isn't on the card any more.	고른 게임 중 1개가 더 이상 카드에 없어요.
@@ -4739,7 +4782,7 @@ Show the starter pack	스타터 팩 보기
 Press A for the starter pack or to add your own games.	A를 눌러 스타터 팩과 직접 게임을 추가하는 방법을 확인하세요.
 After setup, power off, pop the card into a computer and copy games to the GAMES drive.	첫 시작을 마친 뒤 전원을 끄고 카드를 컴퓨터에 꽂아 GAMES 드라이브에 게임을 복사하세요.
 Just Play	바로 플레이
-Less browsing. More playing.	탐색은 줄이고 플레이는 더 많이.
+Picks a game for you and starts it.	게임을 하나 골라 바로 시작해요.
 One press	한 번 누르기
 Nothing to play yet. Add a game first	아직 플레이할 게임이 없어요. 먼저 게임을 추가하세요
 None of the games tried would start. Their files may be gone from the card.	시도한 게임 중 실행된 게임이 없어요. 카드에서 파일이 사라졌을 수 있어요.
@@ -4768,7 +4811,7 @@ Stickers & labels	스티커 및 라벨
 Options › Picture	옵션 › 화면
 Options › Speed, rumble, fan	옵션 › 속도, 진동, 팬
 Options › Shortcuts	옵션 › 단축키
-Resets every extra (including On start and Screen frames) back to pocket-ui's defaults.	지금 선택하면 시작 시와 화면 프레임을 포함한 모든 부가 기능이 pocket-ui 기본값으로 돌아가요.
+Resets every extra (including On start and Screen frames) back to pocket-ui's defaults.	시작 시와 화면 프레임을 포함한 모든 부가 기능을 pocket-ui 기본값으로 되돌려요.
 Open means your moment is waiting	열려 있으면 순간이 대기 중이라는 뜻이에요
 Quit won't auto-save: next launch starts fresh, keeping older states under Load.	종료는 순간을 보관하지 않아요. 다음에는 새로 시작하며 이전 순간은 불러오기에 남아요.
 Action role-playing game	액션 RPG
@@ -4810,6 +4853,9 @@ Kept for this game.	이 게임에 유지돼요.
 Changes show at once and stay for this game. Left or right: every game on this console.	변경 사항은 즉시 적용되며 이 게임에 유지돼요. 왼쪽/오른쪽: 이 콘솔의 모든 게임.
 Changes show at once and stay for every game on this console. Left or right: this game only.	변경 사항은 즉시 적용되며 이 콘솔의 모든 게임에 유지돼요. 왼쪽/오른쪽: 이 게임만.
 Press A again to reset to defaults. B cancels.	A를 한 번 더 누르면 기본값으로 돌아가요. B를 누르면 취소해요.
+Restart game	게임 재시작
+Starts the game from the beginning. In-game saves are kept.	게임을 처음부터 시작해요. 게임 내 세이브는 그대로 남아요.
+Press A again to restart the game. B cancels.	A를 한 번 더 누르면 게임을 다시 시작해요. B를 누르면 취소해요.
 # --- Zoom, Hold to toggle, Big text (pause menu, Options → Controls, the Tour)
 Zoom	확대
 Zoom in to read tiny text. Pan around with the D-pad.	화면을 크게 확대해 작은 글씨를 읽어요. 십자키로 이동해요.
@@ -4858,6 +4904,16 @@ Not here yet	아직 여기 없음
 {n} hearts	하트 {n}개
 {n} of {m} stars	스타 {n}/{m}
 {n} of {m} gold cups	골드 컵 {n}/{m}
+{n} of {m} golden bananas	황금 바나나 {n}/{m}
+{n} of {m} cups	컵 {n}/{m}
+{n} of {m} fighters	파이터 {n}/{m}
+{n} of {m} circuits	서킷 {n}/{m}
+{n} of {m} orbs	크리스털 {n}/{m}
+{n} of {m} treasures	보물 {n}/{m}
+Novice class	노비스 클래스
+Standard class	스탠더드 클래스
+Expert class	엑스퍼트 클래스
+Master class	마스터 클래스
 {n} of {m} golden balloons	황금 풍선 {n}/{m}
 1 medal	메달 1개
 {n} medals	메달 {n}개
@@ -4957,7 +5013,7 @@ The update list names too many download servers. Nothing was installed.	업데�
 The SD card is too full for this update: it needs {n} MB more. Nothing was changed.	SD 카드 공간이 부족해 업데이트할 수 없어요: {n} MB 더 필요해요. 변경된 내용은 없어요.
 The update couldn't be saved: the SD card is full or can't be written. Nothing was installed.	업데이트를 저장하지 못했어요: SD 카드가 가득 찼거나 쓸 수 없어요. 아무것도 설치되지 않았어요.
 The download is too slow on this network. Nothing was installed. Try again on a faster Wi-Fi.	이 네트워크에서는 다운로드가 너무 느려요. 아무것도 설치되지 않았어요. 더 빠른 Wi-Fi에서 다시 시도하세요.
-The clock looks wrong, so the update server can't be checked. Set it in Settings › System › Time, or wait for network time over Wi-Fi.	시계가 맞지 않아 업데이트 서버를 확인할 수 없어요. 설정 › 시스템 › 시간에서 맞추거나 Wi-Fi 네트워크 시간을 기다리세요.
+The clock looks wrong, so the update server can't be checked. Set it in Settings › System › Advanced › Time, or wait for network time over Wi-Fi.	시계가 맞지 않아 업데이트 서버를 확인할 수 없어요. 설정 › 시스템 › 고급 › 시간에서 맞추거나 Wi-Fi 네트워크 시간을 기다리세요.
 {t} {n}%	{t} {n}%
 
 # Standalone card asset verification
@@ -5385,7 +5441,9 @@ The download server isn't answering right now. Try again later.	지금은 다운
 {s} can't start yet: {s2} needs a BIOS file ({s3} or {s4}). Drop one into roms/bios and try again.	{s} 게임을 아직 시작할 수 없어요. {s2}에는 본인 콘솔의 파일({s3} 또는 {s4})이 필요한데 SD 카드에 없어요. 하나를 roms/bios에 복사한 뒤 다시 시도하세요.
 {s} can't start yet: {s2} needs a BIOS file ({s3}). Drop it into roms/bios and try again.	{s} 게임을 아직 시작할 수 없어요. {s2}에는 본인 콘솔의 파일({s3})이 필요한데 SD 카드에 없어요. roms/bios에 복사한 뒤 다시 시도하세요.
 {s} can't start: emulator ({s2}) is missing. Your game is fine. Check Settings › System › Updates.	{s} 게임을 시작할 수 없어요. 에뮬레이터({s2})가 없어요. 게임 자체는 문제없어요. 설정 › 시스템 › 업데이트에서 업데이트를 확인하세요.
+{s} can't start: emulator ({s2}) is missing. Your game is fine. Copy the emulator to {s3} on your card.	{s} 게임을 시작할 수 없어요. 에뮬레이터({s2})가 없어요. 게임 자체는 문제없어요. 카드의 {s3} 폴더에 에뮬레이터를 복사하세요.
 {s} can't start: emulator missing for this system. Your ROM is fine. Check Settings › System › Updates.	{s} 게임을 시작할 수 없어요. 이 시스템의 에뮬레이터가 없어요. 게임 자체는 문제없어요. 설정 › 시스템 › 업데이트에서 업데이트를 확인하세요.
+{s} can't start: emulator missing for this system. Your ROM is fine. Copy the emulator to {s2} on your card.	{s} 게임을 시작할 수 없어요. 이 시스템의 에뮬레이터가 없어요. 게임 자체는 문제없어요. 카드의 {s2} 폴더에 에뮬레이터를 복사하세요.
 {s} can't start. The ROM file may be corrupt. Recopy it to your SD card.	{s} 게임을 시작할 수 없어요. 게임 파일이 손상됐을 수 있어요. SD 카드에 다시 복사하세요.
 {s} can't start: the emulator crashed while loading. Try again, or recopy the ROM to your SD card.	{s} 게임을 시작할 수 없어요. 게임을 불러오다 에뮬레이터가 종료됐어요. 다시 시도하고, 같은 문제가 반복되면 게임을 SD 카드에 다시 복사하세요.
 {s} can't start. The ROM may be corrupt, or a BIOS is missing. Recopy the game or check Settings › Games › Add games.	{s} 게임을 시작할 수 없어요. 게임 파일이 손상됐거나 본인 콘솔의 파일이 필요할 수 있어요. 게임을 SD 카드에 다시 복사하거나 설정 › 게임 › 게임 추가에서 파일을 넣으세요.
@@ -5699,6 +5757,9 @@ Deleted {s} of pictures.	이미지({s})를 삭제했어요.
 Deleting pictures	이미지 삭제 중
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	내 RomM 서버의 게임을 선반에 올려요. 각 게임은 처음 실행할 때 다운로드돼요.
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	RomM 서버에 연결할 수 없어요. Wi-Fi와 서버가 켜져 있는지 확인하세요.
+This system has no secure download tool, so RomM can't connect.	이 시스템에는 보안 다운로드 도구가 없어서 RomM에 연결할 수 없어요.
+That name wasn't found on your network. Try the server's IP address.	네트워크에서 그 이름을 찾을 수 없어요. 서버의 IP 주소를 입력해 보세요.
+Your server's certificate isn't trusted here. Check the clock, or use a trusted certificate.	서버 인증서를 신뢰할 수 없어요. 시계를 확인하거나 신뢰할 수 있는 인증서를 사용하세요.
 That address answers, but not as a RomM server. Check the address.	응답은 있지만 RomM 서버가 아니에요. 주소를 확인하세요.
 RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.	RomM이 이 Pocket을 더 이상 허용하지 않아요. 설정 › 게임 › RomM에서 다시 페어링하세요.
 Your RomM account may not do this. Ask the server's owner for access.	이 RomM 계정에는 권한이 없어요. 서버 관리자에게 접근 권한을 요청하세요.
@@ -5933,6 +5994,8 @@ Download diagnosis ZIP	진단 ZIP 다운로드
 Diagnosis	진단
 App version	앱 버전
 Device model	기기 모델
+Kernel	커널
+Filesystem	파일 시스템
 Device model unavailable	기기 모델 확인 불가
 The ZIP contains the version, device model and recent app events.	ZIP에는 버전, 기기 모델, 최근 앱 이벤트가 들어 있어요.
 No shareable log entries yet.	공유할 로그 항목이 아직 없어요.
@@ -5981,6 +6044,68 @@ Deleted	삭제됨
 Smart shelves	스마트 선반
 Make smart shelves on the Pocket with Curator's Lens.	Pocket에서 Curator의 Lens로 스마트 선반을 만들 수 있어요.
 Curator is still reading the library; the shelves' games show in a moment.	Curator가 라이브러리를 읽는 중이에요. 잠시 후 선반의 게임이 표시돼요.
+The Pocket's answer could not be read.	Pocket의 응답을 읽지 못했어요.
+Left out: {s}. The Pocket does not offer this filter for a shelf now.	빠진 항목: {s}. 지금은 Pocket에서 이 필터를 선반에 쓸 수 없어요.
+A shelf takes {n} filters at most.	선반 하나에 필터를 {n}개까지 쓸 수 있어요.
+This is a new shelf now. Check its filters, then save it.	이제 새 선반이에요. 필터를 확인한 뒤 저장하세요.
+Your library changed. Check the result and save again.	라이브러리가 바뀌었어요. 결과를 확인하고 다시 저장하세요.
+The name has a character the Pocket cannot use.	이름에 Pocket에서 쓸 수 없는 문자가 있어요.
+The name can have {n} characters at most.	이름은 {n}자까지 쓸 수 있어요.
+Nothing has changed yet.	아직 바뀐 내용이 없어요.
+Lens is off on the Pocket. Tick “Turn Lens on” to save this shelf.	Pocket에서 Lens가 꺼져 있어요. 이 선반을 저장하려면 “Lens 켜기”를 체크하세요.
+These are too many changes for one save. Undo some of them.	한 번에 저장하기에는 변경이 너무 많아요. 일부를 되돌리세요.
+This browser cannot keep the draft, so nothing was sent. Leave private browsing or free some space, then try again.	이 브라우저가 초안을 보관할 수 없어 아무것도 보내지 않았어요. 비공개 모드를 끄거나 공간을 확보한 뒤 다시 시도하세요.
+Saved “{s}”	“{s}” 저장됨
+Not sure “{s}” was saved. Open its filters to check.	“{s}” 저장 여부가 불확실해요. 필터를 열어 확인하세요.
+“{s}” was not saved. Its filters are kept.	“{s}” 저장 안 됨. 필터는 그대로 있어요.
+Another shelf has this name. Choose a different one.	같은 이름의 선반이 있어요. 다른 이름을 고르세요.
+The Pocket has no room for another smart shelf.	Pocket에 스마트 선반을 더 넣을 자리가 없어요.
+The Pocket couldn't save it.	Pocket에 저장하지 못했어요.
+Check your shelves, then save again if it's missing.	선반을 확인하고 없으면 다시 저장하세요.
+It was not saved.	저장되지 않았어요.
+Reload this page, then save again.	이 페이지를 새로고침한 뒤 다시 저장하세요.
+The Pocket did not accept this shelf. Check its name and filters.	Pocket이 이 선반을 받아들이지 않았어요. 이름과 필터를 확인하세요.
+An earlier save is still open: “{s}”.	이전 저장이 아직 끝나지 않았어요: “{s}”
+Check it	확인하기
+Filters	필터
+Pick a group to see its filters.	그룹을 고르면 필터가 보여요.
+Include	포함
+Exclude	제외
+Filter groups	필터 그룹
+Lens is off on the Pocket. Saving turns it on, so the shelf shows on Home.	Pocket에서 Lens가 꺼져 있어요. 저장하면 켜져서 홈에 보여요.
+Turn Lens on	Lens 켜기
+New smart shelf	새 스마트 선반
+Change filters	필터 변경
+No games match. Remove a filter to see games again.	일치하는 게임이 없어요. 필터를 빼면 게임이 다시 보여요.
+Dashed filters match nothing in your library now.	점선으로 된 필터는 지금 라이브러리에 맞는 게임이 없어요.
+No filters yet, so this shelf shows every game.	아직 필터가 없어서 이 선반에 모든 게임이 보여요.
+Undo changes	변경 되돌리기
+!not {t}	{t} 제외
+!Not {t}	{t} 제외
+not {s}	{s} 제외
+Remove {s}	{s} 제거
+{n} included	{n}개 포함
+{n} excluded	{n}개 제외
+Include {s}	{s} 포함
+Exclude {s}	{s} 제외
+Use “{s}”	“{s}” 사용
+No games match.	일치하는 게임이 없어요.
+The Pocket sent fewer games than it counted. Try again.	Pocket이 센 것보다 적은 게임을 보냈어요. 다시 시도하세요.
+Not sure “{s}” was saved.	“{s}” 저장 여부가 불확실해요.
+This shelf changed on the Pocket.	이 선반은 Pocket에서 변경되었어요.
+This shelf is no longer there.	이 선반은 더 이상 없어요.
+The Pocket restarted since you opened this shelf.	이 선반을 연 뒤에 Pocket이 다시 시작됐어요.
+Use as a new shelf	새 선반으로 사용
+Discard my changes	변경 내용 버리기
+Back to shelves	선반 목록으로 돌아가기
+Curator is reading your library. This takes a moment.	Curator가 라이브러리를 읽고 있어요. 잠시만 기다리세요.
+New games are waiting. Go to Home on the Pocket to add them.	새 게임이 기다리고 있어요. Pocket에서 홈으로 가면 추가돼요.
+A game is running. Your filters stay here until it ends.	게임이 실행 중이에요. 끝날 때까지 필터는 여기에 남아 있어요.
+The Pocket is restoring a backup. Your filters stay here until it is done.	Pocket이 백업을 복원하고 있어요. 끝날 때까지 필터는 여기에 남아 있어요.
+The Pocket has {n} smart shelves, and that is the most it takes. Delete one to make a new one.	Pocket에 스마트 선반이 최대치인 {n}개 있어요. 새로 만들려면 하나를 삭제하세요.
+On the Pocket now: {s}	지금 Pocket에 있는 선반: {s}
+There are no smart shelves on the Pocket now.	지금 Pocket에 스마트 선반이 없어요.
+A smart shelf shows every game that fits its filters, and updates itself.	스마트 선반은 필터에 맞는 게임을 모두 보여 주고 자동으로 업데이트돼요.
 The connection dropped. Nothing was kept.	연결이 끊어졌어요. 저장된 내용은 없어요.
 Waiting	대기 중
 The Pocket did not answer. Nothing was sent.	Pocket이 응답하지 않았어요. 전송된 내용은 없어요.
@@ -6567,13 +6692,13 @@ Shows more of the 3D world at the sides on a wide screen. With backgrounds: the 
 Fills the screen, stretching the picture. Off keeps the arcade's shape and lets Widescreen show more.	그림을 늘려 화면을 채워요. 꺼짐이면 아케이드 비율을 유지하고 와이드스크린이 더 넓게 보여 줘요.
 The emulated arcade CPU. Auto: the speed ROCKNIX set for this game. Lower: runs faster on this handheld, some games then stutter. Higher: fewer slowdowns inside the game, needs more of this device's CPU.	에뮬레이트하는 아케이드 CPU예요. 자동: ROCKNIX가 이 게임에 맞춘 속도. 낮게: 이 휴대용 기기에서 더 빠르게 돌지만 일부 게임은 끊겨요. 높게: 게임 안의 처리 지연이 줄지만 기기 CPU를 더 써요.
 
-# --- armGBA in Runs on: its own moments (src/armgba.rs), its line in the list (emu_choice::note)
+# --- arqGBA in Runs on: its own moments (src/armgba.rs), its line in the list (emu_choice::note)
 Your other saved moments of this game are for {s}: choose it in Runs on to load them. Your in-game save is shared.	이 게임의 다른 저장된 순간은 {s}용이에요. 불러오려면 실행 방식에서 선택하세요. 게임 내 세이브는 공유돼요.
 Your other saved moments of this game are for another emulator: choose it in Runs on to load them. Your in-game save is shared.	이 게임의 다른 저장된 순간은 다른 에뮬레이터용이에요. 불러오려면 실행 방식에서 그 에뮬레이터를 선택하세요. 게임 내 세이브는 공유돼요.
-pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	armGBA를 쓰는 pocket-ui 자체 호스트예요. 멈춘 곳에서 계속하기, 저장 슬롯 8개, 옵션, 업적을 지원해요. 저장된 순간은 만든 에뮬레이터에 묶여 있고, 게임 내 세이브는 공유돼요.
+pocket-ui's own host with arqGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	arqGBA를 쓰는 pocket-ui 자체 호스트예요. 멈춘 곳에서 계속하기, 저장 슬롯 8개, 옵션, 업적을 지원해요. 저장된 순간은 만든 에뮬레이터에 묶여 있고, 게임 내 세이브는 공유돼요.
 pocket-ui's own player with GBA DS: shows game maps and status on the second screen on dual-screen handhelds. Saved moments stay with the emulator that made them; in-game saves are shared.	GBA DS를 쓰는 pocket-ui 자체 플레이어예요. 듀얼 스크린 휴대기에서는 두 번째 화면에 게임 지도와 상태를 표시해요. 저장된 순간은 만든 에뮬레이터에 묶여 있고, 게임 내 세이브는 공유돼요.
-# --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
-armGBA plays Game Boy Advance in pocket-ui's player and is a choice for the Game Boys. Saved moments stay with their emulator; in-game saves are shared.	armGBA는 pocket-ui 플레이어에서 Game Boy Advance를 실행하고, Game Boy에서도 고를 수 있어요. 저장된 순간은 각 에뮬레이터에 묶여 있고, 게임 내 세이브는 공유돼요.
+# --- arqGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
+arqGBA plays Game Boy Advance in pocket-ui's player and is a choice for the Game Boys. Saved moments stay with their emulator; in-game saves are shared.	arqGBA는 pocket-ui 플레이어에서 Game Boy Advance를 실행하고, Game Boy에서도 고를 수 있어요. 저장된 순간은 각 에뮬레이터에 묶여 있고, 게임 내 세이브는 공유돼요.
 # --- Android: the home screen's Continue asked for a game that can't start now (android/handheld/app_android.rs)
 {s} isn't on your shelf right now.	{s}은(는) 지금 선반에 없어요.
 {s} didn't start: NetherSX2 can't open games from your folders. Allow it All files access in Android's settings, or choose ARMSX2 on the game's Runs on page.	{s} 실행에 실패했어요: NetherSX2는 폴더의 게임을 열 수 없어요. Android 설정에서 모든 파일 액세스를 허용하거나 게임의 실행 방식 페이지에서 ARMSX2를 선택하세요.
@@ -6644,9 +6769,144 @@ Couldn't get RomM's newer save · playing this Pocket's save	RomM의 최신 세�
 Couldn't get RomM's newer save of {s} · it comes next time	{s}의 RomM 최신 세이브를 받지 못했어요 · 다음에 받아요
 {s}: took RomM's save, yours is in Older saves	{s}: RomM 세이브를 가져왔고, 내 세이브는 이전 세이브에 있어요
 {s}: took RomM's save, yours is in the backup folder	{s}: RomM 세이브를 가져왔고, 내 세이브는 백업 폴더에 있어요
+{s}: two different saves · choose one on its card	{s}: 서로 다른 세이브 2개 · 게임 카드에서 고르세요
+Two different saves	서로 다른 세이브 2개
+Choose this Pocket's save or RomM's. Nothing syncs until then.	이 Pocket의 세이브나 RomM 세이브를 고르세요. 그전까지는 동기화되지 않아요.
+Two different saves. Choose one on this card.	서로 다른 세이브가 2개 있어요. 이 게임 카드에서 고르세요.
+This Pocket and RomM have different saves of this game. Choose which one to keep playing.	이 Pocket과 RomM에 있는 이 게임의 세이브가 서로 달라요. 이어서 플레이할 세이브를 고르세요.
+This Pocket's save	이 Pocket의 세이브
+RomM's save	RomM 세이브
+From this Pocket	이 Pocket에서
+Date unknown	날짜 알 수 없음
+The other one stays in Older saves.	다른 하나는 이전 세이브에 남아요.
+The other one stays in the backup folder.	다른 하나는 백업 폴더에 남아요.
+One of the saves changed. Choose again.	세이브 중 하나가 바뀌었어요. 다시 고르세요.
+RomM didn't confirm the save. Choose again.	RomM이 세이브를 확인해 주지 않았어요. 다시 고르세요.
+RomM plays this game in Hardcore and takes no save from here.	RomM에서 이 게임은 하드코어라서 여기 세이브를 받지 않아요.
+That didn't work. Both saves are still there.	잘 안됐어요. 두 세이브 모두 그대로 있어요.
 Not synced: the name isn't unique	동기화 안 됨: 이름이 겹쳐요
 By console now. Back: Settings › Look › Layout	이제 콘솔별이에요. 되돌리기: 설정 › 보기 › 레이아웃
 Save shelf	저장
+!{t} or {t2}	{t} 또는 {t2}
+!{t} …	{t} …
+started	시작함
+rated	평점 있음
+already played	플레이한 적 있음
+grinding not ruled out	그라인딩 가능성 있음
+english	영어
+japanese	일본어
+french	프랑스어
+german	독일어
+spanish	스페인어
+italian	이탈리아어
+dutch	네덜란드어
+portuguese	포르투갈어
+swedish	스웨덴어
+norwegian	노르웨이어
+danish	덴마크어
+finnish	핀란드어
+polish	폴란드어
+russian	러시아어
+korean	한국어
+chinese	중국어
+greek	그리스어
+turkish	튀르키예어
+arabic	아랍어
+hebrew	히브리어
+hungarian	헝가리어
+czech	체코어
+catalan	카탈루냐어
+romanian	루마니아어
+croatian	크로아티아어
+indonesian	인도네시아어
+vietnamese	베트남어
+thai	태국어
+fan translation	팬 번역
+solo	싱글 플레이
+two or more	2인 이상
+playing now	플레이 중
+starred	별표
+not starred	별표 없음
+plays well on a d-pad	십자키 조작에 적합
+film or tv tie-in	영화 · TV 원작
+1970s	1970년대
+1980s	1980년대
+1990s	1990년대
+2010s	2010년대
+2020s	2020년대
+32X	32X
+3DO	3DO
+3DS	3DS
+Amiga	Amiga
+Amstrad CPC	Amstrad CPC
+Atari 2600	Atari 2600
+Atari 5200	Atari 5200
+Atari 7800	Atari 7800
+Atari 800	Atari 800
+Atari ST	Atari ST
+Atomiswave	Atomiswave
+C64	C64
+CD-i	CD-i
+CD32	CD32
+Channel F	Channel F
+ColecoVision	ColecoVision
+DOS	DOS
+Dreamcast	Dreamcast
+FBNeo	FBNeo
+FDS	FDS
+Famicom	Famicom
+GB	GB
+Game Gear	Game Gear
+GameCube	GameCube
+Genesis	Genesis
+Intellivision	Intellivision
+J2ME	J2ME
+Jaguar	Jaguar
+Lutro	Lutro
+Lynx	Lynx
+MSX	MSX
+Master System	Master System
+Mega Drive	Mega Drive
+Mega-CD	Mega-CD
+Moonlight	Moonlight
+N64	N64
+NES	NES
+NGP	NGP
+NGPC	NGPC
+Naomi	Naomi
+Neo Geo	Neo Geo
+Odyssey 2	Odyssey 2
+OpenBOR	OpenBOR
+PC Engine	PC Engine
+PC Engine CD	PC Engine CD
+PC-98	PC-98
+PC-FX	PC-FX
+PICO-8	PICO-8
+PS1	PS1
+PS2	PS2
+PS3	PS3
+Pokémon Mini	Pokémon Mini
+Ports	Ports
+SG-1000	SG-1000
+SNES	SNES
+Saturn	Saturn
+ScummVM	ScummVM
+Sega CD	Sega CD
+Super Famicom	Super Famicom
+SuperGrafx	SuperGrafx
+TIC-80	TIC-80
+TurboGrafx-16	TurboGrafx-16
+TurboGrafx-CD	TurboGrafx-CD
+Vectrex	Vectrex
+Virtual Boy	Virtual Boy
+Vita	Vita
+WSC	WSC
+Wii	Wii
+Wii U	Wii U
+WonderSwan	WonderSwan
+Xbox	Xbox
+Xbox 360	Xbox 360
+ZX Spectrum	ZX Spectrum
 Press A to check it in Game check, SELECT for more, B to close.	게임 점검에서 보려면 A, 자세히 보려면 SELECT, 닫으려면 B를 누르세요.
 Press A to check it in Game check, B to close.	게임 점검에서 보려면 A, 닫으려면 B를 누르세요.
 Press A to set the clock, SELECT for more, B to close.	시계를 맞추려면 A, 자세히 보려면 SELECT, 닫으려면 B를 누르세요.
@@ -6862,9 +7122,7 @@ Found a bug? Report a problem in Help & tools gathers the details for a bug repo
 Quick settings on the shelf; pause menu in a game.	선반에서는 빠른 설정, 게임 중에는 일시정지 메뉴를 엽니다.
 Quick settings on the shelf; pause menu in a game (Back too).	선반에서는 빠른 설정, 게임 중에는 일시정지 메뉴(뒤로도 가능).
 Quick settings on Home; back in menus; pause menu in a game.	홈에서는 빠른 설정, 메뉴에서는 뒤로 가기, 게임 중에는 일시정지 메뉴.
-Pause a game, or open quick settings on the shelf.	게임을 일시정지하거나 선반에서 빠른 설정을 엽니다.
 Pause a game, or open quick settings on the shelf. Back pauses too.	게임을 일시정지하거나 선반에서 빠른 설정을 엽니다. 뒤로 버튼으로도 일시정지됩니다.
-Open quick settings on Home, or pause a game.	홈에서 빠른 설정을 열거나 게임을 일시정지합니다.
 Quick-save (R1) and quick-load (L1) in a game.	게임 중 빠른 저장(R1) 및 빠른 불러오기(L1).
 Change brightness on the shelf and in a game.	선반과 게임 중에서 화면 밝기를 조절합니다.
 Search your games. Hold it for Recent games.	게임을 검색합니다. 길게 누르면 최근 게임.
@@ -6901,12 +7159,6 @@ pocket-ui stopped unexpectedly	pocket-ui가 예기치 않게 종료됨
 the device shut down unexpectedly	기기가 예기치 않게 꺼짐
 a game stopped unexpectedly	게임이 예기치 않게 종료됨
 Just a preview. Keep it, or switch back.	미리 보기예요. 그대로 쓰거나 이전 언어로 돌아가세요.
-Your 4 buttons	기본 버튼 4개
-Everything you need to play and get around.	게임하고 둘러보는 데 필요한 전부입니다.
-Open, pick, or start a game.	열기, 선택, 게임 시작.
-Go back or close a menu.	뒤로 가기 또는 메뉴 닫기.
-Open Settings from the shelf.	선반에서 설정을 엽니다.
-More shortcuts any time in Settings › Help & tools › Shortcuts.	더 많은 단축키는 설정 › 도움말 및 도구 › 단축키에서 언제든 볼 수 있습니다.
 Couldn't load where you quit. Load › Where I quit tries again.	종료한 지점을 불러오지 못했어요. 불러오기 › 종료한 지점으로 다시 시도할 수 있어요.
 Couldn't load where you quit, so the game started from its own save. That moment is kept: Load lists it.	종료한 지점을 불러오지 못해 게임 자체 저장에서 시작했어요. 그 지점은 남아 있어요: 불러오기에 있어요.
 Couldn't load where you quit, and the card is too full to keep that moment and save a new one. This session wasn't saved; your earlier moment is still there.	종료한 지점을 불러오지 못했고, 카드 공간이 부족해 그 지점을 남기면서 새 지점을 저장할 수 없어요. 이번 플레이는 저장되지 않았어요. 이전 지점은 그대로 있어요.
@@ -7002,6 +7254,31 @@ Fan Edition	팬 에디션
 Use	사용
 Could not save the patch choice.	패치 선택을 저장하지 못했습니다.
 This file is damaged or not a valid patch.	이 파일이 손상되었거나 올바른 패치가 아닙니다.
+Whose saves are these?	어느 쪽 세이브인가요?
+Whose save states are these?	어느 쪽 스테이트인가요?
+Older versions kept one in-game save for the original and the patch. Which one did you play?	이전 버전은 원본과 패치가 세이브 하나를 함께 썼어요. 어느 쪽을 플레이했나요?
+Older versions kept one set of save states for the original and the patch. Which one did you play?	이전 버전은 원본과 패치가 스테이트를 함께 썼어요. 어느 쪽을 플레이했나요?
+From now on each has its own. Nothing is deleted.	이제부터 각각 따로 가져요. 삭제되는 것은 없어요.
+The original's	원본의 것
+The patch's	패치의 것
+The patch is gone	패치가 없어요
+{s} isn't on the SD card any more. The original has saves of its own.	{s} 파일이 SD 카드에 더는 없어요. 원본에는 따로 세이브가 있어요.
+The patch	패치
+Play the original	원본 플레이
+Not on the SD card any more	SD 카드에 더는 없어요
+This game has saves from an older version. Start it from its page in pocket-ui and choose whose they are.	이 게임에는 이전 버전의 세이브가 있어요. pocket-ui의 게임 페이지에서 시작해 어느 쪽 것인지 선택하세요.
+The saves of this game couldn't be sorted. Nothing was changed. Try again in a moment.	이 게임의 세이브를 정리하지 못했어요. 바뀐 것은 없어요. 잠시 후 다시 시도하세요.
+pocket-ui can't read which patch this game plays with. Check the SD card and start the game again.	이 게임에 어떤 패치를 쓰는지 읽을 수 없어요. SD 카드를 확인하고 게임을 다시 시작하세요.
+The patch {s} changed while the game was starting. {t}	게임이 시작되는 동안 패치 {s} 파일이 바뀌었어요. {t}
+Start the game again.	게임을 다시 시작하세요.
+The patch {s} isn't on the SD card any more. {t}	패치 {s} 파일이 SD 카드에 더는 없어요. {t}
+Choose another patch or the original on the game's page.	게임 페이지에서 다른 패치나 원본을 선택하세요.
+Leave them in the backup	백업에 두기
+Files: {n}. The newest is from {s}.	파일: {n}. 최신 파일: {s}.
+Question {n} of {m}.	질문 {n}/{m}.
+Not sorted yet, staying in the backup: {n}.	아직 정리되지 않아 백업에 남는 항목: {n}.
+Nothing to put back. {t}	되돌릴 것이 없어요. {t}
+A PSP save was being put back when the power went, and the note about it is damaged. Nothing was deleted. Look into PSP/SAVEDATA on a computer.	PSP 세이브를 되돌리던 중 전원이 꺼졌고, 그 기록이 손상됐어요. 삭제된 것은 없어요. 컴퓨터에서 PSP/SAVEDATA를 확인하세요.
 Checking patch…	패치 확인 중…
 Choose an .ips, .bps or .ups patch file.	.ips, .bps 또는 .ups 패치 파일을 선택하세요.
 Patch ready for {s}	{s} 패치가 준비되었습니다
@@ -7327,6 +7604,8 @@ ROM patch	ROM 패치
 Reset game options	게임 옵션 초기화
 Game options · {s}	게임 옵션 · {s}
 Firefly	반딧불이
+Night Express	야간 특급
+A seat by the window on a mountain train.	산길을 달리는 기차의 창가 자리.
 Cherry wood and a cabin by the lake.	벚나무 선반과 호숫가 오두막.
 Try the lakeside cabin in one of 11 themes shared by Retro and Barlow.	호숫가 오두막 등 11가지 테마를 Retro와 Barlow에서 모두 써 보세요.
 Turn it on in Cozy extras to see a clock while charging.	여유롭게 부가 기능에서 켜면 충전 중에 시계가 표시됩니다.
@@ -7526,6 +7805,8 @@ Hold {s} to fast-forward.	{s}를 길게 눌러 빨리감기해요.
 Fast-forward button is off.	빨리감기 버튼이 꺼져 있어요.
 Hold {s}. Uses extra battery.	{s}를 길게 누르세요. 배터리를 조금 더 써요.
 Rewind button is off. Uses extra battery.	되감기 버튼이 꺼져 있어요. 배터리를 조금 더 써요.
+Hold {s} to rewind.	{s}를 길게 누르면 되감기해요.
+Rewind button is off.	되감기 버튼이 꺼져 있어요.
 Toggle	토글
 Menu + R2	메뉴 + R2
 Menu + L2	메뉴 + L2
@@ -7929,6 +8210,11 @@ Importing {n} of {m} items{s}	{m}개 중 {n}개 항목 가져오는 중{s}
 {n} games across {m} systems, {k} covers ready in place.	{m}개 기종 {n}개 게임, 표지 {k}개가 바로 준비되었습니다.
 {n} games across {m} systems, 1 cover ready in place.	{m}개 기종 {n}개 게임, 표지 1개가 바로 준비되었습니다.
 {n} games across {m} systems ready in place.	{m}개 기종 {n}개 게임이 바로 준비되었습니다.
+1 game across 1 system ready in place.	1개 기종 1개 게임이 바로 준비되었습니다.
+1 game across 1 system, 1 cover ready in place.	1개 기종 1개 게임, 표지 1개가 바로 준비되었습니다.
+{n} games across 1 system ready in place.	1개 기종 {n}개 게임이 바로 준비되었습니다.
+{n} games across 1 system, 1 cover ready in place.	1개 기종 {n}개 게임, 표지 1개가 바로 준비되었습니다.
+{n} games across 1 system, {k} covers ready in place.	1개 기종 {n}개 게임, 표지 {k}개가 바로 준비되었습니다.
 Everything on this card is already ready in place.	이 카드의 모든 항목이 이미 준비되어 있습니다.
 {n} old save states found, left untouched.	이전 세이브 스테이트 {n}개를 찾았으며 그대로 유지합니다.
 {n} ready	{n}개 준비됨
@@ -7978,6 +8264,12 @@ Card Lv. {n}	카드 Lv.{n}
 Cleared	클리어
 {n} of {m} super emeralds	슈퍼 에메랄드 {n}/{m}
 {n} of {m} emeralds	에메랄드 {n}/{m}
+{n} of {m} CDs	CD {n}/{m}
+{n} caught	잡은 수 {n}
+{n} seen	발견한 수 {n}
+Team: {s}	팀: {s}
+Final Zone	파이널 존
+Moon Zone	문 존
 Zone {n}	존 {n}
 {n} of {m} stages	스테이지 {n}/{m}
 1 perfect stage	퍼펙트 1스테이지
@@ -8044,6 +8336,29 @@ Full details	상세 정보
 Story, facts and game connections.	소개, 정보 및 연관 게임.
 Developer, publisher, play time and more.	개발사, 배급사, 플레이 시간 등.
 
+{s} didn't start: its saved moment can't be protected, because the file {s2} is in the way. Your moment is unchanged. Rename that file, then try again.	{s}이(가) 시작되지 않았어요: 파일 {s2} 때문에 저장된 순간을 보호할 수 없어요. 저장된 순간은 그대로예요. 그 파일의 이름을 바꾼 뒤 다시 시도하세요.
+{s} didn't start: its saved moment can't be protected, because the SD card is full. Your moment is unchanged. Free some space, then try again.	{s}이(가) 시작되지 않았어요: SD 카드가 가득 차서 저장된 순간을 보호할 수 없어요. 저장된 순간은 그대로예요. 공간을 비운 뒤 다시 시도하세요.
+{s} didn't start: its saved moment can't be protected, because the SD card can't be written to right now. Your moment is unchanged.	{s}이(가) 시작되지 않았어요: 지금 SD 카드에 쓸 수 없어서 저장된 순간을 보호할 수 없어요. 저장된 순간은 그대로예요.
+Your saved moment can't be protected right now, so it wasn't loaded. It is unchanged	지금은 저장된 순간을 보호할 수 없어 불러오지 않았어요. 저장된 순간은 그대로예요
+Press A to try again, X to start without Continue, SELECT for more, B to go back.	다시 시도하려면 A, 계속하기 없이 시작하려면 X, 자세히 보려면 SELECT, 돌아가려면 B를 누르세요.
+Press A to try again, X to start without Continue, B to go back.	다시 시도하려면 A, 계속하기 없이 시작하려면 X, 돌아가려면 B를 누르세요.
+Start without it	없이 시작
+Play without this moment	이 기록 없이 플레이
+Continue import	가져오기 계속
+Import couldn't finish. Your saves are unchanged.	가져오기를 마치지 못했어요. 세이브는 그대로예요.
+Your saves changed while unpacking. Choose again.	압축을 푸는 동안 세이브가 바뀌었어요. 다시 선택하세요.
+Your saves changed while unpacking. Continue the import?	압축을 푸는 동안 세이브가 바뀌었어요. 가져오기를 계속할까요?
+The backup file can't be read anymore. Nothing was changed.	백업 파일을 더 이상 읽을 수 없어요. 바뀐 것은 없어요.
+A kept moment couldn't be found. Try again or play without it.	보관된 기록을 찾을 수 없어요. 다시 시도하거나 없이 플레이하세요.
+This moment is still waiting for an unfinished import.	이 기록은 끝나지 않은 가져오기를 기다리는 중이에요.
+This game's saves are still in use. Try again in a moment.	이 게임의 세이브를 아직 쓰고 있어요. 잠시 후 다시 시도하세요.
+The import isn't finished yet. It goes on the next time pocket-ui starts.	가져오기가 아직 끝나지 않았어요. 다음에 pocket-ui를 시작하면 이어서 해요.
+The save import is finished.	세이브 가져오기가 끝났어요.
+Files the backup didn't replace are kept in {s}	백업이 바꾸지 않은 파일을 보관한 곳: {s}
+Press A to try again, X to play without this moment, B to go back.	A: 다시 시도, X: 이 기록 없이 플레이, B: 뒤로.
+Press A to try again, B to go back.	A: 다시 시도, B: 뒤로.
+Press A to start, SELECT for more, B to go back.	A: 시작, SELECT: 자세히, B: 뒤로.
+Press A to start, B to go back.	A: 시작, B: 뒤로.
 # The 1.0.0 update tour, and a ROCKNIX card in slot 2 at the first start.
 how your games are shown	게임을 보여 주는 방식
 Pick how your games stand on Home. Your current look stays until you change it.	홈에서 게임을 어떻게 보여 줄지 고르세요. 바꾸기 전까지 지금 보기가 유지됩니다.
@@ -8098,3 +8413,190 @@ Wi-Fi sign-ins are unencrypted. Only use a network you trust.	Wi-Fi 로그인은
 ScreenScraper is off.	ScreenScraper가 꺼져 있어요.
 ScreenScraper is off. To turn it on, open {s} on your handheld.	ScreenScraper가 꺼져 있어요. 휴대용 게임기의 {s}에서 ScreenScraper를 켜세요.
 Another sign-in is in progress.	다른 로그인이 진행 중이에요.
+Open RomM to approve	RomM에서 승인하기
+Enter your server address, then approve this Pocket in RomM.	서버 주소를 입력한 다음 RomM에서 이 Pocket을 승인하세요.
+This code only gives read access. To sync saves, pair with RomM 5.0 or later.	이 코드는 읽기만 허용해요. 저장 데이터를 동기화하려면 RomM 5.0 이상과 페어링하세요.
+Confirm sign out	로그아웃 확인
+Signing out clears the game list and unfinished downloads. Your games and saves stay here.	로그아웃하면 게임 목록과 완료되지 않은 다운로드가 삭제돼요. 게임과 저장 데이터는 그대로 남아요.
+Pending uploads: {s}. If you sign out or switch accounts, these saves stay on this Pocket only.	업로드 대기 중: {s}개. 로그아웃하거나 계정을 바꾸면 이 저장 데이터는 이 Pocket에만 남아요.
+Can't verify the account. Sync pending saves first, or sign out to keep them only here.	계정을 확인할 수 없어요. 대기 중인 저장 데이터를 먼저 동기화하거나 여기만 보관하려면 로그아웃하세요.
+“{s}” was deleted. X saves these filters as a new shelf	“{s}” 선반이 삭제됐어요. X를 누르면 이 필터를 새 선반으로 저장해요
+That shelf changed meanwhile. Nothing was changed.	그 사이에 선반이 바뀌었어요. 아무것도 변경되지 않았어요.
+Your setup could not be saved. Check for free space, then try again.	초기 설정을 저장하지 못했어요. 남은 공간을 확인한 뒤 다시 시도하세요.
+Your setup is not saved. The next start asks for it again.	초기 설정이 저장되지 않았어요. 다음에 시작할 때 다시 물어봐요.
+The settings could not be reset. Check for free space. Nothing was changed.	설정을 초기화하지 못했어요. 남은 공간을 확인하세요. 아무것도 변경되지 않았어요.
+Not all settings could be reset. The backup “Before reset” in this list has them as they were.	일부 설정을 초기화하지 못했어요. 이 목록의 “초기화 전” 백업에 원래 설정이 있어요.
+Games can't start in this preview.	이 미리보기에서는 게임을 실행할 수 없어요.
+Updates are disabled on this system.	이 시스템에서는 업데이트가 꺼져 있어요.
+Ports can't start on this system. The game itself is fine.	이 시스템에서는 포트를 실행할 수 없어요. 게임 자체에는 문제가 없어요.
+Your own films and music	내 영화와 음악
+Films and music	영화와 음악
+Looking at your card…	카드를 읽는 중…
+Your games card is not there.	게임 카드가 없어요.
+Put it back in, then press A.	다시 넣고 A를 누르세요.
+Your card can't be read right now.	지금은 카드를 읽을 수 없어요.
+No videos yet	아직 동영상이 없어요
+Put them in Roms/Videos on your card.	카드의 Roms/Videos에 넣으세요.
+No music yet	아직 음악이 없어요
+Put albums in Roms/Music.	앨범을 Roms/Music에 넣으세요.
+Press A again to do this. It can't be undone.	A를 한 번 더 누르면 실행해요. 되돌릴 수 없어요.
+Your watch history needs a repair. Press X.	시청 기록을 복구해야 해요. X를 누르세요.
+Your watch history is full. Press X to make room.	시청 기록이 가득 찼어요. X를 눌러 공간을 만드세요.
+Your place can't be saved right now.	지금은 보던 위치를 저장할 수 없어요.
+There is more on your card than fits here.	카드에 여기 다 보여줄 수 없을 만큼 많이 있어요.
+Some folders can't be read.	읽을 수 없는 폴더가 있어요.
+1 file has a name that can't be shown.	이름을 표시할 수 없는 파일이 1개 있어요.
+{n} files have names that can't be shown.	이름을 표시할 수 없는 파일이 {n}개 있어요.
+Film	영화
+{n} episodes	에피소드 {n}개
+1 song	노래 1곡
+{n} songs	노래 {n}곡
+Watched	다 봤어요
+Stop the music first, then try again.	먼저 음악을 멈춘 뒤 다시 시도하세요.
+That didn't work. Please try again.	잘 안 됐어요. 다시 시도하세요.
+This file is gone.	이 파일이 없어졌어요.
+This file can't be read.	이 파일을 읽을 수 없어요.
+Play​	재생
+Playing​	재생 중
+Paused​	일시정지됨
+Pocket Media can't play on this device yet.	이 기기에서는 아직 Pocket Media로 재생할 수 없어요.
+Videos or music	동영상/음악
+Two folders on your card are for videos. Which one should be used?	카드에 동영상 폴더가 두 개 있어요. 어느 것을 쓸까요?
+Two folders on your card are for music. Which one should be used?	카드에 음악 폴더가 두 개 있어요. 어느 것을 쓸까요?
+Continue at {s}?	{s}부터 이어서 볼까요?
+Videos	동영상
+Music	음악
+Look at the card again	카드 다시 읽기
+Clear watch history	시청 기록 지우기
+Play on after waking up	절전 해제 후 이어서 재생
+Remove what you have watched	다 본 것 지우기
+Start fresh	새로 시작하기
+Use the copy from {s}	{s} 사본 사용하기
+Opening…	여는 중…
+The end	끝
+Episode	에피소드
+Track	트랙
+Songs without an album	앨범 없는 노래
+Still watching?	아직 보고 있나요?
+Next episode in {s} s	{s}초 후 다음 에피소드
+Press R1 again for the next episode.	R1을 한 번 더 누르면 다음 에피소드로 가요.
+Press L1 again for the episode before.	L1을 한 번 더 누르면 이전 에피소드로 가요.
+Next episode	다음 에피소드
+Nothing to change in this one.	여기서는 바꿀 것이 없어요.
+Subtitles	자막
+Subtitle timing	자막 싱크
+Shuffle	무작위 재생
+Repeat	반복
+This song	이 곡
+{n} of {m} trophies	트로피 {n}/{m}
+{n} of {m} boss keys	보스 열쇠 {n}/{m}
+{n} of {m} secrets	비밀 {n}/{m}
+Level {n}	스테이지 {n}
+Your own films and music, from folders you choose.	직접 고른 폴더에 있는 내 영화와 음악.
+Videos folder	비디오 폴더
+Music folder	음악 폴더
+Pocket Media only reads these folders. It never changes or deletes a file.	Pocket Media는 이 폴더를 읽기만 해요. 파일을 바꾸거나 지우지 않아요.
+One moment…	잠시만요…
+Playing stopped. Please try again.	재생이 멈췄어요. 다시 시도해 주세요.
+Pocket Media isn't installed.	Pocket Media가 설치되어 있지 않아요.
+Pocket Media may not read this folder any more. Please choose it again.	Pocket Media가 이 폴더를 더는 읽을 수 없어요. 다시 골라 주세요.
+Pocket Media needs a repair. Please install it again.	Pocket Media를 복구해야 해요. 다시 설치해 주세요.
+Press A to choose a folder.	A를 눌러 폴더를 고르세요.
+Something is still busy. Please try again in a moment.	아직 처리 중이에요. 잠시 후 다시 시도해 주세요.
+Subtitles can't be shown here.	여기서는 자막을 표시할 수 없어요.
+That took too long. Please try again.	너무 오래 걸렸어요. 다시 시도해 주세요.
+The picture can't be shown.	화면을 표시할 수 없어요.
+The picture stopped. Please try again.	화면이 멈췄어요. 다시 시도해 주세요.
+The sound is gone. Press A to try again.	소리가 끊겼어요. A를 눌러 다시 시도하세요.
+The sound stopped. Please try again.	소리가 멈췄어요. 다시 시도해 주세요.
+There are none in this folder. Press X to choose another one.	이 폴더에는 없어요. X를 눌러 다른 폴더를 고르세요.
+This device can't choose folders, so Pocket Media can't be used.	이 기기에서는 폴더를 고를 수 없어서 Pocket Media를 쓸 수 없어요.
+This file can't be played.	이 파일은 재생할 수 없어요.
+Pocket Media can't play AV1 video. Try an H.264 version.	Pocket Media는 AV1 영상을 재생할 수 없어요. H.264 버전으로 시도해 주세요.
+This Pocket Media add-on can't play H.265 (HEVC) video. Try an H.264 version.	이 Pocket Media 애드온은 H.265(HEVC) 영상을 재생할 수 없어요. H.264 버전으로 시도해 주세요.
+This video is too large for this device. Try a 720p version, or one in H.264 up to 1080p.	이 영상은 이 기기에서 재생하기에는 너무 커요. 720p 버전이나 1080p 이하의 H.264 버전으로 시도해 주세요.
+Pocket Media can't play DTS audio. Try a version with AAC, MP3 or AC3 sound.	Pocket Media는 DTS 오디오를 재생할 수 없어요. 오디오가 AAC, MP3 또는 AC3인 파일을 열어 보세요.
+This video may be too large or use 10-bit colour. Try 8-bit H.264 video at 1080p or lower.	해상도가 너무 높거나 10비트 영상일 수 있어요. 1080p 이하의 8비트 H.264 영상을 재생해 보세요.
+This file may be damaged or in an unknown format. Try another copy or format.	이 파일은 손상되었거나 알 수 없는 형식일 수 있어요. 다른 사본이나 다른 형식으로 시도해 주세요.
+This one can't jump to another place.	이건 다른 위치로 건너뛸 수 없어요.
+This takes longer than usual…	평소보다 오래 걸리고 있어요…
+This version of Pocket Media can't be used any more. Please update it.	이 버전의 Pocket Media는 더 이상 쓸 수 없어요. 업데이트해 주세요.
+Where are your videos?	비디오가 어디에 있나요?
+Where is your music?	음악이 어디에 있나요?
+Your place couldn't be saved.	보던 위치를 저장하지 못했어요.
+Your place isn't saved this time.	이번에는 보던 위치가 저장되지 않아요.
+Chapter	챕터
+
+# Settings › System › Add-ons (app_addons)
+Add-ons	추가 기능
+Connect to Wi-Fi, or put the add-on files on your card.	Wi-Fi에 연결하거나 추가 기능 파일을 카드에 넣어 주세요.
+Couldn't remove Pocket Media. Please try again.	Pocket Media를 제거하지 못했어요. 다시 시도해 주세요.
+Downloads it over Wi-Fi. Your own files stay as they are.	Wi-Fi로 받아요. 내 파일은 그대로 남아요.
+Found on your card: version {s}. No network needed.	카드에서 버전 {s}을(를) 찾았어요. 네트워크가 필요 없어요.
+Frees {s}. Your films, music and places stay.	{s}를 비워요. 영화, 음악, 이어 보던 위치는 그대로 남아요.
+Go back to the previous version	이전 버전으로 돌아가기
+If the new version keeps stopping, the one before is still here.	새 버전이 자꾸 멈추면 이전 버전이 아직 남아 있어요.
+Install again	다시 설치
+Installing and testing. This takes a moment…	설치하고 테스트하는 중이에요. 잠시 걸려요…
+It couldn't be tested just now. Please try again.	지금은 테스트할 수 없었어요. 다시 시도해 주세요.
+Loading: {s} of {s2}.	받는 중: {s2} 중 {s}.
+Looking for the newest version…	최신 버전을 찾는 중…
+Looks for a newer version over Wi-Fi.	Wi-Fi로 새 버전을 찾아요.
+This handheld has no Wi-Fi. Put the add-on files on your card.	이 핸드헬드에는 Wi-Fi가 없어요. 추가 기능 파일을 카드에 넣어 주세요.
+Put the add-on files on your card. Your own files stay as they are.	추가 기능 파일을 카드에 넣어 주세요. 내 파일은 그대로 남아요.
+Looks for a newer version.	새 버전을 찾아요.
+Needs pocket-ui 1.1 or newer.	pocket-ui 1.1 이상이 필요해요.
+New: version {s}, {s2}.	새 버전 {s}, {s2}.
+No secure connection. Please check your clock.	보안 연결을 할 수 없어요. 시간을 확인해 주세요.
+Not enough room: it needs {s} and {s2} is free.	공간이 부족해요. {s}가 필요한데 {s2}가 비어 있어요.
+Pocket Media is ready. You'll find it on Home.	Pocket Media가 준비됐어요. 홈에서 찾을 수 있어요.
+Pocket Media is removed.	Pocket Media를 제거했어요.
+Pocket Media is removed. 1 file we don't recognise was left in addons/pocket-media.	Pocket Media를 제거했어요. 알 수 없는 파일 1개를 addons/pocket-media에 남겨 두었어요.
+Pocket Media is removed. Please check your card on a computer.	Pocket Media를 제거했어요. 컴퓨터에서 카드를 검사해 주세요.
+Pocket Media is removed. {n} files we don't recognise were left in addons/pocket-media.	Pocket Media를 제거했어요. 알 수 없는 파일 {n}개를 addons/pocket-media에 남겨 두었어요.
+Pocket Media needs a repair.	Pocket Media를 복구해야 해요.
+Pocket Media, for your own films and music.	내 영화와 음악을 위한 Pocket Media.
+Removing isn't finished. Try again.	제거가 끝나지 않았어요. 다시 시도해 주세요.
+Stopped. Install goes on where it stopped.	멈췄어요. 설치를 누르면 멈춘 곳부터 이어져요.
+The add-on can't be loaded right now. Please try again later.	지금은 추가 기능을 받을 수 없어요. 나중에 다시 시도해 주세요.
+The connection broke. Install goes on where it stopped.	연결이 끊겼어요. 설치를 누르면 멈춘 곳부터 이어져요.
+The download is damaged. Nothing was installed.	다운로드한 파일이 손상되었어요. 아무것도 설치되지 않았어요.
+The previous version is back.	이전 버전으로 돌아왔어요.
+The server can't be reached. Please check your Wi-Fi.	서버에 연결할 수 없어요. Wi-Fi를 확인해 주세요.
+This card can't be updated safely.	이 카드는 안전하게 업데이트할 수 없어요.
+This version doesn't work on your device. Nothing was changed.	이 버전은 이 기기에서 작동하지 않아요. 바뀐 것은 없어요.
+This version has a known problem. Please update it.	이 버전에는 알려진 문제가 있어요. 업데이트해 주세요.
+Version {s}, {s2}	버전 {s}, {s2}
+You already had a newer list of add-ons. Please try again later.	이미 더 새로운 추가 기능 목록이 있어요. 나중에 다시 시도해 주세요.
+You have the newest version.	최신 버전이에요.
+Your card is full. Nothing was installed.	카드가 가득 찼어요. 아무것도 설치되지 않았어요.
+Your card needs a check on a computer first.	먼저 컴퓨터에서 카드를 검사해 주세요.
+Your films in Roms/Videos and your albums in Roms/Music.	Roms/Videos의 영화와 Roms/Music의 앨범.
+Your films, music and places stay. Press A again to remove Pocket Media.	영화, 음악, 이어 보던 위치는 그대로 남아요. A를 한 번 더 누르면 Pocket Media를 제거해요.
+The import couldn't start. Nothing was changed. Press A to try again.	가져오기를 시작하지 못했어요. 바뀐 것은 없어요. 다시 하려면 A를 누르세요.
+This device has no folder picker. Allow all files access instead, then pocket-ui finds your ROMs folder by itself.	이 기기에는 폴더 선택기가 없어요. 대신 모든 파일 접근을 허용하면 pocket-ui가 ROMs 폴더를 알아서 찾아요.
+No folder was picked. Nothing changed.	폴더를 고르지 않았어요. 바뀐 것은 없어요.
+Storage access denied. A asks again. If app settings open instead, turn on Storage under Permissions.	저장 공간 접근이 거부됐어요. A를 누르면 다시 물어요. 대신 앱 설정이 열리면 권한에서 저장 공간을 켜세요.
+pocket-ui can't read this folder. Pick one on this device's storage or its SD card.	pocket-ui가 이 폴더를 읽을 수 없어요. 이 기기의 저장 공간이나 SD 카드에 있는 폴더를 고르세요.
+This folder has more than 50,000 files and folders. Pick a smaller one, such as your ROMs folder.	이 폴더에는 파일과 폴더가 50,000개 넘게 있어요. ROMs 폴더처럼 더 작은 폴더를 고르세요.
+Take it out of the crate onto a free spot	상자에서 꺼내 빈자리에 놓아요
+Shelf is full · open Crate to swap it in	선반 가득 참 · 상자에서 맞바꾸기
+Mix of favourites & recent	즐겨찾기와 최근 게임 혼합
+# The 1.1.0 update tour.
+More Living Box Backs	살아 있는 박스 뒷면 추가
+RomM pairing & save choices	RomM 페어링과 세이브 선택
+Wario Land 4, Sonic Advance and four more Game Boy Advance games show your progress.	Wario Land 4, Sonic Advance 등 Game Boy Advance 게임 6개에서 진행 상황을 볼 수 있습니다.
+Pair RomM 5.0 or newer in the Web companion, and choose which save to keep on a save conflict.	웹 컴패니언에서 RomM 5.0 이상을 페어링하고, 세이브 충돌 시 남길 것을 고르세요.
+Settings › Games › RomM	설정 › 게임 › RomM
+Sample film	샘플 영상
+Take a window seat on a mountain train with a working station clock.	산길을 달리는 기차의 창가 자리. 역 시계는 실제 시간을 가리켜요.
+Watch films, resume episodes or play music without changing your files.	영화를 보고, 다음 편을 이어 보고, 음악을 들어요. 파일은 바꾸지 않아요.
+Press X on a value to hide its games, or build a shelf in the Web companion.	값에서 X를 누르면 그 게임들이 숨겨져요. 선반은 웹 컴패니언에서도 만들어요.
+Bigger covers on 4:3	4:3에서 더 큰 표지
+Covers are bigger in Cabinet, Split and Easy, and in Shelf with Large text.	진열장, 분할, 간편, 그리고 큰 글자를 쓰는 선반에서 표지가 더 커졌어요.
+Saturn cheats	Saturn 치트
+Turn cheats on or off in Saturn games right from the pause menu.	Saturn 게임의 치트를 일시정지 메뉴에서 바로 켜고 꺼요.
+Start over without losing your in-game save.	게임 내 세이브는 그대로 두고 처음부터 다시 해요.
+Fast-forward & rewind	빨리감기와 되감기
+Pick buttons per game or console and turn on Rewind to use its button.	게임이나 기종별로 버튼을 골라요. 되감기 버튼은 되감기를 켜야 작동해요.
+Settings › System › Pocket Media	설정 › 시스템 › Pocket Media

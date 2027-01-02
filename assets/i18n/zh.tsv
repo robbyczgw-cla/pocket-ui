@@ -228,7 +228,7 @@ Preferred	首选
 Off >	关 >
 On >	开 >
 Lens & smart shelves	Lens 与智能书架
-The Curator row on Home: combine filters, and keep a filter as a smart shelf that updates itself.	主页上的 Curator 栏：自由组合筛选条件，并将其保存为自动更新的智能书架。
+On Home: find a game by mood, time or how you like to play, and keep what you picked as a smart shelf that updates itself.	显示在主页上：按心情、时间或玩法找游戏，并将所选条件保存为自动更新的智能书架。
 Just Play on Home	主页上的“随便玩玩”
 A row on Home: A starts a game that suits you now, X shows it first, with a line why, and Right on that card brings another.	主页上的一栏：按 A 直接开始适合此刻的游戏，按 X 查看简介和推荐理由，在卡片上按右方向键换一个。
 Similar games on the game card	游戏卡片上的相似游戏
@@ -268,7 +268,7 @@ Nothing in your library matches these filters right now.	游戏库中暂无符�
 1 label	1 个标签
 {n} labels	{n} 个标签
 Lens, smart shelves and labels	Lens、智能书架与标签
-Combine filters; the count follows as you pick	自由组合筛选条件，数量实时变化
+Pick by mood, time or how you like to play	按心情、时间或玩法挑选
 Smart shelf, on Home. It updates itself	智能书架，已固定至主页，自动更新
 Smart shelf. It updates itself	智能书架，自动更新
 Label, on Home	标签，已固定至主页
@@ -768,6 +768,9 @@ This game needs too much memory for rewind.	此游戏倒带所需的内存过多
 Rewind stopped working. It is back the next time you start the game.	倒带已停止工作。下次启动游戏时会恢复。
 In-game save is newer: not resumed	游戏内存档更新：未自动续玩
 Took over the DraStic save	已接管 DraStic 存档
+Another system's save for this game is on the card. A copy is used if it fits, else the game starts as new. The original stays.	卡上有此游戏在其他系统的存档。若匹配则使用副本，否则游戏从头开始。原存档保持不变。
+Took over the save from {s}	已从 {s} 导入存档
+The card's save was not taken over. The original is unchanged.	未导入卡上的存档。原存档未改动。
 Saved to slot {n}	已保存到槽位 {n}
 This emulator has no save states	此模拟器不支持即时存档
 Couldn't save slot {n}	无法保存到槽位 {n}
@@ -852,6 +855,8 @@ All off	全部关闭
 {n} cheats use a format pocket-core can't apply yet	有 {n} 项金手指的格式 pocket-core 暂不支持
 It sets a value in memory instead of giving a code. It is in the cheat file, but pocket-core can't use it yet.	它直接修改内存值而非使用作弊码。它位于金手指文件中，但 pocket-core 暂无法使用。
 They set a value in memory instead of giving a code. They are in the cheat file, but pocket-core can't use them yet.	它们直接修改内存值而非使用作弊码。它们位于金手指文件中，但 pocket-core 暂无法使用。
+It is in the cheat file, but pocket-core can't use it yet.	它位于金手指文件中，但 pocket-core 暂无法使用。
+They are in the cheat file, but pocket-core can't use them yet.	它们位于金手指文件中，但 pocket-core 暂无法使用。
 [Your file]	[你的文件]
 {s} [Your file]	{s} [你的文件]
 Your cheat file is too big	你的金手指文件过大
@@ -860,6 +865,11 @@ Your cheat file can't be read	无法读取你的金手指文件
 Found a .cht file for this game but couldn't read it, so it was skipped.	找到此游戏的 .cht 文件但无法读取，已跳过。
 Your cheat file has no cheats in it	你的金手指文件中没有金手指
 Found a .cht file, but it has no valid cheats (cheat0_desc and cheat0_code), so it was skipped.	找到 .cht 文件，但其中没有有效条目（cheat0_desc 和 cheat0_code），已跳过。
+Cheats aren't available with this PSP core	此 PSP 核心不支持金手指
+The game didn't take these cheats, so they stay off	游戏未接受这些金手指，将保持关闭
+Not every cheat could be applied	部分金手指未能生效
+Cheats go off when the game starts again	游戏重新启动后金手指会关闭
+Your own PSP cheat file rests until the next start	你自己的 PSP 金手指文件将暂停到下次启动
 
 # --- Console pages
 Before	前代
@@ -1010,6 +1020,7 @@ not known for grinding	不太需要刷级
 little reading	文字较少
 some story	有一定剧情
 Fan translation	民间翻译
+Two or more	2 人及以上
 System	系统
 Sub-genre	细分类型
 Mechanics	玩法机制
@@ -1054,9 +1065,12 @@ Normal	标准
 
 # --- Runs on: emulators and RetroArch settings
 pocket-core · {s}	pocket-core · {s}
+pocket-core · {s} (not installed)	pocket-core · {s}(未安装)
+RetroArch · {s} (not installed)	RetroArch · {s}(未安装)
 RetroArch · {s}	RetroArch · {s}
 Standalone · {s} ({s2})	独立模拟器 · {s}（{s2}）
 Standalone · {s}	独立模拟器 · {s}
+Standalone · {s} (not installed)	独立模拟器 · {s}(未安装)
 pocket-ui's own host: continues at once where you left off, eight save slots, Options, run-ahead, fast switching and achievements.	pocket-ui 自带运行核心：可立刻从上次进度继续，支持 8 个即时存档槽位、选项、Run-ahead、快速切换和成就。
 ROCKNIX's RetroArch: one save, Quit saves the moment. Starts slower; no pocket-ui slots, Options, run-ahead, fast switching or achievements.	ROCKNIX 的 RetroArch：仅 1 个即时存档，退出时保存当前进度。启动较慢，不支持 pocket-ui 槽位、选项、Run-ahead、快速切换和成就。
 {s} on its own, with pocket-ui's Save, Load, Options and continuing where you left off.	独立运行 {s}，支持 pocket-ui 的保存、读取、选项以及从上次进度继续。
@@ -1089,6 +1103,8 @@ Save changes	保存更改
 Which emulator plays this game. Save states don't carry over to another one.	选择运行此游戏的模拟器。不同模拟器之间的即时存档不互通。
 Which emulator plays this console's games. Save states don't carry over to another one.	选择运行此主机游戏的模拟器。不同模拟器之间的即时存档不互通。
 Not installed on this Pocket, so it can't start. {t}	未安装在这台 Pocket 上，无法启动。{t}
+Not saved: {t} isn't installed on this Pocket, so games couldn't start with it.	未保存：{t} 未安装在这台 Pocket 上，游戏无法用它启动。
+Saved, but {t} isn't installed on this Pocket, so games can't start with it.	已保存，但 {t} 未安装在这台 Pocket 上，游戏无法用它启动。
 No presets found yet.	尚未找到预设。
 RetroArch reads it the next time the game starts.	RetroArch 将在下次启动游戏时读取此设置。
 Keeps these choices for this console or this game.	为此主机或此游戏保留这些选项。
@@ -1099,6 +1115,7 @@ Using the defaults.	当前使用默认设置。
 RetroArch's shortcuts: HOME + R1 save, HOME + L1 load, HOME + R2 fast-forward, hold HOME + L2 to rewind (with Rewind on).	RetroArch 快捷键：HOME + R1 存档，HOME + L1 读档，HOME + R2 快进，按住 HOME + L2 倒带（需开启倒带）。
 Saved for this console.	已为此主机保存。
 Saved the emulator for this game. ROCKNIX can't read RetroArch settings for this file name; save them for the console instead.	已为此游戏保存模拟器。ROCKNIX 无法为此文件名读取 RetroArch 设置，请改为按主机保存。
+Saved the emulator for this game. RetroArch settings can't be kept for this file name; save them for the console instead.	已为此游戏保存模拟器。此文件名无法保存 RetroArch 设置，请改为按主机保存。
 Saved for this game.	已为此游戏保存。
 Nothing differs from the console's settings: the game uses those.	与主机设置无差异，此游戏将直接使用主机设置。
 For this console	为此主机保存
@@ -1380,7 +1397,7 @@ The shelf	纯净书架
 Enthusiast	极客玩家
 Choose for yourself	自行选择
 How do you like to play?	你喜欢哪种使用方式？
-Pick a starting vibe. You can toggle every option in Settings.	先选一个起步风格，所有选项之后都可以在设置中随时开关。
+Pick a starting point. You can change every option in Settings.	先选一个起点，所有选项之后都可以在设置中更改。
 {n} cards, each with a small picture of what it does.	共 {n} 张卡片，每张都附有功能预览图。
 Press START to skip the rest; what you haven't picked stays as it is.	按 START 跳过其余项；未选择的内容将保持原样。
 On: {t}.	已开启：{t}。
@@ -1403,7 +1420,7 @@ a light tick as you move	移动时的轻微触感反馈
 lights around the sticks	摇杆周围灯光
 less input delay in older games	降低复古游戏的输入延迟
 Clean shelf, ready out of the box.	清爽书架，开箱即玩。
-Curator picks, play stats, Pixel Path and frames, all on.	Curator 推荐、游玩统计、Pixel Path 和屏幕边框全部开启。
+Curator picks, play stats, Pixel Path and frames.	Curator 推荐、游玩统计、Pixel Path 和屏幕边框。
 Take this	采用此方案
 Skip	跳过
 
@@ -2285,7 +2302,7 @@ Cards	卡片
 Cabinet	陈列柜
 Games lined up on a shelf, showing the selected game's box art.	游戏整齐排列在书架上，展示当前选中游戏的封面。
 List on the left, details on the right.	左侧显示列表，右侧显示详情。
-Cases lined up on a wooden shelf. Pull any case out to see its box art.	游戏盒排列在木质书架上，抽出任意一盒即可查看封面。
+Cases lined up on a wooden shelf. Up and Down switch consoles.	游戏盒摆在木质书架上，上下键切换主机。
 Dark	深色
 Light	浅色
 Automatic	自动
@@ -2605,6 +2622,9 @@ Syncing 1 file	正在同步 1 个文件
 Syncing {n} files	正在同步 {n} 个文件
 Up to date	已是最新
 Syncthing did not answer	Syncthing 未响应
+Syncthing didn't start	Syncthing 未能启动
+Syncthing doesn't pause	Syncthing 无法暂停
+Tailscale didn't start	Tailscale 未能启动
 Saves	存档
 Save states	即时存档
 PS2 memory cards	PS2 记忆卡
@@ -3170,7 +3190,7 @@ No PC paired	未配对电脑
 {n} PCs	{n} 台电脑
 Power…	电源…
 Asked again in Settings › Help & tools › Tour. Changed any time in	可在“设置 › 帮助与工具 › 功能导览”中再次查看，随时可修改于
-More in Settings › System › Time.	更多设置请前往“设置 › 系统 › 时间”。
+More in Settings › System › Advanced › Time.	更多设置请前往“设置 › 系统 › 高级 › 时间”。
 Hidden systems stay out of this list (Settings › Games › Systems on the shelf).	已隐藏的系统不会出现在此列表中（设置 › 游戏 › 书架上的系统）。
 {s} ended at once with an error. The log has the details (Settings › Help & tools › About shows where it is).	{s} 刚启动便因错误退出，详情见日志（路径见“设置 › 帮助与工具 › 关于”）。
 File sharing is off. Turn it on in Settings › Games › Add games (X).	文件共享已关闭，请在“设置 › 游戏 › 添加游戏”中按 X 开启。
@@ -3676,6 +3696,7 @@ Every game in the pack is already here.	游戏包中的所有游戏都已在本�
 {s} is already here.	{s} 已在本地。
 {s} is already here. Nothing was changed.	{s} 已在本地，未做任何更改。
 This Pocket is offline. Connect to Wi-Fi in Settings and try again.	这台 Pocket 尚未联网。请在设置中连接 Wi-Fi 后重试。
+This device is offline. Connect to Wi-Fi in Android's settings, then try again.	此设备尚未联网。请在 Android 设置中连接 Wi-Fi 后重试。
 Not enough space on the SD card: {n} MB free, {m} MB needed.	SD 卡空间不足：可用 {n} MB，需要 {m} MB。
 Download failed verification. Nothing was added.	下载校验失败，未添加任何游戏。
 Download didn't match the expected game. Nothing was added.	下载内容与预期游戏不符，未添加任何游戏。
@@ -3720,6 +3741,19 @@ Couldn't read your save from the SD card, so nothing overwrote it. It stays inta
 Couldn't save. Quit anyway?	无法保存，仍要退出吗？
 Keep playing	继续游玩
 Quit anyway	仍然退出
+Quit without saving	不保存直接退出
+The save couldn't be confirmed on the SD card. Quitting now can lose progress since your last good save (that save stays safe).	无法确认存档是否已写入 SD 卡。现在退出可能会丢失自上次正常保存以来的进度（那份存档不会受损）。
+The game looked frozen, so this moment wasn't saved. Quitting now keeps your last good save.	游戏似乎卡住了，因此这一刻没有保存。现在退出会保留你上次的正常存档。
+The game doesn't answer. Quitting now ends it and can lose progress since your last good save.	游戏没有响应。现在退出会关闭游戏，并可能丢失自上次正常保存以来的进度。
+Return to the game. What it saves from now on goes into the copy.	返回游戏。从现在起，游戏保存的内容会写入副本。
+Another save arrived for this game. Yours goes into a copy.	此游戏来了另一份存档。你的存档会写入副本。
+Another save took this one's place on the SD card, and the game starts from that one next time. Yours is kept beside it, named .conflict.	SD 卡上的存档已被另一份取代，下次游戏会从那一份开始。你的存档保留在旁边，名称带有 .conflict。
+Another save arrived while you played. It is the game's save now; yours is beside it, named .conflict.	你游玩时来了另一份存档。它现在是此游戏的存档；你的存档在旁边，名称带有 .conflict。
+The game is still starting. Try again in a moment.	游戏仍在启动，请稍后再试。
+The game has to start again. Pick it once more.	游戏需要重新启动，请再选择一次。
+The emulator's graphics couldn't start. Start the game again: it uses OpenGL ES then.	模拟器图形无法启动。请再次启动游戏：届时会使用 OpenGL ES。
+{s} ended while it started	{s} 在启动时退出了
+the graphics have started already	图形已经启动
 Couldn't save. Switch off?	无法保存。要关机吗？
 Couldn't save. Restart?	无法保存。要重启吗？
 Game didn't quit. Switch off?	游戏未退出。要关机吗？
@@ -3737,6 +3771,7 @@ Stayed on: the game closed without a confirmed save. Switch off again to go on.	
 Didn't restart: the game closed without a confirmed save. Restart again to go on.	未重启：游戏在存档确认前已关闭。再次重启即可继续。
 The game closed before its save was confirmed. Your last good save is safe.	游戏在存档确认前已关闭。你上次的正常存档是安全的。
 The SD card isn't answering. Nothing was changed.	SD 卡没有响应。没有任何更改。
+Your watch history is full. Remove some titles from it first. Nothing was changed.	观看记录已满。请先移除一些影片。没有做任何更改。
 Return to the game. It keeps retrying; the warning clears once a save succeeds.	返回游戏。系统会持续重试，保存成功后警告会自动消失。
 Return to the game. Nothing is written over your save on the SD card this session.	返回游戏。本次游玩不会覆盖 SD 卡上的存档。
 # Saves with two versions (src/sync_conflicts.rs, sync_conflict_page.rs, app_sync_conflicts.rs)
@@ -3780,6 +3815,7 @@ Two versions of the memory card. Choose one…	记忆卡有两个版本，请选
 That version is not there any more.	该版本已不存在。
 That version is not there any more. Nothing was moved.	该版本已不存在，未移动任何文件。
 The version in use is not there any more. Nothing was moved.	当前使用的版本已不存在，未移动任何文件。
+The version in use changed. Nothing was moved.	当前使用的版本已更改，未移动任何文件。
 # A genre of the offline game list (Advance Wars)
 Turn-based tactics	回合制战棋
 Showing on the TV	正在电视上显示
@@ -3896,7 +3932,7 @@ Output unknown	输出未知
 The clock looks wrong. Play history, the night light and the dates on saves follow it. Set it under Date and time, or wait for network time to set it over Wi-Fi.	系统时钟似乎不正确，游玩记录、护眼模式和存档日期都会受其影响。请在“日期与时间”中调整，或等待 Wi-Fi 网络自动对时。
 The clock looks wrong. Play history, the night light and the dates on saves follow it. Set it under Date and time, or turn Wi-Fi on.	系统时钟似乎不正确，游玩记录、护眼模式和存档日期都会受其影响。请在“日期与时间”中调整，或开启 Wi-Fi。
 Wi-Fi is off, and no time server has set the clock since it started, so it may be a little off. Set it under Date and time, or turn Wi-Fi on.	Wi-Fi 已关闭且本次开机后未进行过网络对时，时间可能略有偏差。请在“日期与时间”中设置，或开启 Wi-Fi。
-# Settings › System › Time › Date and time (manual_time)
+# Settings › System › Advanced › Time › Date and time (manual_time)
 Date and time	日期与时间
 Day	日
 Hour	时
@@ -4363,7 +4399,7 @@ Look​	外观
 Help & tools	帮助与工具
 Shelf, Cabinet, Minimal, Cards or Split, with a live preview.	书架、陈列柜、极简、卡片或分栏，支持实时预览。
 Dark, Light, or Automatic by the time of day.	深色、浅色，或按时间自动切换。
-Press left or right for colours, Firefly or an 80s, 90s or 2000s room.	按左右键选择配色、萤火虫或 80、90、2000 年代的房间。
+Choose colours, Night Express, Firefly or an 80s, 90s or 2000s room.	按左右键选择配色、夜行特快、萤火虫或 80、90、2000 年代的房间。
 Which systems are on Home. Their games stay either way.	选择显示在主页的系统，隐藏不会删除游戏。
 Full: selections glide. Reduced: only fades. Off: nothing moves.	完整：顺滑移动；精简：仅淡入淡出；关闭：无任何动效。
 Which button confirms, and how the buttons look in the hints.	设置确认键位置及提示栏中的按键样式。
@@ -4509,6 +4545,10 @@ Zips that won't start	无法直接启动的压缩包
 Same game twice	重复的游戏
 Wrong folder or file type	文件夹或文件类型有误
 Needs a stronger handheld	需要更高性能的掌机
+Emulator missing	缺少模拟器
+{s}: its emulator ({s2}) is missing.	{s}：缺少模拟器（{s2}）。
+Your games are fine. Check Settings › System › Updates.	你的游戏文件完好。请检查“设置 › 系统 › 更新”。
+Your games are fine. Copy the emulator to {s} on your card.	你的游戏文件完好。请将模拟器复制到卡上的 {s}。
 Tips	小贴士
 This file is empty.	此文件为空。
 This file is empty inside.	此文件内部为空。
@@ -4605,6 +4645,9 @@ Copy games with a USB cable. Windows and Linux open it by themselves; a Mac need
 USB file transfer is on. Connect a computer: your games are under Roms.	USB 文件传输已开启。连接电脑后，游戏位于 Roms 文件夹下。
 USB file transfer didn't start. Take out what's in the USB port and try again.	USB 文件传输未能启动，请拔出 USB 接口上的设备后重试。
 Your games card came out. Put it back to play: your games and saves are on it. A game that was running couldn't save after that moment.	你的游戏卡已拔出。请插回卡片以继续游玩：你的游戏和存档都在上面，拔出后运行中的游戏无法再保存。
+pocket-ui can't read the card in the second slot. It needs FAT32, exFAT or ext4. Check it on a computer.	pocket-ui 无法读取卡槽 2 的卡。需要 FAT32、exFAT 或 ext4 格式。请在电脑上检查。
+The card in the second slot can't be written to, so it isn't used: your games couldn't save on it.	卡槽 2 的卡无法写入，因此未启用：游戏将无法在上面存档。
+No games found on the card in the second slot. Put them in a Roms folder, one folder per system.	卡槽 2 的卡上未找到游戏。请放入 Roms 文件夹，每个系统一个文件夹。
 Games card found. Its games show together with the games on your first card.	已检测到游戏卡。其中的游戏将与第一张卡上的游戏一同显示。
 Games card in	已插入游戏卡
 Games load from your second SD card. To add more, pop it into a computer and copy to its roms folder.	当前从第二张 SD 卡读取游戏。如需添加，请将该卡插入电脑并复制到其 roms 文件夹。
@@ -4715,7 +4758,7 @@ This game won't start right now. Press a button to pick another one.	这款游�
 {n} hidden	已隐藏 {n} 款
 No Wi-Fi on this handheld, so downloads aren't available.	这台掌机没有 Wi-Fi，无法在线下载。
 Splore is PICO-8's game browser, not a game, and it needs the PICO-8 program from lexaloffle.com in roms/pico-8. Your own PICO-8 games work without it.	Splore 是 PICO-8 的在线游戏浏览器而非游戏，需要将 lexaloffle.com 上的 PICO-8 程序放入 roms/pico-8。你自己已有的 PICO-8 游戏无需它也可运行。
-The clock is on UTC. Set your time zone in Settings › System › Time.	当前时钟为 UTC，请在“设置 › 系统 › 时间”中设置你的时区。
+The clock is on UTC. Set your time zone in Settings › System › Advanced › Time.	当前时钟为 UTC，请在“设置 › 系统 › 高级 › 时间”中设置你的时区。
 Forgot it? Put a file called {s} on the card and restart.	忘记了？在存储卡上新建名为 {s} 的文件并重启即可。
 Grown-ups: hold SELECT and START.	家长请同时按住 SELECT 和 START。
 1 of the picked games isn't on the card any more.	已选游戏中有 1 款已不在存储卡上。
@@ -4760,7 +4803,7 @@ Show the starter pack	查看新手游戏包
 Press A for the starter pack or to add your own games.	按 A 查看新手游戏包或添加你自己的游戏。
 After setup, power off, pop the card into a computer and copy games to the GAMES drive.	设置完成后关机，将存储卡插入电脑，把游戏复制到 GAMES 分区即可。
 Just Play	即刻开玩
-Less browsing. More playing.	少挑拣，多游玩。
+Picks a game for you and starts it.	帮你挑一款游戏，直接开始。
 One press	一键开玩
 Nothing to play yet. Add a game first	暂无可玩游戏，请先添加游戏
 None of the games tried would start. Their files may be gone from the card.	尝试启动的游戏均未能运行，文件可能已从存储卡移除。
@@ -4831,6 +4874,9 @@ Kept for this game.	已为此游戏保存。
 Changes show at once and stay for this game. Left or right: every game on this console.	立即生效，仅用于此游戏。左右键：此主机的全部游戏。
 Changes show at once and stay for every game on this console. Left or right: this game only.	立即生效，用于此主机的全部游戏。左右键：仅此游戏。
 Press A again to reset to defaults. B cancels.	再按一次 A 恢复默认，按 B 取消。
+Restart game	重新开始游戏
+Starts the game from the beginning. In-game saves are kept.	从头开始游戏。游戏内存档会保留。
+Press A again to restart the game. B cancels.	再按一次 A 重新开始游戏，按 B 取消。
 
 # --- Zoom, Hold to toggle, Big text (pause menu, Options → Controls, the Tour)
 Zoom	放大镜
@@ -4880,6 +4926,16 @@ Not here yet	暂未到达
 {n} hearts	{n} 颗心
 {n} of {m} stars	星星 {n} / {m}
 {n} of {m} gold cups	金杯 {n} / {m}
+{n} of {m} golden bananas	黄金香蕉 {n}/{m}
+{n} of {m} cups	奖杯 {n}/{m}
+{n} of {m} fighters	斗士 {n}/{m}
+{n} of {m} circuits	巡回赛 {n}/{m}
+{n} of {m} orbs	水晶 {n}/{m}
+{n} of {m} treasures	宝藏 {n}/{m}
+Novice class	新手级
+Standard class	标准级
+Expert class	专家级
+Master class	大师级
 {n} of {m} golden balloons	金气球 {n} / {m}
 1 medal	1 枚奖章
 {n} medals	{n} 枚奖章
@@ -4979,7 +5035,7 @@ The update list names too many download servers. Nothing was installed.	更新�
 The SD card is too full for this update: it needs {n} MB more. Nothing was changed.	SD 卡空间不足以安装此更新：还差 {n} MB。未做任何更改。
 The update couldn't be saved: the SD card is full or can't be written. Nothing was installed.	无法保存更新：SD 卡已满或无法写入。未安装任何内容。
 The download is too slow on this network. Nothing was installed. Try again on a faster Wi-Fi.	当前网络下载过慢，未安装任何内容。请换一个更快的 Wi-Fi 重试。
-The clock looks wrong, so the update server can't be checked. Set it in Settings › System › Time, or wait for network time over Wi-Fi.	系统时钟似乎有误，无法校验更新服务器。请在“设置 › 系统 › 时间”中校准，或等待 Wi-Fi 网络自动对时。
+The clock looks wrong, so the update server can't be checked. Set it in Settings › System › Advanced › Time, or wait for network time over Wi-Fi.	系统时钟似乎有误，无法校验更新服务器。请在“设置 › 系统 › 高级 › 时间”中校准，或等待 Wi-Fi 网络自动对时。
 {t} {n}%	{t} {n}%
 
 # Standalone card asset verification
@@ -5408,7 +5464,9 @@ The download server isn't answering right now. Try again later.	下载服务器�
 {s} can't start yet: {s2} needs a BIOS file ({s3} or {s4}). Drop one into roms/bios and try again.	{s} 暂时无法启动：{s2} 需要 BIOS 文件（{s3} 或 {s4}）。请将其中一个放入 roms/bios 后重试。
 {s} can't start yet: {s2} needs a BIOS file ({s3}). Drop it into roms/bios and try again.	{s} 暂时无法启动：{s2} 需要 BIOS 文件（{s3}）。请将其放入 roms/bios 后重试。
 {s} can't start: emulator ({s2}) is missing. Your game is fine. Check Settings › System › Updates.	{s} 无法启动：缺少模拟器（{s2}），游戏文件本身完好。请检查“设置 › 系统 › 更新”。
+{s} can't start: emulator ({s2}) is missing. Your game is fine. Copy the emulator to {s3} on your card.	{s} 无法启动：缺少模拟器（{s2}），游戏文件本身完好。请把模拟器复制到存储卡的 {s3}。
 {s} can't start: emulator missing for this system. Your ROM is fine. Check Settings › System › Updates.	{s} 无法启动：此系统缺少模拟器，ROM 文件本身完好。请检查“设置 › 系统 › 更新”。
+{s} can't start: emulator missing for this system. Your ROM is fine. Copy the emulator to {s2} on your card.	{s} 无法启动：此系统缺少模拟器，ROM 文件本身完好。请把模拟器复制到存储卡的 {s2}。
 {s} can't start. The ROM file may be corrupt. Recopy it to your SD card.	{s} 无法启动，ROM 文件可能已损坏，请重新复制到 SD 卡。
 {s} can't start: the emulator crashed while loading. Try again, or recopy the ROM to your SD card.	{s} 无法启动：模拟器在加载时崩溃。请重试，或将 ROM 重新复制到 SD 卡。
 {s} can't start. The ROM may be corrupt, or a BIOS is missing. Recopy the game or check Settings › Games › Add games.	{s} 无法启动，ROM 可能已损坏或缺少 BIOS。请重新复制游戏，或查看“设置 › 游戏 › 添加游戏”。
@@ -5722,6 +5780,9 @@ Deleted {s} of pictures.	已删除 {s} 图片。
 Deleting pictures	正在删除图片
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	在你书架上展示自建 RomM 服务器中的游戏，每款游戏在首次启动时下载。
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	无法连接你的 RomM 服务器，请检查 Wi-Fi 并确认服务器已启动。
+This system has no secure download tool, so RomM can't connect.	此系统没有安全下载工具，RomM 无法连接。
+That name wasn't found on your network. Try the server's IP address.	在你的网络中找不到该名称，请尝试使用服务器的 IP 地址。
+Your server's certificate isn't trusted here. Check the clock, or use a trusted certificate.	你的服务器证书在此不受信任，请检查时间，或改用受信任的证书。
 That address answers, but not as a RomM server. Check the address.	该地址有响应，但并非 RomM 服务器，请检查地址是否正确。
 RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.	RomM 已不再接受此 Pocket，请在“设置 › 游戏 › RomM”中重新配对。
 Your RomM account may not do this. Ask the server's owner for access.	你的 RomM 账号没有此操作权限，请联系服务器管理员授权。
@@ -5956,6 +6017,8 @@ Download diagnosis ZIP	下载诊断包（ZIP）
 Diagnosis	诊断信息
 App version	应用版本
 Device model	设备型号
+Kernel	内核
+Filesystem	文件系统
 Device model unavailable	设备型号未知
 The ZIP contains the version, device model and recent app events.	该压缩包包含版本号、设备型号以及近期应用事件。
 No shareable log entries yet.	暂无可分享的日志条目。
@@ -6004,6 +6067,68 @@ Deleted	已删除
 Smart shelves	智能书架
 Make smart shelves on the Pocket with Curator's Lens.	请在 Pocket 上使用 Curator 的 Lens 创建智能书架。
 Curator is still reading the library; the shelves' games show in a moment.	Curator 仍在扫描游戏库，书架中的游戏稍后就会显示。
+The Pocket's answer could not be read.	无法读取 Pocket 的响应。
+Left out: {s}. The Pocket does not offer this filter for a shelf now.	已略过：{s}。Pocket 目前不支持将此筛选条件用于书架。
+A shelf takes {n} filters at most.	一个书架最多可用 {n} 个筛选条件。
+This is a new shelf now. Check its filters, then save it.	现在这是一个新书架。请检查筛选条件后保存。
+Your library changed. Check the result and save again.	游戏库已变化，请核对结果后重新保存。
+The name has a character the Pocket cannot use.	名称中含有 Pocket 无法使用的字符。
+The name can have {n} characters at most.	名称最多 {n} 个字符。
+Nothing has changed yet.	尚无任何更改。
+Lens is off on the Pocket. Tick “Turn Lens on” to save this shelf.	Pocket 上的 Lens 已关闭。请勾选“开启 Lens”以保存此书架。
+These are too many changes for one save. Undo some of them.	一次保存的更改过多，请撤销其中一些。
+This browser cannot keep the draft, so nothing was sent. Leave private browsing or free some space, then try again.	此浏览器无法保留草稿，因此未发送任何内容。请退出隐私浏览或释放一些空间，然后重试。
+Saved “{s}”	已保存“{s}”
+Not sure “{s}” was saved. Open its filters to check.	不确定“{s}”是否已保存。请打开其筛选条件查看。
+“{s}” was not saved. Its filters are kept.	“{s}”未保存，其筛选条件已保留。
+Another shelf has this name. Choose a different one.	已有同名书架，请换一个名称。
+The Pocket has no room for another smart shelf.	Pocket 上已没有空间容纳更多智能书架。
+The Pocket couldn't save it.	Pocket 无法保存该项。
+Check your shelves, then save again if it's missing.	请检查书架，如缺少请重新保存。
+It was not saved.	未能保存。
+Reload this page, then save again.	请重新加载此页面，然后再次保存。
+The Pocket did not accept this shelf. Check its name and filters.	Pocket 未接受此书架。请检查名称和筛选条件。
+An earlier save is still open: “{s}”.	先前的保存尚未确认：“{s}”。
+Check it	查看
+Filters	筛选条件
+Pick a group to see its filters.	选择一个分组以查看其筛选条件。
+Include	包含
+Exclude	排除
+Filter groups	筛选分组
+Lens is off on the Pocket. Saving turns it on, so the shelf shows on Home.	Pocket 上 Lens 已关闭。保存后会自动开启并在主页显示该书架。
+Turn Lens on	开启 Lens
+New smart shelf	新建智能书架
+Change filters	修改筛选条件
+No games match. Remove a filter to see games again.	没有匹配的游戏。移除一个筛选条件即可重新显示。
+Dashed filters match nothing in your library now.	虚线筛选条件目前在游戏库中没有匹配项。
+No filters yet, so this shelf shows every game.	尚无筛选条件，因此此书架会显示所有游戏。
+Undo changes	撤销更改
+!not {t}	不含 {t}
+!Not {t}	不含 {t}
+not {s}	不含 {s}
+Remove {s}	移除 {s}
+{n} included	包含 {n} 项
+{n} excluded	排除 {n} 项
+Include {s}	包含 {s}
+Exclude {s}	排除 {s}
+Use “{s}”	使用“{s}”
+No games match.	没有匹配的游戏。
+The Pocket sent fewer games than it counted. Try again.	Pocket 发送的游戏少于统计数量，请重试。
+Not sure “{s}” was saved.	不确定“{s}”是否已保存。
+This shelf changed on the Pocket.	此书架已在 Pocket 上更改。
+This shelf is no longer there.	此书架已不存在。
+The Pocket restarted since you opened this shelf.	你打开此书架后，Pocket 已重新启动。
+Use as a new shelf	用作新书架
+Discard my changes	放弃更改
+Back to shelves	返回书架列表
+Curator is reading your library. This takes a moment.	Curator 正在读取你的游戏库，请稍候。
+New games are waiting. Go to Home on the Pocket to add them.	有新游戏等待添加。请在 Pocket 上回到主页以添加。
+A game is running. Your filters stay here until it ends.	有游戏正在运行。结束前，你的筛选条件会保留在这里。
+The Pocket is restoring a backup. Your filters stay here until it is done.	Pocket 正在恢复备份。完成前，你的筛选条件会保留在这里。
+The Pocket has {n} smart shelves, and that is the most it takes. Delete one to make a new one.	Pocket 上已有 {n} 个智能书架，达到上限。删除一个后才能新建。
+On the Pocket now: {s}	Pocket 上现有：{s}
+There are no smart shelves on the Pocket now.	Pocket 上目前没有智能书架。
+A smart shelf shows every game that fits its filters, and updates itself.	智能书架会显示所有符合筛选条件的游戏，并自动更新。
 The connection dropped. Nothing was kept.	连接已断开，未保存任何文件。
 Waiting	等待中
 The Pocket did not answer. Nothing was sent.	Pocket 未响应，未发送任何文件。
@@ -6582,13 +6707,13 @@ Shows more of the 3D world at the sides on a wide screen. With backgrounds: the 
 Fills the screen, stretching the picture. Off keeps the arcade's shape and lets Widescreen show more.	拉伸画面填满屏幕。关则保持街机比例，宽屏可显示更多。
 The emulated arcade CPU. Auto: the speed ROCKNIX set for this game. Lower: runs faster on this handheld, some games then stutter. Higher: fewer slowdowns inside the game, needs more of this device's CPU.	模拟的街机 CPU。自动：ROCKNIX 为这款游戏设定的速度。更低：在这台掌机上跑得更快，部分游戏会卡顿。更高：游戏内减速更少，更吃本机 CPU。
 
-# --- armGBA in Runs on: its own moments (src/armgba.rs), its line in the list (emu_choice::note)
+# --- arqGBA in Runs on: its own moments (src/armgba.rs), its line in the list (emu_choice::note)
 Your other saved moments of this game are for {s}: choose it in Runs on to load them. Your in-game save is shared.	这个游戏的其他即时存档属于 {s}：请在“运行核心”中选择它以读取。游戏内存档是共用的。
 Your other saved moments of this game are for another emulator: choose it in Runs on to load them. Your in-game save is shared.	这个游戏的其他即时存档属于另一个模拟器：请在“运行核心”中选择它以读取。游戏内存档是共用的。
-pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	使用 armGBA 的 pocket-ui 自带运行核心：可从上次进度继续，支持 8 个即时存档槽位、选项和成就。即时存档仅与创建它的模拟器兼容；游戏内存档是共用的。
+pocket-ui's own host with arqGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	使用 arqGBA 的 pocket-ui 自带运行核心：可从上次进度继续，支持 8 个即时存档槽位、选项和成就。即时存档仅与创建它的模拟器兼容；游戏内存档是共用的。
 pocket-ui's own player with GBA DS: shows game maps and status on the second screen on dual-screen handhelds. Saved moments stay with the emulator that made them; in-game saves are shared.	使用 GBA DS 的 pocket-ui 自带播放器：在双屏掌机的副屏上显示游戏地图与状态。即时存档仅与创建它的模拟器兼容；游戏内存档是共用的。
-# --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
-armGBA plays Game Boy Advance in pocket-ui's player and is a choice for the Game Boys. Saved moments stay with their emulator; in-game saves are shared.	armGBA 在 pocket-ui 内置播放器中运行 Game Boy Advance，也可用于 Game Boy。即时存档各自独立，游戏内存档共用。
+# --- arqGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
+arqGBA plays Game Boy Advance in pocket-ui's player and is a choice for the Game Boys. Saved moments stay with their emulator; in-game saves are shared.	arqGBA 在 pocket-ui 内置播放器中运行 Game Boy Advance，也可用于 Game Boy。即时存档各自独立，游戏内存档共用。
 # --- Android: the home screen's Continue asked for a game that can't start now (android/handheld/app_android.rs)
 {s} isn't on your shelf right now.	{s} 现在不在你的书架上。
 {s} didn't start: NetherSX2 can't open games from your folders. Allow it All files access in Android's settings, or choose ARMSX2 on the game's Runs on page.	{s} 未能启动：NetherSX2 无法打开你文件夹中的游戏。请在 Android 设置中允许它访问所有文件，或在游戏的“运行核心”页面选择 ARMSX2。
@@ -6659,9 +6784,144 @@ Couldn't get RomM's newer save · playing this Pocket's save	无法获取 RomM �
 Couldn't get RomM's newer save of {s} · it comes next time	无法获取 {s} 在 RomM 上较新的存档 · 下次再获取
 {s}: took RomM's save, yours is in Older saves	{s}：已采用 RomM 的存档，你的存档在“旧存档”中
 {s}: took RomM's save, yours is in the backup folder	{s}：已采用 RomM 的存档，你的存档在备份文件夹中
+{s}: two different saves · choose one on its card	{s}：有两个不同的存档 · 请在游戏卡片上选择
+Two different saves	两个不同的存档
+Choose this Pocket's save or RomM's. Nothing syncs until then.	请选择此 Pocket 或 RomM 的存档。选择前不会同步。
+Two different saves. Choose one on this card.	有两个不同的存档。请在此游戏卡片上选择。
+This Pocket and RomM have different saves of this game. Choose which one to keep playing.	此 Pocket 与 RomM 上的本游戏存档不同。请选择用哪一个继续玩。
+This Pocket's save	此 Pocket 的存档
+RomM's save	RomM 的存档
+From this Pocket	来自此 Pocket
+Date unknown	日期未知
+The other one stays in Older saves.	另一个会保留在“旧存档”中。
+The other one stays in the backup folder.	另一个会保留在备份文件夹中。
+One of the saves changed. Choose again.	其中一个存档已更改，请重新选择。
+RomM didn't confirm the save. Choose again.	RomM 未确认该存档，请重新选择。
+RomM plays this game in Hardcore and takes no save from here.	此游戏在 RomM 上为硬核模式，不接受来自此处的存档。
+That didn't work. Both saves are still there.	操作未成功，两个存档都还在。
 Not synced: the name isn't unique	未同步：名称重复
 By console now. Back: Settings › Look › Layout	现在按主机排列。改回：设置 › 外观 › 布局
 Save shelf	保存
+!{t} or {t2}	{t} 或 {t2}
+!{t} …	{t} …
+started	已开始
+rated	已评分
+already played	已玩过
+grinding not ruled out	不排除刷级
+english	英语
+japanese	日语
+french	法语
+german	德语
+spanish	西班牙语
+italian	意大利语
+dutch	荷兰语
+portuguese	葡萄牙语
+swedish	瑞典语
+norwegian	挪威语
+danish	丹麦语
+finnish	芬兰语
+polish	波兰语
+russian	俄语
+korean	韩语
+chinese	中文
+greek	希腊语
+turkish	土耳其语
+arabic	阿拉伯语
+hebrew	希伯来语
+hungarian	匈牙利语
+czech	捷克语
+catalan	加泰罗尼亚语
+romanian	罗马尼亚语
+croatian	克罗地亚语
+indonesian	印度尼西亚语
+vietnamese	越南语
+thai	泰语
+fan translation	民间翻译
+solo	单人
+two or more	2 人及以上
+playing now	正在玩
+starred	已收藏
+not starred	未收藏
+plays well on a d-pad	适合十字键操作
+film or tv tie-in	影视改编
+1970s	1970年代
+1980s	1980年代
+1990s	1990年代
+2010s	2010年代
+2020s	2020年代
+32X	32X
+3DO	3DO
+3DS	3DS
+Amiga	Amiga
+Amstrad CPC	Amstrad CPC
+Atari 2600	Atari 2600
+Atari 5200	Atari 5200
+Atari 7800	Atari 7800
+Atari 800	Atari 800
+Atari ST	Atari ST
+Atomiswave	Atomiswave
+C64	C64
+CD-i	CD-i
+CD32	CD32
+Channel F	Channel F
+ColecoVision	ColecoVision
+DOS	DOS
+Dreamcast	Dreamcast
+FBNeo	FBNeo
+FDS	FDS
+Famicom	Famicom
+GB	GB
+Game Gear	Game Gear
+GameCube	GameCube
+Genesis	Genesis
+Intellivision	Intellivision
+J2ME	J2ME
+Jaguar	Jaguar
+Lutro	Lutro
+Lynx	Lynx
+MSX	MSX
+Master System	Master System
+Mega Drive	Mega Drive
+Mega-CD	Mega-CD
+Moonlight	Moonlight
+N64	N64
+NES	NES
+NGP	NGP
+NGPC	NGPC
+Naomi	Naomi
+Neo Geo	Neo Geo
+Odyssey 2	Odyssey 2
+OpenBOR	OpenBOR
+PC Engine	PC Engine
+PC Engine CD	PC Engine CD
+PC-98	PC-98
+PC-FX	PC-FX
+PICO-8	PICO-8
+PS1	PS1
+PS2	PS2
+PS3	PS3
+Pokémon Mini	Pokémon Mini
+Ports	Ports
+SG-1000	SG-1000
+SNES	SNES
+Saturn	Saturn
+ScummVM	ScummVM
+Sega CD	Sega CD
+Super Famicom	Super Famicom
+SuperGrafx	SuperGrafx
+TIC-80	TIC-80
+TurboGrafx-16	TurboGrafx-16
+TurboGrafx-CD	TurboGrafx-CD
+Vectrex	Vectrex
+Virtual Boy	Virtual Boy
+Vita	Vita
+WSC	WSC
+Wii	Wii
+Wii U	Wii U
+WonderSwan	WonderSwan
+Xbox	Xbox
+Xbox 360	Xbox 360
+ZX Spectrum	ZX Spectrum
 Press A to check it in Game check, SELECT for more, B to close.	按 A 在游戏检查中查看，按 SELECT 了解更多，按 B 关闭。
 Press A to check it in Game check, B to close.	按 A 在游戏检查中查看，按 B 关闭。
 Press A to set the clock, SELECT for more, B to close.	按 A 设置时钟，按 SELECT 了解更多，按 B 关闭。
@@ -6877,9 +7137,7 @@ Found a bug? Report a problem in Help & tools gathers the details for a bug repo
 Quick settings on the shelf; pause menu in a game.	在书架打开快捷设置；在游戏内打开暂停菜单。
 Quick settings on the shelf; pause menu in a game (Back too).	在书架打开快捷设置；在游戏内打开暂停菜单（返回键也可）。
 Quick settings on Home; back in menus; pause menu in a game.	在主页打开快捷设置；在菜单中返回；在游戏内打开暂停菜单。
-Pause a game, or open quick settings on the shelf.	暂停游戏，或在书架打开快捷设置。
 Pause a game, or open quick settings on the shelf. Back pauses too.	暂停游戏，或在书架打开快捷设置。返回键也能暂停。
-Open quick settings on Home, or pause a game.	在主页打开快捷设置，或暂停游戏。
 Quick-save (R1) and quick-load (L1) in a game.	游戏内快速存档 (R1) 和快速读档 (L1)。
 Change brightness on the shelf and in a game.	在书架和游戏内调节屏幕亮度。
 Search your games. Hold it for Recent games.	搜索游戏。长按打开最近游玩。
@@ -6916,12 +7174,6 @@ pocket-ui stopped unexpectedly	pocket-ui 意外停止
 the device shut down unexpectedly	设备意外关机
 a game stopped unexpectedly	游戏意外停止
 Just a preview. Keep it, or switch back.	这只是预览。可以保留，或切换回原语言。
-Your 4 buttons	常用的 4 个按键
-Everything you need to play and get around.	游玩和浏览菜单所需的一切。
-Open, pick, or start a game.	打开、选择或开始游戏。
-Go back or close a menu.	返回上一页或关闭菜单。
-Open Settings from the shelf.	在书架打开设置。
-More shortcuts any time in Settings › Help & tools › Shortcuts.	更多快捷键可随时在 设置 › 帮助与工具 › 快捷键 查看。
 Couldn't load where you quit. Load › Where I quit tries again.	无法读取你上次退出的位置。读取 › 上次退出处 可再试一次。
 Couldn't load where you quit, so the game started from its own save. That moment is kept: Load lists it.	无法读取你上次退出的位置，游戏已从它自己的存档开始。那个进度已保留：在“读取”中可以找到。
 Couldn't load where you quit, and the card is too full to keep that moment and save a new one. This session wasn't saved; your earlier moment is still there.	无法读取你上次退出的位置，而且存储卡空间不足，无法既保留那个进度又保存新的进度。本次游玩未保存；你之前的进度仍在。
@@ -7017,6 +7269,31 @@ Fan Edition	同人改版
 Use	使用
 Could not save the patch choice.	无法保存补丁选择。
 This file is damaged or not a valid patch.	此文件已损坏或不是有效的补丁。
+Whose saves are these?	这份存档属于哪一版？
+Whose save states are these?	这些即时存档属于哪一版？
+Older versions kept one in-game save for the original and the patch. Which one did you play?	旧版本让原版和补丁版共用一份存档。你玩的是哪一版？
+Older versions kept one set of save states for the original and the patch. Which one did you play?	旧版本让原版和补丁版共用即时存档。你玩的是哪一版？
+From now on each has its own. Nothing is deleted.	从现在起两者各用各的，不会删除任何内容。
+The original's	原版的
+The patch's	补丁版的
+The patch is gone	补丁不见了
+{s} isn't on the SD card any more. The original has saves of its own.	{s} 已不在 SD 卡上。原版有自己的存档。
+The patch	补丁
+Play the original	游玩原版
+Not on the SD card any more	已不在 SD 卡上
+This game has saves from an older version. Start it from its page in pocket-ui and choose whose they are.	此游戏有旧版本留下的存档。请从 pocket-ui 的游戏页面启动，并选择它们属于哪一版。
+The saves of this game couldn't be sorted. Nothing was changed. Try again in a moment.	无法整理此游戏的存档，没有更改任何内容。请稍后再试。
+pocket-ui can't read which patch this game plays with. Check the SD card and start the game again.	pocket-ui 无法读取此游戏使用哪个补丁。请检查 SD 卡，然后再次启动游戏。
+The patch {s} changed while the game was starting. {t}	补丁 {s} 在游戏启动时发生了变化。{t}
+Start the game again.	请再次启动游戏。
+The patch {s} isn't on the SD card any more. {t}	补丁 {s} 已不在 SD 卡上。{t}
+Choose another patch or the original on the game's page.	请在游戏页面选择其他补丁或原版。
+Leave them in the backup	留在备份里
+Files: {n}. The newest is from {s}.	文件：{n}。最新的来自 {s}。
+Question {n} of {m}.	第 {n} 个问题，共 {m} 个。
+Not sorted yet, staying in the backup: {n}.	尚未归类、仍留在备份中：{n}。
+Nothing to put back. {t}	没有可还原的内容。{t}
+A PSP save was being put back when the power went, and the note about it is damaged. Nothing was deleted. Look into PSP/SAVEDATA on a computer.	还原 PSP 存档时断电，相关记录已损坏。没有删除任何内容。请在电脑上查看 PSP/SAVEDATA。
 Checking patch…	正在检查补丁…
 Choose an .ips, .bps or .ups patch file.	请选择 .ips、.bps 或 .ups 补丁文件。
 Patch ready for {s}	{s} 的补丁已就绪
@@ -7342,6 +7619,8 @@ ROM patch	ROM 补丁
 Reset game options	重置游戏选项
 Game options · {s}	游戏选项 · {s}
 Firefly	萤火虫
+Night Express	夜行特快
+A seat by the window on a mountain train.	坐在山间列车的窗边。
 Cherry wood and a cabin by the lake.	樱桃木书架和湖边的小屋。
 Try the lakeside cabin in one of 11 themes shared by Retro and Barlow.	试试湖畔小屋吧，Retro 和 Barlow 现在共用 11 款主题。
 Turn it on in Cozy extras to see a clock while charging.	在舒适细节中开启，充电时即可显示时钟。
@@ -7541,6 +7820,8 @@ Hold {s} to fast-forward.	按住 {s} 快进。
 Fast-forward button is off.	快进按键已关闭。
 Hold {s}. Uses extra battery.	按住 {s} 使用，会额外耗电。
 Rewind button is off. Uses extra battery.	倒带按键已关闭，会额外耗电。
+Hold {s} to rewind.	按住 {s} 进行倒带。
+Rewind button is off.	倒带按键已关闭。
 Toggle	切换
 Menu + R2	菜单 + R2
 Menu + L2	菜单 + L2
@@ -7944,6 +8225,11 @@ Importing {n} of {m} items{s}	正在导入第 {n}/{m} 项{s}
 {n} games across {m} systems, {k} covers ready in place.	{m} 个机种共 {n} 款游戏，{k} 张封面已就绪。
 {n} games across {m} systems, 1 cover ready in place.	{m} 个机种共 {n} 款游戏，1 张封面已就绪。
 {n} games across {m} systems ready in place.	{m} 个机种共 {n} 款游戏已就绪。
+1 game across 1 system ready in place.	1 个机种共 1 款游戏已就绪。
+1 game across 1 system, 1 cover ready in place.	1 个机种共 1 款游戏，1 张封面已就绪。
+{n} games across 1 system ready in place.	1 个机种共 {n} 款游戏已就绪。
+{n} games across 1 system, 1 cover ready in place.	1 个机种共 {n} 款游戏，1 张封面已就绪。
+{n} games across 1 system, {k} covers ready in place.	1 个机种共 {n} 款游戏，{k} 张封面已就绪。
 Everything on this card is already ready in place.	此存储卡上的所有内容均已就绪。
 {n} old save states found, left untouched.	发现 {n} 个旧即时存档，已保持原样。
 {n} ready	{n} 项就绪
@@ -7993,6 +8279,12 @@ Card Lv. {n}	门卡 Lv.{n}
 Cleared	已通关
 {n} of {m} super emeralds	{n}/{m} 超级翡翠
 {n} of {m} emeralds	{n}/{m} 混沌翡翠
+{n} of {m} CDs	{n}/{m} CD
+{n} caught	已捕捉 {n}
+{n} seen	已发现 {n}
+Team: {s}	队伍：{s}
+Final Zone	最终区域
+Moon Zone	月球区域
 Zone {n}	区域 {n}
 {n} of {m} stages	{n}/{m} 关卡
 1 perfect stage	1 个满分关卡
@@ -8059,6 +8351,29 @@ Full details	完整详情
 Story, facts and game connections.	简介、资料与游戏关联线。
 Developer, publisher, play time and more.	开发商、发行商、游玩时长等。
 
+{s} didn't start: its saved moment can't be protected, because the file {s2} is in the way. Your moment is unchanged. Rename that file, then try again.	{s} 未能启动：文件 {s2} 占用了位置，无法保护已保存的进度。你的进度没有变化。请重命名该文件，然后重试。
+{s} didn't start: its saved moment can't be protected, because the SD card is full. Your moment is unchanged. Free some space, then try again.	{s} 未能启动：SD 卡已满，无法保护已保存的进度。你的进度没有变化。请腾出一些空间，然后重试。
+{s} didn't start: its saved moment can't be protected, because the SD card can't be written to right now. Your moment is unchanged.	{s} 未能启动：目前无法写入 SD 卡，无法保护已保存的进度。你的进度没有变化。
+Your saved moment can't be protected right now, so it wasn't loaded. It is unchanged	目前无法保护已保存的进度，因此没有读取。进度没有变化
+Press A to try again, X to start without Continue, SELECT for more, B to go back.	按 A 重试，按 X 不使用“继续”直接启动，按 SELECT 了解更多，按 B 返回。
+Press A to try again, X to start without Continue, B to go back.	按 A 重试，按 X 不使用“继续”直接启动，按 B 返回。
+Start without it	不使用并启动
+Play without this moment	不使用此进度直接游玩
+Continue import	继续导入
+Import couldn't finish. Your saves are unchanged.	导入未完成，你的存档保持不变。
+Your saves changed while unpacking. Choose again.	解压期间存档已变化，请重新选择。
+Your saves changed while unpacking. Continue the import?	解压期间存档已变化，是否继续导入？
+The backup file can't be read anymore. Nothing was changed.	备份文件已无法读取，未做任何更改。
+A kept moment couldn't be found. Try again or play without it.	找不到保留的进度，请重试或不使用它直接游玩。
+This moment is still waiting for an unfinished import.	此进度仍在等待未完成的导入。
+This game's saves are still in use. Try again in a moment.	此游戏的存档仍在使用中，请稍后再试。
+The import isn't finished yet. It goes on the next time pocket-ui starts.	导入尚未完成，下次启动 pocket-ui 时会继续。
+The save import is finished.	存档导入已完成。
+Files the backup didn't replace are kept in {s}	备份未替换的文件保留在 {s}
+Press A to try again, X to play without this moment, B to go back.	按 A 重试，按 X 不使用此进度直接游玩，按 B 返回。
+Press A to try again, B to go back.	按 A 重试，按 B 返回。
+Press A to start, SELECT for more, B to go back.	按 A 开始，按 SELECT 了解更多，按 B 返回。
+Press A to start, B to go back.	按 A 开始，按 B 返回。
 # The 1.0.0 update tour, and a ROCKNIX card in slot 2 at the first start.
 how your games are shown	游戏的展示方式
 Pick how your games stand on Home. Your current look stays until you change it.	选择游戏在主页上的摆放方式。在你更改之前，当前外观保持不变。
@@ -8113,3 +8428,190 @@ Wi-Fi sign-ins are unencrypted. Only use a network you trust.	通过 Wi-Fi 登�
 ScreenScraper is off.	ScreenScraper 已关闭。
 ScreenScraper is off. To turn it on, open {s} on your handheld.	ScreenScraper 已关闭。请在掌机上前往「{s}」，开启 ScreenScraper。
 Another sign-in is in progress.	另一个账号正在登录。
+Open RomM to approve	打开 RomM 进行授权
+Enter your server address, then approve this Pocket in RomM.	输入你的服务器地址，然后在 RomM 中授权这台 Pocket。
+This code only gives read access. To sync saves, pair with RomM 5.0 or later.	此代码仅提供读取权限。要同步存档，请与 RomM 5.0 或更高版本配对。
+Confirm sign out	确认退出登录
+Signing out clears the game list and unfinished downloads. Your games and saves stay here.	退出登录会清除游戏列表和未完成的下载。你的游戏和存档会保留在本机上。
+Pending uploads: {s}. If you sign out or switch accounts, these saves stay on this Pocket only.	待上传：{s}。如果你退出登录或切换账号，这些存档将只保留在这台 Pocket 上。
+Can't verify the account. Sync pending saves first, or sign out to keep them only here.	无法验证账号。请先同步待上传的存档，或退出登录，仅在本机保留这些存档。
+“{s}” was deleted. X saves these filters as a new shelf	“{s}”已被删除。按 X 可将这些筛选条件保存为新书架
+That shelf changed meanwhile. Nothing was changed.	该书架已在别处更改。未做任何更改。
+Your setup could not be saved. Check for free space, then try again.	无法保存你的设置。请检查可用空间，然后重试。
+Your setup is not saved. The next start asks for it again.	你的设置未保存。下次启动时会再次询问。
+The settings could not be reset. Check for free space. Nothing was changed.	无法重置设置。请检查可用空间。未做任何更改。
+Not all settings could be reset. The backup “Before reset” in this list has them as they were.	部分设置无法重置。此列表中的备份“重置前”保留了原来的设置。
+Games can't start in this preview.	此预览版暂不支持启动游戏。
+Updates are disabled on this system.	此系统已禁用更新。
+Ports can't start on this system. The game itself is fine.	此系统无法启动移植游戏，游戏本身没问题。
+Your own films and music	你自己的影片和音乐
+Films and music	影片和音乐
+Looking at your card…	正在读取存储卡…
+Your games card is not there.	找不到你的游戏卡。
+Put it back in, then press A.	重新插入后按 A。
+Your card can't be read right now.	现在无法读取存储卡。
+No videos yet	还没有视频
+Put them in Roms/Videos on your card.	请放到存储卡的 Roms/Videos 中。
+No music yet	还没有音乐
+Put albums in Roms/Music.	请将专辑放到 Roms/Music 中。
+Press A again to do this. It can't be undone.	再按一次 A 执行。此操作无法撤销。
+Your watch history needs a repair. Press X.	观看记录需要修复。请按 X。
+Your watch history is full. Press X to make room.	观看记录已满。按 X 腾出空间。
+Your place can't be saved right now.	现在无法保存播放位置。
+There is more on your card than fits here.	存储卡上的内容太多，这里无法全部显示。
+Some folders can't be read.	有些文件夹无法读取。
+1 file has a name that can't be shown.	有 1 个文件的名称无法显示。
+{n} files have names that can't be shown.	有 {n} 个文件的名称无法显示。
+Film	影片
+{n} episodes	{n} 集
+1 song	1 首歌
+{n} songs	{n} 首歌
+Watched	已看完
+Stop the music first, then try again.	请先停止音乐，然后重试。
+That didn't work. Please try again.	没有成功。请重试。
+This file is gone.	这个文件已经不在了。
+This file can't be read.	无法读取这个文件。
+Play​	播放
+Playing​	正在播放
+Paused​	已暂停
+Pocket Media can't play on this device yet.	Pocket Media 还不能在此设备上播放。
+Videos or music	视频或音乐
+Two folders on your card are for videos. Which one should be used?	存储卡上有两个视频文件夹。要用哪一个？
+Two folders on your card are for music. Which one should be used?	存储卡上有两个音乐文件夹。要用哪一个？
+Continue at {s}?	从 {s} 继续？
+Videos	视频
+Music	音乐
+Look at the card again	重新读取存储卡
+Clear watch history	清除观看记录
+Play on after waking up	唤醒后继续播放
+Remove what you have watched	移除已看完的内容
+Start fresh	重新开始
+Use the copy from {s}	使用 {s} 的副本
+Opening…	正在打开…
+The end	播放完毕
+Episode	剧集
+Track	曲目
+Songs without an album	未归入专辑的歌曲
+Still watching?	还在看吗？
+Next episode in {s} s	{s} 秒后播放下一集
+Press R1 again for the next episode.	再按一次 R1 播放下一集。
+Press L1 again for the episode before.	再按一次 L1 播放上一集。
+Next episode	下一集
+Nothing to change in this one.	这里没有可更改的内容。
+Subtitles	字幕
+Subtitle timing	字幕时间
+Shuffle	随机播放
+Repeat	重复播放
+This song	这首歌
+{n} of {m} trophies	{n}/{m} 奖杯
+{n} of {m} boss keys	{n}/{m} 首领钥匙
+{n} of {m} secrets	{n}/{m} 秘密
+Level {n}	第 {n} 关
+Your own films and music, from folders you choose.	你自己的影片和音乐，来自你选择的文件夹。
+Videos folder	视频文件夹
+Music folder	音乐文件夹
+Pocket Media only reads these folders. It never changes or deletes a file.	Pocket Media 只读取这些文件夹，绝不更改或删除文件。
+One moment…	请稍候…
+Playing stopped. Please try again.	播放已停止。请再试一次。
+Pocket Media isn't installed.	Pocket Media 尚未安装。
+Pocket Media may not read this folder any more. Please choose it again.	Pocket Media 已无法读取此文件夹。请重新选择。
+Pocket Media needs a repair. Please install it again.	Pocket Media 需要修复。请重新安装。
+Press A to choose a folder.	按 A 选择文件夹。
+Something is still busy. Please try again in a moment.	仍在处理中。请稍后再试。
+Subtitles can't be shown here.	此处无法显示字幕。
+That took too long. Please try again.	用时过长。请再试一次。
+The picture can't be shown.	无法显示画面。
+The picture stopped. Please try again.	画面已停止。请再试一次。
+The sound is gone. Press A to try again.	声音中断了。按 A 重试。
+The sound stopped. Please try again.	声音已停止。请再试一次。
+There are none in this folder. Press X to choose another one.	此文件夹中没有。按 X 选择其他文件夹。
+This device can't choose folders, so Pocket Media can't be used.	此设备无法选择文件夹，因此不能使用 Pocket Media。
+This file can't be played.	无法播放此文件。
+Pocket Media can't play AV1 video. Try an H.264 version.	Pocket Media 无法播放 AV1 视频。请试试 H.264 版本。
+This Pocket Media add-on can't play H.265 (HEVC) video. Try an H.264 version.	此 Pocket Media 插件无法播放 H.265 (HEVC) 视频。请试试 H.264 版本。
+This video is too large for this device. Try a 720p version, or one in H.264 up to 1080p.	此视频对本设备来说过大。请试试 720p 版本，或不超过 1080p 的 H.264 版本。
+Pocket Media can't play DTS audio. Try a version with AAC, MP3 or AC3 sound.	Pocket Media 无法播放 DTS 音频。试试带 AAC、MP3 或 AC3 音轨的版本。
+This video may be too large or use 10-bit colour. Try 8-bit H.264 video at 1080p or lower.	此视频可能过大或使用了 10 位色彩。请试试 1080p 或更低的 8 位 H.264 视频。
+This file may be damaged or in an unknown format. Try another copy or format.	此文件可能已损坏或格式未知。请试试其他副本或其他格式。
+This one can't jump to another place.	这个无法跳到其他位置。
+This takes longer than usual…	比平时要久一些…
+This version of Pocket Media can't be used any more. Please update it.	此版本的 Pocket Media 已不能使用。请更新。
+Where are your videos?	你的视频在哪里？
+Where is your music?	你的音乐在哪里？
+Your place couldn't be saved.	无法保存你的播放位置。
+Your place isn't saved this time.	这次不会保存播放位置。
+Chapter	章节
+
+# Settings › System › Add-ons (app_addons)
+Add-ons	附加组件
+Connect to Wi-Fi, or put the add-on files on your card.	请连接 Wi-Fi，或将附加组件文件放到存储卡上。
+Couldn't remove Pocket Media. Please try again.	无法移除 Pocket Media。请重试。
+Downloads it over Wi-Fi. Your own files stay as they are.	通过 Wi-Fi 下载。你自己的文件保持不变。
+Found on your card: version {s}. No network needed.	在存储卡上找到版本 {s}。无需联网。
+Frees {s}. Your films, music and places stay.	释放 {s}。你的影片、音乐和播放位置都会保留。
+Go back to the previous version	回到上一个版本
+If the new version keeps stopping, the one before is still here.	如果新版本总是停止，上一个版本还在。
+Install again	重新安装
+Installing and testing. This takes a moment…	正在安装和测试。请稍候…
+It couldn't be tested just now. Please try again.	刚才无法进行测试。请重试。
+Loading: {s} of {s2}.	正在下载：{s}，共 {s2}。
+Looking for the newest version…	正在查找最新版本…
+Looks for a newer version over Wi-Fi.	通过 Wi-Fi 查找新版本。
+This handheld has no Wi-Fi. Put the add-on files on your card.	这台掌机没有 Wi-Fi。请将附加组件文件放到存储卡上。
+Put the add-on files on your card. Your own files stay as they are.	请将附加组件文件放到存储卡上。你自己的文件保持不变。
+Looks for a newer version.	查找新版本。
+Needs pocket-ui 1.1 or newer.	需要 pocket-ui 1.1 或更高版本。
+New: version {s}, {s2}.	新版本 {s}，{s2}。
+No secure connection. Please check your clock.	无法建立安全连接。请检查时间。
+Not enough room: it needs {s} and {s2} is free.	空间不足：需要 {s}，可用 {s2}。
+Pocket Media is ready. You'll find it on Home.	Pocket Media 已就绪。你可以在主页找到它。
+Pocket Media is removed.	Pocket Media 已移除。
+Pocket Media is removed. 1 file we don't recognise was left in addons/pocket-media.	Pocket Media 已移除。1 个无法识别的文件留在 addons/pocket-media 中。
+Pocket Media is removed. Please check your card on a computer.	Pocket Media 已移除。请在电脑上检查存储卡。
+Pocket Media is removed. {n} files we don't recognise were left in addons/pocket-media.	Pocket Media 已移除。{n} 个无法识别的文件留在 addons/pocket-media 中。
+Pocket Media needs a repair.	Pocket Media 需要修复。
+Pocket Media, for your own films and music.	Pocket Media，播放你自己的影片和音乐。
+Removing isn't finished. Try again.	移除尚未完成。请重试。
+Stopped. Install goes on where it stopped.	已停止。选择“安装”可从中断处继续。
+The add-on can't be loaded right now. Please try again later.	现在无法下载附加组件。请稍后再试。
+The connection broke. Install goes on where it stopped.	连接中断。选择“安装”可从中断处继续。
+The download is damaged. Nothing was installed.	下载的文件已损坏。未安装任何内容。
+The previous version is back.	已回到上一个版本。
+The server can't be reached. Please check your Wi-Fi.	无法连接服务器。请检查 Wi-Fi。
+This card can't be updated safely.	无法安全地更新此存储卡。
+This version doesn't work on your device. Nothing was changed.	此版本无法在你的设备上运行。未做任何更改。
+This version has a known problem. Please update it.	此版本存在已知问题。请更新。
+Version {s}, {s2}	版本 {s}，{s2}
+You already had a newer list of add-ons. Please try again later.	你已有更新的附加组件列表。请稍后再试。
+You have the newest version.	你使用的已是最新版本。
+Your card is full. Nothing was installed.	存储卡已满。未安装任何内容。
+Your card needs a check on a computer first.	请先在电脑上检查存储卡。
+Your films in Roms/Videos and your albums in Roms/Music.	Roms/Videos 中的影片和 Roms/Music 中的专辑。
+Your films, music and places stay. Press A again to remove Pocket Media.	你的影片、音乐和播放位置都会保留。再按一次 A 即可移除 Pocket Media。
+The import couldn't start. Nothing was changed. Press A to try again.	无法开始导入。没有任何更改。按 A 再试一次。
+This device has no folder picker. Allow all files access instead, then pocket-ui finds your ROMs folder by itself.	此设备没有文件夹选择器。请改为允许访问所有文件，pocket-ui 会自动找到你的 ROMs 文件夹。
+No folder was picked. Nothing changed.	没有选择文件夹。没有任何更改。
+Storage access denied. A asks again. If app settings open instead, turn on Storage under Permissions.	存储权限被拒绝。按 A 会再次询问。如果改为打开应用设置，请在“权限”中开启“存储空间”。
+pocket-ui can't read this folder. Pick one on this device's storage or its SD card.	pocket-ui 无法读取此文件夹。请选择此设备存储空间或 SD 卡上的文件夹。
+This folder has more than 50,000 files and folders. Pick a smaller one, such as your ROMs folder.	此文件夹包含超过 50,000 个文件和文件夹。请选择更小的文件夹，例如你的 ROMs 文件夹。
+Take it out of the crate onto a free spot	从收纳箱移到空位上
+Shelf is full · open Crate to swap it in	书架已满 · 打开收纳箱换入
+Mix of favourites & recent	收藏与最近混合
+# The 1.1.0 update tour.
+More Living Box Backs	更多会变化的盒背
+RomM pairing & save choices	RomM 配对与存档选择
+Wario Land 4, Sonic Advance and four more Game Boy Advance games show your progress.	Wario Land 4、Sonic Advance 等 6 款 Game Boy Advance 游戏现在会显示你的进度。
+Pair RomM 5.0 or newer in the Web companion, and choose which save to keep on a save conflict.	在网页助手中配对 RomM 5.0 或更新版本，并在存档冲突时选择保留哪一个。
+Settings › Games › RomM	设置 › 游戏 › RomM
+Sample film	示例影片
+Take a window seat on a mountain train with a working station clock.	坐在山间列车的窗边，车站时钟显示真实时间。
+Watch films, resume episodes or play music without changing your files.	看电影、续看剧集或听音乐，不改动你的文件。
+Press X on a value to hide its games, or build a shelf in the Web companion.	在某个值上按 X 可隐藏对应游戏，也可以在网页助手中创建书架。
+Bigger covers on 4:3	4:3 封面更大
+Covers are bigger in Cabinet, Split and Easy, and in Shelf with Large text.	陈列柜、分栏、简约以及大号文字书架的封面更大了。
+Saturn cheats	Saturn 金手指
+Turn cheats on or off in Saturn games right from the pause menu.	直接在暂停菜单里开关 Saturn 游戏的金手指。
+Start over without losing your in-game save.	从头开始，游戏内存档保留。
+Fast-forward & rewind	快进与倒带
+Pick buttons per game or console and turn on Rewind to use its button.	可按游戏或主机选择按键。要用倒带按键，请先打开倒带。
+Settings › System › Pocket Media	设置 › 系统 › Pocket Media

@@ -25,7 +25,7 @@ Rows ending with **›** open a subpage (**A Open**); rows without **›** switc
 | **Controls** | Buttons, Controller setup, Test buttons, Haptics, Game rumble, LEDs. See [Controls](settings-sound.md#controls) |
 | **Playing** | Emulators, On start, Continue where I quit, Remind me where I was, Screen frames, Photos of big moments, RetroAchievements. See [Playing](settings-playing.md#playing) |
 | **Games** | Shelf space, RomM, Add games, Box art & downloads, Game check, Move from another card, Import saves, Systems on the shelf, Hidden games (Android only), Curator, Screenshots, Ports & apps (Android only). See [Games](settings-playing.md#games) |
-| **System** | Back to EmulationStation (dArkOS only), Updates, Language, Home app (Android only), Android extras (Android only), Sleep & power, Battery, Time, Storage, Save backup (Android only), Artwork storage (Android only), Pocket Sync, Backup & reset, Kids mode, Advanced. See [System](settings-system.md#system) |
+| **System** | Back to EmulationStation (dArkOS only), Updates, Language, Home app (Android only), Android extras (Android only), Sleep & power, Battery, Storage, Save backup (Android only), Artwork storage (Android only), Pocket Media (Android only), Add-ons, Pocket Sync, Backup & reset, Kids mode, Advanced. See [System](settings-system.md#system) |
 | **Help & tools** | Shortcuts, Manual, Tour, How you like to play, First-start setup, Organize multi-disc games, Discord & feedback, Report a problem, Last restart (after an unexpected restart), Licences, About. See [Help & tools](settings-system.md#help--tools) |
 
 On pocket-ui beta for dArkOS, some rows stay out of the way: Bluetooth, Remote access (SSH) and Time are configured in
@@ -59,7 +59,7 @@ press **L2** during first start.
 | **Layout** | Pick Cabinet, Shelf, Easy or Split with a live preview of your own games, and the **Order** of your shelves: **By console** (default) or **By series**. See [Choose a look](#choose-a-look) and [Shelves by series](playing.md#shelves-by-series) |
 | **Appearance** | **Dark** (default), **Light** or **Automatic** (follows time of day). Switch with A or Left/Right. See [Appearance](#appearance) |
 | **Style** | Crisp Barlow font, or **Retro** (pixel fonts, frames, icons, pixel selection bars and blip sounds; **Retro Pixelify** uses rounder pixel letters). Keeping your Theme intact when switching. See [Theme and style](theme.md#style) |
-| **Theme** | Colours across every screen in both Barlow and Retro: Cocoa (default), Pea, OLED Black, Indigo Cube, Grey Brick, Green X, Blue Station, Rose, Berry, Lagoon, Honey, four full rooms (80s, 90s, 2000s and Firefly), plus custom JSON themes uploaded in Web companion. See [Theme and style](theme.md) |
+| **Theme** | Colours across every screen in both Barlow and Retro: Cocoa (default), Pea, OLED Black, Indigo Cube, Grey Brick, Green X, Blue Station, Rose, Berry, Lagoon, Honey, five full rooms (80s, 90s, 2000s, Firefly and Night Express), plus custom JSON themes uploaded in Web companion. See [Theme and style](theme.md) |
 | **Text size** | **Normal** (default) or **Large** for easier reading. See [Text size](#text-size) |
 | **Motion** | **Full** (default), **Reduced** or **Off** to dial back or disable UI movement. See [Motion](#motion) |
 | **Game start animation** | **Cozy**: watch cartridges and discs slide into your console (and back out on Quit) with gentler transitions. **Quick**: launch straight in with minimal animation. Defaults to Cozy in Shelf and Cabinet, Quick elsewhere. See [Game start animation](#game-start-animation) |
@@ -96,8 +96,8 @@ Settings → Look → **Style** switches between Barlow, Retro and Retro Pixelif
 
 ### Theme
 
-Settings → Look → **Theme** changes the colours of every page live, or the whole room with 80s, 90s, 2000s and Firefly,
-with the exact same fifteen choices in both Barlow and Retro. See [Theme and style](theme.md#theme).
+Settings → Look → **Theme** changes the colours of every page live, or the whole room with 80s, 90s, 2000s, Firefly and Night Express,
+with the exact same sixteen choices in both Barlow and Retro. See [Theme and style](theme.md#theme).
 
 ### Text size
 
@@ -183,7 +183,7 @@ toggles (**Case sounds**) live under [Screen & sound](settings-sound.md#screen--
 | **Progress from saves** | Reads your in-game saves to show real milestones on the box back, beside Continue and on Where was I? ([details](library.md#where-you-are-in-the-game)). Off hides progress and stops reading saves | On |
 | **Game connections** | Turns developer, publisher, series and genre on game cards and box backs into clickable links to matching games in your library ([Connections](library.md#connections)). Off displays them as plain text | On |
 | **Rediscover** | Surfaces games you played a year ago or haven't touched in ages inside Curator | On |
-| **Desk charge mode** | Shows an OLED-dark desk clock with battery segments, dimmed 90s CRT and sleeping pet after two idle minutes on the shelf while charging. On Linux and TrimUI handhelds with LEDs, pair it with **Settings → Controls → LEDs → Desk charge light → Candlelight** for a gentle pulsing glow while charging. Press a button to return | Off |
+| **Desk charge mode** | Shows an OLED-dark desk clock with battery segments, dimmed 90s CRT and sleeping pet after two idle minutes on the shelf while charging. The clock shifts slightly every minute to help protect OLED screens. On Linux and TrimUI handhelds with LEDs, pair it with **Settings → Controls → LEDs → Desk charge light → Candlelight** for a gentle pulsing glow while charging. Press a button to return; on Linux handhelds the clock otherwise stays as long as the charger is in, also with a full battery | Off |
 | **Letter tabs** | Places record-store letter dividers between alphabetical groups on large shelves with 40 or more games. Off hides them on every shelf (Shelf layout only) | On |
 | **Lived-in shelf** | Gives Shelf rows the organic charm of a real shelf at home: occasional cases lean on neighbours, stack sideways at row ends and vary spacing naturally ([details](#lived-in-shelf)). Shelf layout | Off |
 | **GBA console** | Pick **Game Boy Advance** or **Game Boy Advance SP** across shelves, console pages and Cabinet (the SP flips open and loads cartridges into its bottom slot label-down). Persists across reboots without affecting games or emulators | Game Boy Advance |

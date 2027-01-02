@@ -1,7 +1,7 @@
 # Theme and style
 
 Settings → Look → **Style** and **Theme** let you switch between the clean Barlow look and the pixel-art Retro style,
-then pick your colours or a full room. Both styles share the exact same fifteen themes, so switching Style always keeps
+then pick your colours or a full room. Both styles share the exact same sixteen themes, so switching Style always keeps
 the theme you already picked. Both rows update live: move with Up/Down, press A or Left/Right to cycle choices, and
 watch the screen change immediately. Your picks are saved with your look and restored by
 [Reset settings](settings-system.md#backup--reset). To change how button prompts look (letters, Xbox colours or
@@ -18,8 +18,8 @@ Choose the font and menu chrome:
 - **Retro**: turns every menu into a classic handheld UI. Sharp pixel text with LCD-style numbers, chunky pixel frames
   around menus, hints and pop-ups, a flat selection bar with a little cursor, colour pixel icons for Settings categories
   and pause rows, and classic blip sounds when [menu sounds](settings-sound.md) are on. Your shelf, box art and
-  Continue work identically in every layout, and every colour theme and room works in Retro too (with chunkier room
-  pixels and a matching Retro selection bar).
+  Continue work identically in every layout, and every colour theme and room works in Retro too (with a matching Retro
+  selection bar).
 - **Retro Pixelify**: the same Retro style using the rounder Pixelify font from before 0.3.2 (with LCD-style numbers),
   while standard Retro uses Departure Mono's square pixel letters. Press Right once past Retro to select it.
 
@@ -29,7 +29,7 @@ line.
 ## Theme
 
 Sets the colours of every screen in both Barlow and Retro: highlights, frames, button hints, accents, and, in the
-Cabinet layout, the wood tone, shelf nameplates and slot glow. The 80s, 90s, 2000s and Firefly themes also furnish the
+Cabinet layout, the wood tone, shelf nameplates and slot glow. The 80s, 90s, 2000s, Firefly and Night Express themes also furnish the
 whole room behind your shelves. Box art and case artwork always keep their real colours. Every theme has a Dark and
 Light variant that follows [Appearance](settings.md#appearance):
 
@@ -47,7 +47,6 @@ Light variant that follows [Appearance](settings.md#appearance):
 - **Berry**: deep berry red on warm blush paper.
 - **Lagoon**: sea turquoise over cool mint paper.
 - **Honey**: golden honey on warm, buttery paper.
-- **80s**, **90s**, **2000s** and **Firefly** each bring a full room (on Android too, and in chunkier pixels under Retro):
 - **80s**: an 80s den. Besides the colours it changes the room behind the Shelf and Cabinet layouts: teak wall panels
   under a moulded rail, warm umber plaster above (cream linen and golden oak by day), a lamp on the Cabinet's top board
   beside the TV where there is room, and a record player and crate of records on the shelves in place of the plant,
@@ -58,8 +57,13 @@ Light variant that follows [Appearance](settings.md#appearance):
   a brushed-aluminium cabinet with dark titanium shelves, a lava lamp on the top board, a micro stereo and a white
   planter on the shelves.
 - **Firefly** looks out over a lake from a cherry wood shelf. In Dark, fireflies light up the pines and a cabin
-  glows across the water. In Light, the sun comes up and the gold highlight turns berry red.
+  glows across the water. A kerosene lantern lights the Cabinet and the lower screen's desk.
+  In Light, the sun comes up, the lantern goes out and the gold highlight turns berry red.
   Look for a sleeping tabby or a mug of cocoa beside the games on shelves with room to spare.
+- **Night Express** gives you a window seat on a mountain train. In Dark, the carriage windows and the brass lamp glow.
+  In Light, the lamp goes out. Shelf draws a fabric blind behind the text, with the train still in view above it.
+  Where space allows, a suitcase and a station clock sit next to your games. The clock follows the time at the top of
+  the screen. Turn off **Decorations** under Cozy extras to put the props away.
 
 The pause menu, power menu and in-game overlays always stay dark so they don't blind you mid-game (and follow your
 active Retro theme when Retro style is on).

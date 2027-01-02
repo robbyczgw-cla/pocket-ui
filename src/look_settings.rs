@@ -33,7 +33,7 @@ impl Theme {
         match self {
             Theme::Shelf => "Games lined up on a shelf, showing the selected game's box art.",
             Theme::Split => "List on the left, details on the right.",
-            Theme::Cabinet => "Cases lined up on a wooden shelf. Pull any case out to see its box art.",
+            Theme::Cabinet => "Cases lined up on a wooden shelf. Up and Down switch consoles.",
             Theme::Big => "One big case at a time, zero clutter.",
         }
     }

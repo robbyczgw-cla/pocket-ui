@@ -1147,10 +1147,14 @@ fn old_short_psp_moment_gets_a_clear_explanation_and_remains_loadable() {
     use pocket_ui::{frozen_phone, libretro::Resume, slots};
     let d = tempfile::tempdir().unwrap();
     let base = d.path().join("Game");
-    let old_retry = base.with_extension("pstate.auto.taken.retry");
+    let raw = base.with_extension("pstate.auto");
     let old = b"old short PSP moment";
-    std::fs::write(old_retry, old).unwrap();
-    let notice = frozen_phone::after_resume(&base, Resume::Failed, None);
+    std::fs::write(raw, old).unwrap();
+    let mut session = pocket_ui::moments::open(&base, d.path(), pocket_ui::moments::Rotates::No).begin(std::time::Duration::ZERO);
+    let boot = pocket_ui::resume_gate::Loaded::new(session.epochs());
+    assert!(matches!(session.claim(&boot), pocket_ui::moments::Claim::Ready(_)));
+    session.refuse();
+    let notice = frozen_phone::after_resume(&base, Resume::Failed, session.put_aside());
     assert!(notice.iter().any(|s| s.contains("slot 1")));
     assert_eq!(std::fs::read(slots::state_path(&base, 0)).unwrap(), old);
     assert!(play_cards::recovery_note("ppsspp", Resume::Failed).unwrap().contains("in-game save is safe"));
@@ -1259,18 +1263,18 @@ fn android_cheat_switches_are_per_identity_and_failed_writes_leave_the_core_unch
     let dir=tempfile::tempdir().unwrap();
     let file=dir.path().join("game-core.json");
     let text="cheat0_desc = \"Lives\"\ncheat0_code = \"010301C0\"\ncheat1_desc = \"Unsupported\"\ncheat1_address = \"12\"\ncheat1_value = \"3\"\ncheat1_cheat_type = \"1\"\n";
-    let mut menu=CheatMenu::from_text(file.clone(),text).unwrap();
+    let mut menu=CheatMenu::from_text("snes",file.clone(),text).unwrap();
     assert!(menu.codes().is_empty(),"cheats start off");
     menu.try_press(0).unwrap();
     assert_eq!(menu.codes(),["010301C0"]);
     assert_eq!(menu.unsupported(),1);
-    let mut menu=CheatMenu::from_text(file.clone(),text).unwrap();
+    let mut menu=CheatMenu::from_text("snes",file.clone(),text).unwrap();
     assert_eq!(menu.codes(),["010301C0"],"relaunch remembers the choice");
-    assert!(CheatMenu::from_text(dir.path().join("other-core.json"),text).unwrap().codes().is_empty());
+    assert!(CheatMenu::from_text("snes",dir.path().join("other-core.json"),text).unwrap().codes().is_empty());
     // Replace the containing folder with a regular file; this fails even when tests run as root.
     std::fs::remove_file(file).unwrap();
     let blocked=dir.path().join("blocked");std::fs::write(&blocked,b"not a directory").unwrap();
-    let mut failed=CheatMenu::from_text(blocked.join("game.json"),text).unwrap();
+    let mut failed=CheatMenu::from_text("snes",blocked.join("game.json"),text).unwrap();
     assert!(failed.try_press(0).is_err());
     assert!(failed.codes().is_empty());
     menu.try_press(1).unwrap();assert!(menu.codes().is_empty(),"All off resets the codes");
@@ -2106,4 +2110,15 @@ fn android_controls_card_reflects_configured_hotkeys_mode_and_conflicts() {
     }
     type_scale::set(TextSize::Normal);
     assert!(faults.is_empty(), "widest hotkeys clipped:\n{}", faults.join("\n"));
+}
+
+/// A tap is a press and a release on the same row: a finger set down elsewhere and slid onto a row does nothing there
+/// (Restart game and Restore defaults would take it as their second A).
+#[test]
+fn a_tap_counts_only_when_it_ends_on_the_row_it_began_on() {
+    use pocket_ui::touch::Area;
+    let rows = [(Area::new(0, 0, 100, 20), 0), (Area::new(0, 20, 100, 20), 1)];
+    assert_eq!(painted_touch::tapped(&rows, (10.0, 30.0), (60.0, 35.0)), Some(1), "moved within the row");
+    assert_eq!(painted_touch::tapped(&rows, (10.0, 10.0), (10.0, 30.0)), None, "set down on another row");
+    assert_eq!(painted_touch::tapped(&rows, (10.0, 50.0), (10.0, 30.0)), None, "set down beside the rows");
 }

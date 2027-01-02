@@ -21,8 +21,16 @@
 //!   `SaveInfo` / `PlayerStatus` mirror equality, and a 2,100-room plausibility ceiling (1,890 standard bar cap).
 //! * Resident Evil 2 (`read_re2`): no native checksum; guarded by `_CARD` header, `"ＲＥ２　"` Shift-JIS title,
 //!   non-empty payload, and mode-coupled inventory/character/area/HP bounds across Story, 4th Survivor and EX Battle.
+//! * Crash Bandicoot (`read_crash1`): 32-bit add-and-rotate sum (`init 0x12345678`), and the percentage in the save's
+//!   own title. The USA's only: Europe's title is not confirmed.
+//! * Crash Team Racing (`read_ctr`): CRC-16/XMODEM, big-endian, and the `EE FF 00 16` header; four profiles.
+//! * Silent Hill (`read_silent_hill`): XOR byte twice + `DC DC` for the header and each file; the header's previews are
+//!   cross-checked against the files, the highest save count wins.
+//! * Chrono Cross (`read_chrono_cross`): 32-bit byte sum, version `0x106`; play time, gold and stars cross-checked
+//!   against the block's title area.
+//! * Tomb Raider II (`read_tomb_raider_2`): an 8-bit sum, so the levels reached and their secrets have to fit too.
 
-use crate::case_knows::{crc16_ccitt, pick, print, Memory, Progress};
+use crate::case_knows::{crc16_ccitt, crc16_xmodem, pick, print, Counted, Goal, Memory, Part, Progress};
 use crate::case_knows_card::{format_thousands, rpg_party_card, CardSection, PartyMember, ProgressCard};
 
 /// Standard PlayStation 1 memory card size: 16 blocks of 8 KiB (128 KiB).
@@ -1507,6 +1515,271 @@ pub(crate) fn read_re2(release_key: u32, save: &[u8], before: Option<&Memory>) -
     (Some(progress), Some(card), memory)
 }
 
+// ---- shared by the readers below ---------------------------------------------------------------------------------
+
+/// The file played on the card, of `files` numbered across its blocks. `sealed` gives a file's bytes once its card code
+/// and the game's own sums are right, `fields` what it says once every value in it is one the game can have. Only a file
+/// that passes both takes part in the choice: one that can't be real never hides the good one beside it.
+fn played_file<'a>(
+    save: &'a [u8],
+    files: usize,
+    before: Option<&Memory>,
+    sealed: impl Fn(usize) -> Option<&'a [u8]>,
+    fields: impl Fn(&[u8]) -> Option<Progress>,
+) -> (Option<Progress>, Memory) {
+    if !valid_mc_header(save) {
+        return (None, Memory::default());
+    }
+    let good: Vec<(usize, u32, Progress)> = (0..files).filter_map(|i| sealed(i).and_then(|file| Some((i, print(file), fields(file)?)))).collect();
+    let valid: Vec<(usize, u32)> = good.iter().map(|(i, p, _)| (*i, *p)).collect();
+    let memory = pick(&valid, files, before);
+    let progress = good.into_iter().find(|(i, ..)| Some(*i) == memory.current).map(|(.., p)| p);
+    (progress, memory)
+}
+
+/// Whether `code` is `prefix` and exactly `digits` digits after it.
+fn is_numbered_code(code: &[u8], prefix: &[u8], digits: usize) -> bool {
+    code.strip_prefix(prefix).is_some_and(|rest| rest.len() == digits && rest.iter().all(u8::is_ascii_digit))
+}
+
+/// Seconds as a clock's hours and minutes; None past what the line's hours can hold.
+fn hours_minutes(seconds: u64) -> Option<(u16, u8)> {
+    Some((u16::try_from(seconds / 3600).ok()?, (seconds / 60 % 60) as u8))
+}
+
+// ---- Crash Bandicoot --------------------------------------------------------------------------------------------
+
+/// "Crash (", as the USA's game writes it into its save's title in full-width Shift-JIS, from 4; the digits follow at 0x12.
+const CRASH1_TITLE: &[u8] = &[0x82, 0x62, 0x82, 0x92, 0x82, 0x81, 0x82, 0x93, 0x82, 0x88, 0x81, 0x40, 0x81, 0x69];
+/// "%)" and the title's end.
+const CRASH1_TITLE_END: &[u8] = &[0x81, 0x93, 0x81, 0x6A, 0x00, 0x00];
+
+/// The 0x80 bytes of the game's own data, behind one to three icon pictures; None for any other icon or block count.
+fn crash1_data(block: &[u8]) -> Option<&[u8]> {
+    if !matches!(block[2], 0x11..=0x13) || block[3] != 1 {
+        return None;
+    }
+    let at = 0x100 + ((block[2] & 0xF) as usize - 1) * 0x80;
+    block.get(at..at + 0x80)
+}
+
+/// The game's sum: every byte added, the sum turned 3 bits to the left after each, its own four bytes counted as 0.
+fn crash1_sum(data: &[u8]) -> u32 {
+    data.iter().enumerate().fold(0x1234_5678, |sum: u32, (i, &b)| sum.wrapping_add(if i < 0x7C { b as u32 } else { 0 }).rotate_left(3))
+}
+
+fn crash1_progress(block: &[u8]) -> Option<Progress> {
+    let packed = u16le(crash1_data(block)?, 0) as u32;
+    let (level, gems, keys) = (packed & 0x1F, packed >> 5 & 0x1F, packed >> 10 & 3);
+    if level == 0 || gems > 26 || keys > 2 {
+        return None;
+    }
+    let percent = ((level - 1).min(28) * 2 + gems + keys * 3) * 100 / 88;
+    // The title says the same, the whole number of it: "12%" is not 2%.
+    let digits: Vec<u8> = percent.to_string().bytes().flat_map(|d| [0x82, 0x4F + (d - b'0')]).collect();
+    if !block[4..0x44].starts_with(&[CRASH1_TITLE, &digits, CRASH1_TITLE_END].concat()) {
+        return None;
+    }
+    let parts = [Some(Part::Percent(percent as u8)), Some(Part::Of(Goal::Gems, gems as u16, 26)), None];
+    Some(Progress::Tally { parts, meter: Some((percent as u16, 100)), clock: None })
+}
+
+/// Reads a PS1 memory card as Crash Bandicoot: a file per block, named by eight digits. Only the USA's: where Europe's
+/// title has its digits is not confirmed, so `CB1E` reads as nothing.
+pub(crate) fn read_crash1(release_key: u32, save: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
+    let sealed = |slot: usize| {
+        let entry = mc_block(save, slot)?;
+        let ours = release_key == ps1_tag(b"CB1U") && is_numbered_code(entry.product_code, b"BASCUS-94900", 8);
+        let data = crash1_data(entry.block).filter(|_| ours)?;
+        (crash1_sum(data) == u32le(data, 0x7C)).then_some(entry.block)
+    };
+    played_file(save, 15, before, sealed, crash1_progress)
+}
+
+// ---- CTR: Crash Team Racing -------------------------------------------------------------------------------------
+
+const CTR_PROFILE_LEN: usize = 0x50;
+
+/// How many of the bits `range` are set, each byte's lowest bit first.
+fn ctr_bits(profile: &[u8], range: std::ops::Range<usize>) -> u16 {
+    range.filter(|bit| profile[bit / 8] >> (bit % 8) & 1 != 0).count() as u16
+}
+
+/// One adventure profile: rewards as bits from 0, the name at 0x18 (18 bytes, eight letters at most), the driver at 0x2A (-1: a free place).
+fn ctr_progress(profile: &[u8]) -> Option<Progress> {
+    if !(0..=14).contains(&i16le(profile, 0x2A)) {
+        return None;
+    }
+    // One to eight of the letters the game offers, then nothing but zeros.
+    let name = &profile[0x18..0x2A];
+    let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    let letter = |b: &u8| matches!(b, b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'_');
+    if !(1..=8).contains(&len) || !name[..len].iter().all(letter) || name[len..].iter().any(|&b| b != 0) {
+        return None;
+    }
+    let (trophies, keys) = (ctr_bits(profile, 0x06..0x16), ctr_bits(profile, 0x5E..0x62));
+    let parts = [Some(Part::Of(Goal::Trophies, trophies, 16)), Some(Part::Of(Goal::BossKeys, keys, 4)), None];
+    Some(Progress::Tally { parts, meter: Some((trophies, 16)), clock: None })
+}
+
+/// Reads a PS1 memory card as Crash Team Racing: one block with four adventure profiles under one sum.
+pub(crate) fn read_ctr(release_key: u32, save: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
+    let code: &[u8] = match release_key {
+        k if k == ps1_tag(b"CTRU") => b"BASCUS-94426-SLOTS",
+        k if k == ps1_tag(b"CTRE") => b"BESCES-02105-SLOTS",
+        _ => return (None, Memory::default()),
+    };
+    let sealed = |file: usize| {
+        let entry = mc_block(save, file / 4).filter(|e| e.product_code == code)?;
+        let block = entry.block;
+        let sum = u16::from_be_bytes([block[0x177E], block[0x177F]]);
+        if block[0x100..0x104] != [0xEE, 0xFF, 0x00, 0x16] || crc16_xmodem(&block[0x100..0x177E]) != sum {
+            return None;
+        }
+        let at = 0x104 + file % 4 * CTR_PROFILE_LEN;
+        block.get(at..at + CTR_PROFILE_LEN)
+    };
+    played_file(save, 60, before, sealed, ctr_progress)
+}
+
+// ---- Silent Hill ------------------------------------------------------------------------------------------------
+
+/// Files in a Silent Hill block, each with a preview in its header.
+const SILENT_HILL_FILES: usize = 11;
+
+/// A part of the save with its foot of four bytes: the XOR of all before it, twice, then `DC DC` (which a blank block
+/// doesn't have, so an XOR of 0 is as good as any).
+fn silent_hill_sealed(part: &[u8]) -> bool {
+    let (body, foot) = part.split_at(part.len() - 4);
+    let xor = body.iter().fold(0u8, |a, &b| a ^ b);
+    foot == [xor, xor, 0xDC, 0xDC]
+}
+
+/// File `i` of a block whose header is sealed: how often the game had been saved, and what the file says.
+fn silent_hill_file(block: &[u8], i: usize) -> Option<(i32, Progress)> {
+    let preview = &block[0x204 + 12 * i..0x210 + 12 * i];
+    let at = 0x380 + 0x280 * i;
+    let file = block.get(at..at + 0x280).filter(|f| silent_hill_sealed(f))?;
+    let (count, clock, saves) = (i32le(preview, 0), u32le(preview, 4), u16le(preview, 8));
+    // The clock starts over every 290 hours; how often it did stands in two bits.
+    let turns = |b: u8| b >> 1 & 3;
+    let same = clock == u32le(file, 0x250) && saves == u16le(file, 0xA6) && turns(preview[11]) == turns(file[0x25C]);
+    if count <= 0 || !same {
+        return None;
+    }
+    let mode = match file[0x263] >> 4 {
+        0 => "Normal mode",
+        1 => "Hard mode",
+        0xF => "Easy mode",
+        _ => return None,
+    };
+    let clock = hours_minutes(clock as u64 / 4096 + turns(preview[11]) as u64 * 290 * 3600)?;
+    let parts = [Some(Part::Mode(mode)), Some(Part::Count(Counted::Saves, saves as u32)), None];
+    Some((count, Progress::Tally { parts, meter: None, clock: Some(clock) }))
+}
+
+/// Reads a PS1 memory card as Silent Hill: the newest file of all its blocks, by the count the game itself goes by.
+pub(crate) fn read_silent_hill(release_key: u32, save: &[u8]) -> Option<Progress> {
+    let prefix: &[u8] = match release_key {
+        k if k == ps1_tag(b"SH1U") => b"BASLUS-00707SILENT",
+        k if k == ps1_tag(b"SH1E") => b"BESLES-01514SILENT",
+        _ => return None,
+    };
+    if !valid_mc_header(save) {
+        return None;
+    }
+    let files: Vec<(i32, Progress)> = (0..15)
+        .filter_map(|slot| mc_block(save, slot))
+        .filter(|entry| is_numbered_code(entry.product_code, prefix, 2) && silent_hill_sealed(&entry.block[0x200..0x300]))
+        .flat_map(|entry| (0..SILENT_HILL_FILES).filter_map(move |i| silent_hill_file(entry.block, i)))
+        .collect();
+    let newest = files.iter().map(|(count, _)| *count).max()?;
+    let mut of_it = files.into_iter().filter(|(count, _)| *count == newest).map(|(_, p)| p);
+    let progress = of_it.next()?;
+    // Two files with one count that say different things (blocks from two cards): neither is known to be the newer.
+    of_it.all(|p| p == progress).then_some(progress)
+}
+
+// ---- Chrono Cross -----------------------------------------------------------------------------------------------
+
+/// `BASLUSP01041USCHRO00` to `..14`, from both discs; all 20 bytes a card has for a code.
+fn is_chrono_cross_code(code: &[u8]) -> bool {
+    is_numbered_code(code, b"BASLUSP01041USCHRO", 2) && code[18..] <= b"14"[..]
+}
+
+fn chrono_cross_progress(block: &[u8]) -> Option<Progress> {
+    let (frames, gold, stars) = (u32le(block, 0x588), u32le(block, 0x58C), block[0x5A4]);
+    if u32le(block, 0x37) != frames || u32le(block, 0x3B) != gold || block[0x3F] != stars.min(99) {
+        return None;
+    }
+    // A bit per friend: bit 0 is Serge himself, 43 more can join.
+    let friends = u32le(block, 0x590) as u64 | (u32le(block, 0x594) as u64) << 32;
+    if friends >> 44 != 0 {
+        return None;
+    }
+    let friends = (friends >> 1).count_ones();
+    let parts = [(friends > 0).then_some(Part::Count(Counted::Friends, friends)), None, None];
+    Some(Progress::Tally { parts, meter: None, clock: Some(hours_minutes(frames as u64 / 60)?) })
+}
+
+/// Reads a PS1 memory card as Chrono Cross: a file per block.
+pub(crate) fn read_chrono_cross(release_key: u32, save: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
+    let sealed = |slot: usize| {
+        let entry = mc_block(save, slot)?;
+        if release_key != ps1_tag(b"CCRU") || !is_chrono_cross_code(entry.product_code) {
+            return None;
+        }
+        let block = entry.block;
+        let sum: u32 = block[..0x1FF8].iter().map(|&b| b as u32).sum();
+        // The version stands outside the sum.
+        (u32le(block, 0x1FFC) == sum && u32le(block, 0x1FF8) == 0x106).then_some(block)
+    };
+    played_file(save, 15, before, sealed, chrono_cross_progress)
+}
+
+// ---- Tomb Raider II ---------------------------------------------------------------------------------------------
+
+/// Levels as the game counts them; the first 16 have three dragons each.
+const TOMB_RAIDER_2_LEVELS: usize = 18;
+const TOMB_RAIDER_2_WITH_SECRETS: usize = 16;
+
+fn tomb_raider_2_progress(block: &[u8]) -> Option<Progress> {
+    // Entry 0 is Lara's home. Bit 0 at 0x14: the level was reached (not that it was finished); 0x2A: its secrets.
+    let level = |n: usize| &block[0x200 + 0x2C * n..0x200 + 0x2C * (n + 1)];
+    let reached = (1..=TOMB_RAIDER_2_LEVELS).take_while(|&n| level(n)[0x14] & 1 != 0).count();
+    if reached == 0 {
+        return None;
+    }
+    let mut secrets = 0;
+    for n in 1..=TOMB_RAIDER_2_LEVELS {
+        let found = level(n)[0x2A];
+        let possible = if n <= reached.min(TOMB_RAIDER_2_WITH_SECRETS) { 0b111 } else { 0 };
+        // No level is reached past one that wasn't, and no secret is found where the player hasn't been.
+        if (n > reached && level(n)[0x14] & 1 != 0) || found & !possible != 0 {
+            return None;
+        }
+        secrets += found.count_ones() as u16;
+    }
+    let parts = [Some(Part::Level(reached as u8)), Some(Part::Of(Goal::Secrets, secrets, 48)), None];
+    Some(Progress::Tally { parts, meter: Some((secrets, 48)), clock: None })
+}
+
+/// Reads a PS1 memory card as Tomb Raider II.
+pub(crate) fn read_tomb_raider_2(release_key: u32, save: &[u8], before: Option<&Memory>) -> (Option<Progress>, Memory) {
+    let code: &[u8] = match release_key {
+        k if k == ps1_tag(b"TR2U") => b"BASLUS-00437TOMB2",
+        k if k == ps1_tag(b"TR2E") => b"BESLES-00718TOMB2",
+        _ => return (None, Memory::default()),
+    };
+    let sealed = |slot: usize| {
+        let entry = mc_block(save, slot).filter(|e| e.product_code == code)?;
+        // The byte at 0x64B brings the sum of them all to 0.
+        let sum = entry.block[0x200..0x1ED0].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        (sum == 0).then_some(entry.block)
+    };
+    played_file(save, 15, before, sealed, tomb_raider_2_progress)
+}
+
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
@@ -2018,5 +2291,676 @@ pub(crate) mod test_support {
             block[0x220..0x222].copy_from_slice(&saves.to_le_bytes());
         });
         mc
+    }
+    // The five newest games. Each `put_` writes what the game would into block `slot` under `code` and sums it up; the
+    // sums are worked out here once more, not with the readers' own. Values the game can't have are written as asked.
+
+    pub(crate) fn card_block(mc: &mut [u8], slot: usize) -> &mut [u8] {
+        &mut mc[(slot + 1) * BLOCK_SIZE..(slot + 2) * BLOCK_SIZE]
+    }
+
+    fn put16(b: &mut [u8], at: usize, v: u16) {
+        b[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    }
+
+    fn put32(b: &mut [u8], at: usize, v: u32) {
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    /// Crash Bandicoot: icon flag, level, gems, keys and the percentage in the title.
+    pub(crate) type Crash1File = (u8, u16, u16, u16, u32);
+
+    pub(crate) fn put_crash1(mc: &mut [u8], slot: usize, code: &[u8], (icon, level, gems, keys, percent): Crash1File) {
+        write_mc_block(mc, slot, code, icon, |b| {
+            let title: Vec<u8> = format!("Crash ({percent}%)")
+                .bytes()
+                .flat_map(|c| match c {
+                    b' ' => [0x81, 0x40],
+                    b'(' => [0x81, 0x69],
+                    b')' => [0x81, 0x6A],
+                    b'%' => [0x81, 0x93],
+                    b'0'..=b'9' => [0x82, c - b'0' + 0x4F],
+                    b'A'..=b'Z' => [0x82, c - b'A' + 0x60],
+                    _ => [0x82, c - b'a' + 0x81],
+                })
+                .collect();
+            for pair in b[4..0x44].chunks_exact_mut(2) {
+                pair.copy_from_slice(&[0x81, 0x40]);
+            }
+            b[4..4 + title.len()].copy_from_slice(&title);
+            b[4 + title.len()..6 + title.len()].fill(0);
+            put16(b, crash1_at(b), level | gems << 5 | keys << 10);
+            seal_crash1(b);
+        });
+    }
+
+    fn crash1_at(b: &[u8]) -> usize {
+        0x80 + 0x80 * (b[2] & 0xF) as usize
+    }
+
+    pub(crate) fn seal_crash1(b: &mut [u8]) {
+        let at = crash1_at(b);
+        put32(b, at + 0x7C, 0);
+        let mut sum = 0x1234_5678u32;
+        for i in 0..0x80 {
+            sum = sum.wrapping_add(b[at + i] as u32);
+            sum = sum << 3 | sum >> 29;
+        }
+        put32(b, at + 0x7C, sum);
+    }
+
+    /// One of Crash Team Racing's profiles: place, name, driver, trophies, boss keys.
+    pub(crate) type CtrProfile<'a> = (usize, &'a [u8], i16, usize, usize);
+
+    pub(crate) fn put_ctr(mc: &mut [u8], slot: usize, code: &[u8], profiles: &[CtrProfile]) {
+        write_mc_block(mc, slot, code, 0x13, |b| {
+            b[0x100..0x104].copy_from_slice(&[0xEE, 0xFF, 0x00, 0x16]);
+            for i in 0..4 {
+                put16(b, 0x12E + 0x50 * i, 0xFFFF);
+            }
+            for &(i, name, driver, trophies, keys) in profiles {
+                let at = 0x104 + 0x50 * i;
+                for bit in (6..6 + trophies).chain(0x5E..0x5E + keys) {
+                    b[at + bit / 8] |= 1 << (bit % 8);
+                }
+                b[at + 0x18..at + 0x18 + name.len()].copy_from_slice(name);
+                put16(b, at + 0x2A, driver as u16);
+            }
+            seal_ctr(b);
+        });
+    }
+
+    pub(crate) fn seal_ctr(b: &mut [u8]) {
+        let mut crc = 0u32;
+        for &x in &b[0x100..0x177E] {
+            crc ^= (x as u32) << 8;
+            for _ in 0..8 {
+                crc = if crc & 0x8000 != 0 { crc << 1 ^ 0x1021 } else { crc << 1 } & 0xFFFF;
+            }
+        }
+        b[0x177E] = (crc >> 8) as u8;
+        b[0x177F] = crc as u8;
+    }
+
+    /// One of Silent Hill's files: place, count, seconds, saves, the difficulty's four bits.
+    pub(crate) type SilentHillFile = (usize, i32, u32, u16, u8);
+
+    pub(crate) fn put_silent_hill(mc: &mut [u8], slot: usize, code: &[u8], files: &[SilentHillFile]) {
+        write_mc_block(mc, slot, code, 0x11, |b| {
+            for &(i, count, seconds, saves, mode) in files {
+                let (turns, rest) = ((seconds / (290 * 3600)) as u8, seconds % (290 * 3600));
+                let (preview, file) = (0x204 + 12 * i, 0x380 + 0x280 * i);
+                put32(b, preview, count as u32);
+                put32(b, preview + 4, rest * 4096);
+                put16(b, preview + 8, saves);
+                b[preview + 11] = turns << 1;
+                put32(b, file + 0x250, rest * 4096);
+                put16(b, file + 0xA6, saves);
+                b[file + 0x25C] = turns << 1;
+                b[file + 0x263] = mode << 4;
+            }
+            seal_silent_hill(b);
+        });
+    }
+
+    pub(crate) fn seal_silent_hill(b: &mut [u8]) {
+        for (from, to) in std::iter::once((0x200, 0x2FC)).chain((0..11).map(|i| (0x380 + 0x280 * i, 0x5FC + 0x280 * i))) {
+            let mut xor = 0;
+            for &x in &b[from..to] {
+                xor ^= x;
+            }
+            b[to..to + 4].copy_from_slice(&[xor, xor, 0xDC, 0xDC]);
+        }
+    }
+
+    /// Chrono Cross: seconds, gold, stars, summon stars, the friends' bits (bit 0 Serge).
+    pub(crate) type ChronoCrossFile = (u32, u32, u8, u8, u64);
+
+    pub(crate) fn put_chrono_cross(mc: &mut [u8], slot: usize, code: &[u8], (seconds, gold, stars, summon_stars, friends): ChronoCrossFile) {
+        write_mc_block(mc, slot, code, 0x11, |b| {
+            for at in [0x37, 0x588] {
+                put32(b, at, seconds * 60);
+                put32(b, at + 4, gold);
+            }
+            b[0x3F] = if stars > 99 { 99 } else { stars };
+            b[0x590..0x598].copy_from_slice(&friends.to_le_bytes());
+            b[0x5A4] = stars;
+            b[0x5A5] = summon_stars;
+            put32(b, 0x1FF8, 0x106);
+            seal_chrono_cross(b);
+        });
+    }
+
+    pub(crate) fn seal_chrono_cross(b: &mut [u8]) {
+        let mut sum = 0u32;
+        for &x in &b[..0x1FF8] {
+            sum += x as u32;
+        }
+        put32(b, 0x1FFC, sum);
+    }
+
+    /// Tomb Raider II with every level up to `reached` open and `secrets` (bits) from level 1 on.
+    pub(crate) fn put_tomb_raider_2(mc: &mut [u8], slot: usize, code: &[u8], reached: usize, secrets: &[u8]) {
+        write_mc_block(mc, slot, code, 0x11, |b| {
+            for n in 1..=reached {
+                b[0x214 + 0x2C * n] = 1;
+            }
+            for (i, bits) in secrets.iter().enumerate() {
+                b[0x256 + 0x2C * i] = *bits;
+            }
+            seal_tomb_raider_2(b);
+        });
+    }
+
+    pub(crate) fn seal_tomb_raider_2(b: &mut [u8]) {
+        b[0x64B] = 0;
+        let sum: u32 = b[0x200..0x1ED0].iter().map(|&x| x as u32).sum();
+        b[0x64B] = (256 - sum % 256) as u8;
+    }
+}
+
+/// The five newest games on cards made here byte by byte (no one's save is in the repository).
+#[cfg(test)]
+mod newest_tests {
+    use super::test_support::*;
+    use super::*;
+    use crate::case_knows::{read_with_card, release, Release};
+
+    /// One game as the tests below go through it.
+    struct Game {
+        key: &'static [u8; 4],
+        code: &'static [u8],
+        /// The same save under another region's or another file's name.
+        foreign: &'static [u8],
+        /// Writes one of two files, each with a line of its own.
+        put: fn(&mut [u8], usize, &[u8], usize),
+        lines: [&'static str; 2],
+        seal: fn(&mut [u8]),
+        /// Changes that leave a value the game can't have, named.
+        impossible: &'static [(&'static str, fn(&mut [u8]))],
+    }
+
+    const CRASH_US: &[u8] = b"BASCUS-9490012345678";
+    const CTR_US: &[u8] = b"BASCUS-94426-SLOTS";
+    const HILL_US: &[u8] = b"BASLUS-00707SILENT00";
+    const CHRONO: &[u8] = b"BASLUSP01041USCHRO00";
+    const RAIDER_US: &[u8] = b"BASLUS-00437TOMB2";
+
+    const GAMES: [Game; 5] = [
+        Game {
+            key: b"CB1U",
+            code: CRASH_US,
+            foreign: b"BESCES-0034412345678",
+            put: |mc, slot, code, n| put_crash1(mc, slot, code, [(0x13, 11, 8, 0, 31), (0x11, 5, 3, 0, 12)][n]),
+            lines: ["31% complete · 8 of 26 gems", "12% complete · 3 of 26 gems"],
+            seal: seal_crash1,
+            impossible: &[
+                ("no level", |b| b[0x100] &= !0x1F),
+                ("27 gems", |b| (b[0x100], b[0x101]) = (5 | 27 << 5 & 0xFF, 27 >> 3)),
+                ("3 keys", |b| b[0x101] |= 0b1100),
+                ("another percentage in the title", |b| b[0x15] += 1),
+                ("a second block", |b| b[3] = 2),
+            ],
+        },
+        Game {
+            key: b"CTRU",
+            code: CTR_US,
+            foreign: b"BESCES-02105-SLOTS",
+            put: |mc, slot, code, n| put_ctr(mc, slot, code, &[[(0, b"CRASH".as_slice(), 0, 8, 2)], [(0, b"N.GIN_07".as_slice(), 14, 16, 4)]][n]),
+            lines: ["8 of 16 trophies · 2 of 4 boss keys", "16 of 16 trophies · 4 of 4 boss keys"],
+            seal: seal_ctr,
+            impossible: &[
+                ("a free place", |b| b[0x12E..0x130].fill(0xFF)),
+                ("driver 15", |b| b[0x12E] = 15),
+                ("driver 0x0100", |b| (b[0x12E], b[0x12F]) = (0, 1)),
+                ("no name", |b| b[0x11C..0x124].fill(0)),
+                ("a letter the game doesn't have", |b| b[0x11C] = b'a'),
+                ("letters after the name's end", |b| b[0x11E] = 0),
+            ],
+        },
+        Game {
+            key: b"SH1U",
+            code: HILL_US,
+            foreign: b"BESLES-01514SILENT00",
+            put: |mc, slot, code, n| put_silent_hill(mc, slot, code, &[[(0, 7, 4 * 3600 + 15 * 60, 5, 0)], [(0, 9, 12 * 3600 + 12 * 60, 28, 1)]][n]),
+            lines: ["Normal mode · 5 saves · game clock 4:15", "Hard mode · 28 saves · game clock 12:12"],
+            seal: seal_silent_hill,
+            impossible: &[
+                ("a count of 0", |b| b[0x204..0x208].fill(0)),
+                ("a count below 0", |b| b[0x207] = 0x80),
+                ("another clock in the file", |b| b[0x380 + 0x250] ^= 1),
+                ("other saves in the file", |b| b[0x380 + 0xA6] ^= 1),
+                ("the clock started over in the preview only", |b| b[0x20F] ^= 0b010),
+                ("the clock started over twice in the file only", |b| b[0x380 + 0x25C] ^= 0b100),
+                ("a fourth difficulty", |b| b[0x380 + 0x263] = 0x20),
+            ],
+        },
+        Game {
+            key: b"CCRU",
+            code: CHRONO,
+            foreign: b"BASLUSP01041USCHRO15",
+            put: |mc, slot, code, n| put_chrono_cross(mc, slot, code, [(12 * 3600 + 34 * 60, 5000, 20, 0, 0b1111), (48 * 3600 + 15 * 60, 90, 120, 3, (1 << 44) - 1)][n]),
+            lines: ["3 friends · game clock 12:34", "43 friends · game clock 48:15"],
+            seal: seal_chrono_cross,
+            impossible: &[
+                ("another clock in the header", |b| b[0x38] ^= 1),
+                ("other gold in the header", |b| b[0x3B] ^= 1),
+                ("the stars in the header not cut to 99", |b| b[0x3F] = 120),
+                ("a 44th friend", |b| b[0x595] |= 0x10),
+                ("a 63rd friend", |b| b[0x597] |= 0x80),
+                ("version 0x103", |b| b[0x1FF8] = 0x03),
+                ("version 0x107", |b| b[0x1FF8] = 0x07),
+            ],
+        },
+        Game {
+            key: b"TR2U",
+            code: RAIDER_US,
+            foreign: b"BESLES-00718TOMB2",
+            put: |mc, slot, code, n| put_tomb_raider_2(mc, slot, code, [9, 17][n], &[[0b111, 0b10].as_slice(), &[0b111; 16]][n]),
+            lines: ["Level 9 · 4 of 48 secrets", "Level 17 · 48 of 48 secrets"],
+            seal: seal_tomb_raider_2,
+            impossible: &[
+                ("a gap in the levels", |b| b[0x214 + 0x2C * 5] = 0),
+                ("the first level not reached", |b| b[0x240] = 0),
+                ("a fourth secret", |b| b[0x256] |= 0b1000),
+                ("a secret in level 17", |b| b[0x22A + 0x2C * 17] = 1),
+                ("a secret in level 18, not reached", |b| b[0x22A + 0x2C * 18] = 1),
+            ],
+        },
+    ];
+
+    fn rel(key: &[u8; 4]) -> &'static Release {
+        release(ps1_tag(key), None).unwrap()
+    }
+
+    #[track_caller]
+    fn read(key: &[u8; 4], mc: &[u8], before: Option<&Memory>) -> (Option<String>, Memory) {
+        let (progress, card, memory) = read_with_card(rel(key), mc, before);
+        assert_eq!(card.as_ref().map(|c| &c.header_parts), progress.as_ref().map(|p| p.parts()).as_ref(), "the card says the line");
+        assert_eq!(card.and_then(|c| c.clock), progress.as_ref().and_then(|p| p.clock()));
+        (progress.map(|p| p.parts().join(" · ")), memory)
+    }
+
+    #[track_caller]
+    fn says(key: &[u8; 4], mc: &[u8], line: &str) {
+        assert_eq!(read(key, mc, None).0.as_deref(), Some(line));
+    }
+
+    #[track_caller]
+    fn nothing(key: &[u8; 4], mc: &[u8], why: &str) {
+        assert_eq!(read(key, mc, None).0, None, "{why}");
+    }
+
+    fn card(write: impl FnOnce(&mut [u8])) -> Vec<u8> {
+        let mut mc = blank_mc();
+        write(&mut mc);
+        mc
+    }
+
+    impl Game {
+        fn one(&self, slot: usize, code: &[u8], n: usize) -> Vec<u8> {
+            card(|mc| (self.put)(mc, slot, code, n))
+        }
+
+        fn says(&self, mc: &[u8], before: Option<&Memory>, n: usize, why: &str) -> Memory {
+            let (line, memory) = read(self.key, mc, before);
+            assert_eq!(line.as_deref(), Some(self.lines[n]), "{}: {why}", rel(self.key).name);
+            memory
+        }
+
+        fn nothing(&self, mc: &[u8], why: &str) {
+            assert_eq!(read(self.key, mc, None).0, None, "{}: {why}", rel(self.key).name);
+        }
+    }
+
+    #[test]
+    fn each_says_its_line_from_any_block_and_its_card_measures_it() {
+        let bar = |done, of| vec![CardSection::ProgressBar { label: "Progress", done, of, detail: None }];
+        let sections = [bar(31, 100), bar(8, 16), vec![], vec![], bar(4, 48)];
+        for (game, sections) in GAMES.iter().zip(sections) {
+            for slot in [0, 7, 14] {
+                for n in 0..2 {
+                    game.says(&game.one(slot, game.code, n), None, n, "alone on the card");
+                }
+            }
+            let (_, card, _) = read_with_card(rel(game.key), &game.one(0, game.code, 0), None);
+            assert_eq!(card.unwrap().sections, sections, "{}", rel(game.key).name);
+        }
+    }
+
+    /// Europe's cards by Europe's codes; Crash Bandicoot's title there is not confirmed, so nothing.
+    #[test]
+    fn a_card_is_read_only_by_the_release_whose_code_it_carries() {
+        for (us, eu, code) in [(1, b"CTRE", b"BESCES-02105-SLOTS".as_slice()), (2, b"SH1E", b"BESLES-01514SILENT07"), (4, b"TR2E", b"BESLES-00718TOMB2")] {
+            let game = &GAMES[us];
+            says(eu, &game.one(0, code, 0), game.lines[0]);
+            nothing(eu, &game.one(0, game.code, 0), "the USA's card");
+            game.nothing(&game.one(0, code, 0), "Europe's card");
+        }
+        for code in [CRASH_US, b"BESCES-0034412345678"] {
+            nothing(b"CB1E", &GAMES[0].one(0, code, 0), "not confirmed for Europe");
+        }
+        for game in &GAMES {
+            game.nothing(&game.one(0, game.foreign, 0), "another code");
+            for other in GAMES.iter().filter(|o| o.key != game.key) {
+                game.nothing(&other.one(0, other.code, 0), "another game");
+                game.nothing(&other.one(0, game.code, 0), "another game's save under this one's name");
+            }
+        }
+    }
+
+    #[test]
+    fn a_code_has_exactly_its_digits() {
+        let crash = &GAMES[0];
+        for code in [b"BASCUS-949001234567".as_slice(), b"BASCUS-949001234567A", b"BASCUS-94900", b"BASCUS-9490112345678"] {
+            crash.nothing(&crash.one(0, code, 0), "not eight digits");
+        }
+        // Nine digits don't fit a card's twenty letters, so on the helper alone.
+        assert!(is_numbered_code(b"BASCUS-9490012345678", b"BASCUS-94900", 8) && !is_numbered_code(b"BASCUS-94900123456789", b"BASCUS-94900", 8));
+        let hill = &GAMES[2];
+        hill.says(&hill.one(0, b"BASLUS-00707SILENT99", 0), None, 0, "any two digits");
+        for code in [b"BASLUS-00707SILENT".as_slice(), b"BASLUS-00707SILENT1", b"BASLUS-00707SILENT1A"] {
+            hill.nothing(&hill.one(0, code, 0), "not two digits");
+        }
+        let chrono = &GAMES[3];
+        chrono.says(&chrono.one(0, b"BASLUSP01041USCHRO14", 0), None, 0, "the last file");
+        for code in [b"BASLUSP01041USCHR00".as_slice(), b"BASLUSP01041USCHRO15", b"BASLUSP01041USCHRO1A", b"BASLUSP01041USCHRO1", b"BASLUSP01080USCHRO00"] {
+            chrono.nothing(&chrono.one(0, code, 0), "not one of the game's fifteen");
+        }
+        for (game, code) in [(1, b"BASCUS-94426-SLOTS1".as_slice()), (1, b"BASCUS-94426-SLOT"), (4, b"BASLUS-00437TOMB20"), (4, b"BASLUS-00437TOMB")] {
+            GAMES[game].nothing(&GAMES[game].one(0, code, 0), "more or less than the code");
+        }
+    }
+
+    /// Another region's newer save in front of this one's neither replaces it nor makes the choice unclear.
+    #[test]
+    fn a_newer_foreign_file_never_takes_part() {
+        for game in &GAMES {
+            let mixed = |n| card(|mc| {
+                (game.put)(mc, 0, game.foreign, n);
+                (game.put)(mc, 6, game.code, 0);
+            });
+            let memory = game.says(&mixed(1), None, 0, "a foreign file in front");
+            game.says(&mixed(1), Some(&memory), 0, "read again");
+            // The foreign one was saved since, this one not.
+            let memory = game.says(&mixed(0), Some(&memory), 0, "the foreign file changed");
+            game.says(&mixed(1), Some(&memory), 0, "and changed again");
+        }
+    }
+
+    #[test]
+    fn a_damaged_card_or_block_says_nothing_and_hides_nothing() {
+        for game in &GAMES {
+            // The directory's frame for block 2, and the block itself.
+            const DIR: usize = 3 * FRAME_SIZE;
+            const BLOCK: usize = 3 * BLOCK_SIZE;
+            let frame_xor = |mc: &mut [u8]| mc[DIR + 0x7F] = mc[DIR..DIR + 0x7F].iter().fold(0, |a, b| a ^ b);
+            let damages: [(&str, &dyn Fn(&mut [u8])); 8] = [
+                ("the directory's XOR", &|mc| mc[DIR + 0x7F] ^= 1),
+                ("a directory byte", &|mc| mc[DIR + 0x40] ^= 1),
+                ("a short block", &|mc| { mc[DIR + 5] = 0x10; frame_xor(mc) }),
+                ("two blocks", &|mc| { mc[DIR + 5] = 0x40; frame_xor(mc) }),
+                ("deleted", &|mc| { mc[DIR] = 0xA1; frame_xor(mc) }),
+                ("a link to another block", &|mc| { mc[DIR + 8] = 3; frame_xor(mc) }),
+                ("no SC", &|mc| mc[BLOCK] = b'X'),
+                ("a bit of the sum's range", &|mc| mc[BLOCK + if game.key == b"CB1U" { 0x110 } else { 0x380 + 0x30 }] ^= 1),
+            ];
+            for (what, damage) in damages {
+                let mut mc = game.one(2, game.code, 1);
+                damage(&mut mc);
+                game.nothing(&mc, what);
+                // A whole file further on is still read.
+                (game.put)(&mut mc, 9, game.code, 0);
+                game.says(&mc, None, 0, what);
+            }
+            let mut mc = game.one(0, game.code, 0);
+            for cut in [0, 1, 0x80, 0x100, 0x2000, 0x2100, 0x3000, MC_SIZE - 1] {
+                game.nothing(&mc[..cut], "a card cut short");
+            }
+            mc[0x7F] ^= 1;
+            game.nothing(&mc, "the card's own header");
+        }
+    }
+
+    /// A file whose sums are right and one value isn't possible never hides the good one: on the first read, read again,
+    /// and as the only file that changed since two good ones were there.
+    #[test]
+    fn an_impossible_file_never_hides_the_good_one() {
+        for game in &GAMES {
+            let both = |n| card(|mc| {
+                (game.put)(mc, 2, game.code, 0);
+                (game.put)(mc, 5, game.code, n);
+            });
+            let (first, seen) = read(game.key, &both(1), None);
+            // Silent Hill's files say themselves which is the newest; the others' only by what changed.
+            assert_eq!(first.as_deref(), (game.key == b"SH1U").then_some(game.lines[1]), "two good files");
+            let (_, before) = read(game.key, &both(0), None);
+            game.says(&both(1), Some(&before), 1, "the file that changed");
+            for (what, spoil) in game.impossible {
+                let mut alone = game.one(5, game.code, 1);
+                game.says(&alone, None, 1, "as it was");
+                spoil(card_block(&mut alone, 5));
+                (game.seal)(card_block(&mut alone, 5));
+                game.nothing(&alone, what);
+                let mut mc = both(1);
+                card_block(&mut mc, 5).copy_from_slice(card_block(&mut alone, 5));
+                let memory = game.says(&mc, None, 0, what);
+                game.says(&mc, Some(&memory), 0, what);
+                game.says(&mc, Some(&seen), 0, what);
+            }
+        }
+    }
+
+    #[test]
+    fn crash_1_compares_the_whole_percentage_in_the_title() {
+        let one = |file| card(|mc| put_crash1(mc, 0, CRASH_US, file));
+        says(b"CB1U", &one((0x13, 5, 3, 0, 12)), "12% complete · 3 of 26 gems");
+        nothing(b"CB1U", &one((0x13, 5, 3, 0, 2)), "2% in the title of a save at 12%");
+        nothing(b"CB1U", &one((0x13, 2, 0, 0, 12)), "12% in the title of a save at 2%");
+        says(b"CB1U", &one((0x13, 2, 0, 0, 2)), "2% complete · 0 of 26 gems");
+        // More than the game has, the title agreeing.
+        says(b"CB1U", &one((0x13, 5, 26, 2, 45)), "45% complete · 26 of 26 gems");
+        nothing(b"CB1U", &one((0x13, 5, 27, 0, 39)), "27 gems");
+        nothing(b"CB1U", &one((0x13, 5, 3, 3, 22)), "3 keys");
+        // A shorter word before the bracket, so that the digits stand at 0x0C.
+        let mut short = one((0x13, 5, 3, 0, 12));
+        let block = card_block(&mut short, 0);
+        block.copy_within(0x10..0x44, 0x0A);
+        block[0x08..0x0A].copy_from_slice(&[0x81, 0x40]);
+        nothing(b"CB1U", &short, "another title");
+    }
+
+    #[test]
+    fn crash_1_finds_its_data_behind_one_to_three_icons_and_ends_at_100_percent() {
+        for icon in 0x11..=0x13 {
+            says(b"CB1U", &card(|mc| put_crash1(mc, 0, CRASH_US, (icon, 11, 8, 0, 31))), "31% complete · 8 of 26 gems");
+        }
+        for icon in [0x10, 0x14, 0x21, 0x01] {
+            nothing(b"CB1U", &card(|mc| put_crash1(mc, 0, CRASH_US, (icon, 11, 8, 0, 31))), "no icon the game has");
+        }
+        says(b"CB1U", &card(|mc| put_crash1(mc, 0, CRASH_US, (0x13, 1, 0, 0, 0))), "0% complete · 0 of 26 gems");
+        // Past level 29 the levels count no further.
+        for level in [29, 31] {
+            says(b"CB1U", &card(|mc| put_crash1(mc, 0, CRASH_US, (0x13, level, 26, 2, 100))), "100% complete · 26 of 26 gems");
+        }
+        // The sum's own bytes.
+        let mut mc = card(|mc| put_crash1(mc, 0, CRASH_US, (0x13, 11, 8, 0, 31)));
+        card_block(&mut mc, 0)[0x27C] ^= 1;
+        nothing(b"CB1U", &mc, "the sum changed");
+    }
+
+    #[test]
+    fn ctr_reads_the_profile_that_changed_and_every_driver() {
+        let four = |trophies| card(|mc| put_ctr(mc, 0, CTR_US, &[(0, b"A", 0, 3, 0), (3, b"CORTEX", 1, trophies, 1)]));
+        let (line, memory) = read(b"CTRU", &four(4), None);
+        assert_eq!(line, None, "two profiles, none known as the one played");
+        assert_eq!(read(b"CTRU", &four(5), Some(&memory)).0.as_deref(), Some("5 of 16 trophies · 1 of 4 boss keys"));
+        for driver in 0..=14 {
+            says(b"CTRU", &card(|mc| put_ctr(mc, 0, CTR_US, &[(2, b"COCO", driver, 1, 0)])), "1 of 16 trophies · 0 of 4 boss keys");
+        }
+        // Profiles beside a good one in the same block, each impossible in one way.
+        for other in [(1, b"DINGO".as_slice(), 15, 9, 3), (1, b"DINGO", 0x0100, 9, 3), (1, b"DINGO", -2, 9, 3), (1, b"", 2, 9, 3), (1, b"DIN GO", 2, 9, 3), (1, b"DIN\0GO", 2, 9, 3)] {
+            says(b"CTRU", &card(|mc| put_ctr(mc, 0, CTR_US, &[(0, b"CRASH", 0, 8, 2), other])), "8 of 16 trophies · 2 of 4 boss keys");
+        }
+    }
+
+    /// The name has 18 bytes, up to the driver: eight letters at most, and every byte after them zero.
+    #[test]
+    fn ctr_checks_the_name_up_to_its_last_byte() {
+        let two = |spoil: &dyn Fn(&mut [u8])| {
+            let mut mc = card(|mc| put_ctr(mc, 0, CTR_US, &[(0, b"CRASH", 0, 8, 2), (1, b"N.GIN_07", 2, 9, 3)]));
+            let block = card_block(&mut mc, 0);
+            spoil(&mut block[0x104 + 0x50..0x104 + 0xA0]);
+            seal_ctr(block);
+            mc
+        };
+        // As it is, the second is a profile like the first: which was played is only known by what changes.
+        let good = two(&|_| {});
+        let (line, seen) = read(b"CTRU", &good, None);
+        assert_eq!(line, None, "eight letters are a name");
+        let first = "8 of 16 trophies · 2 of 4 boss keys";
+        let bad: [(&str, Box<dyn Fn(&mut [u8])>); 2] = [
+            ("a ninth letter", Box::new(|p| p[0x20] = b'X')),
+            ("eighteen letters", Box::new(|p| p[0x18..0x2A].fill(b'X'))),
+        ];
+        let stray = (0x20..0x2A).map(|at| ("a stray byte after the name", Box::new(move |p: &mut [u8]| p[at] = 0x01) as Box<dyn Fn(&mut [u8])>));
+        // Also behind a short name, where a second zero already stands.
+        let behind = (0x1B..0x2A).map(|at| ("a letter behind a short name", Box::new(move |p: &mut [u8]| {
+            p[0x1A..0x20].fill(0);
+            p[at] = b'X';
+        }) as Box<dyn Fn(&mut [u8])>));
+        for (what, spoil) in bad.into_iter().chain(stray).chain(behind) {
+            let mc = two(&*spoil);
+            for before in [None, Some(&seen)] {
+                assert_eq!(read(b"CTRU", &mc, before).0.as_deref(), Some(first), "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn ctr_wants_its_header_and_the_sum_high_byte_first() {
+        let good = card(|mc| put_ctr(mc, 0, CTR_US, &[(0, b"CRASH", 0, 8, 2)]));
+        let mut swapped = good.clone();
+        let block = card_block(&mut swapped, 0);
+        assert_ne!(block[0x177E], block[0x177F]);
+        block.swap(0x177E, 0x177F);
+        nothing(b"CTRU", &swapped, "the sum low byte first");
+        for at in 0x100..0x104 {
+            let mut mc = good.clone();
+            let block = card_block(&mut mc, 0);
+            block[at] ^= 1;
+            seal_ctr(block);
+            nothing(b"CTRU", &mc, "another header");
+        }
+        let blank = card(|mc| write_mc_block(mc, 0, CTR_US, 0x13, |_| {}));
+        nothing(b"CTRU", &blank, "a blank block, its sum 0 as it should be");
+    }
+
+    #[test]
+    fn silent_hill_takes_the_highest_count_of_all_its_blocks() {
+        let far = |count| card(|mc| {
+            put_silent_hill(mc, 1, HILL_US, &[(0, 40, 3600, 9, 0), (10, 41, 7200, 10, 0xF)]);
+            put_silent_hill(mc, 8, b"BASLUS-00707SILENT01", &[(4, count, 9000, 11, 1)]);
+        });
+        says(b"SH1U", &far(42), "Hard mode · 11 saves · game clock 2:30");
+        says(b"SH1U", &far(39), "Easy mode · 10 saves · game clock 2:00");
+        nothing(b"SH1U", &far(41), "one count, two different files");
+        // A count past the 31st bit is one below 0, not the highest.
+        says(b"SH1U", &far(i32::MIN), "Easy mode · 10 saves · game clock 2:00");
+        says(b"SH1U", &far(i32::MAX), "Hard mode · 11 saves · game clock 2:30");
+        // The same file on two blocks (a copy) is no contradiction.
+        let copied = card(|mc| {
+            put_silent_hill(mc, 0, HILL_US, &[(0, 1, 60, 1, 0)]);
+            put_silent_hill(mc, 1, b"BASLUS-00707SILENT01", &[(0, 1, 60, 1, 0)]);
+        });
+        says(b"SH1U", &copied, "Normal mode · 1 save · game clock 0:01");
+    }
+
+    /// The clock starts over every 290 hours, and two bits count how often: changed on one side alone, with the sums
+    /// right, the file is not believed.
+    #[test]
+    fn silent_hill_counts_the_clock_that_started_over() {
+        const HOURS: u32 = 3600;
+        for (seconds, clock) in [(289 * HOURS + 3599, "289:59"), (290 * HOURS, "290:00"), (581 * HOURS, "581:00"), (871 * HOURS + 60, "871:01")] {
+            let good = card(|mc| put_silent_hill(mc, 0, HILL_US, &[(0, 3, seconds, 2, 0)]));
+            says(b"SH1U", &good, &format!("Normal mode · 2 saves · game clock {clock}"));
+            for at in [0x20F, 0x380 + 0x25C] {
+                for bits in [0b010, 0b100, 0b110] {
+                    let mut mc = good.clone();
+                    let block = card_block(&mut mc, 0);
+                    block[at] ^= bits;
+                    seal_silent_hill(block);
+                    nothing(b"SH1U", &mc, "the clock started over on one side");
+                }
+                // The bits beside them are something else and may differ.
+                let mut mc = good.clone();
+                let block = card_block(&mut mc, 0);
+                block[at] ^= 0b1111_1001;
+                seal_silent_hill(block);
+                says(b"SH1U", &mc, &format!("Normal mode · 2 saves · game clock {clock}"));
+            }
+        }
+    }
+
+    #[test]
+    fn silent_hill_believes_an_xor_of_0_only_with_its_mark() {
+        let mut mc = card(|mc| put_silent_hill(mc, 0, HILL_US, &[(0, 3, 3600, 2, 0)]));
+        let block = card_block(&mut mc, 0);
+        // A spare byte brings each XOR to 0.
+        for (spare, foot) in [(0x2F0, 0x2FC), (0x390, 0x5FC)] {
+            block[spare] ^= block[foot];
+        }
+        seal_silent_hill(block);
+        assert_eq!((&block[0x2FC..0x300], &block[0x5FC..0x600]), ([0, 0, 0xDC, 0xDC].as_slice(), [0, 0, 0xDC, 0xDC].as_slice()));
+        says(b"SH1U", &mc, "Normal mode · 2 saves · game clock 1:00");
+        for at in [0x2FC, 0x2FD, 0x2FE, 0x2FF, 0x5FC, 0x5FD, 0x5FE, 0x5FF] {
+            let mut bad = mc.clone();
+            card_block(&mut bad, 0)[at] = 0x55;
+            nothing(b"SH1U", &bad, "a byte of the foot");
+        }
+    }
+
+    #[test]
+    fn chrono_cross_counts_friends_without_serge_and_reads_one_byte_of_stars() {
+        let one = |file| card(|mc| put_chrono_cross(mc, 0, CHRONO, file));
+        says(b"CCRU", &one((600, 0, 0, 0, 1)), "game clock 0:10");
+        says(b"CCRU", &one((600, 0, 0, 0, 0b11)), "1 friend · game clock 0:10");
+        says(b"CCRU", &one((3600, 9, 12, 0, 1 << 43)), "1 friend · game clock 1:00");
+        says(b"CCRU", &one((3600, 9, 12, 5, 0b101)), "1 friend · game clock 1:00");
+        // The header stops at 99 stars, the save goes on.
+        for stars in [98, 99, 100, 120, 255] {
+            says(b"CCRU", &one((3600, 9, stars, 1, 0b111)), "2 friends · game clock 1:00");
+        }
+        let mut mc = one((3600, 9, 12, 0, 0b111));
+        card_block(&mut mc, 0)[0x1FFC] ^= 1;
+        nothing(b"CCRU", &mc, "the sum changed");
+    }
+
+    #[test]
+    fn tomb_raider_2_counts_only_what_was_reached() {
+        let one = |reached, secrets: &[u8]| card(|mc| put_tomb_raider_2(mc, 0, RAIDER_US, reached, secrets));
+        says(b"TR2U", &one(1, &[]), "Level 1 · 0 of 48 secrets");
+        says(b"TR2U", &one(16, &[0b111; 16]), "Level 16 · 48 of 48 secrets");
+        says(b"TR2U", &one(18, &[0b111; 16]), "Level 18 · 48 of 48 secrets");
+        nothing(b"TR2U", &one(18, &[1; 17]), "a secret in level 17, reached");
+        nothing(b"TR2U", &one(18, &[8]), "a fourth secret");
+        nothing(b"TR2U", &one(3, &[1, 1, 1, 1]), "a secret in level 4, not reached");
+        nothing(b"TR2U", &one(0, &[]), "no level reached, its sum right");
+        // A gap alone, no secret beyond it.
+        let mut gap = one(9, &[1]);
+        says(b"TR2U", &gap, "Level 9 · 1 of 48 secrets");
+        let block = card_block(&mut gap, 0);
+        block[0x214 + 0x2C * 5] = 0;
+        seal_tomb_raider_2(block);
+        nothing(b"TR2U", &gap, "level 5 not reached, level 6 was");
+        // Lara's home says nothing about the levels, whatever stands there.
+        let mut home = one(3, &[1]);
+        let block = card_block(&mut home, 0);
+        block[0x200..0x22C].fill(0xFF);
+        seal_tomb_raider_2(block);
+        says(b"TR2U", &home, "Level 3 · 1 of 48 secrets");
+        let mut mc = one(3, &[1]);
+        card_block(&mut mc, 0)[0x64B] ^= 1;
+        nothing(b"TR2U", &mc, "the sum changed");
     }
 }

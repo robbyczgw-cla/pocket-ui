@@ -276,7 +276,7 @@ fn multidisc_organizer_creates_m3u_collapses_library_and_renders_preview() {
     assert_eq!(plan.systems_affected, 4);
 
     // Apply: creates 5 .m3u playlists atomically without touching ROMs or existing Chrono Cross.m3u.
-    let applied = pocket_ui::multidisc::apply_plan(&plan);
+    let applied = pocket_ui::multidisc::apply_plan(&plan, &data);
     assert_eq!(applied.created, 5);
     assert_eq!(applied.systems, 4);
     assert!(applied.failed.is_empty());

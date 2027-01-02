@@ -24,6 +24,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::moments::outside::{Exclusion, IfTaken, MovedTo};
+use crate::moments::Family;
+
 /// Largest patched game pocket-core builds (a BPS or UPS names its size; a bigger one is refused before allocating).
 pub const MAX_OUTPUT: usize = 128 << 20;
 /// Largest patch file read.
@@ -38,6 +41,8 @@ pub const MIGRATED_FILE: &str = "softpatch-migrated.json";
 pub const CHOICE_NONE: &str = "none";
 /// Environment variable passed from pocket-ui to pocket-core to lock in the active patch choice for a launch.
 pub const ENV_CHOICE: &str = "POCKET_SOFTPATCH";
+/// With it: what those patches held when pocket-ui chose them ([`Edition::proof`]).
+pub const ENV_PROOF: &str = "POCKET_SOFTPATCH_PROOF";
 /// Maximum byte length of an isolated save stem so `.pstate.auto.z.taken.retry` always fits within 255 bytes.
 const MAX_SAVE_STEM: usize = 210;
 
@@ -505,20 +510,27 @@ type ChoicesCache = std::collections::HashMap<PathBuf, ((FileSig, FileSig), std:
 /// full of card reads. A change on the card shows by its signature; this process's own writes also drop the copy
 /// (`forget_choices`), so a change made within one tick of a coarse card clock is never missed.
 static CHOICES_CACHE: std::sync::Mutex<Option<ChoicesCache>> = std::sync::Mutex::new(None);
+/// Counts `forget_choices`: what was read before one isn't kept after it.
+static CHOICES_FORGOTTEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn shared_choices(data_dir: &Path) -> std::sync::Arc<BTreeMap<String, String>> {
     let file = data_dir.join(CHOICES_FILE);
     let sig = (file_sig(&file), file_sig(&crate::fsutil::backup_path(&file)));
-    let mut cache = CHOICES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((seen, at, map)) = cache.as_ref().and_then(|c| c.get(data_dir)) {
+    let forgotten = || CHOICES_FORGOTTEN.load(std::sync::atomic::Ordering::SeqCst);
+    let before = forgotten();
+    if let Some((seen, at, map)) = CHOICES_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|c| c.get(data_dir)) {
         // Even a same-tick in-place edit on a coarse card eventually refreshes the display.
         if *seen == sig && at.elapsed() < std::time::Duration::from_secs(2) {
             return map.clone();
         }
     }
+    // Read without the lock: the shelf never waits here for a thread whose card is slow.
     let map: std::sync::Arc<BTreeMap<String, String>> = std::sync::Arc::new(crate::fsutil::read_json_or_backup(&file).unwrap_or_default());
     note_choices_parsed();
-    cache.get_or_insert_with(Default::default).insert(data_dir.to_path_buf(), (sig, std::time::Instant::now(), map.clone()));
+    let mut cache = CHOICES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if forgotten() == before {
+        cache.get_or_insert_with(Default::default).insert(data_dir.to_path_buf(), (sig, std::time::Instant::now(), map.clone()));
+    }
     map
 }
 
@@ -529,7 +541,9 @@ pub fn invalidate_cache(data_dir: &Path) {
 
 /// Drops the kept copy of `<data>/softpatches.json` after this process wrote it.
 fn forget_choices(data_dir: &Path) {
-    if let Some(c) = CHOICES_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+    let mut cache = CHOICES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    CHOICES_FORGOTTEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if let Some(c) = cache.as_mut() {
         c.remove(data_dir);
     }
 }
@@ -635,17 +649,20 @@ pub fn set_selected_choice(data_dir: &Path, rom: &Path, choice: Option<&str>) ->
 }
 
 /// Resolves the active [`PatchEntry`] for `rom` given an explicit `choice` (`None` = auto, `Some("none")` = original,
-/// `Some(id)` = that entry if still present, falling back to auto).
+/// `Some(id)` = that entry). A chosen patch that isn't there any more stays the choice, with a file that can't be read: its
+/// saves are neither the Original's nor another patch's, and a start says so ([`gone`]).
 pub fn resolve_entry(rom: &Path, choice: Option<&str>) -> Option<PatchEntry> {
-    let all = find_all(rom);
-    if all.is_empty() {
-        return None;
-    }
     match choice {
         Some(CHOICE_NONE) => None,
-        Some(id) if !id.is_empty() => all.iter().find(|e| e.id == id).cloned().or_else(|| all.into_iter().next()),
-        _ => all.into_iter().next(),
+        Some(id) if !id.is_empty() => find_all(rom).into_iter().find(|e| e.id == id).or_else(|| Some(missing_entry(rom, id))),
+        _ => find_all(rom).into_iter().next(),
     }
+}
+
+fn missing_entry(rom: &Path, id: &str) -> PatchEntry {
+    let within = Path::new(id).components().filter(|c| matches!(c, std::path::Component::Normal(_))).collect::<PathBuf>();
+    let file = rom.parent().unwrap_or(Path::new("")).join(within);
+    PatchEntry { id: id.into(), label: name(&file), format: Format::of(&file).unwrap_or(Format::Ips), files: vec![file] }
 }
 
 /// Active [`PatchEntry`] for `rom` according to `<data>/softpatches.json`.
@@ -654,19 +671,190 @@ pub fn active_entry(data_dir: &Path, rom: &Path) -> Option<PatchEntry> {
     resolve_entry(rom, choice.as_deref())
 }
 
-/// Active patch files for `rom` according to `<data>/softpatches.json`.
+/// Active patch files for `rom` according to `<data>/softpatches.json`; while it plays, those it was started with
+/// ([`Edition::hold`]).
 pub fn active_patches(data_dir: &Path, rom: &Path) -> Vec<PathBuf> {
+    if let Some(files) = held_files(rom) {
+        return files;
+    }
     resolve_entry(rom, launch_choice(data_dir, rom).as_deref()).map(|e| e.files).unwrap_or_default()
 }
 
 /// Active patch files for a `pocket-core` launch: honours [`ENV_CHOICE`] when set by `pocket-ui`, else falls back to
 /// `<data>/softpatches.json`.
 pub fn active_patches_for_launch(data_dir: &Path, rom: &Path) -> Vec<PathBuf> {
+    if let Some(files) = held_files(rom) {
+        return files;
+    }
     if let Ok(env_choice) = std::env::var(ENV_CHOICE) {
         let choice = if env_choice.is_empty() { None } else { Some(env_choice.as_str()) };
         return resolve_entry(rom, choice).map(|e| e.files).unwrap_or_default();
     }
     active_patches(data_dir, rom)
+}
+
+// ---- One start, one edition -------------------------------------------------------------------------------------------
+
+/// What a start plays: decided once, with what the patches held then. Everything of that game goes by it until the game
+/// ends, whatever happens to the files or the choice meanwhile.
+#[derive(Clone, Debug)]
+pub struct Edition {
+    rom: PathBuf,
+    /// The entry's id, or [`CHOICE_NONE`].
+    pub choice: String,
+    /// The patch's name for the player; None for the Original.
+    pub label: Option<String>,
+    pub files: Vec<PathBuf>,
+    held: Vec<HeldPatch>,
+}
+
+/// One patch as it was read.
+#[derive(Clone, Debug)]
+struct HeldPatch {
+    path: PathBuf,
+    id: [u8; 32],
+    /// Its size and time, for the marks (`frozen::patch_stack_of`).
+    stamp: Option<(u64, u64)>,
+    bytes: std::sync::Arc<Vec<u8>>,
+}
+
+/// Why a start has no edition. Nothing else may play in its place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoEdition {
+    /// The file with the choices can't be read.
+    Choice,
+    /// The chosen patch isn't there any more.
+    Gone(String),
+    /// It is there, and can't be read as one.
+    Damaged(String),
+    /// Another file by now than the one that pocket-ui chose.
+    Changed(String),
+}
+
+impl NoEdition {
+    /// The sentence for the player; [`is_refusal`] knows all of them.
+    pub fn words(&self) -> String {
+        match self {
+            NoEdition::Choice => CHOICE_UNREAD.into(),
+            NoEdition::Gone(patch) => gone(patch),
+            NoEdition::Damaged(patch) => message(Refusal::Damaged, patch),
+            NoEdition::Changed(patch) => format!("The patch {patch} changed while the game was starting. {START_AGAIN}"),
+        }
+    }
+}
+
+const CHOICE_UNREAD: &str = "pocket-ui can't read which patch this game plays with. Check the SD card and start the game again.";
+const START_AGAIN: &str = "Start the game again.";
+const CHOOSE_AGAIN: &str = "Choose another patch or the original on the game's page.";
+
+/// The sentence for a chosen patch that isn't there any more.
+pub fn gone(patch: &str) -> String {
+    format!("The patch {patch} isn't on the SD card any more. {CHOOSE_AGAIN}")
+}
+
+static HELD: std::sync::Mutex<BTreeMap<PathBuf, Vec<HeldPatch>>> = std::sync::Mutex::new(BTreeMap::new());
+
+fn held_files(rom: &Path) -> Option<Vec<PathBuf>> {
+    let all = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    all.get(rom).map(|held| held.iter().map(|h| h.path.clone()).collect())
+}
+
+fn held_patch(patch: &Path) -> Option<HeldPatch> {
+    let all = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    all.values().flatten().find(|h| h.path == patch).cloned()
+}
+
+/// Size and time of a patch, as it was read for the game that plays with it.
+pub(crate) fn patch_stamp(patch: &Path) -> Option<(u64, u64)> {
+    match held_patch(patch) {
+        Some(h) => h.stamp,
+        None => crate::frozen::rom_stamp(patch),
+    }
+}
+
+impl HeldPatch {
+    fn read(path: &Path) -> std::io::Result<HeldPatch> {
+        use sha2::Digest;
+        use std::io::Read;
+        let bad = || std::io::Error::from(std::io::ErrorKind::InvalidData);
+        let file = std::fs::File::open(path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.len() > MAX_PATCH {
+            return Err(bad());
+        }
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        file.take(MAX_PATCH + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != meta.len() {
+            return Err(bad());
+        }
+        let stamp = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|t| (meta.len(), t.as_secs()));
+        Ok(HeldPatch { path: path.into(), id: sha2::Sha256::digest(&bytes).into(), stamp, bytes: std::sync::Arc::new(bytes) })
+    }
+}
+
+impl Edition {
+    /// The edition that `<data>/softpatches.json` has for `rom` now.
+    pub fn chosen(data_dir: &Path, rom: &Path) -> Result<Edition, NoEdition> {
+        let choices = load_choices(data_dir).ok_or(NoEdition::Choice)?;
+        Self::of(rom, Choices(std::sync::Arc::new(choices)).get(rom))
+    }
+
+    /// The one pocket-ui started this player with; started by itself, a player chooses as pocket-ui does.
+    pub fn for_player(data_dir: &Path, rom: &Path) -> Result<Edition, NoEdition> {
+        Self::as_told(data_dir, rom, std::env::var(ENV_CHOICE).ok(), std::env::var(ENV_PROOF).ok())
+    }
+
+    fn as_told(data_dir: &Path, rom: &Path, choice: Option<String>, proof: Option<String>) -> Result<Edition, NoEdition> {
+        let edition = match choice {
+            Some(choice) => Self::of(rom, Some(choice.as_str()).filter(|c| !c.is_empty()))?,
+            None => Self::chosen(data_dir, rom)?,
+        };
+        match proof {
+            Some(proof) if proof != edition.proof() => Err(NoEdition::Changed(edition.label.unwrap_or_else(|| name(rom)))),
+            _ => Ok(edition),
+        }
+    }
+
+    fn of(rom: &Path, choice: Option<&str>) -> Result<Edition, NoEdition> {
+        let Some(entry) = resolve_entry(rom, choice) else {
+            return Ok(Edition { rom: rom.into(), choice: CHOICE_NONE.into(), label: None, files: Vec::new(), held: Vec::new() });
+        };
+        let read = |p: &PathBuf| {
+            HeldPatch::read(p).map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => NoEdition::Gone(name(p)),
+                _ => NoEdition::Damaged(name(p)),
+            })
+        };
+        let held = entry.files.iter().map(read).collect::<Result<Vec<_>, _>>()?;
+        Ok(Edition { rom: rom.into(), choice: entry.id, label: Some(entry.label), files: entry.files, held })
+    }
+
+    /// The whole content of its patches in their order, as a checksum each. Empty for the Original.
+    pub fn proof(&self) -> String {
+        self.held.iter().map(|h| h.id.iter().map(|b| format!("{b:02x}")).collect::<String>()).collect::<Vec<_>>().join(",")
+    }
+
+    /// For the player that gets this start.
+    pub fn env(&self) -> [(&'static str, String); 2] {
+        [(ENV_CHOICE, self.choice.clone()), (ENV_PROOF, self.proof())]
+    }
+
+    /// From here on this process sees the game with these patches and what they held, until [`release`]. `to_play`: also
+    /// what the core gets is made from those very bytes.
+    pub fn hold(&self, to_play: bool) {
+        let mut held = self.held.clone();
+        if !to_play {
+            for h in &mut held {
+                h.bytes = Default::default();
+            }
+        }
+        HELD.lock().unwrap_or_else(|e| e.into_inner()).insert(self.rom.clone(), held);
+    }
+}
+
+/// The game is over, or never started: its next start chooses again.
+pub fn release(rom: &Path) {
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).remove(rom);
 }
 
 /// Scope prefix for a patch file path: beside the ROM (`side:`), flat under `patches/` (`dir:`), or in
@@ -710,16 +898,20 @@ pub fn patch_key(patches: &[PathBuf]) -> Option<String> {
     Some(format!("patch-{:02x}{:02x}{:02x}{:02x}", digest[0], digest[1], digest[2], digest[3]))
 }
 
-/// What a patch file holds, as a SHA-256 of its bytes; remembered per file (device, inode, size and time) so a card,
+/// What a patch file holds, as a SHA-256 of its bytes; remembered per file (device, inode, size and times) so a card,
 /// a list or a start reads each patch once.
 fn content_id(patch: &Path) -> Option<[u8; 32]> {
     use sha2::Digest;
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
-    type Seen = std::collections::HashMap<PathBuf, ((u64, u64, u64, i64, i64), [u8; 32])>;
+    type Stamp = (u64, u64, u64, [i64; 4]);
+    type Seen = std::collections::HashMap<PathBuf, (Stamp, [u8; 32])>;
     static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    if let Some(h) = held_patch(patch) {
+        return Some(h.id);
+    }
     let meta = std::fs::metadata(patch).ok().filter(|m| m.is_file() && m.len() <= MAX_PATCH)?;
-    let stamp = (meta.dev(), meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec());
+    let stamp = (meta.dev(), meta.ino(), meta.len(), [meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec()]);
     if let Some((at, id)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(patch)) {
         if *at == stamp {
             return Some(*id);
@@ -767,6 +959,31 @@ struct MigratedRecord {
     /// a save folder settled later (the Android player's own) still needs the proof.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     proven: bool,
+    /// What the player said about one group of old files ([`Shared`]), under the place's own key. Older versions skip it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner: Option<Owner>,
+    /// Nothing is left to do for `owner`. What comes to the place from now on is the Original's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    done: bool,
+    /// The start of the edition's file names. It ends the move also when the patch isn't there any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    to: Option<String>,
+    /// The very files that go there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    moves: Vec<Move>,
+    /// The Continue's family as it was: `moments` keeps the list of its steps itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    family: Vec<Move>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    family_done: bool,
+}
+
+/// One file of a move: what comes after the common start of the game's names, and what it held when that was written down.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Move {
+    end: String,
+    len: u64,
+    sha256: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -818,7 +1035,7 @@ fn take_over(src: &Path, dst: &Path) -> Copied {
             crate::fsutil::sync_dir(dir);
         }
     };
-    match crate::fsutil::rename_no_replace(src, dst) {
+    match crate::exfat_rename::rename_no_replace_fallback(src, dst) {
         Ok(()) => {
             synced(dst);
             return Copied::Done;
@@ -828,7 +1045,7 @@ fn take_over(src: &Path, dst: &Path) -> Copied {
     }
     for n in 1..=16 {
         let aside = with_suffix(dst, &if n == 1 { ".older".to_string() } else { format!(".older{n}") });
-        match crate::fsutil::rename_no_replace(src, &aside) {
+        match crate::exfat_rename::rename_no_replace_fallback(src, &aside) {
             Ok(()) => {
                 synced(&aside);
                 return Copied::TargetThere;
@@ -907,6 +1124,22 @@ pub fn migrate_legacy(
     states: Option<(&Path, &Path)>,
     recents_mark: Option<&crate::frozen::Mark>,
 ) -> MigrateOutcome {
+    migrate_legacy_holding(data_dir, rom, core, patches, save_dir, states, recents_mark, None)
+}
+
+/// [`migrate_legacy`] for a player, which holds the lock of one of the two places already (`moments::outside`). While a game
+/// plays from either of them nothing is moved, and the migration stays open.
+#[allow(clippy::too_many_arguments)]
+pub fn migrate_legacy_holding(
+    data_dir: &Path,
+    rom: &Path,
+    core: &str,
+    patches: &[PathBuf],
+    save_dir: Option<&Path>,
+    states: Option<(&Path, &Path)>,
+    recents_mark: Option<&crate::frozen::Mark>,
+    held: Option<&crate::save_copy::GameLock>,
+) -> MigrateOutcome {
     let mut out = MigrateOutcome::default();
     if patches.is_empty() || !patches.iter().all(|p| patch_scope(p) == "side:") {
         return out;
@@ -920,11 +1153,25 @@ pub fn migrate_legacy(
     let _guard = MIGRATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let marker_file = data_dir.join(MIGRATED_FILE);
     let mut map: BTreeMap<String, MigratedRecord> = crate::fsutil::read_json_or_backup(&marker_file).unwrap_or_default();
-    let need_saves = saves_key.as_ref().is_some_and(|k| !map.get(k).is_some_and(|r| r.saves));
-    let need_states = states_key.as_ref().is_some_and(|k| !map.get(k).is_some_and(|r| r.states));
+    // The player's own answer for a place ([`Shared`]) goes before what a mark says.
+    let answered = |name: &str, base: PathBuf| map.contains_key(&format!("owner:{name}@{}", choice_key(&base)));
+    let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or("game");
+    let need_saves = saves_key.as_ref().is_some_and(|k| !map.get(k).is_some_and(|r| r.saves)) && !save_dir.is_some_and(|d| answered("saves", d.join(stem)));
+    let need_states = states_key.as_ref().is_some_and(|k| !map.get(k).is_some_and(|r| r.states)) && !states.is_some_and(|(b, _)| answered("states", b.to_path_buf()));
     if !need_saves && !need_states {
         return out;
     }
+
+    let places: Vec<&Path> = states.iter().flat_map(|(a, b)| [*a, *b]).filter(|b| !held.is_some_and(|l| Exclusion::of(l).covers(b))).collect();
+    let locks = match crate::moments::outside::lock_all(data_dir, &places) {
+        Ok(Some(locks)) => locks,
+        Ok(None) => return out,
+        Err(e) => {
+            eprintln!("softpatch: not migrated now: {e}");
+            return out;
+        }
+    };
+    let exclusion = |base: &Path| held.iter().copied().chain(&locks).map(Exclusion::of).find(|x| x.covers(base));
 
     // The source's own mark first; the recent list only where the source has none.
     let sidecar_mark = states.and_then(|(legacy_base, _)| crate::frozen_phone::read_mark(legacy_base));
@@ -942,35 +1189,26 @@ pub fn migrate_legacy(
     if need_states {
         if let (Some((legacy_base, patched_base)), Some(k)) = (states, states_key) {
             let mut tally = Tally::default();
+            if legacy_base != patched_base {
+                // The Continue and everything that was one goes through `moments`. What the edition has of its own stays, and
+                // the old one gets a kept name beside it. A move that an earlier start began is ended whatever the marks say by
+                // now: its files were proven the hack's then, and a start since may have replaced the mark.
+                let (from, to) = (Family::of(legacy_base), Family::of(patched_base));
+                let moved = match (exclusion(legacy_base), exclusion(patched_base)) {
+                    (Some(here), Some(there)) if states_proven => from.move_to(&to, IfTaken::KeepBeside, &here, &there).map_err(|b| b.to_string()),
+                    (Some(here), Some(there)) => from.end_move_to(&to, &here, &there).map_err(|b| b.to_string()),
+                    _ => Err("no lock".into()),
+                };
+                match moved {
+                    Ok(MovedTo::Done(n)) => tally.copied += n,
+                    Ok(MovedTo::Taken) => {}
+                    Err(why) => {
+                        eprintln!("softpatch: the Continue of {} isn't moved yet: {why}", legacy_base.display());
+                        tally.failed = true;
+                    }
+                }
+            }
             if legacy_base != patched_base && states_proven {
-                let mut roots = vec![(crate::slots::auto_path(legacy_base), crate::slots::auto_path(patched_base))];
-                if let (Some(old_src), Some(old_dst)) = (
-                    crate::state_file::legacy_path(&crate::slots::auto_path(legacy_base)),
-                    crate::state_file::legacy_path(&crate::slots::auto_path(patched_base)),
-                ) {
-                    roots.push((old_src, old_dst));
-                }
-                for (src_auto, dst_auto) in roots {
-                    tally.pair(&src_auto, &dst_auto);
-                    tally.pair(&crate::slots::taken_auto_path(&src_auto), &crate::slots::taken_auto_path(&dst_auto));
-                    tally.pair(&crate::slots::retry_auto_path(&src_auto), &crate::slots::retry_auto_path(&dst_auto));
-                    tally.pair(&crate::slots::prev_path(&src_auto), &crate::slots::prev_path(&dst_auto));
-                    for extra in [".battery-unsaved", ".mark"] {
-                        tally.add(take_over(&with_suffix(&src_auto, extra), &with_suffix(&dst_auto, extra)));
-                    }
-                }
-                // Kept moments set aside when all 8 slots were full.
-                let legacy_prefix = legacy_base.as_os_str().as_encoded_bytes();
-                for kept_src in crate::frozen_phone::kept(legacy_base) {
-                    let bytes = kept_src.as_os_str().as_encoded_bytes();
-                    if let Some(tail) = bytes.strip_prefix(legacy_prefix) {
-                        let mut dst_os = patched_base.as_os_str().to_os_string();
-                        // SAFETY: `legacy_prefix` came from a valid OsStr prefix of `kept_src`.
-                        let tail_os = unsafe { std::ffi::OsStr::from_encoded_bytes_unchecked(tail) };
-                        dst_os.push(tail_os);
-                        tally.pair(&kept_src, &PathBuf::from(dst_os));
-                    }
-                }
                 // Manual slots 1..=8.
                 for slot in 0..crate::slots::SLOTS {
                     tally.pair(&crate::slots::state_path(legacy_base, slot), &crate::slots::state_path(patched_base, slot));
@@ -981,7 +1219,13 @@ pub fn migrate_legacy(
                 for n in crate::timeline::Name::all() {
                     tally.pair(&crate::timeline::path(legacy_base, n), &crate::timeline::path(patched_base, n));
                 }
-                if !tally.failed && crate::frozen_phone::read_mark(patched_base).is_none() {
+                // Last: as long as anything is left behind, this mark is what says whose it is. What did arrive needs one all
+                // the same, or the hack's next start wouldn't go on from it.
+                if !tally.failed {
+                    tally.add(take_over(&crate::frozen_phone::mark_path(legacy_base), &crate::frozen_phone::mark_path(patched_base)));
+                }
+                let arrived = || crate::frozen_phone::files(patched_base).iter().any(|f| f.is_file());
+                if (!tally.failed || arrived()) && crate::frozen_phone::read_mark(patched_base).is_none() {
                     if let Some(mark) = source_mark {
                         crate::frozen_phone::write_mark(patched_base, mark);
                     }
@@ -1020,6 +1264,579 @@ pub fn migrate_legacy(
     }
     out
 }
+
+// ---- Whose the old files are ----------------------------------------------------------------------------------------
+//
+// Up to 0.9 a game and the patch beside it wrote into the same files. No name, time or mark says which of the two a file is
+// from: the mark speaks of the last moment alone, and another device's download leaves the same one. So whoever starts the
+// game is asked once, and the answer is written down before the first file moves.
+
+/// The old files that are answered for together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Group {
+    /// The game's own saves and their clock.
+    Saves,
+    /// Continue, slots, Before load, Earlier.
+    States,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Owner {
+    Original,
+    /// The patches beside the game.
+    Edition,
+}
+
+/// Whether a game may start, or anybody else use its files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ownership {
+    Clear,
+    /// Only the player can say, for each of these.
+    Unclear(Vec<Group>),
+    /// It is said, and the files aren't all where they belong. Or somebody uses them now.
+    InProgress,
+    /// The card refused a step. Nothing is lost, and the next try goes on from there.
+    Failed(String),
+}
+
+/// What the player said.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Answers {
+    pub saves: Option<Owner>,
+    pub states: Option<Owner>,
+    /// The edition the question was about. None: nobody was asked, a caller decides for the one it hands over.
+    pub about: Option<Asked>,
+}
+
+/// The patches beside a game when the player was asked about them, by what they hold ([`patch_key`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Asked([u8; 32]);
+
+impl Asked {
+    fn of(stack: &[PathBuf]) -> Asked {
+        use sha2::Digest;
+        Asked(sha2::Sha256::digest(patch_key(stack).unwrap_or_default().as_bytes()).into())
+    }
+}
+
+impl Answers {
+    pub fn to(&self, group: Group) -> Option<Owner> {
+        match group {
+            Group::Saves => self.saves,
+            Group::States => self.states,
+        }
+    }
+
+    pub fn say(&mut self, group: Group, owner: Owner) {
+        match group {
+            Group::Saves => self.saves = Some(owner),
+            Group::States => self.states = Some(owner),
+        }
+    }
+}
+
+/// The lock of the record, for every process that writes it.
+const MIGRATED_LOCK: &str = "softpatch-migrated.lock";
+type Records = BTreeMap<String, MigratedRecord>;
+
+/// The places a game shares with the patches beside it.
+#[derive(Clone, Copy, Debug)]
+pub struct Shared<'a> {
+    pub data: &'a Path,
+    pub rom: &'a Path,
+    pub core: &'a str,
+    /// The patches beside the game ([`legacy_stack`]); empty when there are none.
+    pub stack: &'a [PathBuf],
+    /// The folder of the game's own saves.
+    pub saves: &'a Path,
+    /// The Original's state base.
+    pub states: &'a Path,
+}
+
+/// What the record says about one group.
+enum Said {
+    Nothing,
+    Settled,
+    Open(MigratedRecord),
+}
+
+fn io_text(at: &Path, e: impl std::fmt::Display) -> String {
+    format!("{}: {e}", at.display())
+}
+
+fn entry_of(group: Group, base: &Path) -> String {
+    let name = if group == Group::Saves { "saves" } else { "states" };
+    format!("owner:{name}@{}", choice_key(base))
+}
+
+/// The whole record, for reading. `true`: it is there and damaged, and so is its copy; nothing in it can be used.
+fn records(data: &Path) -> Result<(Records, bool), String> {
+    use crate::fsutil::Kept;
+    let file = data.join(MIGRATED_FILE);
+    match crate::fsutil::read_kept(&file) {
+        Kept::Good(map) | Kept::Restored(map) => Ok((map, false)),
+        Kept::Missing => Ok((Records::new(), false)),
+        Kept::Damaged => Ok((Records::new(), true)),
+        Kept::Unclear(_) => Err(io_text(&file, crate::fsutil::log_line("the card gives no answer"))),
+    }
+}
+
+/// One change of the record, as it is on the card now: other processes write theirs into the same file.
+fn change_records(data: &Path, change: impl FnOnce(&mut Records)) -> Result<(), String> {
+    let file = data.join(MIGRATED_FILE);
+    let failed = |e: std::io::Error| io_text(&file, e);
+    let _here = MIGRATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::fs::create_dir_all(data).map_err(failed)?;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(data.join(MIGRATED_LOCK)).map_err(failed)?;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let _lock = crate::fsutil::FlockGuard::poll(lock, std::time::Duration::from_millis(10), || std::time::Instant::now() >= until)
+        .map_err(failed)?
+        .ok_or_else(|| io_text(&file, "busy"))?;
+    let mut map: Records = crate::fsutil::read_to_change(&file).map_err(failed)?.unwrap_or_default();
+    change(&mut map);
+    #[cfg(test)]
+    tests::step(&file).map_err(failed)?;
+    crate::fsutil::write_json(&file, &map).map_err(failed)?;
+    #[cfg(test)]
+    tests::step(&file).map_err(failed)?;
+    Ok(())
+}
+
+/// What a move does with a file it may not take for another one.
+#[derive(Debug, PartialEq, Eq)]
+enum Brought {
+    /// At its new name, or at a free one beside it when the edition has its own file there.
+    There,
+    /// Another file has the name by now, or none: this one went earlier.
+    NotThis,
+}
+
+impl Move {
+    fn of(base: &Path, end: &str) -> std::io::Result<Move> {
+        let path = with_suffix(base, end);
+        if !std::fs::symlink_metadata(&path)?.is_file() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, crate::fsutil::log_line("no plain file")));
+        }
+        let content = crate::moments::outside::content_of(&path)?;
+        Ok(Move { end: end.into(), len: content.len(), sha256: content.hex() })
+    }
+
+    fn is_at(&self, base: &Path) -> std::io::Result<bool> {
+        match Move::of(base, &self.end) {
+            Ok(now) => Ok(now == *self),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// From one start of the names to the other, never over a file.
+    fn bring(&self, from: &Path, to: &Path) -> std::io::Result<Brought> {
+        if !self.is_at(from)? {
+            return Ok(Brought::NotThis);
+        }
+        let (src, dst) = (with_suffix(from, &self.end), with_suffix(to, &self.end));
+        for n in 0..10_000 {
+            let at = match n {
+                0 => dst.clone(),
+                1 => with_suffix(&dst, ".older"),
+                n => with_suffix(&dst, &format!(".older{n}")),
+            };
+            #[cfg(test)]
+            tests::step(&at)?;
+            match crate::exfat_rename::rename_no_replace_fallback(&src, &at) {
+                Ok(()) => {
+                    for dir in [src.parent(), at.parent()].into_iter().flatten() {
+                        crate::fsutil::sync_dir_checked(dir)?;
+                    }
+                    #[cfg(test)]
+                    tests::step(&src)?;
+                    return Ok(Brought::There);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    }
+}
+
+pub(crate) const SAVE_ENDS: [&str; 3] = [".srm", ".sav", ".rtc"];
+pub(crate) const MARK_END: &str = ".pstate.auto.z.mark";
+
+impl Shared<'_> {
+    fn stem(&self) -> &str {
+        self.rom.file_stem().and_then(|s| s.to_str()).unwrap_or("game")
+    }
+
+    /// The common start of a group's names.
+    fn base(&self, group: Group) -> PathBuf {
+        match group {
+            Group::Saves => self.saves.join(self.stem()),
+            Group::States => self.states.to_path_buf(),
+        }
+    }
+
+    /// The place's own entry: the same one whatever patch lies beside the game, and wherever the card is mounted.
+    fn entry(&self, group: Group) -> String {
+        entry_of(group, &self.base(group))
+    }
+
+    /// Where the patches beside the game have the group's files.
+    fn target(&self, group: Group) -> Option<String> {
+        let key = patch_key(self.stack)?;
+        Some(stem_with_key(self.base(group).file_name()?.to_str()?, &key))
+    }
+
+    fn said(&self, records: &Records, group: Group) -> Said {
+        match records.get(&self.entry(group)) {
+            Some(r) if r.done => return Said::Settled,
+            Some(r) if r.owner.is_some() => return Said::Open(r.clone()),
+            _ => {}
+        }
+        // A place that an older version was done with stays done, whichever patch lay beside the game then.
+        let game = choice_key(self.rom);
+        let done = records.iter().any(|(k, r)| {
+            let Some((key, rest)) = k.split_once(':') else { return false };
+            let Some(place) = rest.strip_prefix(&game).and_then(|r| r.strip_prefix(':')) else { return false };
+            match group {
+                Group::Saves => r.saves && place == format!("saves@{}", place_tag(&[self.saves])),
+                Group::States => {
+                    let patched = self.states.file_name().and_then(|n| n.to_str()).map(|n| self.states.with_file_name(stem_with_key(n, key)));
+                    let core = patched.and_then(|p| place.strip_prefix(&format!("states@{}:", place_tag(&[self.states, &p]))));
+                    r.states && core.is_some_and(|c| self.core.is_empty() || c == self.core)
+                }
+            }
+        });
+        if done { Said::Settled } else { Said::Nothing }
+    }
+
+    /// The endings of the group's files that are there now, the Continue's family and what belongs to it apart. The mark is
+    /// in neither: it says something about a file and holds no progress.
+    fn files(&self, group: Group) -> std::io::Result<(Vec<String>, Vec<String>)> {
+        let base = self.base(group);
+        let (Some(dir), Some(stem)) = (base.parent(), base.file_name().and_then(|n| n.to_str())) else { return Ok(Default::default()) };
+        if group == Group::Saves {
+            let mut ends = Vec::new();
+            for end in SAVE_ENDS {
+                match std::fs::symlink_metadata(with_suffix(&base, end)) {
+                    Ok(m) if m.is_file() => ends.push(end.to_string()),
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            return Ok((ends, Vec::new()));
+        }
+        let list = match std::fs::read_dir(dir) {
+            Ok(list) => list,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+            Err(e) => return Err(e),
+        };
+        let (mut plain, mut family) = (Vec::new(), Vec::new());
+        for entry in list {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(end) = name.to_str().and_then(|n| n.strip_prefix(stem)).filter(|e| e.starts_with(".pstate")) else { continue };
+            if !entry.file_type()?.is_file() || end.ends_with(".tmp") || end.ends_with(".held") || end.ends_with(".mark") {
+                continue;
+            }
+            let part = if end.starts_with(".pstate.auto") { &mut family } else { &mut plain };
+            part.push(end.to_string());
+        }
+        plain.sort();
+        family.sort();
+        Ok((plain, family))
+    }
+
+    /// Whether a patched edition of the game has files here, for a record that can't tell any more.
+    fn has_editions(&self, group: Group) -> bool {
+        let base = self.base(group);
+        let (Some(dir), Some(stem)) = (base.parent(), base.file_name().and_then(|n| n.to_str())) else { return false };
+        let ending = |n: &str| if group == Group::Saves { n.rfind('.') } else { n.find(".pstate") };
+        std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+            e.file_name().to_str().is_some_and(|n| ending(n).is_some_and(|at| is_patch_save_stem(&n[..at], stem)))
+        })
+    }
+
+    /// Whose the files are, for everybody that only shows them or asks whether it may touch them. Reads, and changes nothing.
+    pub fn look(&self) -> Ownership {
+        let (map, damaged) = match records(self.data) {
+            Ok(r) => r,
+            Err(why) => return Ownership::Failed(why),
+        };
+        let mut ask = Vec::new();
+        for group in [Group::Saves, Group::States] {
+            match self.said(&map, group) {
+                Said::Settled => {}
+                Said::Open(_) => return Ownership::InProgress,
+                Said::Nothing => match self.is_open(group, damaged) {
+                    Ok(true) => ask.push(group),
+                    Ok(false) => {}
+                    Err(why) => return Ownership::Failed(why),
+                },
+            }
+        }
+        if ask.is_empty() { Ownership::Clear } else { Ownership::Unclear(ask) }
+    }
+
+    /// Whether there is anything to ask about a group nothing is written down for.
+    fn is_open(&self, group: Group, damaged: bool) -> Result<bool, String> {
+        if self.stack.is_empty() && !(damaged && self.has_editions(group)) {
+            return Ok(false);
+        }
+        let (plain, family) = self.files(group).map_err(|e| io_text(&self.base(group), e))?;
+        Ok(!plain.is_empty() || !family.is_empty())
+    }
+
+    /// Whose the files are, for good: what the player said is written down, and the edition's files are moved to its names.
+    /// Only after [`Ownership::Clear`] may a player open any of them. Nothing moves as long as one group is unanswered.
+    ///
+    /// `recent`: the mark in the list of recent games, for a Continue without its own. `held`: the lock the caller has.
+    pub fn settle(&self, answers: Answers, recent: Option<&crate::frozen::Mark>, held: Option<&crate::save_copy::GameLock>) -> Ownership {
+        match self.settle_now(answers, recent, held) {
+            Ok(o) => o,
+            Err(why) => {
+                eprintln!("softpatch: the old files of {} aren't sorted: {why}", self.rom.display());
+                Ownership::Failed(why)
+            }
+        }
+    }
+
+    /// The edition a question about these places is about.
+    pub fn asked(&self) -> Asked {
+        Asked::of(self.stack)
+    }
+
+    /// Whether `answers` are about the patches that lie beside the game now. They may have been replaced, renamed into others or
+    /// taken away while the question was open.
+    fn still_asked(&self, answers: Answers) -> bool {
+        answers.about.is_none_or(|a| a == self.asked())
+    }
+
+    fn settle_now(&self, answers: Answers, recent: Option<&crate::frozen::Mark>, held: Option<&crate::save_copy::GameLock>) -> Result<Ownership, String> {
+        let own;
+        let lock = match held.filter(|l| Exclusion::of(l).covers(self.states)) {
+            Some(l) => l,
+            None => match crate::moments::outside::lock_soon(self.data, self.states).map_err(|e| io_text(self.states, e))? {
+                Some(l) => {
+                    own = l;
+                    &own
+                }
+                None => return Ok(Ownership::InProgress),
+            },
+        };
+        // Said about other patches, it says nothing about these: asked again, and nothing is written down without a question.
+        let other = !self.still_asked(answers);
+        let answers = if other { Answers::default() } else { answers };
+        let (map, damaged) = records(self.data)?;
+        let (mut ask, mut open, mut decided) = (Vec::new(), Vec::new(), Vec::new());
+        // What nobody has to be asked about, and what a refused card may keep from being written down.
+        let mut quiet = Vec::new();
+        for group in [Group::Saves, Group::States] {
+            match self.said(&map, group) {
+                Said::Settled => {}
+                Said::Open(r) => open.push((group, r)),
+                Said::Nothing => {
+                    if group == Group::States && !self.stack.is_empty() {
+                        // A move that an older version began: those very files were the edition's.
+                        self.end_begun(lock)?;
+                    }
+                    match (self.is_open(group, damaged)?, answers.to(group)) {
+                        (false, _) => quiet.push(group),
+                        (true, None) => ask.push(group),
+                        (true, Some(owner)) => decided.push((group, owner)),
+                    }
+                }
+            }
+        }
+        if !ask.is_empty() {
+            return Ok(Ownership::Unclear(ask));
+        }
+        if other && !quiet.is_empty() {
+            return Ok(Ownership::InProgress);
+        }
+        for (group, owner) in decided {
+            let record = self.plan(group, owner, recent)?;
+            if !self.still_asked(answers) {
+                return Ok(Ownership::InProgress);
+            }
+            change_records(self.data, |map| {
+                map.insert(self.entry(group), record.clone());
+            })?;
+            if owner == Owner::Edition {
+                open.push((group, record));
+            }
+        }
+        for (group, record) in open {
+            if !self.carry_out(group, record, lock)? {
+                return Ok(match self.look() {
+                    Ownership::Clear => Ownership::InProgress,
+                    other => other,
+                });
+            }
+        }
+        if !quiet.is_empty() {
+            let original = MigratedRecord { owner: Some(Owner::Original), done: true, ..Default::default() };
+            let _ = change_records(self.data, |map| {
+                for group in quiet {
+                    map.entry(self.entry(group)).or_insert_with(|| original.clone());
+                }
+            });
+        }
+        Ok(Ownership::Clear)
+    }
+
+    fn end_begun(&self, lock: &crate::save_copy::GameLock) -> Result<(), String> {
+        let Some(to) = self.target(Group::States).map(|n| self.states.with_file_name(n)) else { return Ok(()) };
+        let x = Exclusion::of(lock);
+        Family::of(self.states).end_move_to(&Family::of(&to), &x, &x).map(drop).map_err(|e| io_text(self.states, e))
+    }
+
+    /// What has to happen for `owner`, with the very files it is about.
+    fn plan(&self, group: Group, owner: Owner, recent: Option<&crate::frozen::Mark>) -> Result<MigratedRecord, String> {
+        let base = self.base(group);
+        let failed = |e: std::io::Error| io_text(&base, e);
+        if group == Group::Saves {
+            for end in SAVE_ENDS {
+                crate::fsutil::settle_save(&with_suffix(&base, end)).map_err(failed)?;
+            }
+        } else {
+            self.right_mark(owner, recent)?;
+        }
+        if owner == Owner::Original {
+            return Ok(MigratedRecord { owner: Some(owner), done: true, ..Default::default() });
+        }
+        let to = self.target(group).ok_or_else(|| io_text(&base, crate::fsutil::log_line("no patch beside the game")))?;
+        let (mut plain, family) = self.files(group).map_err(failed)?;
+        // Last: until everything else is there it stays beside what it speaks of.
+        if group == Group::States && with_suffix(&base, MARK_END).is_file() {
+            plain.push(MARK_END.into());
+        }
+        let list = |ends: Vec<String>| ends.iter().map(|e| Move::of(&base, e)).collect::<std::io::Result<Vec<_>>>().map_err(failed);
+        Ok(MigratedRecord { owner: Some(owner), to: Some(to), moves: list(plain)?, family: list(family)?, ..Default::default() })
+    }
+
+    /// The Continue's mark as the answer has it. None is made for a Continue that isn't there.
+    fn right_mark(&self, owner: Owner, recent: Option<&crate::frozen::Mark>) -> Result<(), String> {
+        if !crate::frozen_phone::files(self.states).iter().any(|f| f.is_file()) {
+            return Ok(());
+        }
+        let Some(mark) = crate::frozen_phone::read_mark(self.states).or_else(|| recent.filter(|m| m.core == self.core).cloned()) else { return Ok(()) };
+        let stack = if owner == Owner::Edition { self.stack } else { &[] };
+        let mark = crate::frozen::Mark { patches: Some(crate::frozen::patch_stack_of(stack)), ..mark };
+        crate::frozen_phone::write_mark(self.states, &mark);
+        match crate::frozen_phone::read_mark(self.states) {
+            Some(now) if now == mark => Ok(()),
+            _ => Err(io_text(self.states, crate::fsutil::log_line("its mark can't be written"))),
+        }
+    }
+
+    /// Does what `record` says, from wherever an earlier start left off. `false`: other files came between the decision and its
+    /// first step, so it doesn't hold any more and is taken back.
+    fn carry_out(&self, group: Group, mut record: MigratedRecord, lock: &crate::save_copy::GameLock) -> Result<bool, String> {
+        let base = self.base(group);
+        let failed = |e: std::io::Error| io_text(&base, e);
+        let to = record.to.clone().filter(|t| !t.is_empty() && !t.contains('/')).ok_or_else(|| io_text(&base, crate::fsutil::log_line("the record names no place")))?;
+        let to = base.with_file_name(to);
+        if group == Group::States && !record.family_done {
+            let (here, there) = (Family::of(&base), Family::of(&to));
+            let x = Exclusion::of(lock);
+            let refused = |e: crate::moments::Blocked| io_text(&base, e);
+            here.end_move_to(&there, &x, &x).map_err(refused)?;
+            let (_, now) = self.files(group).map_err(failed)?;
+            let mut known = true;
+            for end in &now {
+                match record.family.iter().find(|m| m.end == *end) {
+                    Some(m) => known &= m.is_at(&base).map_err(failed)?,
+                    None => known = false,
+                }
+            }
+            if !known {
+                change_records(self.data, |map| {
+                    map.remove(&self.entry(group));
+                })?;
+                return Ok(false);
+            }
+            if !now.is_empty() {
+                here.move_to(&there, IfTaken::KeepBeside, &x, &x).map_err(refused)?;
+            }
+            record.family_done = true;
+            self.write_down(group, &record)?;
+        }
+        for m in &record.moves {
+            m.bring(&base, &to).map_err(failed)?;
+        }
+        self.write_down(group, &MigratedRecord { owner: record.owner, done: true, ..Default::default() })?;
+        Ok(true)
+    }
+
+    fn write_down(&self, group: Group, record: &MigratedRecord) -> Result<(), String> {
+        change_records(self.data, |map| {
+            map.insert(self.entry(group), record.clone());
+        })
+    }
+}
+
+/// What is written down about old files, for somebody who has the places of many games and no player: a backup.
+pub struct Places {
+    data: PathBuf,
+    map: Records,
+    damaged: bool,
+}
+
+impl Places {
+    pub fn read(data: &Path) -> Result<Places, String> {
+        records(data).map(|(map, damaged)| Places { data: data.to_path_buf(), map, damaged })
+    }
+
+    /// Whether the files of `group` that start with `base` are still the original's and a patch's together, or on their way
+    /// apart. `rom`: the game, of which `stack` lies beside it ([`legacy_stack`]).
+    pub fn open(&self, group: Group, base: &Path, rom: &Path, stack: &[PathBuf]) -> Result<bool, String> {
+        if stack.is_empty() && !self.damaged && self.map.is_empty() {
+            return Ok(false);
+        }
+        let shared = Shared { data: &self.data, rom, core: "", stack, saves: base.parent().unwrap_or(Path::new("")), states: base };
+        match shared.said(&self.map, group) {
+            Said::Settled => Ok(false),
+            Said::Open(_) => Ok(true),
+            Said::Nothing => shared.is_open(group, self.damaged),
+        }
+    }
+
+    /// Writes down that what comes to `base` is the original's, so that nobody is asked about it again. `false`: the files that
+    /// are there are on their way to a patch.
+    pub fn note_original(data: &Path, group: Group, base: &Path) -> Result<bool, String> {
+        let entry = entry_of(group, base);
+        if let Some(r) = records(data)?.0.get(&entry).filter(|r| r.done || r.owner.is_some()) {
+            return Ok(r.done);
+        }
+        let mut done = false;
+        change_records(data, |map| {
+            done = map.entry(entry).or_insert_with(|| MigratedRecord { owner: Some(Owner::Original), done: true, ..Default::default() }).done;
+        })?;
+        Ok(done)
+    }
+}
+
+/// Whether `stem` is a patched edition's, whatever its game is called.
+pub fn is_edition_stem(stem: &str) -> bool {
+    stem.rfind(".patch-").is_some_and(|at| is_patch_save_stem(stem, &stem[..at]))
+}
+
+/// The places [`Shared`] is about, for the callers that know a game by its system: `f` gets them.
+#[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+pub fn with_shared<T>(data: &Path, system: &str, rom: &Path, core: &str, f: impl FnOnce(&Shared) -> T) -> T {
+    let stack = if is_patchable(rom, &[]) { legacy_stack(rom) } else { Vec::new() };
+    let states = crate::slots::base_for_core_at(system, rom, core);
+    let saves = legacy_save_dir(system, rom, &states).unwrap_or_else(|| rom.parent().unwrap_or(Path::new("")).to_path_buf());
+    f(&Shared { data, rom, core, stack: &stack, saves: &saves, states: &states })
+}
+
+/// What a player says instead of a game whose old files nobody has assigned yet.
+pub const UNSORTED: &str = "This game has saves from an older version. Start it from its page in pocket-ui and choose whose they are.";
+/// What it says when they can't be sorted now.
+pub const UNSORTED_NOW: &str = "The saves of this game couldn't be sorted. Nothing was changed. Try again in a moment.";
 
 /// Where the pre-0.10 battery saves of `rom` live for the platform's player, the place the player itself reads:
 /// pocket-core's save folder on the Brick (`POCKET_CORE_SAVE_DIR/<system>`); on Android the player's
@@ -1198,7 +2015,7 @@ pub fn message(kind: Refusal, patch: &str) -> String {
 /// Whether `message` (why pocket-core didn't start a game) is a patch refusal: RetroArch would load the original
 /// instead, so the game isn't handed to it (`fallback::should_retry`).
 pub fn is_refusal(message: &str) -> bool {
-    ADVICE.iter().any(|a| message.ends_with(a))
+    ADVICE.iter().chain(&[START_AGAIN, CHOOSE_AGAIN]).any(|a| message.ends_with(a)) || [CHOICE_UNREAD, UNSORTED, UNSORTED_NOW].contains(&message)
 }
 
 /// Endings of games that are not one file of the game's bytes: disc images and their sheets, playlists, ScummVM's
@@ -1234,11 +2051,14 @@ pub fn apply_files(patches: &[PathBuf], mut data: Vec<u8>) -> Result<Vec<u8>, St
         let shown = name(p);
         let damaged = || message(Refusal::Damaged, &shown);
         let format = Format::of(p).ok_or_else(damaged)?;
-        let size = std::fs::metadata(p).map_err(|_| damaged())?.len();
-        if size > MAX_PATCH {
-            return Err(damaged());
-        }
-        let patch = std::fs::read(p).map_err(|_| damaged())?;
+        let patch = match held_patch(p).filter(|h| !h.bytes.is_empty()) {
+            Some(h) => h.bytes,
+            None => match HeldPatch::read(p) {
+                Ok(h) => h.bytes,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(gone(&shown)),
+                Err(_) => return Err(damaged()),
+            },
+        };
         data = apply(format, &patch, &data).map_err(|e| {
             eprintln!("softpatch: {shown}: {e:?}");
             message(e.into(), &shown)
@@ -2107,10 +2927,10 @@ mod tests {
         let legacy_auto = crate::slots::auto_path(&legacy_base);
         let legacy_slot1 = crate::slots::state_path(&legacy_base, 0);
         let legacy_earlier = crate::timeline::path(&legacy_base, crate::timeline::Name { kind: crate::timeline::Kind::Every, n: 1 });
-        crate::state_file::write(&legacy_auto, b"HACK_AUTO_V09").unwrap();
+        crate::state_file::lay_out(&legacy_auto, b"HACK_AUTO_V09").unwrap();
         std::fs::write(crate::slots::preview_path(&legacy_auto), b"AUTO_PNG").unwrap();
-        crate::state_file::write(&legacy_slot1, b"HACK_SLOT1_V09").unwrap();
-        crate::state_file::write(&legacy_earlier, b"HACK_EARLIER1").unwrap();
+        crate::state_file::lay_out(&legacy_slot1, b"HACK_SLOT1_V09").unwrap();
+        crate::state_file::lay_out(&legacy_earlier, b"HACK_EARLIER1").unwrap();
 
         let patches = vec![patch.clone()];
         let mark = crate::frozen::Mark::new_for_patches("pocket-core", "snes9x", &rom, &patches, None).unwrap();
@@ -2127,7 +2947,7 @@ mod tests {
         // First patched access migrates saves + states + Earlier + Mark into the isolated namespace.
         let outcome = migrate_legacy(&data, &rom, "snes9x", &patches, Some(&roms), Some((&legacy_base, &patched_base)), Some(&mark));
         assert_eq!(outcome.saves_copied, 2, "both .srm and .rtc copied");
-        assert!(outcome.states_copied >= 4, "auto, preview, slot 1 and earlier copied");
+        assert!(outcome.states_copied >= 3, "auto, slot 1 and earlier moved");
 
         // Patched namespace now has every piece of progress.
         assert_eq!(std::fs::read(&patched_srm).unwrap(), b"HACK_SRAM_V09");
@@ -2178,7 +2998,7 @@ mod tests {
         std::fs::write(roms.join("Zelda.srm"), b"ORIG_SAVE").unwrap();
 
         let legacy_base = states_dir.join("Zelda");
-        crate::state_file::write(&crate::slots::auto_path(&legacy_base), b"ORIG_AUTO").unwrap();
+        crate::state_file::lay_out(&crate::slots::auto_path(&legacy_base), b"ORIG_AUTO").unwrap();
         // Mark proves the last run was unpatched Original (patches == Some(0)).
         let orig_mark = crate::frozen::Mark::new_for_patches("pocket-core", "mgba", &rom, &[], None).unwrap();
         let patched_base = crate::slots::apply_patch_key(legacy_base.clone(), &[patch.clone()]);
@@ -2209,7 +3029,7 @@ mod tests {
         std::fs::write(&rom, b"SNES_BASE_ROM_09").unwrap();
         std::fs::write(&patch, ips_of(&[ips_record(0, b"HACK")], None)).unwrap();
         std::fs::write(save_dir.join("Game.srm"), b"HACK_SRAM_V09").unwrap();
-        crate::state_file::write(&crate::slots::auto_path(legacy_base), b"HACK_AUTO_V09").unwrap();
+        crate::state_file::lay_out(&crate::slots::auto_path(legacy_base), b"HACK_AUTO_V09").unwrap();
         (rom, vec![patch])
     }
 
@@ -2332,5 +3152,573 @@ mod tests {
         let own = migrate_legacy(&data, &rom, "bsnes", &patches, Some(&roms), Some((&legacy_base, &patched_base)), Some(&mark));
         assert!(own.states_copied >= 1, "another core's look never closes this core's migration");
         assert_eq!(crate::state_file::read(&crate::slots::auto_path(&patched_base)).unwrap(), b"HACK_AUTO_V09");
+    }
+
+    /// A hack's old Continue with its picture and the note about its battery save, and the start that moves them with the card
+    /// refusing the picture.
+    struct CutOff {
+        _dir: crate::testutil::TestDir,
+        data: PathBuf,
+        rom: PathBuf,
+        patches: Vec<PathBuf>,
+        mark: crate::frozen::Mark,
+        old: PathBuf,
+        new: PathBuf,
+    }
+
+    impl CutOff {
+        /// `sidecar`: the mark lies beside the states. Else only the caller knows it, from its list of recent games.
+        fn new(sidecar: bool) -> CutOff {
+            let d = scratch("migrate-cut-off");
+            let (data, roms, old) = (d.join("data"), d.join("roms/snes"), d.join("savestates/snes/Game"));
+            std::fs::create_dir_all(&data).unwrap();
+            let (rom, patches) = legacy_fixture(&roms, &roms, &old);
+            let auto = crate::slots::auto_path(&old);
+            std::fs::write(crate::slots::preview_path(&auto), b"HACK_PNG").unwrap();
+            crate::slots::battery_unsaved(&auto, true);
+            let mark = crate::frozen::Mark::new_for_patches(crate::frozen_phone::EMULATOR, "snes9x", &rom, &patches, None).unwrap();
+            if sidecar {
+                crate::frozen_phone::write_mark(&old, &mark);
+            }
+            let new = crate::slots::apply_patch_key(old.clone(), &patches);
+            let c = CutOff { _dir: d, data, rom, patches, mark, old, new };
+            let picture = crate::slots::preview_path(&crate::slots::auto_path(&c.new));
+            let refuses = move |step: &'static str, path: &Path| (step == "rename" && path == picture).then_some(libc::EIO);
+            crate::fsutil::owned::steps::record(refuses, || c.start((!sidecar).then_some(&c.mark)));
+            assert_eq!(c.at(&c.new), (Some(b"HACK_AUTO_V09".to_vec()), None, false), "the Continue moved, its picture couldn't");
+            assert_eq!((c.at(&c.old).1.as_deref(), c.at(&c.old).2), (Some(&b"HACK_PNG"[..]), true));
+            c
+        }
+
+        fn start(&self, recent: Option<&crate::frozen::Mark>) -> MigrateOutcome {
+            migrate_legacy(&self.data, &self.rom, "snes9x", &self.patches, None, Some((&self.old, &self.new)), recent)
+        }
+
+        /// The Continue, its picture and whether it has the note.
+        fn at(&self, base: &Path) -> (Option<Vec<u8>>, Option<Vec<u8>>, bool) {
+            let auto = crate::slots::auto_path(base);
+            (crate::state_file::read(&auto).ok(), std::fs::read(crate::slots::preview_path(&auto)).ok(), with_suffix(&auto, ".battery-unsaved").exists())
+        }
+
+        fn whole(&self) -> (Option<Vec<u8>>, Option<Vec<u8>>, bool) {
+            (Some(b"HACK_AUTO_V09".to_vec()), Some(b"HACK_PNG".to_vec()), true)
+        }
+
+        fn is_settled(&self) -> bool {
+            let map: BTreeMap<String, MigratedRecord> = crate::fsutil::read_json_or_backup(&self.data.join(MIGRATED_FILE)).unwrap_or_default();
+            map.values().any(|r| r.states)
+        }
+    }
+
+    /// The next start brings the picture and the note after the Continue, by the mark that still lies beside them, or, where
+    /// nothing says any more whose they are, by what the first one wrote down.
+    #[test]
+    fn a_move_that_was_cut_off_is_ended_by_the_next_start() {
+        for sidecar in [true, false] {
+            let c = CutOff::new(sidecar);
+            assert!(!c.is_settled(), "sidecar {sidecar}: something is left, and nobody comes back for it");
+            assert_eq!(crate::frozen_phone::read_mark(&c.new), Some(c.mark.clone()), "the hack goes on from its Continue meanwhile");
+            let marked = crate::frozen_phone::read_mark(&c.old).is_some();
+            // No recent game tells of it any more.
+            c.start(None);
+            assert_eq!(c.at(&c.new), c.whole(), "sidecar {sidecar}: the picture and the note stay behind");
+            assert_eq!(marked, sidecar, "the mark went ahead of what it speaks of");
+            assert_eq!(c.at(&c.old), (None, None, false), "sidecar {sidecar}");
+            assert!(c.is_settled() && crate::frozen_phone::read_mark(&c.old).is_none(), "sidecar {sidecar}");
+            let left: Vec<String> = std::fs::read_dir(c.old.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n.ends_with(".move")).collect();
+            assert!(left.is_empty(), "{left:?}");
+        }
+    }
+
+    /// The Original was played in between, and the mark is its own now. What the first start wrote down is ended for the hack's
+    /// files alone.
+    #[test]
+    fn a_cut_off_move_takes_nothing_that_came_since() {
+        for sidecar in [true, false] {
+            for picture in [true, false] {
+                let c = CutOff::new(sidecar);
+                let auto = crate::slots::auto_path(&c.old);
+                crate::state_file::lay_out(&auto, b"ORIGINAL").unwrap();
+                if picture {
+                    std::fs::write(crate::slots::preview_path(&auto), b"ORIGINAL_PNG").unwrap();
+                }
+                let original = crate::frozen::Mark::new_for_patches(crate::frozen_phone::EMULATOR, "snes9x", &c.rom, &[], None).unwrap();
+                crate::frozen_phone::write_mark(&c.old, &original);
+                c.start(Some(&original));
+                let what = format!("sidecar {sidecar}, picture {picture}");
+                let (_, png, note) = c.whole();
+                assert_eq!(c.at(&c.new), (Some(b"HACK_AUTO_V09".to_vec()), png.filter(|_| !picture), note), "{what}");
+                assert_eq!(c.at(&c.old), (Some(b"ORIGINAL".to_vec()), picture.then(|| b"ORIGINAL_PNG".to_vec()), false), "{what}");
+                assert_eq!(crate::frozen_phone::read_mark(&c.old), Some(original), "{what}");
+                assert!(c.is_settled(), "{what}");
+            }
+        }
+    }
+
+    /// The hack was played in between and has another Continue by now. What is left of the old one belongs to neither: it gets
+    /// neither the picture nor the note.
+    #[test]
+    fn a_cut_off_move_gives_a_new_continue_no_old_picture() {
+        let c = CutOff::new(false);
+        crate::state_file::lay_out(&crate::slots::auto_path(&c.new), b"HACK_PLAYED_ON").unwrap();
+        c.start(None);
+        assert_eq!(c.at(&c.new), (Some(b"HACK_PLAYED_ON".to_vec()), None, false));
+        assert_eq!(c.at(&c.old).1.as_deref(), Some(&b"HACK_PNG"[..]), "it is still there");
+    }
+
+    // ---- Whose the old files are ----
+
+    thread_local! {
+        /// How many steps on the card go well before one is refused.
+        static STEPS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+        /// Whether that is the only one, and the card takes the rest.
+        static ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Before and after each step of a move and of its record: the card refuses the one a test names.
+    pub(super) fn step(_at: &Path) -> std::io::Result<()> {
+        match STEPS.get() {
+            Some(0) => {
+                if ONCE.get() {
+                    STEPS.set(None);
+                }
+                Err(std::io::Error::from_raw_os_error(libc::EIO))
+            }
+            Some(n) => {
+                STEPS.set(Some(n - 1));
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Everything 0.9 can leave for one game, all in the shared places: the same picture whoever made it.
+    struct OldCard {
+        _dir: crate::testutil::TestDir,
+        data: PathBuf,
+        roms: PathBuf,
+        rom: PathBuf,
+        stack: Vec<PathBuf>,
+        states: PathBuf,
+    }
+
+    const OLD_STATES: [&str; 11] = [
+        ".pstate", ".pstate.png", ".pstate3", ".pstate3.png", ".pstate.undo", ".pstate.undo.png", ".pstate.undo.alt",
+        ".pstate.earlier1", ".pstate.earlier1.png", ".pstate.started1", ".pstate.auto.z.png",
+    ];
+
+    impl OldCard {
+        fn new(name: &str) -> OldCard {
+            let d = scratch(name);
+            let (data, roms, states) = (d.join("data"), d.join("roms/snes"), d.join("savestates/snes/Game"));
+            std::fs::create_dir_all(&data).unwrap();
+            let (rom, stack) = legacy_fixture(&roms, &roms, &states);
+            std::fs::write(roms.join("Game.rtc"), b"OLD.rtc").unwrap();
+            for end in OLD_STATES {
+                std::fs::write(with_suffix(&states, end), format!("OLD{end}")).unwrap();
+            }
+            crate::frozen_phone::write_mark(&states, &crate::frozen::Mark::new_for_patches(crate::frozen_phone::EMULATOR, "snes9x", &rom, &stack, None).unwrap());
+            OldCard { _dir: d, data, roms, rom, stack, states }
+        }
+
+        fn shared(&self) -> Shared<'_> {
+            Shared { data: &self.data, rom: &self.rom, core: "snes9x", stack: &self.stack, saves: &self.roms, states: &self.states }
+        }
+
+        /// The same places with the patch taken off the card.
+        fn without_patch(&self) -> Shared<'_> {
+            Shared { stack: &[], ..self.shared() }
+        }
+
+        /// Every file beside the game and in its states' folder, by name. Not the places' own bookkeeping.
+        fn files(&self) -> BTreeMap<String, Vec<u8>> {
+            [self.roms.as_path(), self.states.parent().unwrap()]
+                .iter()
+                .flat_map(|d| std::fs::read_dir(d).unwrap().flatten())
+                .filter(|e| e.path().is_file() && !crate::moments::outside::stays_here(&e.file_name()))
+                .map(|e| (e.file_name().into_string().unwrap(), std::fs::read(e.path()).unwrap()))
+                .collect()
+        }
+
+        fn key(&self) -> String {
+            patch_key(&self.stack).unwrap()
+        }
+    }
+
+    const EDITION: Answers = Answers { saves: Some(Owner::Edition), states: Some(Owner::Edition), about: None };
+    const ORIGINAL: Answers = Answers { saves: Some(Owner::Original), states: Some(Owner::Original), about: None };
+
+    /// Neither the mark beside the states nor the recent list says whose the other files are. Nothing moves and nothing is
+    /// written down until the player has said it, however often the game is looked at or started.
+    #[test]
+    fn nobody_takes_the_old_files_before_the_player_says_whose_they_are() {
+        let c = OldCard::new("old-files-ask");
+        let mark = crate::frozen_phone::read_mark(&c.states);
+        let before = c.files();
+        let ask = Ownership::Unclear(vec![Group::Saves, Group::States]);
+        for sidecar in [true, false] {
+            if !sidecar {
+                std::fs::remove_file(crate::frozen_phone::mark_path(&c.states)).unwrap();
+            }
+            for recent in [mark.as_ref(), None] {
+                assert_eq!(c.shared().look(), ask);
+                assert_eq!(c.shared().settle(Answers::default(), recent, None), ask);
+                // One group alone is no answer for the other, and moves nothing either.
+                assert_eq!(c.shared().settle(Answers { saves: Some(Owner::Edition), ..Default::default() }, recent, None), Ownership::Unclear(vec![Group::States]));
+            }
+            let mut want = before.clone();
+            if !sidecar {
+                want.remove("Game.pstate.auto.z.mark");
+            }
+            assert_eq!(c.files(), want);
+            assert!(!c.data.join(MIGRATED_FILE).exists(), "nothing is settled by asking");
+        }
+    }
+
+    #[test]
+    fn the_originals_files_stay_and_the_patchs_leave_completely() {
+        // The original's: not one name or byte changes but the mark, which said another edition than the player.
+        let c = OldCard::new("old-files-original");
+        let mut before = c.files();
+        assert_eq!(c.shared().settle(ORIGINAL, None, None), Ownership::Clear);
+        let after = c.files();
+        let mark = crate::frozen_phone::read_mark(&c.states).unwrap();
+        assert!(mark.made_with(&c.rom, &[], Some("snes9x")), "its Continue goes on: {mark:?}");
+        before.insert("Game.pstate.auto.z.mark".into(), after["Game.pstate.auto.z.mark"].clone());
+        assert_eq!(after, before);
+        assert_eq!(c.shared().look(), Ownership::Clear, "said once, for every later start");
+
+        // The patch's: every one under its names, with the same bytes, and none left for the original.
+        let c = OldCard::new("old-files-edition");
+        let before = c.files();
+        assert_eq!(c.shared().settle(EDITION, None, None), Ownership::Clear);
+        let mut want: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        for (name, bytes) in &before {
+            let moved = !matches!(name.as_str(), "Game.sfc" | "Game.ips");
+            want.insert(if moved { name.replacen("Game", &format!("Game.{}", c.key()), 1) } else { name.clone() }, bytes.clone());
+        }
+        assert_eq!(c.files(), want);
+
+        // Mixed: the save is the original's and the states are the patch's.
+        let c = OldCard::new("old-files-mixed");
+        assert_eq!(c.shared().settle(Answers { states: Some(Owner::Edition), ..ORIGINAL }, None, None), Ownership::Clear);
+        let files = c.files();
+        assert_eq!((files["Game.srm"].as_slice(), files["Game.rtc"].as_slice()), (&b"HACK_SRAM_V09"[..], &b"OLD.rtc"[..]));
+        assert!(files.keys().all(|n| !n.starts_with("Game.pstate")), "{:?}", files.keys());
+    }
+
+    /// The answer is about the patch that was asked about. When another one lies there by then, under the same name or another,
+    /// it is asked again and nothing has moved; when none does, nothing is decided either. The same patch again is what was asked.
+    #[test]
+    fn an_answer_counts_only_for_the_patch_that_was_asked_about() {
+        for (how, said) in [("changed", EDITION), ("changed", ORIGINAL), ("renamed", EDITION), ("gone", EDITION), ("gone", ORIGINAL)] {
+            let mut c = OldCard::new("old-files-other-patch");
+            let answers = Answers { about: Some(c.shared().asked()), ..said };
+            let patch = c.stack[0].clone();
+            let held = std::fs::read(&patch).unwrap();
+            let other = b"PATCH\x00\x00\x01\x00\x01ZEOF";
+            assert_ne!(held, other);
+            match how {
+                "changed" => std::fs::write(&patch, other).unwrap(),
+                "renamed" => {
+                    std::fs::remove_file(&patch).unwrap();
+                    c.stack = vec![patch.with_extension("bps")];
+                    std::fs::write(&c.stack[0], other).unwrap();
+                }
+                _ => {
+                    std::fs::remove_file(&patch).unwrap();
+                    c.stack.clear();
+                }
+            }
+            let before = c.files();
+            let want = if how == "gone" { Ownership::InProgress } else { Ownership::Unclear(vec![Group::Saves, Group::States]) };
+            assert_eq!(c.shared().settle(answers, None, None), want, "{how}");
+            assert_eq!(c.files(), before, "{how}");
+            assert!(!c.data.join(MIGRATED_FILE).exists(), "{how}: nothing is written down");
+
+            // The patch of the question is back.
+            if how != "changed" {
+                let _ = c.stack.first().map(std::fs::remove_file);
+            }
+            std::fs::write(&patch, &held).unwrap();
+            c.stack = vec![patch];
+            assert_eq!(c.shared().settle(answers, None, None), Ownership::Clear, "{how}");
+            assert_eq!(c.files().contains_key("Game.srm"), said == ORIGINAL, "{how}");
+        }
+    }
+
+    /// The card refuses one step after the other, that one alone or everything from there on. After each of them: no player may start on what is there, nothing is lost, and
+    /// the next start ends it from the record alone, with the patch and the recent list gone. What the original wrote meanwhile
+    /// never gets under the patch's names.
+    #[test]
+    fn a_move_cut_off_at_any_step_is_ended_from_its_record() {
+        for once in [false, true] {
+            ONCE.set(once);
+            cut_off_at_every_step();
+        }
+        // The same for an answer that moves nothing: not written down is not said.
+        let c = OldCard::new("old-files-refused");
+        STEPS.set(Some(0));
+        assert!(matches!(c.shared().settle(ORIGINAL, None, None), Ownership::Failed(_)));
+        assert_eq!(c.shared().look(), Ownership::Unclear(vec![Group::Saves, Group::States]));
+    }
+
+    fn cut_off_at_every_step() {
+        let mut cut = 0;
+        loop {
+            let c = OldCard::new("old-files-cut");
+            let before = c.files();
+            STEPS.set(Some(cut));
+            let first = c.shared().settle(EDITION, None, None);
+            STEPS.set(None);
+            if first == Ownership::Clear {
+                assert!(cut > 2 * (OLD_STATES.len() + 2), "every file and the record are steps: {cut}");
+                break;
+            }
+            assert!(matches!(first, Ownership::Failed(_)), "cut {cut}: {first:?}");
+            let look = c.shared().look();
+            if look == Ownership::Clear {
+                assert!(["Game.srm", "Game.rtc", "Game.pstate"].iter().all(|old| !c.files().keys().any(|n| n.starts_with(old))), "cut {cut}: started on half of it");
+            } else if look != Ownership::InProgress {
+                assert_eq!((look, c.files()), (Ownership::Unclear(vec![Group::Saves, Group::States]), before), "cut {cut}: nothing was written down, nothing moved");
+                cut += 1;
+                continue;
+            }
+            let mut fresh = Vec::new();
+            for (dir, end) in [(&c.roms, ".srm"), (&c.roms, ".rtc"), (&c.states.parent().unwrap().to_path_buf(), ".pstate3")] {
+                let at = dir.join(format!("Game{end}"));
+                if !at.exists() {
+                    std::fs::write(&at, format!("NEW{end}")).unwrap();
+                    fresh.push((format!("Game{end}"), format!("NEW{end}").into_bytes()));
+                }
+            }
+            let second = c.without_patch().settle(Answers::default(), None, None);
+            assert_eq!(second, Ownership::Clear, "cut {cut}");
+            let files = c.files();
+            for (name, bytes) in &fresh {
+                assert_eq!(files.get(name), Some(bytes), "cut {cut}: {name} is the original's own");
+            }
+            assert!(files.iter().all(|(n, b)| !b.starts_with(b"NEW") || !n.contains(".patch-")), "cut {cut}: {:?}", files.keys());
+            for (name, bytes) in &before {
+                assert!(files.values().any(|b| b == bytes), "cut {cut}: {name} is lost");
+            }
+            assert_eq!(c.shared().look(), Ownership::Clear, "cut {cut}: nothing is left to do");
+            cut += 1;
+        }
+    }
+
+    /// An older version proved the patch by a mark and then got stuck with the clock. What the original wrote since is not the
+    /// patch's, whatever that note says.
+    #[test]
+    fn an_older_versions_proof_moves_nothing_that_came_since() {
+        let c = OldCard::new("old-files-proven");
+        let game = format!("{}:{}", c.key(), choice_key(&c.rom));
+        let proven = MigratedRecord { proven: true, ..Default::default() };
+        crate::fsutil::write_json(&c.data.join(MIGRATED_FILE), &Records::from([(game, proven)])).unwrap();
+        std::fs::rename(c.roms.join("Game.srm"), c.roms.join(format!("Game.{}.srm", c.key()))).unwrap();
+        std::fs::write(c.roms.join("Game.srm"), b"ORIGINALS OWN").unwrap();
+        assert_eq!(c.shared().settle(Answers::default(), None, None), Ownership::Unclear(vec![Group::Saves, Group::States]));
+        assert_eq!(c.shared().settle(ORIGINAL, None, None), Ownership::Clear);
+        assert_eq!(std::fs::read(c.roms.join("Game.srm")).unwrap(), b"ORIGINALS OWN");
+        assert!(!c.files().keys().any(|n| n.contains(".older")), "{:?}", c.files().keys());
+        // A place it was done with is never opened again.
+        let c = OldCard::new("old-files-done");
+        let mark = crate::frozen_phone::read_mark(&c.states);
+        let to = crate::slots::apply_patch_key(c.states.clone(), &c.stack);
+        migrate_legacy(&c.data, &c.rom, "snes9x", &c.stack, Some(&c.roms), Some((&c.states, &to)), mark.as_ref());
+        std::fs::write(c.roms.join("Game.srm"), b"ORIGINALS OWN").unwrap();
+        assert_eq!(c.shared().look(), Ownership::Clear);
+    }
+
+    /// The patch has a clock of its own, and sixteen set aside beside it: the old one still finds a name, and replaces none.
+    #[test]
+    fn a_taken_place_is_never_replaced() {
+        let c = OldCard::new("old-files-taken");
+        let clock = c.roms.join(format!("Game.{}.rtc", c.key()));
+        std::fs::write(&clock, b"0").unwrap();
+        for n in 1..=16 {
+            let end = if n == 1 { ".older".into() } else { format!(".older{n}") };
+            std::fs::write(with_suffix(&clock, &end), n.to_string()).unwrap();
+        }
+        assert_eq!(c.shared().settle(EDITION, None, None), Ownership::Clear);
+        assert_eq!(std::fs::read(&clock).unwrap(), b"0");
+        assert_eq!(std::fs::read(with_suffix(&clock, ".older16")).unwrap(), b"16");
+        assert_eq!(std::fs::read(with_suffix(&clock, ".older17")).unwrap(), b"OLD.rtc");
+    }
+
+    /// The Continue changed between the answer and the first step (a backup put another one there): the answer was about the
+    /// other one, so the question comes again, and nothing of the new one has moved.
+    #[test]
+    fn an_answer_holds_only_for_the_continue_it_was_given_for() {
+        let c = OldCard::new("old-files-continue");
+        STEPS.set(Some(5));
+        let first = c.shared().settle(EDITION, None, None);
+        STEPS.set(None);
+        assert!(matches!(first, Ownership::Failed(_)), "{first:?}");
+        let auto = crate::slots::auto_path(&c.states);
+        if !c.files().keys().any(|n| n.contains(".patch-") && n.contains(".pstate")) {
+            crate::state_file::lay_out(&auto, b"ANOTHER").unwrap();
+            assert_eq!(c.shared().settle(Answers::default(), None, None), Ownership::Unclear(vec![Group::States]));
+            assert_eq!(crate::state_file::read(&auto).unwrap(), b"ANOTHER");
+        } else {
+            panic!("the test cut too late: {:?}", c.files().keys());
+        }
+    }
+
+    #[test]
+    fn a_record_that_cant_be_read_lets_nothing_start() {
+        let c = OldCard::new("old-files-record");
+        let file = c.data.join(MIGRATED_FILE);
+        // The card gives no answer.
+        std::fs::create_dir(&file).unwrap();
+        assert!(matches!(c.shared().look(), Ownership::Failed(_)), "{:?}", c.shared().look());
+        assert!(matches!(c.shared().settle(EDITION, None, None), Ownership::Failed(_)));
+        assert!(c.files().contains_key("Game.srm"));
+        std::fs::remove_dir(&file).unwrap();
+        // It is damaged for good, and an edition has files of its own: asked again, also with the patch gone.
+        std::fs::write(&file, b"{ broken").unwrap();
+        std::fs::write(crate::fsutil::backup_path(&file), b"{ broken").unwrap();
+        assert_eq!(c.shared().look(), Ownership::Unclear(vec![Group::Saves, Group::States]));
+        assert_eq!(c.without_patch().look(), Ownership::Clear, "no patch ever wrote here");
+        std::fs::write(c.roms.join("Game.patch-0123abcd.srm"), b"A").unwrap();
+        assert_eq!(c.without_patch().look(), Ownership::Unclear(vec![Group::Saves]));
+        assert_eq!(c.shared().settle(ORIGINAL, None, None), Ownership::Clear, "and an answer is kept from then on");
+        assert_eq!(c.shared().look(), Ownership::Clear);
+    }
+
+    /// A game that never had a patch beside it: nothing is asked, now or when it gets its first one.
+    #[test]
+    fn a_game_without_a_patch_is_never_asked_about() {
+        let c = OldCard::new("old-files-plain");
+        let before = c.files();
+        assert_eq!(c.without_patch().look(), Ownership::Clear);
+        assert_eq!(c.without_patch().settle(Answers::default(), None, None), Ownership::Clear);
+        assert_eq!(c.files(), before);
+        assert_eq!(c.shared().look(), Ownership::Clear, "it was played without one, so the files are its own");
+    }
+
+    /// While a game plays from these places nobody sorts them.
+    #[test]
+    fn a_running_game_keeps_its_places() {
+        let c = OldCard::new("old-files-busy");
+        let before = c.files();
+        let playing = crate::moments::outside::lock(&c.data, &c.states).unwrap().unwrap();
+        assert_eq!(c.shared().settle(EDITION, None, None), Ownership::InProgress);
+        assert_eq!(c.files(), before);
+        assert_eq!(c.shared().settle(EDITION, None, Some(&playing)), Ownership::Clear, "its own player may");
+    }
+
+    /// Several processes settle games of one card at the same time. The record is one file, and it has all of them.
+    #[test]
+    fn two_processes_keep_each_others_answers() {
+        const CHILD: &str = "POCKETUI_TEST_OLD_FILES";
+        const GAMES: usize = 12;
+        let game = |root: &Path, who: &str, n: usize| {
+            let roms = root.join(format!("roms/{who}{n}"));
+            let states = root.join(format!("savestates/{who}{n}/Game"));
+            (roms, states)
+        };
+        if let Some(root) = std::env::var_os(CHILD).map(PathBuf::from) {
+            let who = std::env::var("POCKETUI_TEST_OLD_FILES_WHO").unwrap();
+            for n in 0..GAMES {
+                let (roms, states) = game(&root, &who, n);
+                let (rom, stack) = legacy_fixture(&roms, &roms, &states);
+                let s = Shared { data: &root.join("data"), rom: &rom, core: "snes9x", stack: &stack, saves: &roms, states: &states };
+                assert_eq!(s.settle(EDITION, None, None), Ownership::Clear, "{who}{n}");
+            }
+            return;
+        }
+        let d = scratch("old-files-processes");
+        std::fs::create_dir_all(d.join("data")).unwrap();
+        let children: Vec<_> = ["a", "b", "c"]
+            .map(|who| {
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["softpatch::tests::two_processes_keep_each_others_answers", "--exact"])
+                    .env(CHILD, d.as_ref() as &Path)
+                    .env("POCKETUI_TEST_OLD_FILES_WHO", who)
+                    .stdout(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap()
+            })
+            .into();
+        for mut child in children {
+            assert!(child.wait().unwrap().success());
+        }
+        let (map, damaged) = records(&d.join("data")).unwrap();
+        assert!(!damaged);
+        assert_eq!(map.values().filter(|r| r.done).count(), 3 * GAMES * 2, "saves and states of every game");
+    }
+
+    // ---- One start, one edition ----
+
+    /// Between the choice and the core another patch gets the same name, size and time. The game plays with what was chosen, and
+    /// its files keep that edition's name; a player that is told of the first and finds the second starts nothing.
+    #[test]
+    fn a_patch_swapped_after_the_choice_is_never_mixed_into_the_game() {
+        let d = scratch("edition-swapped");
+        let data = d.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let rom = d.join("Game.sfc");
+        std::fs::write(&rom, b"ROM_ROM_ROM_ROM_").unwrap();
+        let (one, two) = (d.join("Game.ips"), d.join("Game.ips1"));
+        let write = |a: &[u8], b: &[u8]| {
+            for (at, off, with) in [(&one, 0, a), (&two, 2, b)] {
+                std::fs::write(at, ips_of(&[ips_record(off, with)], None)).unwrap();
+                let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+                std::fs::File::options().write(true).open(at).unwrap().set_modified(when).unwrap();
+            }
+        };
+        write(b"AAAA", b"aa");
+        let first = Edition::chosen(&data, &rom).unwrap();
+        assert_eq!(first.files, [one.clone(), two.clone()], "in their order");
+        let (key, mark) = (patch_key(&first.files).unwrap(), crate::frozen::patch_stack_of(&first.files));
+        first.hold(true);
+        // Later than the file system's clock ticks.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        write(b"BBBB", b"bb");
+
+        assert_eq!(active_patches(&data, &rom), first.files);
+        assert_eq!(patch_key(&first.files).unwrap(), key, "its saves keep their name");
+        assert_eq!(crate::frozen::patch_stack_of(&first.files), mark);
+        let played = for_core(&rom, &first.files, &["sfc"], false, &d).unwrap();
+        assert_eq!(&played.data[..5], b"AAaaR", "and the core gets the chosen bytes");
+        let [choice, proof] = first.env().map(|(_, v)| Some(v));
+        assert_eq!(Edition::as_told(&data, &rom, choice.clone(), proof.clone()).unwrap_err(), NoEdition::Changed("Game.ips".into()));
+        release(&rom);
+
+        // The next start is one with the other patch, all of it.
+        assert_ne!(patch_key(&first.files).unwrap(), key);
+        assert_eq!(&for_core(&rom, &first.files, &["sfc"], false, &d).unwrap().data[..4], b"BBbb");
+        write(b"AAAA", b"aa");
+        assert_eq!(Edition::as_told(&data, &rom, choice, proof).unwrap().proof(), first.proof());
+    }
+
+    /// The chosen patch was deleted or can't be read. Neither the original nor another patch plays instead.
+    #[test]
+    fn nothing_moves_up_for_a_patch_that_isnt_there() {
+        let d = scratch("edition-gone");
+        let data = d.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let rom = d.join("Game.sfc");
+        std::fs::write(&rom, b"ROM").unwrap();
+        for name in ["Game.ips", "Game.bps"] {
+            std::fs::write(d.join(name), ips_of(&[ips_record(0, name.as_bytes())], None)).unwrap();
+        }
+        assert!(set_selected_choice(&data, &rom, Some("Game.bps")));
+        std::fs::remove_file(d.join("Game.bps")).unwrap();
+        let gone_now = Edition::chosen(&data, &rom).unwrap_err();
+        assert_eq!(gone_now, NoEdition::Gone("Game.bps".into()));
+        assert!(is_refusal(&gone_now.words()), "RetroArch would play the original: {}", gone_now.words());
+        // Whoever only shows it finds an edition with nothing in it, not another one's saves.
+        let shown = active_patches(&data, &rom);
+        let stem = save_stem(&rom, &shown);
+        assert!(stem != save_stem(&rom, &[]) && stem != save_stem(&rom, &[d.join("Game.ips")]), "{stem}");
+        assert!(for_core(&rom, &shown, &["sfc"], false, &d).unwrap_err().contains("Game.bps"));
+        // Neither file with the choices can be read.
+        std::fs::write(data.join(CHOICES_FILE), b"{ broken").unwrap();
+        std::fs::remove_file(crate::fsutil::backup_path(&data.join(CHOICES_FILE))).ok();
+        let unread = Edition::chosen(&data, &rom).unwrap_err();
+        assert_eq!(unread, NoEdition::Choice);
+        assert!(is_refusal(&unread.words()));
     }
 }

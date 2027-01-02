@@ -182,6 +182,15 @@ impl MigrationUi {
     }
 }
 
+/// Starts the import's thread. Under the headless test driver a file `no-threads` in its folder stands for a system that has
+/// none left.
+fn spawn_import(work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    if super::test_driver_dir().is_some_and(|dir| dir.join("no-threads").exists()) {
+        return Err(std::io::ErrorKind::WouldBlock.into());
+    }
+    std::thread::Builder::new().name("migration-apply".into()).spawn(work).map(drop)
+}
+
 impl App {
     pub(crate) fn build_migration_context(&self) -> ScanContext {
         let (roms_root, card_root, games) = self.card_save_import_inputs();
@@ -337,7 +346,7 @@ impl App {
             };
         self.migration.step = PageStep::Importing { done: 0, total };
         let proxy = self.proxy.clone();
-        let _ = std::thread::Builder::new().name("migration-apply".into()).spawn(move || {
+        let started = spawn_import(move || {
             let mut report = migration::apply(
                 &summary,
                 &sel,
@@ -352,16 +361,19 @@ impl App {
                 },
                 &stop,
             );
-            if sel.saves && !stop.load(Ordering::Relaxed) {
+            if sel.saves {
                 if let (Some(plan), Some((target, games))) = (android_plan, android_inputs) {
-                    let arep = android_save_import::apply_with_default_reader(&plan, &target, &games);
-                    report.saves_copied += arep.copied;
-                    report.saves_kept += arep.already_present + arep.mirror_priority_kept;
-                    report.saves_failed += arep.failed;
+                    android_save_import::import_into_report(&mut report, &plan, &target, &games, None, &stop);
                 }
             }
             let _ = proxy.send_event(UserEvent::Migration(MigrationEvent::Done { turn, report }));
         });
+        // Nobody would report back: the page is the player's again at once, with the reason.
+        if let Err(e) = started {
+            eprintln!("import: no thread for it: {e}");
+            self.migration.step = PageStep::Ready;
+            self.warn(pocket_ui::setup::IMPORT_NOT_STARTED);
+        }
     }
 
     pub(crate) fn migration_input(&mut self, b: Button) -> Option<SettingsPage> {

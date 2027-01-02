@@ -338,10 +338,9 @@ enum Step {
     /// "Send from your phone" (Y on Add games): its upload server runs while this step is shown (`phone_upload`).
     Phone(Box<crate::phone_upload_page::PhonePage>),
     Remote,
-    /// The first start's cozy choice, after the look: "How cozy should it be?" (`cozy_level`), the cozy switches together.
+    /// The first start's last page, after the look: "How cozy should it be?" (`cozy_level`), the cozy switches together.
+    /// The shelf is next.
     Cozy { sel: usize },
-    /// The first start's last one-screen card before the shelf: "Your 4 buttons" (A, B, START, HOME/MENU per platform).
-    Buttons { back_sel: usize, back_extra: bool },
     /// Android's handheld view after "Your games", inside its stage: what makes the app the handheld's own (`HandheldRow`).
     /// Left out where none of it is there (Linux, an app without the Home app row).
     Handheld { sel: usize },
@@ -673,6 +672,7 @@ pub struct Setup {
     migration_saf_reader: Option<Arc<dyn crate::android_save_import::SafSaveReader>>,
     /// True once the player imported or skipped `Step::Migrate` during this setup session.
     migration_handled: bool,
+    migration_spawn: Spawn,
     /// Finished migration report handed back to `App` once (`take_migration_done`).
     migration_done: Option<crate::migration::MigrationReport>,
     open_starter: bool,
@@ -771,6 +771,8 @@ pub struct Setup {
     copy_card: bool,
     /// Android All files access state from the host (`with_android_files_access`), None when unset (falls back to `android_first_start::facts`).
     android_files_access: Option<bool>,
+    /// Android: a folder was picked with Android's folder picker (`picked.json`, read when the access is looked at).
+    android_folder_picked: bool,
     /// "Allow all files access" was pressed: the App opens Android's All files access page, once (`take_android_files_ask`).
     android_files_ask: bool,
     android_folders_taken: Vec<PathBuf>,
@@ -780,6 +782,8 @@ pub struct Setup {
     cozy_chosen: Option<crate::cozy_level::CozyLevel>,
     /// The rerun's Wi-Fi page keeps its selection on Continue while Wi-Fi is off (`pin_continue`).
     wifi_pin: bool,
+    /// The first start's end was refused by the card once (`not_saved`).
+    save_refused: bool,
     /// The pin is B's from "Your games" (`back_from_games`): it holds Continue with the radio on too.
     wifi_back: bool,
     /// The Wi-Fi page was left from its Continue row (`leave_wifi`): B from "Your games" comes back onto it.
@@ -1108,7 +1112,7 @@ impl Setup {
             }
             // The console, small, between the box and the name.
             let mut x = bx + bs + 24;
-            if let Some(art) = crate::system_art::get(&sys.id).map(|a| a.fitted(84, row - 22)) {
+            if let Some(art) = tile_art(&sys.id).map(|a| a.fitted(84, row - 22)) {
                 c.blit_sprite(&art, x + (84 - art.w as i32) / 2, y + (row - 8 - art.h as i32) / 2, if shown || selected { 0 } else { 150 });
             }
             x += 84 + 20;
@@ -1200,39 +1204,6 @@ pub struct LookShown {
     pub end: Vec<String>,
 }
 
-/// What the pause key does, as "Your 4 buttons" says it; Android's handheld view uses Back on Home and in games.
-pub(crate) const PAUSE_LINE: &str = "Pause a game, or open quick settings on the shelf.";
-pub(crate) const PAUSE_LINE_ANDROID: &str = "Open quick settings on Home, or pause a game.";
-
-/// The four essential buttons shown on the final first-start card: A, B, START and the pause key by the name printed on
-/// this handheld (`device::pause_key`: MENU on the Brick and the H700s, FN on the R36S, F or R3 on the RK3566s, HOME on the
-/// Retroids and Android).
-pub(crate) fn four_buttons_for(android: bool, pause_key: &'static str) -> [(&'static str, &'static str); 4] {
-    [
-        ("A", "Open, pick, or start a game."),
-        ("B", "Go back or close a menu."),
-        ("START", "Open Settings from the shelf."),
-        (pause_key, if android { PAUSE_LINE_ANDROID } else { PAUSE_LINE }),
-    ]
-}
-
-fn four_buttons() -> [(&'static str, &'static str); 4] {
-    four_buttons_for(crate::device::android_profile(), crate::device::pause_key())
-}
-
-/// Every translated line Android's handheld view paints on "Your 4 buttons", for the Linux-only-word guard.
-pub fn buttons_android_lines() -> Vec<&'static str> {
-    let mut out = vec![
-        "Your 4 buttons",
-        "Everything you need to play and get around.",
-        "More shortcuts any time in Settings › Help & tools › Shortcuts.",
-        "Go to your games",
-        "Back",
-    ];
-    out.extend(four_buttons_for(true, "BACK").into_iter().map(|(_, what)| what));
-    out
-}
-
 /// The first start's pointer to more, the last line under its look step (`paint_look_end`).
 const MORE_LINE: &str = "Get more any time: Settings › Games › Box art & downloads.";
 
@@ -1259,6 +1230,11 @@ const GRID_COLS: usize = 4;
 /// The grid's tiles and the gap between them.
 const GRID_TILE_H: i32 = 156;
 const GRID_GAP: i32 = 14;
+
+/// The picture on a system's tile. Android's own games (Ports & apps) are no console: they take the ports' picture.
+fn tile_art(system: &str) -> Option<&'static crate::system_art::Sprite> {
+    crate::system_art::get(if system == crate::android_games::SYSTEM_ID { "ports" } else { system })
+}
 
 impl Setup {
     /// "Add your games": the systems grid, the selected system's file types and BIOS, and file sharing.
@@ -1417,7 +1393,7 @@ impl Setup {
             match tile {
                 Tile::System(s) => {
                     let sys = &grid.all[*s];
-                    match crate::system_art::get(&sys.id).map(|a| a.fitted(tile_w - 48, 76)) {
+                    match tile_art(&sys.id).map(|a| a.fitted(tile_w - 48, 76)) {
                         Some(art) => c.blit_sprite(&art, x + (tile_w - art.w as i32) / 2, y + 12 + (76 - art.h as i32) / 2, 0),
                         // No picture: a plain cartridge, quiet, where the console would be.
                         None => cartridge(c, x + tile_w / 2, y + 16, if selected { pal().pick(0xc9c5bb, 0xd9d3c6) } else { pal().pick(0x34343a, 0xcdc7ba) }, if selected { pal().label } else { pal().spine }),
@@ -1562,7 +1538,7 @@ impl Setup {
         // Two paragraphs, 12 apart, as many lines as there is room for above the hint bar; the second only whole.
         let step = crate::type_scale::line(24, 8);
         let bottom = crate::kit::hint_bar_top(c.h) - 8;
-        let (first_text, second_text) = if self.needs_android_files_access() {
+        let (first_text, second_text) = if self.needs_android_files_access() && !self.android_folder_picked {
             (ALLOW_FILES_NOTE, ANDROID_WAY)
         } else {
             (ANDROID_WAY, PICK_NOTE)
@@ -1707,9 +1683,19 @@ fn offline_way(games_drive: bool, second_slot: bool, wifi: bool) -> (&'static st
     }
 }
 
-/// [`offline_way`] for this device: the Brick's own card is the one card a computer reads as it is (the Roms folder).
+/// A computer opens this card as it is, its Roms folder on top: the Brick's own card, and BaseOS's and PaperPlane's. A
+/// ROCKNIX card it can't read.
+fn card_opens_in_computer(d: &crate::device::Device) -> bool {
+    #[cfg(feature = "brick")]
+    if crate::baseos::host() || crate::paperplane::host() {
+        return true;
+    }
+    d.card_reads_in_computer()
+}
+
+/// [`offline_way`] for this device, with the cards a computer reads as they are (`card_opens_in_computer`).
 fn offline_way_here(d: &crate::device::Device) -> (&'static str, &'static str) {
-    offline_way_for(d.card_reads_in_computer(), crate::card_health::games_drive(), d.has_second_card_slot(), d.has_wifi())
+    offline_way_for(card_opens_in_computer(d), crate::card_health::games_drive(), d.has_second_card_slot(), d.has_wifi())
 }
 
 fn offline_way_for(card_in_computer: bool, games_drive: bool, second_slot: bool, wifi: bool) -> (&'static str, &'static str) {
@@ -1762,6 +1748,16 @@ enum FoundRow {
     ScreenScraper,
 }
 
+/// Starts a named thread (`Setup::migration_spawn`; tests: a system that has none left).
+type Spawn = fn(&str, Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
+
+fn spawn_thread(name: &str, work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    std::thread::Builder::new().name(name.into()).spawn(work).map(drop)
+}
+
+/// Said on the import's page when its thread could not be started: the page is as it was, with every way on.
+pub const IMPORT_NOT_STARTED: &str = "The import couldn't start. Nothing was changed. Press A to try again.";
+
 /// Rows offered on `Step::Migrate` (only categories with > 0 discovered items appear).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MigrateRow {
@@ -1782,6 +1778,8 @@ struct MigrateStep {
     done: usize,
     total: usize,
     stop: Arc<AtomicBool>,
+    /// The last A could not start the import (`IMPORT_NOT_STARTED`).
+    not_started: bool,
 }
 
 impl MigrateStep {
@@ -1798,6 +1796,7 @@ impl MigrateStep {
             done: 0,
             total: 0,
             stop: Arc::new(AtomicBool::new(false)),
+            not_started: false,
         };
         let rows = step.rows();
         step.sel = rows.len().saturating_sub(1);
@@ -1912,6 +1911,65 @@ pub fn welcome_title(android: bool) -> &'static str {
 /// on its value, Off on a new device; one row, no page of its own).
 pub const COZY_EXTRA: &[&str] = &["seasons"];
 
+/// The hint bar of "How cozy should it be?", and with the row under its levels in focus: A there does what START does
+/// (every switch stays as it is), so the bar names one of them and leaves its width to `PauseLine`.
+const COZY_HINTS: &[(&str, &str)] = &[("A", "Finish"), ("B", "Back"), ("START", "Skip")];
+const COZY_EXTRA_HINTS: &[(&str, &str)] = &[("< >", "Change"), ("A", "Finish"), ("B", "Back")];
+
+/// `first_game::LAST_PAGE_LINE` on "How cozy should it be?", laid out for the screen.
+struct PauseLine {
+    px: u32,
+    lines: Vec<String>,
+    step: i32,
+    /// Left of the hint bar, on its height.
+    beside: bool,
+}
+
+impl PauseLine {
+    /// The same place with either of the page's two hint bars, so it stays where it is as the focus moves.
+    fn fit(text: &mut Text, (w, h): (i32, i32)) -> PauseLine {
+        let line = crate::first_game::LAST_PAGE_LINE;
+        let pill = [COZY_HINTS, COZY_EXTRA_HINTS].iter().map(|hints| crate::kit::page_hints_left(text, w, h, hints)).min().unwrap_or(w);
+        let room = pill - 24 - MARGIN;
+        for (px, most) in [(24u32, 1), (22, 1), (24, 2), (22, 2), (20, 2)] {
+            let step = crate::type_scale::line(px, 4);
+            // Two lines keep to the bar's own height: nothing over it moves.
+            if room < 160 || (most as i32 - 1) * step + 2 * crate::type_scale::mid(px) > crate::kit::hint_h(h) {
+                continue;
+            }
+            let lines = text.wrap_prose(Face::Body, px, line, room);
+            if lines.len() <= most && lines.iter().all(|l| text.width(Face::Body, px, l) <= room) {
+                return PauseLine { px, lines, step, beside: true };
+            }
+        }
+        // The Brick's height in Large text: smaller and closer, so the lines of what the level brings keep their room.
+        let tight = crate::kit::short_screen(h) && crate::type_scale::is_large_scaled();
+        let width = w - 2 * MARGIN;
+        let sizes: &[u32] = if tight { &[20] } else { &[24, 22, 20] };
+        let px = sizes.iter().copied().find(|px| text.wrap_prose(Face::Body, *px, line, width).len() <= 1).unwrap_or(if tight { 20 } else { 22 });
+        PauseLine { px, lines: text.wrap_prose(Face::Body, px, line, width), step: crate::type_scale::line(px, if tight { 2 } else { 6 }), beside: false }
+    }
+
+    /// What it takes from the page over the hint bar.
+    fn room(&self) -> i32 {
+        if self.beside { 0 } else { self.lines.len() as i32 * self.step }
+    }
+
+    /// `top`: where its room begins (`room`).
+    fn paint(&self, c: &mut Canvas, text: &mut Text, top: i32) {
+        let last = self.lines.len() as i32 - 1;
+        for (i, l) in self.lines.iter().enumerate() {
+            let i = i as i32;
+            let y = if self.beside {
+                crate::kit::hint_bar_mid(c.h) + crate::type_scale::mid(self.px) + (2 * i - last) * self.step / 2
+            } else {
+                top + (i + 1) * self.step
+            };
+            text.draw(c, Face::Body, self.px, MARGIN, y, pal().chalk, l);
+        }
+    }
+}
+
 /// How far the welcome's block moves down on a tall page: its top (the pictures above the title, or the title) goes to
 /// two fifths of the room the block leaves between the status corner and the hint bar, never up. `count(line, px)`: how many
 /// lines a paragraph wraps to.
@@ -1971,6 +2029,16 @@ fn no_games_way(image_card: bool, games_card: bool, games_drive: bool, card_in_c
     } else {
         offline_way(false, second_slot, false).1
     }
+}
+
+/// How the player's own games get onto this device, in a sentence ("Your games" and Home without games).
+pub fn own_games_way() -> &'static str {
+    if crate::device::android_profile() {
+        return android_way(crate::android_first_start::facts().map_or(0, |f| f.cards));
+    }
+    let d = crate::device::current();
+    no_games_way(crate::card_health::image_card(), crate::games_card::in_use(), crate::card_health::games_drive(),
+        card_opens_in_computer(d), d.has_wifi(), d.has_second_card_slot())
 }
 
 /// Android: the line over a found games folder's row on "Your games".
@@ -2056,25 +2124,36 @@ fn stage(step: &Step) -> Option<Only> {
         Step::Extras { .. } | Step::ScreenScraperLogin { .. } | Step::Ports | Step::PortFiles(_) | Step::PortsCard => Some(Only::Extras),
         Step::Games | Step::Phone(_) | Step::Found { .. } | Step::Migrate(_) | Step::Handheld { .. } => Some(Only::Games),
         Step::Remote => Some(Only::Remote),
-        // Settings > Time is the way to this one on its own.
+        // Settings > System > Advanced > Time is the way to this one on its own.
         // The profiles and the cards are first-start steps; Settings → Tour shows the cards on its own.
         Step::Cards(c) if c.mode == features::Mode::Pictures => Some(Only::Games),
         Step::Play { .. } | Step::Cards(_) => Some(Only::Play),
-        Step::Welcome | Step::Zone(_) | Step::Cozy { .. } | Step::Buttons { .. } | Step::Done => None,
+        Step::Welcome | Step::Zone(_) | Step::Cozy { .. } | Step::Done => None,
     }
 }
 
 /// How soon after the last count a press on the games step counts again.
 const RECOUNT_AFTER: Duration = Duration::from_secs(3);
 
-/// On Android, NextUI and dArkOS both radios and the clock stay with the host.
-fn has_connection_stage() -> bool {
+/// The first start asks for the time zone here. Android, NextUI and dArkOS keep the clock to themselves, and so does a
+/// PaperPlane package without zone data.
+fn zone_here() -> bool {
     !crate::device::hides_here("time")
 }
 
-/// Welcome, the connection stage where available, your games, the look, the cozy choice and Your 4 buttons.
+/// The first start has a Wi-Fi page here: a chip, and a radio that is pocket-ui's to set. The clock says nothing about it.
+fn wifi_here() -> bool {
+    !crate::device::hides_here("radios") && !crate::device::no_own_wifi() && !crate::wifi::system_wifi()
+}
+
+/// The connection stage is there for either of its two pages; Android, NextUI and dArkOS own both.
+fn has_connection_stage() -> bool {
+    zone_here() || wifi_here()
+}
+
+/// Welcome, the connection stage where available, your games, the look and the cozy choice.
 fn stage_count() -> usize {
-    if has_connection_stage() { 6 } else { 5 }
+    if has_connection_stage() { 5 } else { 4 }
 }
 
 /// Which dot a first-start page lights (from 0); `None` for the pages inside a stage (keyboards, lists, the time zone's
@@ -2089,7 +2168,6 @@ fn stage_of(step: &Step) -> Option<usize> {
         Step::Found { .. } | Step::Migrate(_) | Step::Handheld { .. } => Some(games),
         Step::Look => Some(games + 1),
         Step::Cozy { .. } => Some(games + 2),
-        Step::Buttons { .. } => Some(games + 3),
         _ => None,
     }
 }
@@ -2103,8 +2181,8 @@ const RESUME_FILE: &str = "setup-step";
 /// such (`resume`). The welcome's wish for Kids Mode is kept after the name (`games child`).
 fn resume_name(step: &Step) -> Option<&'static str> {
     match step {
-        // The cozy and buttons pages come back as the look: one press on from there.
-        Step::Look | Step::Cozy { .. } | Step::Buttons { .. } => Some("shelf-look"),
+        // The cozy page comes back as the look: one press on from there.
+        Step::Look | Step::Cozy { .. } => Some("shelf-look"),
         Step::Wifi | Step::Portal(_) | Step::Password { .. } | Step::Connecting { .. } | Step::HiddenName { .. } | Step::Country { .. } => Some("wifi"),
         Step::Zone(_) => Some("zone"),
         // "Your handheld" and migration come back as your games, one press on.
@@ -2411,11 +2489,13 @@ impl Setup {
             rocknix_card: false,
             copy_card: false,
             android_files_access: None,
+            android_folder_picked: false,
             android_files_ask: false,
             android_folders_taken: Vec::new(),
             android_page: None,
             cozy_chosen: None,
             wifi_pin: false,
+            save_refused: false,
             wifi_back: false,
             wifi_left_continue: false,
             cozy_as_now: false,
@@ -2453,6 +2533,7 @@ impl Setup {
             migration_android: None,
             migration_saf_reader: None,
             migration_handled: false,
+            migration_spawn: spawn_thread,
             migration_done: None,
             open_starter: false,
             covers_cancel: Default::default(),
@@ -2577,6 +2658,14 @@ impl Setup {
         self.start_options.take()
     }
 
+    /// `correct` on the copies of the App's switches here, also the open cards' own: the card refused some of what `take_tour` gave.
+    pub fn correct_switches(&mut self, correct: impl Fn(&mut Switches)) {
+        correct(&mut self.switches);
+        if let Step::Cards(cards) = &mut self.step {
+            cards.correct(correct);
+        }
+    }
+
     pub fn take_tour(&mut self) -> Option<(Switches, Vec<String>)> {
         std::mem::take(&mut self.tour_changed).then(|| (self.switches.clone(), self.later.clone()))
     }
@@ -2604,10 +2693,6 @@ impl Setup {
             }
             "look" => self.enter_look(),
             "cozy" => self.enter_cozy(),
-            "buttons" => {
-                self.enter_cozy();
-                self.step = Step::Buttons { back_sel: self.cozy_start, back_extra: false };
-            }
             // Android's "Your handheld" (with `with_home_app`; without it the look, as Continue on your games goes).
             "handheld" => {
                 self.handheld_demo = true;
@@ -2649,6 +2734,8 @@ impl Setup {
 
     /// Runs just one step, as opened from Settings.
     pub fn only(mut self, step: Only) -> Self {
+        // Android has no Wi-Fi page of ours (`enter_wifi`).
+        let step = if step == Only::Wifi && crate::device::android_profile() { Only::Games } else { step };
         self.only = Some(step);
         match step {
             Only::Look => self.step = Step::Look,
@@ -2918,7 +3005,7 @@ impl Setup {
     /// Asks the shared picture of the Wi-Fi to look again (`net_state`: the radio, the saved networks first, then the
     /// scan); the answers come as `SetupEvent::Net`. One scan at a time: a press while one runs does nothing.
     fn scan(&mut self) {
-        if self.scanning || self.no_radio() {
+        if self.scanning || self.no_radio() || crate::device::android_profile() {
             return;
         }
         self.scanning = true;
@@ -3138,9 +3225,9 @@ impl Setup {
     }
 
     /// The first start's Wi-Fi page ends with a Time zone row: the zone is guessed after Wi-Fi, and this is the way to
-    /// choose it yourself (Settings › System › Time later).
+    /// choose it yourself (Settings › System › Advanced › Time later).
     fn zone_row(&self) -> bool {
-        self.only.is_none()
+        self.only.is_none() && zone_here()
     }
 
     /// Joined, but nothing online works before the sign-in: the page says so on a row of its own, first.
@@ -3734,7 +3821,9 @@ impl Setup {
                 }
             }
             SetupEvent::MigrationDone(report) => {
-                self.migration_done = Some(report);
+                // Stopped before anything was brought over: nothing to load again, and "Nothing new to import" would be wrong.
+                let nothing = report.stopped && report.summary_line() == crate::migration::MigrationReport::default().summary_line();
+                self.migration_done = (!nothing).then_some(report);
                 self.migration_handled = true;
                 if matches!(self.step, Step::Migrate(_)) {
                     self.leave_games_after_migration();
@@ -4098,7 +4187,7 @@ impl Setup {
         // read where they are), and Android's folder picker for a folder it doesn't find or can't read.
         if crate::device::android_profile() {
             return if self.needs_android_files_access() {
-                vec![Way::AllowFiles, Way::Pick]
+                if self.android_folder_picked { vec![Way::Pick, Way::AllowFiles] } else { vec![Way::AllowFiles, Way::Pick] }
             } else {
                 vec![Way::Pick]
             };
@@ -4156,6 +4245,11 @@ impl Setup {
     }
 
     fn enter_wifi(&mut self) {
+        // Android sets Wi-Fi up itself: this page would list networks nobody can join.
+        if crate::device::android_profile() {
+            self.go_to_games();
+            return;
+        }
         self.wifi_adapter_notice = crate::device::current().wifi_adapter_notice();
         self.step = Step::Wifi;
         self.scan();
@@ -4441,7 +4535,6 @@ impl Setup {
             Step::Look => (1u8, self.appearance, self.motion, self.order, self.look_row, self.animations_shown(), self.theme).hash(&mut h),
             Step::Play { sel } => (15u8, sel).hash(&mut h),
             Step::Cozy { sel } => (16u8, sel, self.cozy_on_extra, self.cozy_extra.map(|i| crate::update_tour::value(&features::FEATURES[i], &self.switches))).hash(&mut h),
-            Step::Buttons { .. } => (22u8, crate::type_scale::get(), crate::button_prompts::get(), crate::i18n::current()).hash(&mut h),
             Step::Handheld { sel } => (21u8, sel, self.home_app).hash(&mut h),
             Step::Cards(c) => (16u8, c.mark()).hash(&mut h),
             Step::Wifi => (2u8, &self.forget, &self.net_menu).hash(&mut h),
@@ -4460,7 +4553,7 @@ impl Setup {
             Step::Migrate(m) => (
                 22u8,
                 m.sel,
-                m.running,
+                (m.running, m.not_started),
                 m.done,
                 m.total,
                 m.selection.saves,
@@ -4497,7 +4590,6 @@ impl Setup {
             Step::Look => "look",
             Step::Play { .. } => "how you like to play",
             Step::Cozy { .. } => "how cozy",
-            Step::Buttons { .. } => "your 4 buttons",
             Step::Handheld { .. } => "your handheld",
             Step::Cards(_) => "feature cards",
             Step::Wifi => "wifi",
@@ -4588,7 +4680,12 @@ impl Setup {
             return;
         }
         if self.no_wifi_step() {
-            self.enter_zone();
+            if zone_here() {
+                self.enter_zone();
+            } else {
+                self.zone_asked = true;
+                self.enter_found();
+            }
         } else {
             self.enter_wifi();
             // The first start run again with Wi-Fi switched off starts on Continue, and stays there while rows come and go
@@ -4863,6 +4960,11 @@ impl Setup {
     /// The first start's Wi-Fi page: the time zone guessed on a thread (`look_zone`), again after a connection (the
     /// Wi-Fi chip learns the country from the network). A clear guess is set at once and shown on the Time zone row.
     fn guess_zone(&mut self) {
+        // The host's clock: nothing to guess or to ask after Wi-Fi.
+        if !zone_here() {
+            self.zone_asked = true;
+            return;
+        }
         if self.only.is_some() || self.zone_guessing || self.zone_picked.is_some() {
             return;
         }
@@ -5265,6 +5367,9 @@ impl Setup {
                 self.switch_text_size();
                 Some(false)
             }
+            // Only B, the button the page names, stops an import that runs. START would end the setup in the middle of it, and a
+            // shoulder brushed by accident would stop it.
+            Button::Start | Button::L1 if matches!(&self.step, Step::Migrate(m) if m.running) => Some(false),
             Button::Start if stage_of(&self.step).is_some() => {
                 if matches!(self.step, Step::Welcome) {
                     self.restore_welcome_language();
@@ -5342,11 +5447,6 @@ impl Setup {
                 self.step = Step::Look;
                 true
             }
-            Step::Buttons { back_sel, back_extra } => {
-                self.cozy_on_extra = *back_extra;
-                self.step = Step::Cozy { sel: *back_sel };
-                true
-            }
             _ => false,
         }
     }
@@ -5359,7 +5459,7 @@ impl Setup {
         }
         match &self.step {
             Step::Zone(z) => matches!(z.view, ZoneView::Card),
-            Step::Wifi | Step::Found { .. } | Step::Migrate(_) | Step::Handheld { .. } | Step::Look | Step::Cozy { .. } | Step::Buttons { .. } => true,
+            Step::Wifi | Step::Found { .. } | Step::Migrate(_) | Step::Handheld { .. } | Step::Look | Step::Cozy { .. } => true,
             _ => false,
         }
     }
@@ -5383,6 +5483,13 @@ impl Setup {
         }
     }
 
+    /// The first start's last press could not be saved: the page stays for another try, and a restart goes on at its last kept step.
+    /// False when that was said already: the same card refused again.
+    pub fn not_saved(&mut self) -> bool {
+        self.remember_step(false);
+        !std::mem::replace(&mut self.save_refused, true)
+    }
+
     /// The first start after a restart: opens at the step the last run reached (`remember_step`). A missing, unreadable
     /// or unknown line means the beginning; Wi-Fi, the zone and the games are looked at afresh, as when stepping in.
     /// The names of the first start before 0.2 (look, play, extras: its second, third and sixth steps) open the stage of
@@ -5396,7 +5503,7 @@ impl Setup {
         match name {
             "look" | "play" | "wifi" => self.after_welcome(),
             // Opened again as when Wi-Fi was left: a guess that can be trusted is taken, a failed one shows the step.
-            "zone" if !has_connection_stage() => self.after_welcome(),
+            "zone" if !zone_here() => self.after_welcome(),
             "zone" if self.no_wifi_step() => self.enter_zone(),
             "zone" => self.enter_zone_auto(),
             "extras" | "games" => self.enter_found(),
@@ -5497,9 +5604,8 @@ impl Setup {
                     self.animations = Some(Animations::Quick);
                     self.animations_changed = true;
                     self.start_options = Some((crate::on_start::OnStart::Continue, true));
-                    // Skip the level choice. Back still opens it on the current mix.
-                    self.enter_cozy();
-                    self.step = Step::Buttons { back_sel: self.cozy_start, back_extra: false };
+                    // Easy has no level to choose: the big shelf is next.
+                    return true;
                 }
                 Button::East | Button::Start => self.step = Step::Done,
                 _ => {}
@@ -5573,7 +5679,8 @@ impl Setup {
                                         self.migration_handled = true;
                                         self.leave_games_after_migration();
                                     } else {
-                                        m.running = true;
+                                        (m.running, m.not_started) = (true, false);
+                                        m.stop = Arc::new(AtomicBool::new(false));
                                         m.done = 0;
                                         m.total = work;
                                         let mut summary = m.summary.clone();
@@ -5587,7 +5694,7 @@ impl Setup {
                                         let data_dir = self.data_dir.clone();
                                         let bios_dir = crate::hostsys::bios_dir();
                                         let notify = self.notify.clone();
-                                        let _ = std::thread::Builder::new().name("setup-migrate".into()).spawn(move || {
+                                        let started = (self.migration_spawn)("setup-migrate", Box::new(move || {
                                             let base_work = summary.selected_work_units(&sel);
                                             let mut report = crate::migration::apply(
                                                 &summary,
@@ -5599,17 +5706,16 @@ impl Setup {
                                                 },
                                                 &stop,
                                             );
-                                            if sel.saves && !stop.load(Ordering::Relaxed) {
+                                            if sel.saves {
                                                 if let Some(ap) = android {
-                                                    let arep = crate::android_save_import::apply_all(
+                                                    crate::android_save_import::import_into_report(
+                                                        &mut report,
                                                         &ap.scan,
                                                         &ap.target,
                                                         &ap.games,
                                                         saf_reader.as_deref(),
+                                                        &stop,
                                                     );
-                                                    report.saves_copied += arep.copied;
-                                                    report.saves_kept += arep.already_present + arep.mirror_priority_kept;
-                                                    report.saves_failed += arep.failed;
                                                     notify(SetupEvent::MigrationProgress {
                                                         done: (base_work + ap.scan.to_copy.len()).min(work),
                                                         total: work,
@@ -5617,7 +5723,12 @@ impl Setup {
                                                 }
                                             }
                                             notify(SetupEvent::MigrationDone(report));
-                                        });
+                                        }));
+                                        // Nobody would report back: the page is the player's again at once.
+                                        if let Err(e) = started {
+                                            eprintln!("import: no thread for it: {e}");
+                                            (m.running, m.not_started) = (false, true);
+                                        }
                                     }
                                 } else {
                                     m.toggle(r);
@@ -5646,11 +5757,10 @@ impl Setup {
             // The row under the levels: Up leaves it, Left/Right change its value at once (the app takes it with the switches,
             // `take_tour`); A finishes with the level chosen above, as from the levels.
             // A on that row keeps every cozy touch as it is (the level highlighted on the way down,
-            // Everything, was taken too) and advances to "Your 4 buttons".
-            Step::Cozy { sel } if self.cozy_on_extra && b == Button::East => {
-                let back_sel = *sel;
+            // Everything, was taken too) and finishes.
+            Step::Cozy { .. } if self.cozy_on_extra && b == Button::East => {
                 self.cozy_chosen = None;
-                self.step = Step::Buttons { back_sel, back_extra: true };
+                return true;
             }
             // The last row: Down stays (the levels above keep the one lit).
             Step::Cozy { .. } if self.cozy_on_extra && b == Button::Down => {}
@@ -5676,7 +5786,7 @@ impl Setup {
             Step::Cozy { sel } => match b {
                 Button::Up => *sel = sel.saturating_sub(1),
                 Button::Down => *sel = (*sel + 1).min(crate::cozy_level::CozyLevel::ALL.len() - usize::from(!self.cozy_as_now)),
-                // A level: taken for all the cozy switches, then "Your 4 buttons" before the shelf. The row the page opened on
+                // A level: taken for all the cozy switches, and the shelf is next. The row the page opened on
                 // (the level the switches stand at, or "As now"): every switch as it is, as START does; taking the level again
                 // would still reset a choice within it, such as Playful cases set On on its own.
                 Button::East => {
@@ -5690,13 +5800,10 @@ impl Setup {
                         self.cozy_start = chosen_sel;
                         self.cozy_as_now = false;
                     }
-                    self.step = Step::Buttons { back_sel: chosen_sel, back_extra: false };
+                    return true;
                 }
                 _ => {}
             },
-            // "Your 4 buttons": the final one-screen card before the shelf. A or START enters the shelf; B and L1 return
-            // to "How cozy should it be?" (`press_first_start`).
-            Step::Buttons { .. } => return b == Button::East || b == Button::Start,
             Step::Play { sel } => match b {
                 Button::Up => *sel = (*sel + profiles.len() - 1) % profiles.len(),
                 Button::Down => *sel = (*sel + 1) % profiles.len(),
@@ -6185,7 +6292,11 @@ impl Setup {
             Step::Cozy { sel } => {
                 // The row under the levels (`COZY_EXTRA`): its room is kept above the hint bar, the level's lines give it.
                 let thumb_h = crate::type_scale::row(44, 24) * 2;
-                let extra_h = if self.cozy_extra.is_some() { thumb_h + 8 } else { 0 };
+                let row_h = if self.cozy_extra.is_some() { thumb_h + 8 } else { 0 };
+                // The first start's last page says how a game is left: the pause key by its name here. It stands beside the hint
+                // bar, where it takes no room from the levels, else under everything else.
+                let pause = self.tells_pause_key().then(|| PauseLine::fit(text, (c.w, c.h)));
+                let extra_h = row_h + pause.as_ref().map_or(0, PauseLine::room);
                 // Its rows take a finger as Your games' rows do: a tap selects a level, a second takes it.
                 // With the focus on the row under them no level is lit (one focus on the page; A there takes no level).
                 let lit = if self.cozy_on_extra { usize::MAX } else { *sel };
@@ -6209,14 +6320,14 @@ impl Setup {
                         }
                     }
                 }
-                if self.cozy_on_extra {
-                    hints(c, text, &[("< >", "Change"), ("A", "Next"), ("B", "Back"), ("START", "Skip")]);
-                } else {
-                    hints(c, text, &[("A", "Next"), ("B", "Back"), ("START", "Skip")]);
+                if let Some(p) = &pause {
+                    p.paint(c, text, extra_top + row_h);
                 }
-            }
-            Step::Buttons { .. } => {
-                self.paint_buttons(c, text);
+                if self.cozy_on_extra {
+                    hints(c, text, COZY_EXTRA_HINTS);
+                } else {
+                    hints(c, text, COZY_HINTS);
+                }
             }
             Step::Play { sel } => {
                 self.register_choices(features::paint_profiles(c, text, *sel, &self.profiles(), self.only == Some(Only::Play), &self.play_previews));
@@ -6380,8 +6491,8 @@ impl Setup {
                 let (login_y, mut status_y) = ((ssh_y + 68).max(434), 544);
                 let on = self.remote.running();
                 if on {
-                    // Dev or external SSH: pocket-ui never set a password, root's own one applies.
-                    let pw = self.remote_password.as_deref().or((self.remote != remote::Mode::On).then_some("(unchanged)"));
+                    // Any other SSH takes root's own password, also when one of an earlier switch is still stored here.
+                    let pw = if remote::takes_our_password(self.remote, remote::own_ssh()) { self.remote_password.as_deref() } else { Some("(unchanged)") };
                     paint_login(c, text, login_y, "root", pw);
                     status_y = status_y.max(login_y + 110);
                 }
@@ -6401,7 +6512,7 @@ impl Setup {
                 let games = done_line(self.games_known());
                 let mut lines = vec![games.as_str()];
                 // First start only, and not for a child: a first game in RetroArch or another emulator has no line over it.
-                if self.only.is_none() && self.home_line.get().unwrap_or_else(|| { let v = crate::first_game::told_on_last_page(&self.data_dir); self.home_line.set(Some(v)); v }) {
+                if self.tells_pause_key() {
                     lines.push(crate::first_game::LAST_PAGE_LINE);
                 }
                 lines.push("Revisit every feature any time in Settings › Help & tools › Tour.");
@@ -6410,7 +6521,7 @@ impl Setup {
                     lines.push(POCKET_SYNC_LINE);
                 }
                 if self.zone_utc {
-                    lines.push("The clock is on UTC. Set your time zone in Settings › System › Time.");
+                    lines.push("The clock is on UTC. Set your time zone in Settings › System › Advanced › Time.");
                 }
                 // A tall page (the square, 1080 lines) has room under the words: the block (pocket-ui's mark, the title, the
                 // lines) stands a little above the middle instead of in the top third, as the welcome's does.
@@ -6433,6 +6544,15 @@ impl Setup {
             }
         }
         self.paint_step_count(c, text);
+    }
+
+    /// The first start's last page names the pause key (`first_game::told_on_last_page`, read once).
+    fn tells_pause_key(&self) -> bool {
+        self.only.is_none() && self.home_line.get().unwrap_or_else(|| {
+            let v = crate::first_game::told_on_last_page(&self.data_dir);
+            self.home_line.set(Some(v));
+            v
+        })
     }
 
     /// First start only: "Step 3 of 7" at the top right, so a new player knows how long the setup is. The Look step is
@@ -6521,14 +6641,36 @@ impl Setup {
     /// `android_first_start::facts`.
     pub fn with_android_files_access(mut self, has: Option<bool>) -> Self {
         self.android_files_access = has;
+        self.look_picked();
         self
     }
 
     /// Updates Android All files access state when returning from Android settings.
     pub fn set_android_files_access(&mut self, has: bool) {
         if crate::device::android_profile() {
+            let way = self.ways().get(self.ways_sel).copied();
+            let row = match self.step {
+                Step::Found { sel } => self.found_rows().get(sel).copied(),
+                _ => None,
+            };
             self.android_files_access = Some(has);
+            let before = self.android_folder_picked;
+            self.look_picked();
+            // The ways change places with the access and the first folder: the focus stays on what it was on, never on what
+            // moved under it (after "Pick a folder" A opened Android's file access). What is gone hands it to the first way.
+            let at = |i: Option<usize>| i.unwrap_or(0);
+            self.ways_sel = at(self.ways().iter().position(|w| Some(*w) == way));
+            // Just picked: "Your games" goes back to its first row, the way on once the folder's games are counted.
+            let just_picked = !before && self.android_folder_picked;
+            let sel_now = if just_picked { 0 } else { at(self.found_rows().iter().position(|r| Some(*r) == row)) };
+            if let Step::Found { sel } = &mut self.step {
+                *sel = sel_now;
+            }
         }
+    }
+
+    fn look_picked(&mut self) {
+        self.android_folder_picked = crate::device::android_profile() && crate::android_handheld::picked::count(&self.data_dir).0 > 0;
     }
 
     /// "Allow all files access" was pressed since the last check.
@@ -6540,7 +6682,9 @@ impl Setup {
     /// art switch where pictures can be downloaded (not on a handheld without Wi-Fi).
     fn found_rows(&self) -> Vec<FoundRow> {
         let folders = (0..self.android_new_folders().len() as u8).map(FoundRow::Folder);
-        let allow_files = self.needs_android_files_access().then_some(FoundRow::AllowFiles);
+        // A folder picked is an answer: the access is still offered, under the ways on instead of over them.
+        let allow = self.needs_android_files_access().then_some(FoundRow::AllowFiles);
+        let (allow_files, allow_later) = if self.android_folder_picked { (None, allow) } else { (allow, None) };
         // Android, no games yet: any other folder, with Android's folder picker (also without All files access). With games
         // the page keeps its room for what was found (a BIOS line); the picker stays on Add games.
         let pick = (crate::device::android_profile() && self.games_known() == 0).then_some(FoundRow::Pick);
@@ -6559,6 +6703,7 @@ impl Setup {
             r.extend([FoundRow::More, FoundRow::Later]);
             r
         };
+        rows.extend(allow_later);
         if !self.android_offers().is_empty() {
             rows.push(FoundRow::Apps);
         }
@@ -6695,15 +6840,10 @@ impl Setup {
 
     /// "Your games" without games: the way that works here, in a sentence (Add games… has the details).
     fn found_way(&self) -> &'static str {
-        if crate::device::android_profile() {
-            return android_way(crate::android_first_start::facts().map_or(0, |f| f.cards));
-        }
-        if self.offers_rocknix_card() {
+        if self.offers_rocknix_card() && !crate::device::android_profile() {
             return ROCKNIX_CARD_WAY;
         }
-        let d = crate::device::current();
-        no_games_way(crate::card_health::image_card(), crate::games_card::in_use(), crate::card_health::games_drive(),
-            d.card_reads_in_computer(), d.has_wifi(), d.has_second_card_slot())
+        own_games_way()
     }
 
     /// The first start's "Your games": what was found (or the way to add some), then its rows.
@@ -6818,8 +6958,7 @@ impl Setup {
             y = self.paint_android_bios(c, text, y, width, (top - 18, note_top - 18 - unread_h));
             // Which systems, the fullest first: their consoles in a row with the count under each, "+ 4 more" after.
             if let Some(grid) = &self.grid {
-                let mut with: Vec<(&SysInfo, usize)> = grid.all.iter().map(|s| (s, grid.games(&s.id))).filter(|(_, n)| *n > 0).collect();
-                with.sort_by(|a, b| b.1.cmp(&a.1));
+                let with = grid.with_games();
                 // The name line under each console must not push the rows below off a short screen (1024x768): the
                 // pictures give up that height there, down to 44 px.
                 let name_line = crate::type_scale::line(21, 8);
@@ -6857,7 +6996,7 @@ impl Setup {
                     let (line_no, k) = (k / per_row, k % per_row);
                     let y = y + line_no as i32 * cell(art_h);
                     let x = MARGIN + k as i32 * (tile + gap);
-                    if let Some(art) = crate::system_art::get(&sys.id).map(|a| a.fitted(tile - 20, art_h)) {
+                    if let Some(art) = tile_art(&sys.id).map(|a| a.fitted(tile - 20, art_h)) {
                         c.blit_sprite(&art, x + (tile - art.w as i32) / 2, y + (art_h - art.h as i32), 0);
                     }
                     // The system's name under its console (a Game Gear or a Master System isn't known by sight to
@@ -6990,17 +7129,18 @@ impl Setup {
         let (tpx, title) = text.fit_sizes(Face::Title, &[67, 54, 44, 36], crate::migration::TITLE, width);
         text.draw(c, Face::Title, tpx, MARGIN, title_y, pal().chalk, &title);
 
+        let (sub, sub_col) = if m.not_started { (IMPORT_NOT_STARTED, pal().chalk) } else { (crate::migration::REASSURANCE, pal().dust) };
         let sub_px = if c.h <= 768 {
             [24, 21, 18]
                 .into_iter()
-                .find(|px| text.wrap_prose_at_most(Face::Body, *px, crate::migration::REASSURANCE, width, 4).len() <= 1)
+                .find(|px| text.wrap_prose_at_most(Face::Body, *px, sub, width, 4).len() <= 1)
                 .unwrap_or(21)
         } else {
             28
         };
         let sub_step = crate::type_scale::line(sub_px, if c.h <= 768 { 6 } else { 10 });
         let sub_top = title_y + if c.h <= 768 { 44 } else { 52 };
-        let sub_lines = text.wrap_prose_at_most(Face::Body, sub_px, crate::migration::REASSURANCE, width, 2);
+        let sub_lines = text.wrap_prose_at_most(Face::Body, sub_px, sub, width, 2);
 
         if m.running {
             let mut y = sub_top;
@@ -7084,7 +7224,7 @@ impl Setup {
 
         let mut y = sub_top;
         for l in sub_lines.iter().take(shown_sub) {
-            text.draw(c, Face::Body, sub_px, MARGIN, y, pal().dust, l);
+            text.draw(c, Face::Body, sub_px, MARGIN, y, sub_col, l);
             y += sub_step;
         }
         if shown_sub == 0 {
@@ -7783,7 +7923,7 @@ impl Setup {
                 let clock = if crate::device::current().has_wifi() { "Clock syncs automatically whenever you're online." } else { "No Wi-Fi here, so set the clock manually." };
                 let last = crate::kit::hint_bar_top(c.h) - 16;
                 let mut y = rows_top + 2 * row + 30;
-                for l in [clock, "More in Settings › System › Time."] {
+                for l in [clock, "More in Settings › System › Advanced › Time."] {
                     if y > last {
                         break;
                     }
@@ -8304,103 +8444,6 @@ impl Setup {
         let Some(orig) = self.welcome_lang_before.take() else { return false };
         crate::i18n::set(orig);
         true
-    }
-
-    /// "Your 4 buttons": the final one-screen card before the shelf, tailored to Linux, TrimUI Brick, or Android.
-    fn paint_buttons(&self, c: &mut Canvas, text: &mut Text) {
-        let short = crate::kit::short_screen(c.h);
-        let full = c.w - 2 * MARGIN;
-        let hint_top = crate::kit::hint_bar_top(c.h);
-        let rows = four_buttons();
-
-        let (title_px, title) = text.fit_sizes(Face::Title, &[67, 60, 54, 46], "Your 4 buttons", full);
-        let title_caps = crate::type_scale::px(title_px) as i32 * 3 / 4;
-        let sub_px = if short { 24 } else { 25 };
-        let sub_step = crate::type_scale::line(sub_px, 6);
-        let sub_lines = text.wrap_prose(Face::Body, sub_px, "Everything you need to play and get around.", full);
-        let foot_px = if short { 22 } else { 24 };
-        let foot_step = crate::type_scale::line(foot_px, 6);
-        let foot_lines = text.wrap_prose(Face::Body, foot_px, "More shortcuts any time in Settings › Help & tools › Shortcuts.", full);
-        let foot_caps = crate::type_scale::px(foot_px) as i32 * 3 / 4;
-        let foot_desc = crate::type_scale::px(foot_px) as i32 / 4;
-        let foot_h = (foot_lines.len().max(1) as i32 - 1) * foot_step + foot_caps + foot_desc;
-
-        let base_head = if short && c.h < 768 { 120 } else if short { 128 } else { 152 };
-        let head0 = base_head.max(STEP_COUNT_BOTTOM + 14 + title_caps);
-        let sub_gap = if short { 36 } else { 48 };
-        let after_sub0 = head0 + sub_gap + (sub_lines.len().max(1) as i32 - 1) * sub_step + crate::type_scale::px(sub_px) as i32 / 3;
-        let top_pad = if short { 14 } else { 26 };
-        let foot_gap = if short { 12 } else { 22 };
-        let avail = (hint_top - 16 - foot_h - foot_gap - (after_sub0 + top_pad)).max(200);
-        let gap = if short { 10 } else { (avail / 36).clamp(14, 26) };
-        let max_card_h = if short { 104 } else { 154 };
-        let card_h = ((avail - 3 * gap) / 4).min(max_card_h).max(56);
-        let cards_total = 4 * card_h + 3 * gap;
-        let sink = ((avail - cards_total) * 2 / 5).max(0);
-
-        let head = head0 + sink;
-        text.draw(c, Face::Title, title_px, MARGIN, head, pal().chalk, &title);
-        let mut sy = head + sub_gap;
-        for line in &sub_lines {
-            text.draw(c, Face::Body, sub_px, MARGIN, sy, pal().dust, line);
-            sy += sub_step;
-        }
-
-        let key_px = if short { 22 } else { 26 };
-        let cap_h = crate::type_scale::row(if short { 40 } else { 48 }, key_px).min(card_h - 12).max(28);
-        let mut key_ws = [0i32; 4];
-        let mut pill_col = cap_h;
-        for (i, &(key, _)) in rows.iter().enumerate() {
-            let shown = crate::button_prompts::shown(key);
-            let w = (text.width_plain(Face::Body, key_px, shown) + 28).max(cap_h);
-            key_ws[i] = w;
-            pill_col = pill_col.max(w);
-        }
-        let desc_x = MARGIN + 24 + pill_col + 24;
-        let desc_w = (MARGIN + full - 24 - desc_x).max(160);
-        let (body_px, body_gap) = [28u32, 25, 22, 20, 18]
-            .into_iter()
-            .map(|px| (px, if px >= 25 { 6 } else { 4 }))
-            .find(|&(px, g)| {
-                let lh = crate::type_scale::line(px, g);
-                let cap = crate::type_scale::px(px) as i32;
-                rows.iter().all(|&(_, what)| {
-                    let n = text.wrap_prose(Face::Body, px, what, desc_w).len().max(1) as i32;
-                    (n - 1) * lh + cap <= card_h - 10
-                })
-            })
-            .unwrap_or((18, 4));
-        let body_lh = crate::type_scale::line(body_px, body_gap);
-        let body_cap = crate::type_scale::px(body_px) as i32;
-
-        let cards_y = after_sub0 + top_pad + sink;
-        for (i, &(key, what)) in rows.iter().enumerate() {
-            let y = cards_y + i as i32 * (card_h + gap);
-            c.rect(MARGIN, y, full, card_h, pal().spine);
-            let cap_w = key_ws[i];
-            let cap_x = MARGIN + 24 + (pill_col - cap_w) / 2;
-            let cap_y = y + (card_h - cap_h) / 2;
-            let cap_base = cap_y + cap_h / 2 + crate::type_scale::mid(key_px);
-            crate::kit::key_cap(c, text, (cap_x, cap_y, cap_w, cap_h), key, key_px, cap_base, (pal().keycap, pal().chalk));
-
-            let lines = text.wrap_prose(Face::Body, body_px, what, desc_w);
-            let n = lines.len().max(1) as i32;
-            let block_h = (n - 1) * body_lh + body_cap;
-            let first_base = y + (card_h - block_h) / 2 + body_cap * 3 / 4;
-            for (k, line) in lines.iter().enumerate() {
-                text.draw(c, Face::Body, body_px, desc_x, first_base + k as i32 * body_lh, pal().chalk, line);
-            }
-        }
-
-        let foot_top = cards_y + cards_total + foot_gap;
-        if foot_top + foot_h <= hint_top - 10 {
-            let mut fy = foot_top + foot_caps;
-            for line in &foot_lines {
-                text.draw(c, Face::Body, foot_px, MARGIN, fy, pal().dust, line);
-                fy += foot_step;
-            }
-        }
-        hints(c, text, &[("A", "Go to your games"), ("B", "Back")]);
     }
 
     /// The welcome's Text size row under the language: Normal / Large (L2 on every stage).
@@ -9104,6 +9147,11 @@ fn untested_line(m: crate::device::Model, report_row: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_ports_and_apps_tile_of_a_first_start_has_a_picture() {
+        assert!(super::tile_art(crate::android_games::SYSTEM_ID).is_some());
+    }
+
 
     /// A card with Wi-Fi and no SMB server: X on Add games and on "Copy your game files" said "Switching file sharing…" and
     /// fell back to off. It does nothing there: no switch under way, no thread's answer, the same picture and hints. With a
@@ -9454,7 +9502,7 @@ mod tests {
     }
 
     /// The first start on a handheld with Wi-Fi: language, Wi-Fi (the time zone set from the Wi-Fi region and shown on its
-    /// row), your games, the look, how cozy, your 4 buttons; six dots; the way on is a row (Continue) or A, A on Your 4 buttons finishes.
+    /// row), your games, the look, how cozy; five dots; the way on is a row (Continue) or A, and A on the cozy page finishes.
     #[test]
     fn the_first_start_is_language_wifi_games_look() {
         fresh("flow4");
@@ -9471,11 +9519,10 @@ mod tests {
         seen.push(where_(&s));
         assert!(!s.press(Button::East), "A on the look: the cozy page comes");
         seen.push(where_(&s));
-        assert!(!s.press(Button::East), "A on the cozy page: Your 4 buttons comes");
-        seen.push(where_(&s));
-        let want = [("welcome", 1), ("wifi", 2), ("your games", 3), ("look", 4), ("how cozy", 5), ("your 4 buttons", 6)];
+        let want = [("welcome", 1), ("wifi", 2), ("your games", 3), ("look", 4), ("how cozy", 5)];
         assert_eq!(seen, want.map(|(a, n)| (a.to_string(), Some((n, stage_count())))));
-        assert!(s.press(Button::East), "A on Your 4 buttons ends the setup: the shelf is next");
+        assert_eq!(s.step_of().map(|(n, of)| n == of), Some(true), "the cozy page lights the last dot");
+        assert!(s.press(Button::East), "A there ends the setup: the shelf is next, no extra page");
         // Settings pages count nothing.
         assert_eq!(shelf_setup("flow4-settings").only(Only::Wifi).step_of(), None);
     }
@@ -10019,10 +10066,8 @@ mod tests {
         press(&mut s, &[Button::Up]);
         assert!(!s.cozy_on_extra, "Up: back on the levels");
         press(&mut s, &[Button::Down]);
-        assert!(!s.press(Button::East), "A on the row advances to Your 4 buttons");
-        assert_eq!(s.at(), "your 4 buttons");
+        assert!(s.press(Button::East), "A on the row finishes");
         assert_eq!(s.take_cozy(), None, "and takes no level");
-        assert!(s.press(Button::East), "A on Your 4 buttons finishes");
     }
 
     /// Android's "Your handheld" (0.8, 26.11.2026): after "Your games", inside its stage (no extra dot). The Home app row
@@ -10054,7 +10099,7 @@ mod tests {
         press(&mut s, &[Button::Down, Button::Down, Button::East]);
         assert_eq!(s.at(), "your handheld");
         assert_eq!(s.step_of(), Some((2, stage_count())), "the games' stage still: no dot more");
-        assert_eq!(stage_count(), 5);
+        assert_eq!(stage_count(), 4, "welcome, your games, the look and how cozy");
         // The page opens on Next (walk 03.12.2026): the Home app is one press up, chosen on purpose.
         assert!(matches!(s.step, Step::Handheld { sel } if s.handheld_rows()[sel] == HandheldRow::Continue));
         press(&mut s, &[Button::Up, Button::East]);
@@ -10099,9 +10144,7 @@ mod tests {
         assert_eq!(s.at(), "look");
         assert!(!tap(&mut s, Target::Button(Button::East)));
         assert_eq!(s.at(), "how cozy");
-        assert!(!tap(&mut s, Target::Button(Button::East)), "Next on the cozy page opens Your 4 buttons");
-        assert_eq!(s.at(), "your 4 buttons");
-        assert!(tap(&mut s, Target::Button(Button::East)), "Go to your games on Your 4 buttons ends the first start: the shelf");
+        assert!(tap(&mut s, Target::Button(Button::East)), "Finish on the cozy page ends the first start: the shelf");
         // And B as a key: back a page from your games.
         fresh("android-handheld-touch-b");
         let (mut s, _hw) = setup("android-handheld-touch-b", "UTC", None);
@@ -10394,6 +10437,312 @@ mod tests {
         assert_eq!(s.found_rows()[..2], [FoundRow::Continue, FoundRow::AllowFiles], "{:?}", s.found_rows());
     }
 
+    /// While an import runs only B, which stops it cleanly, answers: START ended the setup in the middle of the copying. The
+    /// page then goes on by itself once the import has reported back.
+    #[test]
+    fn a_running_import_is_left_only_with_b() {
+        fresh("migrate-running");
+        let (s, _hw) = setup("migrate-running", "UTC", None);
+        let mut s = s.at_stage("migrate");
+        let stop = match &mut s.step {
+            Step::Migrate(m) => {
+                m.running = true;
+                m.total = 10;
+                m.stop.clone()
+            }
+            _ => panic!("the import's page"),
+        };
+        let page = s.at();
+        for b in [Button::Start, Button::L1, Button::R1, Button::East, Button::West, Button::North, Button::Up, Button::Down] {
+            assert!(!s.press(b), "{b:?} doesn't end the setup");
+            assert_eq!(s.at(), page, "{b:?} stays on the page");
+            assert!(!stop.load(Ordering::SeqCst), "{b:?} doesn't stop the import");
+        }
+        assert!(!s.press(Button::South), "B: stop, not leave");
+        assert!(stop.load(Ordering::SeqCst));
+        assert_eq!(s.at(), page, "the page waits for what was copied");
+        assert!(!s.press(Button::Start) && s.at() == page, "START waits too");
+        s.on_event(SetupEvent::MigrationDone(crate::migration::MigrationReport::default()));
+        assert_ne!(s.at(), page, "reported back: on to the next page");
+        assert!(s.press(Button::Start), "START skips the rest again");
+        // Before it runs START still skips the rest, as on every page.
+        let (s, _hw) = setup("migrate-running", "UTC", None);
+        assert!(s.at_stage("migrate").press(Button::Start));
+    }
+
+    /// An import page with `saves` games' saves in a phone's folder, read by `reader`, and what the setup's threads report.
+    fn import_page(name: &str, saves: usize, reader: Arc<dyn crate::android_save_import::SafSaveReader>) -> (Setup, std::sync::mpsc::Receiver<SetupEvent>, std::path::PathBuf) {
+        use crate::android_save_import::{plan_saf_saves, AndroidGame, AndroidMigrationPlan, AndroidSaveTarget, SafSaveEntry};
+        let files = fresh(name).join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        let tree = "content://com.android.externalstorage.documents/tree/primary%3AROMs";
+        let games: Vec<AndroidGame> = (0..saves).map(|i| AndroidGame {
+            system: "gba".into(), path: format!("/roms/gba/Game{i}.gba").into(), game_key: format!("key{i}"),
+            saf_tree: Some(tree.into()), saf_relative: Some(format!("gba/Game{i}.gba")),
+        }).collect();
+        let entries: Vec<SafSaveEntry> = (0..saves).map(|i| SafSaveEntry { tree_uri: tree.into(), relative_path: format!("gba/Game{i}.srm"), bytes: 4 }).collect();
+        let target = AndroidSaveTarget { app_files: files.clone(), view_data: files.join("handheld"), mirror_dir: None, scan_roots: vec![] };
+        let scan = plan_saf_saves(&target, &games, &entries);
+        assert_eq!(scan.to_copy.len(), saves);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = setup(name, "UTC", None).0
+            .with_migration_summary(crate::migration::MigrationSummary { games_in_place: saves, systems_in_place: 1, android_save_mode: true, ..Default::default() })
+            .with_android_migration(AndroidMigrationPlan { scan, target, games })
+            .with_migration_saf_reader(reader)
+            .at_stage("migrate");
+        s.notify = Arc::new(move |e| { let _ = tx.send(e); });
+        assert_eq!(s.at(), "existing library");
+        (s, rx, files.join("saves"))
+    }
+
+    /// B while the saves come over from an Android folder ends the import: with the save it is on, not after the last one.
+    #[test]
+    fn b_stops_an_android_import_that_is_copying() {
+        use std::sync::mpsc::{channel, Receiver, Sender};
+        struct Slow(std::sync::Mutex<(Sender<()>, Receiver<()>, usize)>);
+        impl crate::android_save_import::SafSaveReader for Slow {
+            fn read_bytes(&self, _: &str, _: &str, _: u64) -> std::io::Result<Vec<u8>> {
+                let mut s = self.0.lock().unwrap();
+                s.2 += 1;
+                if s.2 == 2 {
+                    s.0.send(()).unwrap();
+                    s.1.recv().unwrap();
+                }
+                Ok(b"save".to_vec())
+            }
+        }
+        let (at_second, second) = channel();
+        let (go_on, wait) = channel();
+        let (mut s, rx, saves) = import_page("migrate-stop", 40, Arc::new(Slow(std::sync::Mutex::new((at_second, wait, 0)))));
+        s.press(Button::East);
+        second.recv_timeout(std::time::Duration::from_secs(20)).expect("the import runs");
+        s.press(Button::South);
+        assert_eq!(s.at(), "existing library", "waits for the save it is on");
+        go_on.send(()).unwrap();
+        while s.at() == "existing library" {
+            s.on_event(rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the import reports back"));
+        }
+        let report = s.take_migration_done().expect("one save came over");
+        assert_eq!((report.saves_copied, report.saves_failed, report.stopped), (1, 0, true), "{report:?}");
+        assert!(report.summary_line().starts_with("Stopped after importing 1 save"), "{}", report.summary_line());
+        assert_eq!(std::fs::read_dir(&saves).unwrap().count(), 1, "the other 39 were left alone");
+    }
+
+    /// No thread for the import: nothing would ever report back, so the page says so and keeps every way on. A tries again.
+    #[test]
+    fn an_import_that_cannot_start_never_holds_the_page() {
+        struct Phone;
+        impl crate::android_save_import::SafSaveReader for Phone {
+            fn read_bytes(&self, _: &str, _: &str, _: u64) -> std::io::Result<Vec<u8>> {
+                Ok(b"save".to_vec())
+            }
+        }
+        let page = || {
+            let (mut s, rx, saves) = import_page("migrate-no-thread", 2, Arc::new(Phone));
+            s.migration_spawn = |_, _| Err(std::io::ErrorKind::WouldBlock.into());
+            s.press(Button::East);
+            assert!(matches!(&s.step, Step::Migrate(m) if !m.running), "nothing runs");
+            assert!(!saves.exists(), "nothing copied");
+            (s, rx, saves)
+        };
+        let words = |s: &mut Setup| {
+            let mut px = vec![0u32; 1280 * 960];
+            let mut c = Canvas::new(&mut px, 1280, 960);
+            let (_, drawn) = crate::text::boxes::capture_drawn(|| s.paint(&mut c, &mut Text::builtin()));
+            drawn.into_iter().map(|(_, _, w)| w).collect::<Vec<_>>().join(" ")
+        };
+        let (mut s, ..) = page();
+        assert!(words(&mut s).contains("The import couldn't start."), "{}", words(&mut s));
+        assert!(s.press(Button::Start), "START skips the rest, as on every page");
+        let (mut s, ..) = page();
+        s.press(Button::South);
+        assert_eq!(s.at(), "your games", "B goes back");
+        let (mut s, rx, saves) = page();
+        s.migration_spawn = spawn_thread;
+        s.press(Button::East);
+        assert!(!words(&mut s).contains("couldn't start"), "said once");
+        while s.at() == "existing library" {
+            s.on_event(rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the import reports back"));
+        }
+        assert_eq!(std::fs::read_dir(&saves).unwrap().count(), 2, "A again brings them over");
+    }
+
+    /// Android has no Wi-Fi page of pocket-ui's: nothing that asks for one gets it, and no network is looked for.
+    #[test]
+    fn android_never_opens_the_wifi_page() {
+        if !crate::device::android_profile() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "setup::tests::android_never_opens_the_wifi_page", "--nocapture"])
+                .env(crate::device::ANDROID_PROFILE_ENV, "1").output().unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        fresh("android-no-wifi");
+        let page = |name: &str| {
+            let fake = FakeNet::new(Radio::On);
+            (setup(name, "UTC", None).0.with_net(NetState::inline(fake.clone())), fake)
+        };
+        let (s, fake) = page("android-no-wifi");
+        let mut s = s.only(Only::Wifi);
+        s.settle();
+        assert_eq!(s.at(), "games", "Add games instead");
+        assert_eq!(fake.scans_run(), 0);
+        let (mut s, fake) = page("android-no-wifi");
+        s.enter_wifi();
+        s.settle();
+        assert_ne!(s.at(), "wifi");
+        assert_eq!(fake.scans_run(), 0);
+    }
+
+    /// Android: a folder picked with Android's folder picker is an answer. The page goes to its first row, and the file access
+    /// stands under the ways on from there, not on top again.
+    #[test]
+    fn android_a_picked_folder_moves_the_file_access_down() {
+        use crate::android_first_start::{self as afs, Facts};
+        use crate::android_handheld::picked;
+        if !crate::device::android_profile() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "setup::tests::android_a_picked_folder_moves_the_file_access_down", "--nocapture"])
+                .env(crate::device::ANDROID_PROFILE_ENV, "1").output().unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        afs::set_facts(Some(Facts { folders: Some(vec![]), can_read: false, bios: vec![], cards: 0 }));
+        crate::play_route::set_phone(crate::play_route::Phone::default());
+        let data = fresh("android-picked");
+        std::fs::create_dir_all(&data).unwrap();
+        let (s, _hw) = setup("android-picked", "UTC", None);
+        let mut s = s.with_android_files_access(Some(false));
+        press(&mut s, &[Button::East]);
+        assert_eq!((s.at().as_str(), s.found_rows()[0]), ("your games", FoundRow::AllowFiles), "nothing picked: the access first");
+        press(&mut s, &[Button::Down, Button::East]);
+        assert!(s.take_android_pick());
+        let mut index = picked::Index::default();
+        picked::sync(&data, &mut index, "content://com.android.externalstorage.documents/tree/primary%3AROMs", &[]).unwrap();
+        index.save(&data).unwrap();
+        s.set_android_files_access(false);
+        let rows = s.found_rows();
+        assert_ne!(rows[0], FoundRow::AllowFiles, "{rows:?}");
+        let at = |row: FoundRow| rows.iter().position(|r| *r == row);
+        assert!(at(FoundRow::Later).unwrap() < at(FoundRow::AllowFiles).expect("still offered"), "{rows:?}");
+        assert!(matches!(s.step, Step::Found { sel: 0 }), "back on the first row");
+        press(&mut s, &[Button::East]);
+        assert!(!s.take_android_files_ask(), "A no longer opens Android's access page");
+        // With the folder's games counted, A goes on.
+        s.games_counted = Some(4);
+        s.counted_at = Instant::now() + std::time::Duration::from_secs(3600);
+        assert_eq!(s.found_rows()[0], FoundRow::Continue);
+        assert_eq!(s.ways(), [Way::Pick, Way::AllowFiles], "Add games too");
+    }
+
+    /// Android, "Add games": the ways change places once a folder is picked or the access is given. The focus stays on the way
+    /// the player used, so A never opens Android's file access after "Pick a folder".
+    #[test]
+    fn android_add_games_keeps_the_focus_on_the_way_the_player_used() {
+        use crate::android_first_start::{self as afs, Facts};
+        use crate::android_handheld::picked;
+        if !crate::device::android_profile() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "setup::tests::android_add_games_keeps_the_focus_on_the_way_the_player_used", "--nocapture"])
+                .env(crate::device::ANDROID_PROFILE_ENV, "1").output().unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        afs::set_facts(Some(Facts { folders: Some(vec![]), can_read: false, bios: vec![], cards: 0 }));
+        crate::play_route::set_phone(crate::play_route::Phone::default());
+        for settings in [false, true] {
+            let data = fresh("android-ways");
+            std::fs::create_dir_all(&data).unwrap();
+            let mut s = setup("android-ways", "UTC", None).0.with_android_files_access(Some(false));
+            if settings {
+                s = s.only(Only::Games);
+            } else {
+                press(&mut s, &[Button::East]);
+                let more = s.found_rows().iter().position(|r| *r == FoundRow::More).unwrap();
+                press(&mut s, &vec![Button::Down; more]);
+                press(&mut s, &[Button::East]);
+            }
+            assert_eq!((s.at().as_str(), s.ways()), ("games", vec![Way::AllowFiles, Way::Pick]));
+            s.ways_focus = true;
+            s.ways_sel = 0;
+            press(&mut s, &[Button::Right, Button::East]);
+            assert!(s.take_android_pick());
+            let mut index = picked::Index::default();
+            picked::sync(&data, &mut index, "content://com.android.externalstorage.documents/tree/primary%3AROMs", &[]).unwrap();
+            index.save(&data).unwrap();
+            s.set_android_files_access(false);
+            assert_eq!(s.ways(), [Way::Pick, Way::AllowFiles], "the folder changed their places");
+            press(&mut s, &[Button::East]);
+            assert!(!s.take_android_files_ask(), "A doesn't open Android's access page");
+            assert!(s.take_android_pick(), "it stays on the folder picker");
+            // The access given: its way is gone, the focus on the one left.
+            press(&mut s, &[Button::Right, Button::East]);
+            assert!(s.take_android_files_ask());
+            s.set_android_files_access(true);
+            assert_eq!((s.ways(), s.ways_sel), (vec![Way::Pick], 0));
+        }
+        // "Your games" the same way: the access taken away or given moves the rows, not what A does.
+        fresh("android-rows");
+        let mut s = setup("android-rows", "UTC", None).0.with_android_files_access(Some(true));
+        press(&mut s, &[Button::East]);
+        for access in [false, true] {
+            let later = s.found_rows().iter().position(|r| *r == FoundRow::Later).unwrap();
+            s.step = Step::Found { sel: later };
+            s.set_android_files_access(access);
+            let Step::Found { sel } = s.step else { panic!("your games") };
+            assert_eq!(s.found_rows()[sel], FoundRow::Later, "access {access}: {:?}", s.found_rows());
+        }
+    }
+
+    /// Who keeps the clock says nothing about Wi-Fi: a PaperPlane package without zone data (this test has none) has the
+    /// Wi-Fi page without a time zone. dArkOS keeps both. The step count follows the pages shown.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn each_host_gets_the_connection_pages_it_leaves_to_us() {
+        crate::paperplane::check_hosts_with(|cmd, _| { cmd.env("POCKETUI_MOCK", "1"); }, |host| {
+            fresh("hosts-connection");
+            let (s, hw) = setup("hosts-connection", "UTC", None);
+            let mut s = s.with_net(NetState::inline(FakeNet::new(Radio::On)));
+            press(&mut s, &[Button::East]);
+            if host == "darkos" {
+                assert_eq!((s.at().as_str(), stage_count()), ("your games", 4), "{host}");
+                return;
+            }
+            assert_eq!((s.at().as_str(), stage_count()), ("wifi", 5), "{host}");
+            assert_eq!(s.wifi_tail().contains(&WifiRow::Zone), host != "paperplane", "{host}: the Time zone row");
+            wifi_continue(&mut s);
+            if host == "paperplane" {
+                assert_eq!(s.at(), "your games", "{host}: no zone to ask for");
+                assert_eq!(hw.timezone().as_deref(), Some("UTC"), "{host}: its clock is not ours to set");
+                press(&mut s, &[Button::South]);
+                assert_eq!(s.at(), "wifi", "{host}: B goes back a page");
+            } else {
+                assert_eq!(s.at(), "zone", "{host}");
+            }
+        });
+    }
+
+    /// Without games "Your games" and Home warn of Windows' question to format the card only where a computer can't read it.
+    /// BaseOS and PaperPlane cards open in a computer as they are, their Roms folder on top.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn a_card_that_opens_in_a_computer_gets_no_format_warning() {
+        crate::paperplane::check_hosts(|host| {
+            let way = own_games_way();
+            match host {
+                "baseos" | "paperplane" | "brick-card" => {
+                    assert!(way.contains("Roms folder") && !way.contains("format"), "{host}: {way}");
+                    assert!(offline_way_here(crate::device::current()).1.contains("Roms folder"), "{host}");
+                }
+                "linux" => assert!(way.contains("click Cancel"), "{host}: a ROCKNIX card keeps the warning: {way}"),
+                _ => {}
+            }
+        });
+    }
+
     /// On Android a finger alone gets through the first start. Before, only Add games took touch:
     /// a phone or a handheld without a pad stood on the welcome for good. Every step's A pill is a target there; on the
     /// Linux handhelds (pad first) the steps stay buttons only.
@@ -10449,26 +10798,22 @@ mod tests {
             assert!(!tap(&mut s, Target::Row(row)), "{want:?}: the first tap only selects");
             assert!(matches!(s.step, Step::Cozy { sel } if sel == row), "{want:?}: the tap selects the row");
             assert_eq!(s.take_cozy(), None, "{want:?}: nothing taken yet");
-            assert!(!tap(&mut s, Target::Row(row)), "{want:?}: a second tap advances to Your 4 buttons");
-            assert_eq!(s.at(), "your 4 buttons");
+            assert!(tap(&mut s, Target::Row(row)), "{want:?}: a second tap on it ends the first start");
             assert_eq!(s.take_cozy(), Some(want));
-            assert!(tap(&mut s, Target::Button(Button::East)), "{want:?}: A on Your 4 buttons ends the first start");
         }
-        // The hint pills still work: Next takes the selected level, then Go to your games finishes.
+        // The hint pills still work: Finish takes the selected level.
         fresh("android-cozy-touch-pill");
         let (mut s, _hw) = setup("android-cozy-touch-pill", "UTC", Some(IW_AT));
         s.enter_look();
         press(&mut s, &[Button::East]);
         assert!(!tap(&mut s, Target::Row(0)));
-        assert!(!tap(&mut s, Target::Button(Button::East)), "Next advances to Your 4 buttons");
-        assert_eq!(s.at(), "your 4 buttons");
+        assert!(tap(&mut s, Target::Button(Button::East)), "Finish ends it");
         assert_eq!(s.take_cozy(), Some(CozyLevel::Plain));
-        assert!(tap(&mut s, Target::Button(Button::East)), "Go to your games ends it");
     }
 
     /// "How cozy should it be?" (19.11.2026): A on the look goes there, not to the shelf; it opens on Cozy (a new device),
-    /// the D-pad reaches all three levels, A takes one and opens "Your 4 buttons", B and L1 go back to the look, START ends it
-    /// with the switches as they are. Its dot is the second-to-last one, lit.
+    /// the D-pad reaches all three levels, A takes one and ends the first start, B and L1 go back to the look, START ends it
+    /// with the switches as they are. Its dot is the last one, lit.
     #[test]
     fn the_cozy_page_follows_the_look_and_takes_one_level_for_all_the_cozy_switches() {
         use crate::cozy_level::CozyLevel;
@@ -10479,7 +10824,7 @@ mod tests {
         assert!(!s.press(Button::East), "A on the look doesn't end the first start any more");
         assert_eq!(s.at(), "how cozy");
         assert!(matches!(s.step, Step::Cozy { sel: 1 }), "a new device stands at Cozy");
-        assert_eq!(s.step_of(), Some((stage_count() - 1, stage_count())), "second-to-last dot");
+        assert_eq!(s.step_of(), Some((stage_count(), stage_count())), "the last dot");
         let mut c_px = vec![0u32; 1920 * 1080];
         s.paint(&mut Canvas::new(&mut c_px, 1920, 1080), &mut Text::builtin());
         // Two Downs from Plain reach Everything; a third would go on to the row under the levels (Seasons, `COZY_EXTRA`).
@@ -10493,21 +10838,22 @@ mod tests {
         press(&mut s, &[Button::L1]);
         assert_eq!(s.at(), "look", "L1 too");
         press(&mut s, &[Button::East, Button::Up]);
-        assert!(!s.press(Button::East), "A on a level advances to Your 4 buttons");
-        assert_eq!(s.at(), "your 4 buttons");
-        assert_eq!(s.step_of(), Some((stage_count(), stage_count())), "Your 4 buttons lights the last dot");
+        assert!(s.press(Button::East), "A on a level ends the first start");
         assert_eq!(s.take_cozy(), Some(CozyLevel::Plain));
         assert_eq!(s.take_cozy(), None, "taken once");
-        assert!(s.press(Button::East), "A on Your 4 buttons ends the first start");
+        // A card that refuses the end keeps the page: the level taken is the one it stands at, without a phantom "As now".
+        assert!(s.not_saved(), "the page stays");
+        assert!(matches!(s.step, Step::Cozy { sel: 0 }) && !s.cozy_as_now);
+        assert!(s.press(Button::East), "A tries again");
+        assert_eq!(s.take_cozy(), None, "and the level is not taken twice");
         // A on the level the switches already stand at takes nothing: every switch stays (taking Cozy again
         // reset Playful cases set On on its own).
         let (mut s, _hw) = setup("cozy", "UTC", Some(IW_AT));
         s.enter_look();
         press(&mut s, &[Button::East]);
         assert!(matches!(s.step, Step::Cozy { sel: 1 }));
-        assert!(!s.press(Button::East), "A opens Your 4 buttons");
+        assert!(s.press(Button::East), "A ends the first start");
         assert_eq!(s.take_cozy(), None, "A on the row it opened on changes nothing");
-        assert!(s.press(Button::East), "A there ends the first start");
         // START: ends it, no level taken (every switch as it is).
         let (mut s, _hw) = setup("cozy", "UTC", Some(IW_AT));
         s.enter_look();
@@ -10524,16 +10870,14 @@ mod tests {
         assert!(matches!(s.step, Step::Cozy { sel: 3 }), "As now");
         press(&mut s, &[Button::Down]);
         assert!(matches!(s.step, Step::Cozy { sel: 3 }), "the last row");
-        assert!(!s.press(Button::East), "A on As now opens Your 4 buttons");
+        assert!(s.press(Button::East), "A on As now finishes");
         assert_eq!(s.take_cozy(), None, "no level taken: every switch as it is");
-        assert!(s.press(Button::East), "A on Your 4 buttons finishes");
         let (s, _hw) = setup("cozy", "UTC", Some(IW_AT));
         let mut s = s.with_lived_in(true);
         s.enter_look();
         press(&mut s, &[Button::East, Button::Up]);
-        assert!(!s.press(Button::East));
-        assert_eq!(s.take_cozy(), Some(CozyLevel::Everything), "a level still takes them all");
         assert!(s.press(Button::East));
+        assert_eq!(s.take_cozy(), Some(CozyLevel::Everything), "a level still takes them all");
     }
 
     /// 0.8 (26.11.2026): where Box art & downloads has the ScreenScraper row, "Your games" has it under Box art, Off until
@@ -10755,7 +11099,6 @@ mod tests {
         assert!(!s.press(Button::South), "B on the last stage doesn't end the setup");
         found_on(&mut s);
         assert!(!s.press(Button::East), "A goes on to the cozy page");
-        assert!(!s.press(Button::East), "A goes on to Your 4 buttons");
         assert!(s.press(Button::East), "A there finishes");
         assert_eq!(s.theme, 1, "with the look picked");
     }
@@ -10831,50 +11174,6 @@ mod tests {
         assert!(s.press(Button::Start), "START skips setup");
         assert_eq!(crate::i18n::current(), Lang::En, "skipping never leaks an untaken preview");
         assert_eq!(s.take_language(), None);
-    }
-
-    /// "Your 4 buttons": the pause key by the name on the handheld (MENU on the Brick and H700, FN on the R36S, F or R3 on
-    /// the RK3566s, HOME on the Retroids; HOME on an RG35XX), Android adds Back, back-navigation restores
-    /// the exact Cozy row (including after picking a new level), and A or START enters the shelf.
-    #[test]
-    fn your_4_buttons_tailors_per_platform_and_steps_back_to_cozy_cleanly() {
-        use crate::cozy_level::CozyLevel;
-        use crate::device::{from_override, pause_key_for};
-        for (device, key) in [("rg35xx-plus", "MENU"), ("rg40xx-h", "MENU"), ("rgcubexx", "MENU"), ("rg34xx", "MENU"), ("r36s", "FN"), ("rg353v", "F"), ("rgb30", "R3"), ("miniv2", "HOME"), ("rg556", "HOME")] {
-            let rows = four_buttons_for(false, pause_key_for(from_override(device).model));
-            assert_eq!(rows.map(|(k, _)| k), ["A", "B", "START", key], "{device}");
-            assert_eq!(rows[3].1, "Pause a game, or open quick settings on the shelf.");
-        }
-        let android = four_buttons_for(true, "BACK");
-        assert_eq!(android.map(|(k, _)| k), ["A", "B", "START", "BACK"]);
-        assert_eq!(android[3].1, PAUSE_LINE_ANDROID);
-        let android_tv = four_buttons_for(true, "HOME");
-        assert_eq!(android_tv.map(|(k, _)| k), ["A", "B", "START", "HOME"]);
-
-        fresh("buttons-back");
-        let (mut s, _hw) = setup("buttons-back", "UTC", Some(IW_AT));
-        s.enter_look();
-        press(&mut s, &[Button::East]);
-        assert_eq!(s.at(), "how cozy");
-        // Pick Plain (row 0) and advance to Your 4 buttons.
-        press(&mut s, &[Button::Up, Button::East]);
-        assert_eq!(s.at(), "your 4 buttons");
-        assert_eq!(s.take_cozy(), Some(CozyLevel::Plain));
-        // Paint once to verify no panics.
-        paint_it(&mut s);
-        // B and L1 both return to Cozy on Plain (row 0), without creating a phantom "As now".
-        press(&mut s, &[Button::South]);
-        assert_eq!(s.at(), "how cozy");
-        assert!(matches!(s.step, Step::Cozy { sel: 0 }));
-        assert!(!s.cozy_as_now);
-        press(&mut s, &[Button::East]);
-        assert_eq!(s.at(), "your 4 buttons");
-        assert_eq!(s.take_cozy(), None, "re-confirming Plain changes nothing");
-        press(&mut s, &[Button::L1]);
-        assert_eq!(s.at(), "how cozy");
-        // Going forward again and pressing START finishes cleanly.
-        press(&mut s, &[Button::East]);
-        assert!(s.press(Button::Start), "START on Your 4 buttons enters the shelf");
     }
 
     #[test]
@@ -11045,7 +11344,7 @@ mod tests {
     #[test]
     fn a_profile_sets_the_switches_once_and_ends_the_page() {
         use crate::features::Switches;
-        for (downs, lens, pixel_path) in [(0, false, false), (1, false, false), (2, true, true)] {
+        for (downs, lens_alone, pixel_path) in [(0, true, false), (1, true, false), (2, false, true)] {
             let (s, _hw) = setup(&format!("profile{downs}"), "UTC", Some(IW_AT));
             let mut s = s.with_switches(Switches::default(), Vec::new()).only(Only::Play);
             for _ in 0..downs {
@@ -11053,7 +11352,8 @@ mod tests {
             }
             assert!(s.press(Button::East), "A on a profile ends the page");
             let (sw, later) = s.take_tour().expect("the profile's switches");
-            assert_eq!((sw.curator.lens, sw.curator.pixel_path, later.len()), (lens, pixel_path, 0));
+            assert!(sw.curator.lens, "the Lens is on Home either way");
+            assert_eq!((sw.curator.lens_alone(), sw.curator.pixel_path, later.len()), (lens_alone, pixel_path, 0));
             assert_eq!(s.motion(), sw.motion, "the motion follows");
             assert!(s.take_tour().is_none(), "once");
         }
@@ -11100,7 +11400,7 @@ mod tests {
         let (sw, later) = s.take_tour().expect("a profile was taken");
         assert_eq!(sw, Switches::default(), "Simple sets nothing that differs from the start settings");
         assert!(later.is_empty());
-        assert!(!sw.curator.lens && !sw.curator.echoes && !sw.curator.merge_versions, "Lens, Echoes and Versions are Enthusiast's");
+        assert!(sw.curator.lens_alone() && !sw.curator.echoes && !sw.curator.merge_versions, "the Lens by itself; Echoes and Versions are Enthusiast's");
     }
 
     /// Settings › Help & tools › How you like to play: the first start's question, answered later in one page.
@@ -11128,7 +11428,7 @@ mod tests {
         assert!(s.take_tour().is_none());
         // One switch of its own: "Choose for yourself" is where it stands, and A there opens the cards, B comes back.
         let mut own = Switches::default();
-        own.curator.lens = true;
+        own.curator.echoes = true;
         assert_eq!(Profile::of(&own), Profile::Choose);
         let mut s = open("play-later-3", own);
         assert!(matches!(s.step, Step::Play { sel: 3 }));
@@ -11307,6 +11607,31 @@ mod tests {
         s.on_event(SetupEvent::Remote { mode: remote::Mode::Dev, password: None, result: Some(Ok(())) });
         assert!(!s.remote_looking);
         assert_eq!(s.remote_status("").0, "Always on: this is a developer device (dev-ssh).");
+    }
+
+    /// Remote access was on once, so its password is stored; now SSH runs without the switch. That daemon doesn't know the
+    /// stored one, so the page must not offer it.
+    #[test]
+    fn a_stored_password_shows_only_for_the_ssh_that_takes_it() {
+        let shown = |mode: remote::Mode, password: Option<&str>| {
+            let mut s = wifi_setup("remote-stored");
+            s.step = Step::Remote;
+            s.remote_looking = false;
+            s.on_event(SetupEvent::Remote { mode, password: password.map(str::to_string), result: None });
+            let mut px = vec![0u32; 1280 * 960];
+            let mut c = Canvas::new(&mut px, 1280, 960);
+            let (_, drawn) = crate::text::boxes::capture_drawn(|| s.paint(&mut c, &mut Text::builtin()));
+            drawn.into_iter().map(|(_, _, w)| w).collect::<Vec<_>>()
+        };
+        let has = |words: &[String], w: &str| words.iter().any(|x| x == w);
+        let on = shown(remote::Mode::On, Some("otter-cedar-lamp-315"));
+        assert!(has(&on, "otter-cedar-lamp-315") && !has(&on, "(unchanged)"), "{on:?}");
+        for mode in [remote::Mode::External, remote::Mode::Dev] {
+            for stored in [Some("otter-cedar-lamp-315"), None] {
+                let words = shown(mode, stored);
+                assert!(has(&words, "(unchanged)") && !has(&words, "otter-cedar-lamp-315"), "{mode:?}: {words:?}");
+            }
+        }
     }
 
     fn wifi_setup(name: &str) -> Setup {
@@ -12221,8 +12546,7 @@ mod tests {
     fn settings_look_has_systems_on_the_shelf_the_first_start_does_not() {
         let mut s = shelf_setup("shelf-first").at_stage("look");
         assert_eq!(s.at(), "look");
-        press(&mut s, &[Button::North]);
-        assert_eq!(s.at(), "your 4 buttons", "X takes Easy, not the systems list");
+        assert!(s.press(Button::North), "X takes Easy and finishes, not the systems list");
 
         // Settings → Look has no X key any more: the Systems on the shelf row opens the page straight.
         let mut s = shelf_setup("shelf-settings").only(Only::Look);
@@ -12293,8 +12617,7 @@ mod tests {
         s.switches.remember_quit = false;
         s.switches.on_start = crate::on_start::OnStart::Home;
         let before = s.switches.clone();
-        assert!(!s.press(Button::North));
-        assert_eq!(s.at(), "your 4 buttons");
+        assert!(s.press(Button::North), "X ends the first start: the big shelf is next");
         assert_eq!(crate::settings::Theme::ALL[s.take_profile_look().unwrap()], crate::settings::Theme::Big);
         assert_eq!(s.take_animations(), Some(Animations::Quick));
         assert_eq!(s.take_start_options(), Some((crate::on_start::OnStart::Continue, true)));
@@ -12302,11 +12625,6 @@ mod tests {
         assert_eq!(s.take_cozy(), None);
         assert_eq!(s.take_tour(), None);
         assert_eq!(s.switches, before);
-        s.press(Button::South);
-        assert_eq!(s.at(), "how cozy");
-        s.press(Button::East);
-        assert_eq!(s.take_cozy(), None);
-        assert!(s.press(Button::East));
     }
 
     #[test]
@@ -12323,9 +12641,7 @@ mod tests {
         assert_eq!(s.take_font_step(), Some(true), "and change the style instead");
         assert!(!s.press(Button::East), "A keeps it and goes on to the cozy page, from any row");
         assert_eq!(s.at(), "how cozy");
-        assert!(!s.press(Button::East), "A there goes on to Your 4 buttons");
-        assert_eq!(s.at(), "your 4 buttons");
-        assert!(s.press(Button::East), "A on Your 4 buttons ends the setup");
+        assert!(s.press(Button::East), "A there ends the setup");
         assert_eq!(s.theme, 1);
     }
 
@@ -12660,6 +12976,39 @@ mod tests {
         let found = count_catalog(&catalog);
         assert_eq!(found.games.get("gba"), Some(&4), "{:?}", found.games);
         assert_eq!(found.games.values().sum::<usize>(), 7, "{:?}", found.games);
+    }
+
+    /// "Your games" with every console in internal storage and on the SD card: each console stands there once, with the
+    /// games of both folders, and "+ N more" counts consoles.
+    #[test]
+    fn your_games_shows_a_system_in_two_folders_once() {
+        let here = [("gb", 5), ("gbc", 4), ("gba", 3), ("nes", 3), ("snes", 2), ("megadrive", 2), ("psx", 1), ("n64", 1), ("psp", 1), ("nds", 1), ("dreamcast", 1), ("wonderswan", 1)];
+        let (_a, mut catalog) = roms("found-a", &here);
+        let (_b, card) = roms("found-b", &here.map(|(id, _)| (id, 1)));
+        for s in catalog.iter_mut() {
+            s.name = format!("Console {}", s.id);
+        }
+        catalog.extend(card.into_iter().map(|s| SysInfo { name: format!("Console {}", s.id), ..s }));
+        let mut s = setup("found-twice", "UTC", None).0.with_catalog(catalog.clone()).only(Only::Games);
+        s.step = Step::Found { sel: 0 };
+        s.set_catalog(catalog.clone());
+        s.on_event(SetupEvent::GameCounts(count_catalog(&catalog)));
+        let mut px = vec![0u32; 1280 * 960];
+        let mut c = Canvas::new(&mut px, 1280, 960);
+        let (_, drawn) = crate::text::boxes::capture_drawn(|| s.paint(&mut c, &mut Text::builtin()));
+        let words: Vec<&str> = drawn.iter().map(|(_, _, w)| w.as_str()).collect();
+        let games: usize = here.iter().map(|(_, n)| n + 1).sum();
+        assert!(words.contains(&format!("Found {games} games").as_str()), "{words:?}");
+        let mut consoles: Vec<String> = here.iter().map(|(id, _)| systems_grid::short_name_of(id, &format!("Console {id}"))).collect();
+        consoles.retain(|n| words.contains(&n.as_str()));
+        assert!(!consoles.is_empty(), "{words:?}");
+        for name in &consoles {
+            assert_eq!(words.iter().filter(|w| *w == name).count(), 1, "{name} once: {words:?}");
+        }
+        assert!(words.contains(&"6 games"), "Game Boy: 5 here and 1 on the card: {words:?}");
+        if consoles.len() < here.len() {
+            assert!(words.contains(&format!("+ {} more", here.len() - consoles.len()).as_str()), "{words:?}");
+        }
     }
 
     /// Settings > Games > Add games walked every ROM folder on the UI thread before it opened. It now

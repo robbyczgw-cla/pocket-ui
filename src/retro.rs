@@ -2,9 +2,9 @@
 //! (docs/RETRO-STYLE.md). It is the fourth value of the Style row (`font_style::FontStyle::Retro`, settings.json
 //! `"font": "retro"`); the looks (Shelf, Cabinet, Easy, Kids, …), the box art and Continue stay as they are. What it
 //! changes, all from here:
-//! - the colours: the same fifteen unified themes as Barlow (`palette::Colours`: Cocoa, Pea, OLED Black, Indigo Cube,
-//!   Grey Brick, Green X, Blue Station, the soft colour themes Rose, Berry, Lagoon, Honey and the four rooms 80s, 90s,
-//!   2000s, Firefly), each dark and light with a Retro selection bar (`scheme`); switching Style keeps the active theme.
+//! - the colours: the same sixteen unified themes as Barlow (`palette::Colours`: Cocoa, Pea, OLED Black, Indigo Cube,
+//!   Grey Brick, Green X, Blue Station, the soft colour themes Rose, Berry, Lagoon, Honey and the five rooms 80s, 90s,
+//!   2000s, Firefly, Night Express), each dark and light with a Retro selection bar (`scheme`); switching Style keeps the active theme.
 //!   A room paints its wall in Retro's chunkier pixels (`wall_block`);
 //! - the type: Departure Mono or Pixelify Sans for titles and body text (`font_style`);
 //! - the chrome: panels, sheets, pills and the hint bar as chunky pixel windows with notched corners and an inner line
@@ -26,11 +26,11 @@ pub fn on() -> bool {
     crate::font_style::get() == crate::font_style::FontStyle::Retro
 }
 
-/// Retro and Barlow share the exact same 15 themes (`palette::Colours`); switching Style keeps the active theme,
+/// Retro and Barlow share the exact same 16 themes (`palette::Colours`); switching Style keeps the active theme,
 /// while Retro paints each with its pixel chrome and its own selection bar (`scheme`).
 pub type Colours = crate::palette::Colours;
 
-/// The Retro style's `Scheme` for each of the fifteen unified themes.
+/// The Retro style's `Scheme` for each of the sixteen unified themes.
 pub fn scheme(c: Colours) -> &'static Scheme {
     match c {
         Colours::Cocoa => &COCOA,
@@ -48,6 +48,7 @@ pub fn scheme(c: Colours) -> &'static Scheme {
         Colours::Nineties => &NINETIES,
         Colours::TwoThousands => &TWO_THOUSANDS,
         Colours::Firefly => &crate::palette::FIREFLY,
+        Colours::NightExpress => &crate::palette::NIGHT_EXPRESS,
     }
 }
 
@@ -57,7 +58,7 @@ pub fn wall_block() -> i32 {
     if on() { U } else { 2 }
 }
 
-/// `POCKETUI_RETRO=cocoa|pea|oled-black|indigo-cube|grey-brick|green-x|blue-station|eighties|nineties|two-thousands|firefly`
+/// `POCKETUI_RETRO=cocoa|pea|oled-black|indigo-cube|grey-brick|green-x|blue-station|eighties|nineties|two-thousands|firefly|night-express`
 /// (or `on`): turns Retro on with that theme (`on` keeps `POCKETUI_COLOURS` when set, else Cocoa);
 /// `off` turns it off. `Some(None)` is off, `None` no override.
 pub fn from_env() -> Option<Option<Colours>> {
@@ -694,7 +695,7 @@ mod tests {
     }
 
     #[test]
-    fn retro_and_barlow_share_the_same_fifteen_themes() {
+    fn retro_and_barlow_share_the_same_sixteen_themes() {
         let mut seen = vec![Colours::Cocoa];
         let mut c = Colours::Cocoa;
         for _ in 1..Colours::ALL.len() {
@@ -702,19 +703,19 @@ mod tests {
             seen.push(c);
         }
         assert_eq!(seen, Colours::ALL.to_vec());
-        assert_eq!(Colours::ALL.len(), 15);
+        assert_eq!(Colours::ALL.len(), 16);
         assert_eq!(c.step(true), Colours::Cocoa);
-        assert_eq!(Colours::Cocoa.step(false), Colours::Firefly);
+        assert_eq!(Colours::Cocoa.step(false), Colours::NightExpress);
         let labels: Vec<&str> = Colours::ALL.iter().map(|c| c.label()).collect();
         assert_eq!(
             labels,
-            ["Cocoa", "Pea", "OLED Black", "Indigo Cube", "Grey Brick", "Green X", "Blue Station", "Rose", "Berry", "Lagoon", "Honey", "80s", "90s", "2000s", "Firefly"]
+            ["Cocoa", "Pea", "OLED Black", "Indigo Cube", "Grey Brick", "Green X", "Blue Station", "Rose", "Berry", "Lagoon", "Honey", "80s", "90s", "2000s", "Firefly", "Night Express"]
         );
         use crate::era_room::Era;
         let eras: Vec<_> = Colours::ALL.iter().map(|c| c.era()).collect();
         assert_eq!(
             eras,
-            [None, None, None, None, None, None, None, None, None, None, None, Some(Era::Eighties), Some(Era::Nineties), Some(Era::TwoThousands), Some(Era::Firefly)]
+            [None, None, None, None, None, None, None, None, None, None, None, Some(Era::Eighties), Some(Era::Nineties), Some(Era::TwoThousands), Some(Era::Firefly), Some(Era::NightExpress)]
         );
         for c in Colours::ALL {
             assert!(!c.label().is_empty() && !c.blurb().is_empty(), "{c:?}");
@@ -728,7 +729,7 @@ mod tests {
                 "{c:?}"
             );
         }
-        // The Mobile view paints no room: it leaves the four rooms out, also when one was chosen in the handheld view.
+        // The Mobile view paints no room: it leaves the five rooms out, also when one was chosen in the handheld view.
         assert_eq!(Colours::Pea.step_on(true, true), Colours::OledBlack);
         assert_eq!(Colours::BlueStation.step_on(true, true), Colours::Rose);
         assert_eq!(Colours::Honey.step_on(true, true), Colours::Cocoa);
@@ -762,7 +763,7 @@ mod tests {
     fn retro_follows_the_style_row_and_keeps_the_active_theme() {
         assert_eq!(Colours::default(), Colours::Cocoa);
         assert_eq!(Colours::Cocoa.step(true), Colours::Pea);
-        assert_eq!(Colours::Cocoa.step(false), Colours::Firefly);
+        assert_eq!(Colours::Cocoa.step(false), Colours::NightExpress);
         set_colours(Colours::IndigoCube);
         assert!(!on());
         crate::font_style::set(crate::font_style::FontStyle::Retro);

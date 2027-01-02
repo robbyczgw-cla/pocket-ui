@@ -80,14 +80,14 @@ pub fn capture_screen(timeout: Duration) -> Option<Image> {
 }
 
 #[cfg(all(target_os = "linux", feature = "brick"))]
-fn use_bridge_capture(standalone: bool, baseos: bool) -> bool {
-    standalone || baseos
+fn use_bridge_capture(standalone: bool, card_host: bool) -> bool {
+    standalone || card_host
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) fn prefer_bridge_grab() -> bool {
     #[cfg(feature = "brick")]
-    if use_bridge_capture(crate::brick_profile::standalone(), crate::baseos::host()) {
+    if use_bridge_capture(crate::brick_profile::standalone(), crate::card_host::here()) {
         return true;
     }
     std::env::var_os("POCKETUI_POCKET_GRAB").is_some_and(|v| v == "1")
@@ -348,6 +348,28 @@ fn read_png_from_reader<R: std::io::Read>(mut reader: png::Reader<R>) -> Option<
     };
     record_decode_peak(buf.len() + px.len() * 4);
     Some(Image { w: info.width, h: info.height, px })
+}
+
+/// A PNG with its own transparency: straight alpha, 0xAARRGGBB (every other reader here lays the picture on black).
+/// `fits` is asked with the size in the header, before the pixels get any memory; None for a picture it refuses, one
+/// larger than [`size_ok`] allows, or one that doesn't decode whole.
+pub(crate) fn read_png_argb<R: std::io::Read>(source: R, fits: impl FnOnce(u32, u32) -> bool) -> Option<Image> {
+    let mut reader = png_reader(source)?;
+    if !fits(reader.info().width, reader.info().height) {
+        return None;
+    }
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let data = &buf[..info.buffer_size()];
+    let argb = |a: u8, r: u8, g: u8, b: u8| u32::from_be_bytes([a, r, g, b]);
+    let px: Vec<u32> = match info.color_type {
+        png::ColorType::Rgb => data.chunks_exact(3).map(|p| argb(255, p[0], p[1], p[2])).collect(),
+        png::ColorType::Rgba => data.chunks_exact(4).map(|p| argb(p[3], p[0], p[1], p[2])).collect(),
+        png::ColorType::Grayscale => data.iter().map(|&g| argb(255, g, g, g)).collect(),
+        png::ColorType::GrayscaleAlpha => data.chunks_exact(2).map(|p| argb(p[1], p[0], p[0], p[0])).collect(),
+        png::ColorType::Indexed => return None,
+    };
+    (px.len() as u64 == info.width as u64 * info.height as u64).then_some(Image { w: info.width, h: info.height, px })
 }
 
 pub(crate) fn read_png<R: std::io::Read>(source: R) -> Option<Image> {
@@ -692,6 +714,34 @@ mod tests {
     use crate::testutil::TestDir;
     use std::time::Instant;
 
+    /// Transparency kept in every kind of PNG, with the colour under it as the file has it.
+    #[test]
+    fn a_png_keeps_its_alpha_when_asked_to() {
+        let encode = |color, depth, palette: Option<(&[u8], &[u8])>, data: &[u8]| {
+            let mut out = Vec::new();
+            let mut enc = png::Encoder::new(&mut out, 2, 1);
+            enc.set_color(color);
+            enc.set_depth(depth);
+            if let Some((colours, alpha)) = palette {
+                enc.set_palette(colours.to_vec());
+                enc.set_trns(alpha.to_vec());
+            }
+            enc.write_header().unwrap().write_image_data(data).unwrap();
+            out
+        };
+        use png::{BitDepth::Eight, ColorType};
+        let read = |png: &[u8]| read_png_argb(png, |w, h| (w, h) == (2, 1)).map(|i| i.px);
+        let rgba = encode(ColorType::Rgba, Eight, None, &[9, 8, 7, 0, 200, 100, 50, 128]);
+        assert_eq!(read(&rgba), Some(vec![0x0009_0807, 0x80c8_6432]));
+        assert_eq!(read(&encode(ColorType::Rgb, Eight, None, &[1, 2, 3, 4, 5, 6])), Some(vec![0xff01_0203, 0xff04_0506]));
+        assert_eq!(read(&encode(ColorType::Grayscale, Eight, None, &[7, 255])), Some(vec![0xff07_0707, 0xffff_ffff]));
+        assert_eq!(read(&encode(ColorType::GrayscaleAlpha, Eight, None, &[7, 3, 255, 255])), Some(vec![0x0307_0707, 0xffff_ffff]));
+        assert_eq!(read(&encode(ColorType::Rgba, png::BitDepth::Sixteen, None, &[9, 0, 8, 0, 7, 0, 64, 0, 0, 0, 0, 0, 0, 0, 255, 255])), Some(vec![0x4009_0807, 0xff00_0000]));
+        assert_eq!(read(&encode(ColorType::Indexed, Eight, Some((&[10, 20, 30, 40, 50, 60], &[0, 77])), &[1, 0])), Some(vec![0x4d28_323c, 0x000a_141e]));
+        assert!(read_png_argb(&rgba[..], |_, _| false).is_none(), "refused by its size");
+        assert!(read(&rgba[..rgba.len() - 20]).is_none(), "cut off");
+    }
+
     fn sh(script: &str) -> Command {
         let mut c = Command::new("sh");
         c.args(["-c", script]);
@@ -904,6 +954,29 @@ mod tests {
             assert!(!path.exists() && !path.parent().unwrap().exists(), "the private screenshot must be removed after decoding");
             previous = Some(path);
         }
+    }
+
+    /// The paused game's picture on every host: a card of our own asks pocket-fb itself, the others start `grim`.
+    #[cfg(all(target_os = "linux", feature = "brick"))]
+    #[test]
+    fn bridge_grab_per_host() {
+        let dir = TestDir::new("grab-hosts");
+        std::fs::create_dir(dir.join("bin")).unwrap();
+        crate::testutil::write_executable(&dir.join("bin/grim"), "#!/bin/sh\nprintf 'P6\\n1 1\\n255\\n\\001\\002\\003'\n");
+        let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap());
+        crate::paperplane::check_hosts_with(|cmd, host| {
+            std::fs::create_dir(dir.join(host)).unwrap();
+            cmd.env("PATH", &path).env("SWAYSOCK", dir.join(host).join("bridge.sock"));
+        }, |h| {
+            let _serial = BRIDGE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+            let bridge = matches!(h, "paperplane" | "baseos" | "brick-card");
+            let folder = crate::control::ipc::socket().unwrap().parent().unwrap().to_path_buf();
+            let server = bridge.then(|| screenshot_bridge(&folder, "good").1);
+            let frame = capture_screen(Duration::from_secs(2)).expect("a picture");
+            let expected = if bridge { (2, 1, vec![0xff0000, 0x00ff00]) } else { (1, 1, vec![0x010203]) };
+            assert_eq!((frame.w, frame.h, frame.px), expected);
+            if let Some(server) = server { assert!(server.join().unwrap().is_some(), "pocket-fb was asked"); }
+        });
     }
 
     #[cfg(target_os = "linux")]

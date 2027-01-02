@@ -405,7 +405,9 @@ fn keep_patterns() {
 /// The other half: every string in src/ that reads like words for a person (scripts/i18n-extract.py) has a German
 /// line, or is a name (keep.txt), or is never painted on its own (skip.txt). This catches strings of pages no
 /// snapshot state shows yet; the test above catches what the script can't see (strings put together at run time).
+/// The merge gate runs the script itself before it builds anything, so only the release checks run it here.
 #[test]
+#[ignore = "release check: sh scripts/release-check.sh"]
 fn every_string_in_the_source_has_a_german_line_or_is_listed() {
     let out = Command::new("python3")
         .args(["-I", &format!("{ROOT}/scripts/i18n-extract.py"), "--check"])

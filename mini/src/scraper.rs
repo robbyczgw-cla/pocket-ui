@@ -1,5 +1,5 @@
-//! ScreenScraper on the mini: photos of the games' real spines, and front covers for the games the libretro collection
-//! had none for. The big pocket-ui's own client does the work (`pocket_ui::screenscraper`: its rules and pace, the day's
+//! ScreenScraper on the mini: photos of the games' real spines, front covers for the games the libretro collection
+//! had none for, and the consoles' logos for Home's books. The big pocket-ui's own client does the work (`pocket_ui::screenscraper`: its rules and pace, the day's
 //! counts, its index, its folders `<data>/boxsides/<system>/` and `<data>/covers/<system>/`, so a card moved to a big
 //! handheld keeps what came); here is only its way to the server: HTTPS without curl (the Miyoo has none), as `boxart`.
 //!
@@ -9,7 +9,7 @@
 //! big pocket-ui's login file (`<data>/screenscraper/login`) or, easier to write on a computer,
 //! `<data>/screenscraper.json` (`{"user": "...", "password": "..."}`); without one ScreenScraper's guest quota.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -136,7 +136,8 @@ impl Net for Https {
 
 /// Answers from a folder instead of the server (`POCKET_MINI_SCREENSCRAPER_REPLAY=<dir>`, the sims): a game's
 /// `jeuInfos` from `games/<file name>.json`, else `jeuInfos.json`; a picture from `<media type>/<game id>.png`, else
-/// `<media type>.png` (`box-2D-side`, `box-2D`); `ssuserInfos.json` for an account. Nothing leaves the handheld.
+/// `<media type>.png` (`box-2D-side`, `box-2D`); a console's logo from `systems/<system id>/<media type>(<region>).png`,
+/// else "none", as the server says it; `ssuserInfos.json` for an account. Nothing leaves the handheld.
 pub struct Replay(pub PathBuf);
 
 /// A query value as it was before the address was made (`%28` → `(`).
@@ -180,11 +181,17 @@ impl Replay {
             let kind = media.split('(').next().unwrap_or(&media).to_string();
             let own = Self::param(url, "jeuid").map(|id| format!("{kind}/{id}.png"));
             first(own.into_iter().chain(std::iter::once(format!("{kind}.png"))).collect())
+        } else if url.contains("mediaSysteme.php") {
+            let (id, media) = (Self::param(url, "systemeid")?, Self::param(url, "media")?);
+            first(vec![format!("systems/{id}/{media}.png")])
         } else {
             None
         }
     }
 }
+
+/// What the server sends, with status 200, for a console's picture it doesn't have.
+const NO_MEDIA: &[u8] = b"NOMEDIA";
 
 impl Net for Replay {
     fn call(&self, _method: &str, url: &str, _token: Option<&str>, _json: Option<&str>) -> Answer {
@@ -198,6 +205,10 @@ impl Net for Replay {
         match self.file_for(url) {
             Some(f) => match std::fs::copy(f, part) {
                 Ok(_) => Fetched::Done,
+                Err(_) => Fetched::CantWrite,
+            },
+            None if url.contains("mediaSysteme.php") => match std::fs::write(part, NO_MEDIA) {
+                Ok(()) => Fetched::Done,
                 Err(_) => Fetched::CantWrite,
             },
             None => Fetched::Status(404),
@@ -627,10 +638,38 @@ pub fn run(net: &dyn Net, base: &str, dev: sc::Dev, login: Option<sc::Login>, da
     State::Done { pictures }
 }
 
+/// Fetches the logos of `keys` that are not on the card, taking each off the list that was asked for or never can be. The
+/// rest stays while nothing has said the day's limit yet: a game's answer does (a guest has no account to ask), then this is
+/// worth another call. The first connection that fails ends it for this run. `came` is called for every logo saved;
+/// their number, or what ScreenScraper refused.
+fn fetch_logos(client: &mut sc::Client, data_dir: &Path, keys: &mut VecDeque<String>, came: &dyn Fn(&str), stop: &(dyn Fn() -> bool + Sync)) -> Result<usize, sc::Refusal> {
+    use sc::SystemSpineFetch as Got;
+    let mut saved = 0;
+    while let Some(key) = keys.front().filter(|_| !stop()) {
+        match client.download_system_spine(data_dir, key, pocket_ui::media::system_spine::Limits::Mini, stop)? {
+            Got::LimitUnknown => break,
+            Got::Skipped if stop() => break,
+            Got::Unreachable => {
+                keys.clear();
+                break;
+            }
+            Got::Saved => {
+                saved += 1;
+                came(key);
+            }
+            Got::Present | Got::Missing | Got::Unsupported | Got::Skipped => {}
+        }
+        keys.pop_front();
+    }
+    Ok(saved)
+}
+
 /// ScreenScraper as the shelf runs it: as `boxart::BoxArt`, one run at a time on its own thread.
 pub struct Scraper {
     state: Arc<Mutex<State>>,
     got: Arc<Mutex<Vec<(Face, String, PathBuf)>>>,
+    /// The consoles whose logo came (`library::logo_key`).
+    logos: Arc<Mutex<Vec<String>>>,
     fresh: Arc<AtomicBool>,
     busy: Arc<AtomicBool>,
     /// The running run's own stop (a fresh one per run: a stop never reaches the next run).
@@ -646,6 +685,7 @@ impl Default for Scraper {
         Scraper {
             state: Arc::new(Mutex::new(State::Idle)),
             got: Default::default(),
+            logos: Default::default(),
             fresh: Default::default(),
             busy: Default::default(),
             stop: Default::default(),
@@ -696,6 +736,11 @@ impl Scraper {
         std::mem::take(&mut *self.got.lock().unwrap())
     }
 
+    /// The consoles whose logo was saved since the last call.
+    pub fn take_logos(&self) -> Vec<String> {
+        std::mem::take(&mut *self.logos.lock().unwrap())
+    }
+
     pub fn stop(&self) {
         self.stop.store(true, Relaxed);
     }
@@ -710,8 +755,8 @@ impl Scraper {
     }
 
     /// As `BoxArt::tick`: nothing while switched off; when it is time a sysfs look at Wi-Fi, and with Wi-Fi up and
-    /// games in `todo()` a run on its own thread.
-    pub fn tick(&mut self, on: bool, data: &Path, wifi_up: &dyn Fn() -> bool, mut batches: crate::downloads::Batches, net: impl FnOnce() -> Box<dyn Net>) {
+    /// games in `todo()` a run on its own thread. `use_imgs` as there.
+    pub fn tick(&mut self, on: bool, use_imgs: bool, data: &Path, wifi_up: &dyn Fn() -> bool, mut batches: crate::downloads::Batches, net: impl FnOnce() -> Box<dyn Net>) {
         let now = std::time::Instant::now();
         if !on || self.busy() || self.next.is_some_and(|t| now < t) {
             return;
@@ -743,6 +788,9 @@ impl Scraper {
         self.next = None;
         self.stop = Arc::new(AtomicBool::new(false));
         let (state, got, fresh, busy, stop, pause, data) = (self.state.clone(), self.got.clone(), self.fresh.clone(), self.busy.clone(), self.stop.clone(), self.pause.clone(), data.to_path_buf());
+        let logos = self.logos.clone();
+        // By the names the consoles are shown under now; one shown under another name wakes the scraper again.
+        let mut consoles = crate::library::logo_keys(&batches.catalog);
         let net = net();
         busy.store(true, Relaxed);
         *state.lock().unwrap() = State::Working {
@@ -761,9 +809,29 @@ impl Scraper {
             };
             let mut imgs = crate::library::ImgIndex::default();
             let mut pictures = 0;
+            // Before the games, whether or not one of them needs a picture, and again after answers about games while
+            // some wait for the day's limit.
+            let mut ask_logos = true;
             let end = loop {
                 if halt() {
                     break State::Stopped { pictures };
+                }
+                if std::mem::take(&mut ask_logos) && !consoles.is_empty() {
+                    let clock = sc::RealClock::new();
+                    let Some(mut client) = sc::Client::new(net.as_ref(), &clock, sc::API, dev.clone(), account(&data)) else {
+                        break State::Refused(sc::Refusal::Unreachable.message());
+                    };
+                    let came = |key: &str| {
+                        logos.lock().unwrap().push(key.to_string());
+                        fresh.store(true, Relaxed);
+                    };
+                    match fetch_logos(&mut client, &data, &mut consoles, &came, &halt) {
+                        Ok(n) => pictures += n,
+                        Err(why) => break State::Refused(why.message()),
+                    }
+                    if halt() {
+                        break State::Stopped { pictures };
+                    }
                 }
                 let Some(batch) = batches.next() else {
                     break State::Done { pictures };
@@ -772,7 +840,7 @@ impl Scraper {
                     .into_iter()
                     .map(|(s, p)| {
                         let spine = imgs.spine_path(&s, &p, &data).is_some();
-                        let cover = imgs.cover_path(&s, &p, &data).is_some();
+                        let cover = imgs.cover_path_with(&s, &p, &data, use_imgs).is_some();
                         (s, p, spine, cover)
                     })
                     .collect();
@@ -795,7 +863,10 @@ impl Scraper {
                     &halt,
                 );
                 match result {
-                    State::Done { pictures: n } => pictures += n,
+                    State::Done { pictures: n } => {
+                        pictures += n;
+                        ask_logos = true;
+                    }
                     other => break other,
                 }
             };
@@ -925,16 +996,47 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// As the libretro run: a game whose only cover is its `Imgs/` picture gets ScreenScraper's once those are passed
+    /// over (Settings > pocket-ui covers only), and its own spine photo in `spines/` still counts as one.
+    #[test]
+    fn with_own_box_art_on_a_game_with_only_an_imgs_picture_gets_screenscraper_s_cover() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = dir("own");
+        let (data, rom) = (d.join("data"), d.join("Roms/GBA/Advance Wars (USA).gba"));
+        for f in ["Imgs", "spines"] {
+            std::fs::create_dir_all(d.join("Roms/GBA").join(f)).unwrap();
+            std::fs::write(d.join(format!("Roms/GBA/{f}/Advance Wars (USA).png")), png(20, 20)).unwrap();
+        }
+        std::fs::write(&rom, b"one").unwrap();
+        let answers = answers(&d);
+        std::env::set_var("POCKET_MINI_SCREENSCRAPER_REPLAY", &answers);
+        let mut s = Scraper::default();
+        for (use_imgs, want) in [(true, false), (false, true)] {
+            s.wake();
+            s.tick(true, use_imgs, &data, &|| true, crate::downloads::Batches::fake(vec![("gba".into(), rom.clone())]), || -> Box<dyn Net> { Box::new(Replay(answers.clone())) });
+            let t = std::time::Instant::now();
+            while s.busy() {
+                assert!(t.elapsed() < std::time::Duration::from_secs(10), "the run ends");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(sc::path(&data, Face::Cover, "gba", &rom).is_file(), want, "Imgs/ shown: {use_imgs}, {:?}", s.state());
+            assert!(!sc::path(&data, Face::BoxSide, "gba", &rom).exists(), "the card's own spine photo stays the spine");
+        }
+        std::env::remove_var("POCKET_MINI_SCREENSCRAPER_REPLAY");
+        assert_eq!(s.runs, 2);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// Zero network: with Wi-Fi off, switched off, or a handheld without Wi-Fi, no run and no connection is made.
     #[test]
     fn with_wi_fi_off_or_switched_off_nothing_is_asked() {
         let d = dir("off");
         let mut s = Scraper::default();
         let t = || crate::downloads::Batches::fake(vec![("gba".into(), PathBuf::from("/card/Roms/GBA/A.gba"))]);
-        s.tick(true, &d, &|| false, t(), || -> Box<dyn Net> { panic!("Wi-Fi off: no connection") });
+        s.tick(true, true, &d, &|| false, t(), || -> Box<dyn Net> { panic!("Wi-Fi off: no connection") });
         assert_eq!(s.runs, 0);
         s.next = None;
-        s.tick(false, &d, &|| true, t(), || -> Box<dyn Net> { panic!("switched off: no connection") });
+        s.tick(false, true, &d, &|| true, t(), || -> Box<dyn Net> { panic!("switched off: no connection") });
         assert_eq!(s.runs, 0);
         std::fs::remove_dir_all(&d).unwrap();
     }
@@ -1142,6 +1244,94 @@ mod tests {
         assert_eq!(after_ttl.backs, vec![("snes".to_string(), without_back.clone())]);
         assert!(after_ttl.spines.is_empty() && after_ttl.shots.is_empty());
 
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Waits for the run on its thread.
+    fn ended(s: &Scraper) {
+        let t = std::time::Instant::now();
+        while s.busy() {
+            assert!(t.elapsed() < std::time::Duration::from_secs(20), "the run ends");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// The consoles' logos are looked for although no game lacks a picture, each by its own system id, kind and region;
+    /// what came is reported by the console's name and never as a game's picture. A guest's logos wait until an answer
+    /// about a game has said the day's limit.
+    #[test]
+    fn the_consoles_logos_come_without_a_game_in_need_of_a_picture() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = dir("logos");
+        let (data, answers) = (d.join("data"), answers(&d));
+        let logo = |w: u32| {
+            let mut out = Vec::new();
+            let mut e = png::Encoder::new(&mut out, w, 20);
+            e.set_color(png::ColorType::Rgba);
+            let px: Vec<u8> = (0..w * 20).flat_map(|i| [0, 0, 0, if i % 3 == 0 { 0 } else { 255 }]).collect();
+            e.write_header().unwrap().write_image_data(&px).unwrap();
+            out
+        };
+        // The Game Boy Advance (12) has a one-colour logo for the US only; the Game Boy (9) only the coloured one.
+        for (file, w) in [("systems/12/logo-monochrome(us).png", 61), ("systems/12/wheel(wor).png", 62), ("systems/9/wheel(eu).png", 63)] {
+            std::fs::create_dir_all(answers.join(file).parent().unwrap()).unwrap();
+            std::fs::write(answers.join(file), logo(w)).unwrap();
+        }
+        let games = [("gba", d.join("Roms/GBA/Advance Wars (USA).gba")), ("gb", d.join("Roms/GB/Tetris (World).gb"))];
+        for (sys, rom) in &games {
+            let stem = rom.with_extension("png");
+            for f in [rom.clone(), rom.with_file_name("Imgs").join(stem.file_name().unwrap()), rom.with_file_name("spines").join(stem.file_name().unwrap()), crate::meta::back_path(&data, sys, rom), crate::meta::shot_path(&data, sys, rom)] {
+                std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+                std::fs::write(f, png(20, 20)).unwrap();
+            }
+        }
+        std::env::set_var("POCKET_MINI_SCREENSCRAPER_REPLAY", &answers);
+        let list: Vec<_> = games.iter().map(|(s, p)| (s.to_string(), p.clone())).collect();
+        assert!(todo(&data, &list.iter().map(|(s, p)| (s.clone(), p.clone(), true, true)).collect::<Vec<_>>()).is_empty(), "no game needs a picture");
+        let mut s = Scraper::default();
+        let run = |s: &mut Scraper, list: &[(String, PathBuf)]| {
+            s.wake();
+            s.tick(true, true, &data, &|| true, crate::downloads::Batches::fake(list.to_vec()), || -> Box<dyn Net> { Box::new(Replay(answers.clone())) });
+            ended(s);
+        };
+        let width = |key: &str| pocket_ui::media::system_spine::cached(&data, key, pocket_ui::media::system_spine::Limits::Mini).map(|l| l.pic.w);
+
+        run(&mut s, &list);
+        assert_eq!((s.state(), s.take_logos().len()), (State::Done { pictures: 0 }, 0), "a guest, and no answer has said the day's limit");
+        // A game without a spine: its answer says it, and the logos come in the same run.
+        std::fs::remove_file(d.join("Roms/GB/spines/Tetris (World).png")).unwrap();
+        run(&mut s, &list);
+        assert_eq!((width("gba"), width("gb")), (Some(61), Some(63)));
+        assert_eq!(s.take_logos(), ["gba", "gb"]);
+        assert_eq!(s.state(), State::Done { pictures: 3 });
+        let faces: Vec<Face> = s.take_got().into_iter().map(|g| g.0).collect();
+        assert_eq!(faces, [Face::BoxSide], "a logo is no game's picture");
+        // From here on without a game in need: one deleted comes back, the other is not asked for again.
+        std::fs::remove_file(pocket_ui::media::system_spine::cache_path(&data, "gba")).unwrap();
+        run(&mut s, &list);
+        assert_eq!((width("gba"), s.take_logos(), s.take_got().len()), (Some(61), vec!["gba".to_string()], 0));
+        run(&mut s, &list);
+        assert!(s.take_logos().is_empty());
+        std::env::remove_var("POCKET_MINI_SCREENSCRAPER_REPLAY");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A console's picture by its system id, kind and region; one the folder doesn't have is answered as the server does.
+    #[test]
+    fn replay_answers_for_a_console_by_id_kind_and_region() {
+        let d = dir("replay-systems");
+        std::fs::create_dir_all(d.join("systems/1")).unwrap();
+        std::fs::write(d.join("systems/1/logo-monochrome(us).png"), png(30, 10)).unwrap();
+        let (r, part) = (Replay(d.clone()), d.join("x.part"));
+        let ask = |id: u32, media: &str| {
+            let url = format!("https://x/mediaSysteme.php?devid=x&systemeid={id}&media={media}&outputformat=png");
+            assert_eq!(r.fetch(&url, "", &part, 0, &AtomicBool::new(false), &|_| {}), Fetched::Done);
+            std::fs::read(&part).unwrap()
+        };
+        assert!(ask(1, "logo-monochrome%28us%29") == png(30, 10));
+        for (id, media) in [(1, "logo-monochrome%28wor%29"), (1, "wheel%28us%29"), (2, "logo-monochrome%28us%29")] {
+            assert_eq!(ask(id, media), b"NOMEDIA", "{id} {media}");
+        }
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
