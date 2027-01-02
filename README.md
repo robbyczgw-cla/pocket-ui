@@ -16,7 +16,8 @@
   <a href="https://pocketui.xyz/android">Android</a> ·
   <a href="https://pocketui.xyz/romm">RomM</a> ·
   <a href="https://pocketui.xyz/docs/index.html">Manual</a> ·
-  <a href="https://youtu.be/pDtxym_G5fM">Trailer (1:25)</a> ·
+  <a href="https://www.youtube.com/watch?v=b0yBdDBSrOc">Trailer (2:45)</a> ·
+  <a href="https://youtu.be/pDtxym_G5fM">New in 1.1 (1:25)</a> ·
   <a href="https://discord.gg/sDqUV4M49g">Discord</a>
 </p>
 
